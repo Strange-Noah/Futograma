@@ -1463,14 +1463,19 @@ def replay_retained_club_fixtures(store, handoff, request, matrix, checkpoint, w
     payloads = read(retained / 'club-fixtures-input.json')
     service = SourceService(EvidenceStore(retained), 'historical-club-fixture-replay', set(), max_calls=0)
     unit = dict(unit_window(row), unit=row['unit'])
+    counts = Counter()
+    results = []
     with closing(sqlite3.connect(candidate)) as db, db:
         db.row_factory = sqlite3.Row
-        counts, results = apply_club_fixtures(db, payloads, service, unit)
-        if counts != request['expected_increment']:
+        for config in payloads.get('batches') or [payloads]:
+            delta, detail = apply_club_fixtures(db, config, service, unit)
+            counts.update(delta)
+            results.extend(detail)
+            replay, _ = apply_club_fixtures(db, config, service, unit)
+            if any(replay.values()):
+                raise ValueError('RETAINED_CLUB_FIXTURE_NOT_IDEMPOTENT')
+        if dict(counts) != request['expected_increment']:
             raise ValueError('RETAINED_CLUB_FIXTURE_INCREMENT_DIFFERS')
-        replay, _ = apply_club_fixtures(db, payloads, service, unit)
-        if any(replay.values()):
-            raise ValueError('RETAINED_CLUB_FIXTURE_NOT_IDEMPOTENT')
     inspect(candidate)
     matrix = refresh_matrix(matrix, candidate)
     report = dict(mode='RETAINED_CLUB_FIXTURE', status='VERIFIED_CANONICAL_CLUB_INCREMENT', unit=request['unit'],

@@ -23,8 +23,11 @@ def parse_public_match(raw,source,fixture,history_claims=None,domain="NATIONAL")
         # Some older men's qualifier payloads omit the field. The certificate
         # must bind an independently verified competition fixture to this capture.
         verified_omission = (
-            g.get('gender') is None and domain == 'NATIONAL' and fixture.get('level') == 'SENIOR'
-            and certificate.get('scope') in {'EXACT_OFFICIAL_MENS_QUALIFIER', 'EXACT_OFFICIAL_MENS_COMPETITION_FIXTURE'}
+            g.get('gender') is None and fixture.get('level') == 'SENIOR'
+            and certificate.get('scope') in {
+                'NATIONAL': {'EXACT_OFFICIAL_MENS_QUALIFIER', 'EXACT_OFFICIAL_MENS_COMPETITION_FIXTURE'},
+                'CLUB': {'EXACT_OFFICIAL_MENS_CLUB_FIXTURE'},
+            }[domain]
             and certificate.get('provider_match_id') == expected
             and certificate.get('match_source_sha256') == source.get('sha256')
             and bool(source.get('sha256')) and bool(certificate.get('official_source_sha256'))
