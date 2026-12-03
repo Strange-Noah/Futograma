@@ -1,7 +1,11 @@
 """Resolve an observed bench with official shirt scope and a complete exact event ledger."""
 
 from collections import Counter
+from datetime import datetime
 import re
+import json
+from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 from ops.cloud.coldstart_acceptance import apply_appearance
 from ops.cloud.foundation_acceptance import retained_directory, replay
@@ -24,6 +28,94 @@ def lineup_numbers(page):
                 if len(shirts) == len(set(shirts)):
                     groups[values].append(set(shirts))
     return groups
+
+
+def asse_lineup(page, url, match):
+    tree = Tree(page).root
+    metadata = {m.attrs.get('property'): m.attrs.get('content', '') for m in tree.all(tag='meta')}
+    local_time = datetime.fromisoformat(instant(match['kickoff'])).astimezone(ZoneInfo('Europe/Paris'))
+    expected_time = local_time.strftime('%A %-d %B - %Hh%M')
+    scores = [int(n.txt()) for n in tree.all('score', tag='td')
+              if n.attrs['class'] == 'score' and n.txt().isdigit()]
+    if (metadata.get('og:url') != url
+            or not re.fullmatch(r'/en/lives/[^/]+-l[0-9]+/', urlsplit(url).path)
+            or not any(n.txt().endswith(' | ' + expected_time) for n in tree.all('stade'))
+            or f'/content/{local_time:%Y/%m}/' not in urlsplit(metadata.get('og:image', '')).path
+            or len(scores) != 2
+            or dict(zip(('home_score', 'away_score'), scores)) != score_fields(match['result'])):
+        raise ValueError('ASSE_OFFICIAL_MATCH_IDENTITY_DIFFERS')
+    groups = {'starters': [], 'bench': []}
+    for side in tree.one('compos').all('joueurs'):
+        role = None
+        for node in side.children:
+            if not hasattr(node, 'attrs'):
+                continue
+            classes = node.attrs.get('class', '').split()
+            if 'ss_titre' in classes:
+                heading = node.txt().split(' - ', 1)[0]
+                role = {'Starting XI': 'starters', 'Substitutes': 'bench'}.get(heading)
+                if role is None:
+                    raise ValueError('ASSE_OFFICIAL_SQUAD_ROLE_UNKNOWN')
+                groups[role].append([])
+            if 'joueur' in classes:
+                if role is None:
+                    raise ValueError('ASSE_OFFICIAL_SQUAD_ROLE_UNKNOWN')
+                shirt = node.one('numero').txt()
+                surname = canon(node.one('nom').one('nom').txt())
+                groups[role][-1].append((shirt, surname))
+    if any(len(groups[r]) != 2 for r in groups):
+        raise ValueError('ASSE_OFFICIAL_SQUADS_INCOMPLETE')
+    for role, teams in groups.items():
+        if any(len(team) != len(dict(team)) or not all(s.isdigit() and name for s, name in team)
+               for team in teams):
+            raise ValueError('ASSE_OFFICIAL_SHIRT_SET_INVALID')
+        groups[role] = [dict(team) for team in teams]
+    return groups
+
+
+def corroborated_club_bench(page, url, match, detail, side):
+    tree = Tree(page).root
+    metadata = {m.attrs.get('property'): m.attrs.get('content') for m in tree.all(tag='meta')}
+    date = datetime.fromisoformat(match['local_date'])
+    months = ('janvier', 'février', 'mars', 'avril', 'mai', 'juin',
+              'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre')
+    date_label = f'{date.day} {months[date.month - 1]} {date.year}'
+    title, = tree.all(tag='h1')
+    fixture = re.match(r'^([^/]+)/([^()]+)\s+\((\d+)-(\d+)\)', title.txt())
+    if (metadata.get('og:url') != url or not fixture
+            or not any(date_label in n.txt() for n in tree.all('date', tag='div'))
+            or score_fields('-'.join(fixture.groups()[2:])) != score_fields(match['result'])):
+        raise ValueError('CORROBORATING_BENCH_MATCH_SCOPE_DIFFERS')
+    own = 0 if side == 'home' else 1
+    for index, name in enumerate(fixture.groups()[:2]):
+        expected = {'psg'} if index == own else {canon(detail['sheets'][index]['name'])}
+        if canon(name) not in expected:
+            raise ValueError('CORROBORATING_BENCH_TEAM_SCOPE_DIFFERS')
+    labels = set()
+    for node in tree.all(tag='p'):
+        match_text = re.search(r'Le banc du PSG\s*:\s*([^:]+?)(?:\s+La composition|$)',
+                               ' '.join(node.txt().split()))
+        if match_text:
+            labels.add(tuple(canon(n) for n in match_text[1].strip(' .').split(',')))
+    reported, = labels
+    bench = [p for p in detail['sheets'][own]['players'] if p['role'] == 'bench']
+    if len(reported) != len(set(reported)) or len(reported) != len(bench):
+        raise ValueError('CORROBORATING_BENCH_SIZE_DIFFERS')
+    resolved = set()
+    for name in reported:
+        players = []
+        for player in bench:
+            parts = re.split(r'[\s-]+', player['name'])
+            exact_names = {canon(' '.join(parts[i:j])) for i in range(len(parts))
+                           for j in range(i + 1, len(parts) + 1)}
+            if name in exact_names:
+                players.append(str(player['provider_player_id']))
+        if len(players) != 1:
+            raise ValueError('CORROBORATING_BENCH_IDENTITY_NOT_UNIQUE')
+        resolved.add(players[0])
+    if len(resolved) != len(bench):
+        raise ValueError('CORROBORATING_BENCH_IDENTITIES_DIFFER')
+    return resolved
 
 
 def complete_provider_played(raw, parsed, side):
@@ -78,6 +170,20 @@ def apply_batch(db, records, service, unit):
         if stored[side + '_id'] != club or stored['competition_id'] != item['competition']:
             raise ValueError('BENCH_REPORT_CLUB_HANDOFF_MISMATCH')
         proof = item['official']
+        source_host = urlsplit(proof['url']).hostname
+        official_fingerprint = proof['sha256']
+        if source_host == 'www.culturepsg.com':
+            anchor = item['official_fixture']
+            candidates = db.execute("""
+                SELECT evidence_json FROM canonical_fixture_sources
+                WHERE match_id=? AND domain='CLUB' AND provider=?
+                """, (mid, anchor['provider']))
+            provenance = [(r.get('url'), r.get('sha256'))
+                          for row in candidates for r in (json.loads(row[0]),)]
+            if (anchor['url'], anchor['sha256']) not in provenance:
+                raise ValueError('CORROBORATING_BENCH_OFFICIAL_ANCHOR_REQUIRED')
+            retained_directory(anchor, service, 'www.psg.fr')
+            official_fingerprint = anchor['sha256']
 
         resource = capture.request
         context = resource.context
@@ -86,7 +192,7 @@ def apply_batch(db, records, service, unit):
                        kickoff=stored['kickoff'],competition_key=str(item.get('provider_competition', item['competition'])),
                        official_mens_fixture=dict(scope='EXACT_OFFICIAL_MENS_CLUB_FIXTURE',
                            provider_match_id=resource.expected_ids['match'],match_source_sha256=capture.content_sha256,
-                           official_source_sha256=proof['sha256']))
+                           official_source_sha256=official_fingerprint))
         detail = parse_public_club_match(raw, dict(url=resource.url, sha256=capture.content_sha256), fixture)
         if (score_fields(detail['score']) != score_fields(stored['result']) or detail['identity_issues']
                 or instant(detail['kickoff_utc']) != instant(stored['kickoff'])):
@@ -94,6 +200,7 @@ def apply_batch(db, records, service, unit):
         teams = detail['sheets']
         roster = teams[0 if side == 'home' else 1]
         unused = complete_provider_played(raw, detail, side)
+        verified_shirts = None
         if official_match:
             _, observed, retained_source = replay(service, official_match)
             fixture = observed.native['fixture']
@@ -109,28 +216,73 @@ def apply_batch(db, records, service, unit):
                 provider_id = str(p['provider_player_id'])
                 if provider_id not in unused:
                     continue
-                names = [r for r in sheet['players'] if r['role'] == 'bench'
-                         and canon(p['name']) in {canon(n) for n in [r['name'], *r['source_names']]}]
-                if len(names) == 1:
-                    identities[provider_id] = (lookup(db, club, names[0]), names[0]['provider_key'])
+                direct = lookup(db, club, dict(p, provider_key='fotmob:' + provider_id))
+                matched = []
+                for candidate in sheet['players']:
+                    if candidate['role'] != 'bench':
+                        continue
+                    canonical_id = lookup(db, club, candidate)
+                    names = {canon(n) for n in [candidate['name'], *candidate['source_names']]}
+                    same_identity = (direct == canonical_id if direct is not None
+                                     else canon(p['name']) in names)
+                    if canonical_id is not None and same_identity:
+                        matched.append((canonical_id, candidate['provider_key']))
+                if len(matched) == 1:
+                    identities[provider_id] = matched[0]
             source = dict(provider='PSG', **proof, path=official_capture.locator,
                           match_events_sha256=capture.content_sha256)
         else:
-            page = retained_directory(proof, service, 'ligue1.com')
-            shirt_groups = lineup_numbers(page)
-            for sheet in teams:
-                for role, groups in shirt_groups.items():
-                    shirts = [str(p['shirt']) for p in sheet['players'] if p['role'] == role]
-                    if len(shirts) != len(set(shirts)) or groups.count(set(shirts)) != 1:
-                        raise ValueError('BENCH_REPORT_BOTH_OFFICIAL_SQUADS_DIFFER')
+            if source_host == 'www.culturepsg.com':
+                provider = 'CulturePSG'
+                page = retained_directory(proof, service, source_host)
+                corroborated = corroborated_club_bench(page, proof['url'], stored, detail, side)
+                if not unused <= corroborated:
+                    raise ValueError('CORROBORATING_UNUSED_BENCH_SCOPE_DIFFERS')
+            elif source_host == 'www.asse.fr':
+                provider = 'ASSE'
+                page = retained_directory(proof, service, 'www.asse.fr')
+                shirt_groups = asse_lineup(page, proof['url'], stored)
+                own_side, = [index for index, sheet in enumerate(teams)
+                             if canon(sheet['name']) in {'saintetienne', 'assaintetienne'}]
+                for index, sheet in enumerate(teams):
+                    official_index = 1 if index == own_side else 0
+                    for role, groups in shirt_groups.items():
+                        shirts = [str(p['shirt']) for p in sheet['players'] if p['role'] == role]
+                        official_names = groups[official_index]
+                        official_shirts = set(official_names)
+                        if len(shirts) != len(set(shirts)) or len(shirts) != len(official_shirts):
+                            raise ValueError('BENCH_REPORT_OFFICIAL_SQUAD_SIZE_DIFFERS')
+                        if role == 'starters' or index == own_side:
+                            if set(shirts) != official_shirts:
+                                raise ValueError('BENCH_REPORT_OFFICIAL_SQUAD_BINDING_DIFFERS')
+                        else:
+                            verified_shirts = set()
+                            for p in sheet['players']:
+                                shirt = str(p['shirt'])
+                                words = p['name'].split()
+                                surnames = {canon(' '.join(words[i:])) for i in range(len(words))}
+                                if p['role'] == role and official_names.get(shirt) in surnames:
+                                    verified_shirts.add(shirt)
+            else:
+                provider = 'LFP'
+                page = retained_directory(proof, service, 'ligue1.com')
+                shirt_groups = lineup_numbers(page)
+                for sheet in teams:
+                    for role, groups in shirt_groups.items():
+                        shirts = [str(p['shirt']) for p in sheet['players'] if p['role'] == role]
+                        if len(shirts) != len(set(shirts)) or groups.count(set(shirts)) != 1:
+                            raise ValueError('BENCH_REPORT_BOTH_OFFICIAL_SQUADS_DIFFER')
             identities = {}
-            source = dict(provider='LFP', **proof, path=f"bodies/{proof['sha256']}.response",
-                          match_events_sha256=capture.content_sha256)
+            source = dict(provider=provider, **proof, path=f"bodies/{proof['sha256']}.response",
+                          match_events_sha256=capture.content_sha256,
+                          official_fixture_sha256=official_fingerprint)
         for player in roster['players']:
             if str(player['provider_player_id']) not in unused:
                 continue
             if player['role'] != 'bench':
                 raise ValueError('BENCH_REPORT_STARTER_NOT_IN_PLAYED_SET')
+            if verified_shirts is not None and str(player['shirt']) not in verified_shirts:
+                continue
             key = 'fotmob:' + str(player['provider_player_id'])
             if official_match:
                 pid, key = identities.get(str(player['provider_player_id']), (None, None))
@@ -143,6 +295,8 @@ def apply_batch(db, records, service, unit):
                     continue
             else:
                 pid = lookup(db, club, dict(player, provider_key=key))
+                if pid is None and source['provider'] == 'CulturePSG':
+                    continue
             existing = db.execute('SELECT minutes,participation_status FROM player_match_minutes '
                                   'WHERE club_id=? AND match_id=? AND player_id=?',(club,mid,pid)).fetchone()
             if not existing:
