@@ -253,9 +253,139 @@ def add_retained_bench_rows(db, service, unit, item):
     return count
 
 
+def official_club_report_increment(db, service, unit, item):
+    from squad_pipeline.live_parse import mancity_report_squad
+    from squad_pipeline.minute_policy import select
+
+    mid = item['canonical_match']
+    club = unit['club_id']
+    proof = item['club_report']
+    stored = db.execute("""SELECT m.*,s.evidence_json AS report_evidence
+         FROM matches m JOIN canonical_fixture_sources s USING(match_id)
+         WHERE m.match_id=? AND s.domain='CLUB' AND s.provider='Mancity'
+           AND json_extract(s.evidence_json,'$.url')=?
+           AND json_extract(s.evidence_json,'$.sha256')=?""", (mid, proof['url'], proof['sha256'])).fetchone()
+    if not stored or club not in (stored['home_id'], stored['away_id']):
+        raise ValueError('CLUB_REPORT_ADMITTED_FIXTURE_REQUIRED')
+    fixture = json.loads(stored['report_evidence'])['fixture_evidence']
+    if not unit['start'] <= stored['local_date'] < unit['end_exclusive']:
+        raise ValueError('CLUB_REPORT_FIXTURE_OUT_OF_SCOPE')
+    report = mancity_report_squad(retained_directory(proof, service, 'www.mancity.com'), proof['url'], club)
+    request, observation, retained = replay(service, item['detail'])
+    detail = observation.native
+    sides = detail['sheets']
+    scores = score_fields(stored['result'])
+    side = 'home' if stored['home_id'] == club else 'away'
+    if (not observation.completeness.get('squad') or detail['identity_issues']
+            or str(stored['competition_id']) != detail['competition_key']
+            or scores != score_fields(detail['score']) or scores != score_fields(fixture['score'])
+            or instant(stored['kickoff']) != instant(detail['kickoff_utc'])
+            or instant(stored['kickoff']) != instant(fixture['structured_kickoff'])
+            or report['article_date'][:10] != stored['local_date']):
+        raise ValueError('CLUB_REPORT_SCORED_FIXTURE_DIFFERS')
+    for index, field in enumerate(('home_id', 'away_id')):
+        known = stored[field]
+        true_name = sides[index]['name']
+        legacy_name = fixture['ordered_teams'][index]
+        if known is not None and str(known) != str(sides[index]['provider_team_id']):
+            raise ValueError('CLUB_REPORT_PROVIDER_TEAM_ID_DIFFERS')
+        if canon(true_name) != canon(legacy_name):
+            from squad_pipeline.identity_sources import meta
+
+            alias_proof = item['official_league_fixture']
+            official = retained_directory(alias_proof, service, 'www.premierleague.com')
+            title = meta(official).get('og:title', '')
+            expected = ' vs '.join(s['name'] for s in sides)
+            alternate = item['official_league_report']
+            report_raw = retained_directory(alternate, service, 'www.premierleague.com')
+            report_root = Tree(report_raw).root
+            date = datetime.fromisoformat(stored['local_date']).strftime('%d %B %Y')
+            paragraphs = [p.txt().casefold() for p in report_root.all(tag='p')]
+            if (not title.startswith(expected + ' Match ')
+                    or not any(p.txt() == date for p in report_root.all(tag='time'))
+                    or not any(all(n.casefold() in p for n in (true_name, sides[1 - index]['name'],
+                                                               f"{scores['home_score']}-{scores['away_score']}"))
+                               for p in paragraphs)
+                    or not any(re.search(r'\b' + re.escape(legacy_name.casefold()) + r'\b', p)
+                               for p in paragraphs)):
+                raise ValueError('CLUB_REPORT_LATE_TEAM_ALIAS_NOT_CORROBORATED')
+    supplied = artifact(item['detail'])
+    unused = complete_provider_played(service.store.read(supplied).decode(), detail, side)
+    own = sides[0 if side == 'home' else 1]
+    if str(own['provider_team_id']) != str(club):
+        raise ValueError('CLUB_REPORT_OWN_TEAM_DIFFERS')
+    players = {}
+    for athlete in own['players']:
+        native = str(athlete['provider_player_id'])
+        athlete = dict(athlete, provider_key='fotmob:' + native)
+        pid = lookup(db, club, athlete)
+        if pid is None:
+            raise ValueError('CLUB_REPORT_PLAYER_IDENTITY_UNBOUND')
+        aliases = [athlete['name'], *(r[0] for r in db.execute(
+            'SELECT DISTINCT source_name FROM verified_name_aliases WHERE player_id=?', (pid,)))]
+        names = set()
+        for alias in aliases:
+            words = alias.split()
+            names.update(canon(' '.join(words[i:j])) for i in range(len(words)) for j in range(i + 1, len(words) + 1))
+        players[native] = (pid, athlete, names)
+    groups = [
+        (report['starters'], {n for n, (_, p, _) in players.items() if p['role'] == 'starters'}),
+        (report['listed_bench'], unused),
+        ([re.sub(r"\s+\d+(?:\+\d+)?[’']?\.?$", '', name) for name in report['replacement_mentions']],
+         {n for n, (_, p, _) in players.items() if p['role'] == 'bench'} - unused),
+    ]
+    for labels, ids in groups:
+        matched = set()
+        for label in labels:
+            hits = {n for n in ids if canon(label) in players[n][2]}
+            if len(hits) != 1:
+                raise ValueError('CLUB_REPORT_SQUAD_LABEL_IS_AMBIGUOUS:' + label)
+            matched.update(hits)
+        if matched != ids or len(labels) != len(ids):
+            raise ValueError('CLUB_REPORT_SQUAD_SCOPE_DIFFERS')
+    counts = Counter(supplemented=0, already_accepted=0, new_rows=0)
+    source = dict(provider='FotMob', **retained, path=supplied.locator, official_report=proof)
+    if 'official_league_fixture' in item:
+        source.update(official_league_fixture=item['official_league_fixture'],
+                      official_league_report=item['official_league_report'])
+    for native, (pid, player, _) in players.items():
+        if native in unused:
+            player.update(minutes=0, participation_status='UNUSED_SUBSTITUTE',
+                          minutes_precision='OFFICIAL_CLUB_MATCHDAY_BENCH_AND_COMPLETE_EVENTS')
+        if type(player['minutes']) is not int:
+            raise ValueError('CLUB_REPORT_EXACT_MINUTES_REQUIRED')
+        previous = db.execute("""SELECT participation_status,minutes FROM player_match_minutes
+            WHERE club_id=? AND match_id=? AND player_id=?""", (club, mid, pid)).fetchone()
+        if previous and previous['minutes'] is not None:
+            if tuple(previous) != (player['participation_status'], player['minutes']):
+                comparison = select([
+                    dict(status=previous['participation_status'], minutes=previous['minutes'],
+                         provider='RETAINED_ACCEPTED'),
+                    dict(status=player['participation_status'], minutes=player['minutes'], provider='FotMob'),
+                ])
+                if (previous['participation_status'] != player['participation_status']
+                        or not comparison['accepted']
+                        or comparison['selected_source']['provider'] != 'RETAINED_ACCEPTED'):
+                    raise ValueError('CLUB_REPORT_EXISTING_MINUTE_VALUE_DIFFERS')
+            counts['already_accepted'] += 1
+            continue
+        result = apply_appearance(db, club, mid, player, source, stored['local_date'], 'BACKFILL',
+                                  canonical_player_id=pid, supplement_unknown=True)
+        if result['state'] == 'SUPPLEMENTED_UNKNOWN':
+            counts['supplemented'] += 1
+        elif previous is None and result['state'] == 'RECORDED' and result['quality']['decision'] == 'ACCEPT':
+            counts['new_rows'] += 1
+        else:
+            raise ValueError('CLUB_REPORT_APPEARANCE_REPLAY_REJECTED')
+    return counts
+
+
 def apply_batch(db, records, service, unit):
     counts = Counter(supplemented=0, already_accepted=0, new_rows=0)
     for item in records:
+        if 'club_report' in item:
+            counts.update(official_club_report_increment(db, service, unit, item))
+            continue
         if 'archived_bench' in item:
             counts['new_rows'] += add_retained_bench_rows(db, service, unit, item)
             continue
