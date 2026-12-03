@@ -1450,6 +1450,7 @@ def replay_retained_club_fixtures(store, handoff, request, matrix, checkpoint, w
     row = next(r for r in matrix['units'] if f'{r["club_id"]}:{r["unit"]}' == request['unit'])
     if row['source_ready'] or row['data_accepted']:
         raise ValueError('CLUB_FIXTURE_REPLAY_REQUIRES_OPEN_FOUNDATION_UNIT')
+    bench = request['matrix_mode'] == 'RETAINED_CLUB_BENCH_REPORT'
     archive = download(store, request['retained_club_fixture'], work / 'retained-club-fixtures.tar.gz')
     retained = work / 'club-fixture-sources'
     retained.mkdir()
@@ -1457,12 +1458,36 @@ def replay_retained_club_fixtures(store, handoff, request, matrix, checkpoint, w
         for entry in package:
             path = PurePosixPath(entry.name)
             if (path.is_absolute() or '..' in path.parts or not (entry.isfile() or entry.isdir())
-                    or path.parts[0] not in {'club-fixtures-input.json', 'bodies'}):
+                    or path.parts[0] not in {'club-fixtures-input.json', 'fifa-bench-input.json', 'bodies'}):
                 raise ValueError('INVALID_CLUB_FIXTURE_ARCHIVE')
             package.extract(entry, retained, filter='data')
-    payloads = read(retained / 'club-fixtures-input.json')
     service = SourceService(EvidenceStore(retained), 'historical-club-fixture-replay', set(), max_calls=0)
     unit = dict(unit_window(row), unit=row['unit'])
+    if bench:
+        from ops.cloud.historical_fifa_bench import apply_bench_batch
+        records = read(retained / 'fifa-bench-input.json')
+        with closing(sqlite3.connect(candidate)) as db, db:
+            db.row_factory = sqlite3.Row
+            outcome = apply_bench_batch(db, records, service, unit)
+            if outcome != request['expected_increment']:
+                raise ValueError('FIFA_BENCH_REPORT_INCREMENT_DIFFERS')
+            repeated = apply_bench_batch(db, records, service, unit)
+            if repeated['supplemented'] or repeated['unbound'] != outcome['unbound']:
+                raise ValueError('FIFA_BENCH_REPORT_NOT_IDEMPOTENT')
+        inspect(candidate)
+        matrix = refresh_matrix(matrix, candidate)
+        report = dict(mode='RETAINED_CLUB_BENCH_REPORT', status='VERIFIED_CANONICAL_MINUTE_INCREMENT',
+                      unit=request['unit'], accepted=sum(r['data_accepted'] for r in matrix['units']),
+                      source_ready=sum(r['source_ready'] for r in matrix['units']),
+                      counts=dict(new_matches=0, new_player_match_rows=0, new_national_matches=0,
+                                  new_national_player_rows=0, minutes_recovered=outcome['supplemented']),
+                      unresolved_source_identities=outcome['unbound'], source_requests=0, ordinary_export='PASS',
+                      audit_followup=dict(rounds=0),
+                      run=f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}")
+        write(work / 'fifa-bench-verdict.json', dict(report=report, outcome=outcome))
+        receipt('club-fifa-bench-verified', minutes_recovered=outcome['supplemented'], unbound=outcome['unbound'])
+        return report, candidate, matrix
+    payloads = read(retained / 'club-fixtures-input.json')
     counts = Counter()
     results = []
     with closing(sqlite3.connect(candidate)) as db, db:
@@ -1787,7 +1812,7 @@ def run_delivery(request_path, entry_path, base_checkout):
                 approved_plan_present=unit_key in config.get('unit_plans', {}))
         receipt('acceptance-input-inventory', **inventory, recovered_observed_freezes=recovered)
         return
-    if request.get('matrix_mode') == 'RETAINED_CLUB_FIXTURE':
+    if request.get('matrix_mode') in {'RETAINED_CLUB_FIXTURE', 'RETAINED_CLUB_BENCH_REPORT'}:
         if rebuild_sha or request.get('probe') or request.get('sources'):
             raise ValueError('CLUB_FIXTURE_REPLAY_REQUIRES_STANDARD_SCOPE')
         report, candidate, matrix = replay_retained_club_fixtures(
