@@ -17,13 +17,14 @@ from dataclasses import asdict, replace
 from contextlib import closing
 from pathlib import Path, PurePosixPath
 from urllib.error import URLError
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
 from squad_pipeline.coldstart_national import offlineapply
 from squad_pipeline.roster_policy import roster_decision
 from ops.cloud.historical_batch import continue_batches, discover_gaps, local_path, refresh_matrix, unit_window, write
 from ops.cloud.historical_static import publish_static, update_static_progress
+from ops.cloud.foundation_acceptance import certificate as certify_foundation
 from ops.cloud.foundation_hops import plan as plan_foundation_hops, recover_bound_minutes
 from ops.cloud.obligation_execution import adjudicate_packets, observe_packet
 from ops.cloud.verify_historical_handoff import relative_path, relocate_json, verify
@@ -75,6 +76,34 @@ class HistoricalStore(GitHubStore):
                     self.api('DELETE', f"{self.base}/releases/assets/{asset['id']}")
                 print(f'HISTORICAL_ASSET_RETRY={path.name} delay={delay}', flush=True)
                 time.sleep(delay)
+
+
+    def publish_foundation_receipt(self, parent, matrix, records):
+        head, pointer = self.head()
+        if head != parent:
+            raise StaleWriter('FOUNDATION_PROMOTION_PARENT_MOVED')
+        payload = {path: (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode()
+                   for path, value in records.items()}
+        payload['HISTORICAL_UNIT_MATRIX.json'] = matrix
+        old = self.api('GET', self.base + '/git/commits/' + parent)
+        entries = []
+        for path, body in payload.items():
+            blob = self.api('POST', self.base + '/git/blobs',
+                            dict(content=base64.b64encode(body).decode(), encoding='base64'))
+            entries.append(dict(path=path, mode='100644', type='blob', sha=blob['sha']))
+        tree = self.api('POST', self.base + '/git/trees', dict(base_tree=old['tree']['sha'], tree=entries))
+        commit = self.api('POST', self.base + '/git/commits',
+                          dict(message='Record independently verified historical SOURCE-READY scope',
+                               tree=tree['sha'], parents=[parent]))
+        self.api('PATCH', self.base + '/git/refs/heads/' + quote(self.ref, safe='/'),
+                 dict(sha=commit['sha'], force=False))
+        actual, restored = self.head()
+        if actual != commit['sha'] or pointer != restored:
+            raise ValueError('FOUNDATION_PROMOTION_POINTER_CHANGED')
+        for path, body in payload.items():
+            item = self.api('GET', self.base + '/contents/' + path + '?ref=' + actual)
+            if base64.b64decode(item['content']) != body:
+                raise ValueError('FOUNDATION_PROMOTION_READBACK_DIFFERS:' + path)
 
 
 class DeliveryReceipt:
@@ -172,6 +201,23 @@ def overlay_retained_batch(store, handoff, staging, temp):
 def stage(store, handoff, source, temp):
     directory = temp / 'restore'
     verified = verify(store, handoff, directory, source)
+    if verified['source_ready'] != handoff['source_ready']:
+        matrix_path = directory / relative_path(handoff['matrix'])
+        archived = read(matrix_path)
+        record = handoff['matrix_file']
+        item = store.api('GET', store.base + '/contents/' + record['path'] + '?ref=' + verified['data_commit'])
+        raw = base64.b64decode(item['content'])
+        if hashlib.sha256(raw).hexdigest() != record['sha256']:
+            raise ValueError('FOUNDATION_OVERLAY_MATRIX_DIGEST_MISMATCH')
+        matrix = json.loads(raw)
+        identity = lambda row: (row['club_id'], row['unit'], row['data_accepted'])
+        if ([identity(r) for r in archived['units']] != [identity(r) for r in matrix['units']]
+                or matrix['candidate'] != archived['candidate']
+                or sum(r['source_ready'] is True for r in matrix['units']) != handoff['source_ready']
+                or any(a['source_ready'] and not b['source_ready']
+                       for a, b in zip(archived['units'], matrix['units']))):
+            raise ValueError('FOUNDATION_OVERLAY_MATRIX_SCOPE_MISMATCH')
+        write(matrix_path, matrix)
     applied = overlay_retained_batch(store, handoff, directory, temp)
     target = ROOT / '.cloud'
     if target.exists():
@@ -1395,6 +1441,65 @@ def replay_retained_club(store, handoff, request, matrix, checkpoint, work, rece
     return report, candidate, matrix
 
 
+
+def publish_foundation(store, handoff, request, matrix, checkpoint, work, receipt, parent):
+    """Advance the matrix and freeze binding while retaining the verified database asset."""
+    key = request['unit']
+    row = next(row for row in matrix['units'] if f'{row["club_id"]}:{row["unit"]}' == key)
+    candidate = local_path(read(checkpoint)['candidate'])
+    if row['source_ready'] or row['data_accepted'] or sha(candidate) != handoff['database_sha256']:
+        raise ValueError('FOUNDATION_PROMOTION_REQUIRES_EXACT_OPEN_UNIT')
+    archive = download(store, request['foundation_evidence'], work / 'foundation-evidence.tar.gz')
+    retained = work / 'foundation-sources'
+    retained.mkdir()
+    with tarfile.open(archive) as package:
+        for entry in package:
+            path = PurePosixPath(entry.name)
+            if (path.is_absolute() or '..' in path.parts or not (entry.isfile() or entry.isdir())
+                    or path.parts[0] not in {'foundation-input.json', 'bodies'}):
+                raise ValueError('INVALID_FOUNDATION_SCOPE_ARCHIVE')
+            package.extract(entry, retained, filter='data')
+    service = SourceService(EvidenceStore(retained), 'historical-foundation-certification', set(), max_calls=0)
+    verdict = certify_foundation(candidate, row, read(retained / 'foundation-input.json'), service)
+    freeze = verdict['population']
+    if freeze['freeze_sha256'] != request['expected_freeze_sha256']:
+        raise ValueError('FOUNDATION_FREEZE_INDEPENDENT_REPLAY_DIFFERS')
+    count = len(verdict['fixtures'])
+    row.update(source_ready=True, canonical_matches=count, fixture_catalogue_completion=f'PASS / VERIFIED: {count} competitive fixtures',
+               xi_bench=f'Verified {count}/{count} complete XI and bench inputs',
+               canonical_scope='VERIFIED_COMPETITIVE_CATALOGUE;CANONICAL_FIXTURES_HAVE_KICKOFF',
+               verification_scope='INDEPENDENT_CLOUD_REPLAY', canonical_player_rows=verdict['club_player_rows'],
+               numeric_minutes=verdict['club_player_rows'], unknown_minutes=0,
+               remaining_identity_minutes='All club records have numeric minutes. National scope and whole-unit audit remain open.',
+               acceptance_assessment='APPLICABLE_NATIONAL_SCOPE_AND_UNIT_VERDICT_REQUIRED',
+               next_action='Verify applicable national coverage and complete R1–R6 and whole-unit acceptance',
+               next_action_priority=1)
+    report = dict(unit=key, status='SOURCE_READY_INDEPENDENT_REPLAY_PASS', matches=count,
+                  competitions=verdict['competitions'], club_player_rows=verdict['club_player_rows'],
+                  frozen_players=len(freeze['player_ids']), freeze_sha256=freeze['freeze_sha256'],
+                  source_ready=sum(r['source_ready'] for r in matrix['units']),
+                  accepted=sum(r['data_accepted'] for r in matrix['units']),
+                  database_sha256=handoff['database_sha256'], evidence=request['foundation_evidence'],
+                  run=f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}")
+    freeze_path = 'historical-foundation-freezes.json'
+    freeze_file = store.api('GET', store.base + '/contents/' + freeze_path + '?ref=' + parent, allow404=True)
+    freezes = json.loads(base64.b64decode(freeze_file['content'])) if freeze_file else {'units': {}}
+    if key in freezes['units']:
+        raise ValueError('FOUNDATION_FREEZE_ALREADY_REGISTERED')
+    freezes['units'][key] = freeze
+    matrix_bytes = (json.dumps(matrix, ensure_ascii=False, indent=2) + '\n').encode()
+    handoff.update(source_ready=report['source_ready'], latest_foundation_acceptance=report,
+                   matrix_file=dict(path='HISTORICAL_UNIT_MATRIX.json', sha256=hashlib.sha256(matrix_bytes).hexdigest()))
+    handoff['workstream_checkpoint'] = dict(handoff.get('workstream_checkpoint', {}), foundation_freezes=freeze_path)
+    path = store.base + '/contents/HANDOFF_READY?ref=' + parent
+    marker = json.loads(base64.b64decode(store.api('GET', path)['content']))
+    marker.update(source_ready=report['source_ready'], actions_url=report['run'], expected_parent=parent)
+    store.publish_foundation_receipt(parent, matrix_bytes, {
+        'historical-handoff.json': handoff, freeze_path: freezes, 'HANDOFF_READY': marker,
+        'historical-foundation-acceptance.json': dict(report, fixtures=verdict['fixtures'])})
+    receipt('foundation-promotion-verified', **report)
+
+
 def run_delivery(request_path, entry_path, base_checkout):
     handoff, request = read(entry_path), read(request_path)
     ref = handoff['data_ref']
@@ -1445,9 +1550,10 @@ def run_delivery(request_path, entry_path, base_checkout):
         receipt('rebuild-restored', database_sha256=rebuild_sha)
     config = read(config_path)
     recovered_path = handoff.get('workstream_checkpoint', {}).get('audit', {}).get('recovered_frozen_inputs')
-    if recovered_path:
+    foundation_path = handoff.get('workstream_checkpoint', {}).get('foundation_freezes')
+    for freeze_path in filter(None, (recovered_path, foundation_path)):
         base = entry_path.parent.resolve()
-        source = (base / recovered_path).resolve()
+        source = (base / freeze_path).resolve()
         if not source.is_relative_to(base) or not source.is_file():
             raise ValueError('RECOVERED_FREEZE_INPUT_PATH_INVALID')
         inputs = read(source)['units']
@@ -1485,6 +1591,11 @@ def run_delivery(request_path, entry_path, base_checkout):
     work = checkpoint.parent / ('delivery-' + os.environ['GITHUB_RUN_ID'])
     work.mkdir()
     matrix = read(matrix_path)
+    if request.get('probe') == 'foundation-acceptance':
+        if rebuild_sha or request.get('sources'):
+            raise ValueError('FOUNDATION_ACCEPTANCE_REQUIRES_STANDARD_SCOPE')
+        publish_foundation(store, handoff, request, matrix, checkpoint, work, receipt, parent)
+        return
     if request.get('probe') == 'foundation-hops':
         if rebuild_sha or request.get('sources'):
             raise ValueError('FOUNDATION_HOPS_REQUIRES_VERIFIED_SHARED_BASE')
