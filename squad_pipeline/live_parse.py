@@ -134,7 +134,9 @@ def sky_detail(raw,r):
  if h.attrs.get('data-status')!='4':raise Pending('SKY_NOT_FULL_TIME')
  # Never infer FT from hidden status template labels.
  if 'After Extra Time' in h.one('sdc-site-match-header__detail-fixture').txt():raise Pending('EXTRA_TIME_REVIEW')
- label=h.one('sdc-site-match-header__detail-fixture').txt();comp=next((k for k in sorted(COMP,key=len,reverse=True) if re.search(r'\.\s*'+re.escape(k)+r'\b',label)),None)
+ label=h.one('sdc-site-match-header__detail-fixture').txt()
+ comp=next((k for k in sorted(COMP,key=len,reverse=True) if re.search(r'\.\s*'+re.escape(k)+r'\b',label)),None)
+ if comp is None and re.search(r'\.\s*French Ligue 1\.',label):comp='Ligue 1'
  names=h.all('sdc-site-match-header__team-name-block-target');kick=uk_datetime(h.one('sdc-site-match-header__detail-time').txt());scores=[n.txt() for n in h.all('sdc-site-match-header__team-score-block')]
  if len(names)!=2 or len(scores)!=2:raise ParseError('SKY_TEAM_SCORE_MISSING')
  f=fixture(comp,kick,names[0].txt(),names[1].txt(),'-'.join(scores),src(r));return _sky_lineups(root,f,r)

@@ -213,8 +213,37 @@ def corroborated_matchday_player(db, packet, observed, source, service):
         (match, source.content_sha256)).fetchone()
     alternative = load_artifact(packet['matchday_identity_evidence'])
     _, detail = service.observe(alternative.request, alternative)
-    if (not registered or source.request.provider != 'Sky' or alternative.request.provider != 'FotMob'
-            or not detail or not detail.completeness.get('source_identity') or not detail.completeness.get('squad')):
+    if (not registered or source.request.provider != 'Sky'
+            or not detail or not detail.completeness.get('source_identity')):
+        return False
+    if alternative.request.provider == 'PSG':
+        # The club's match-specific sheet may use a legal name or expose no shirt.
+        # Bind its verified native person and explicit aliases to the exact Sky bench.
+        from squad_pipeline.canonical_fixture import instant, score_fields
+        fixture = detail.native.get('fixture', {})
+        bound = db.execute(
+            "SELECT m.kickoff,m.result FROM matches m JOIN canonical_fixture_sources f USING(match_id) "
+            "WHERE m.match_id=? AND f.domain='CLUB' AND f.provider='PSG' AND f.provider_match_id=?",
+            (match, fixture.get('provider_match_id'))).fetchone()
+        if (not bound or not detail.completeness.get('roster_structure')
+                or instant(fixture.get('kickoff')) != instant(bound[0])):
+            return False
+        _, sky = service.observe(source.request, source)
+        sky_fixture = sky.native.get('fixture', {}) if sky else {}
+        if (not sky or not sky.completeness.get('squad') or not sky.completeness.get('events')
+                or instant(sky_fixture.get('kickoff')) != instant(bound[0])
+                or score_fields(sky_fixture.get('score')) != score_fields(bound[1])):
+            return False
+        name = canon(observed['name'])
+        people = [p for sheet in detail.native['sheets'] if sheet['configured_club_id'] == club
+                  for p in sheet['players'] if name in {canon(n) for n in [p['name'], *p['source_names']]}]
+        if len(people) != 1 or people[0]['role'] != observed['role']:
+            return False
+        try:
+            return lookup(db, club, people[0]) == packet['player_id']
+        except ValueError:
+            return False
+    if alternative.request.provider != 'FotMob' or not detail.completeness.get('squad'):
         return False
     existing = db.execute('SELECT home_id,away_id,kickoff,competition_id,result FROM matches WHERE match_id=?',
                           (match,)).fetchone()
