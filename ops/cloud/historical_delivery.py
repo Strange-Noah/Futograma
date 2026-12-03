@@ -1304,6 +1304,53 @@ def replay_foundation_minutes(store, handoff, request, matrix, checkpoint, work,
 
 
 
+
+def replay_retained_national_fixture(store, handoff, request, matrix, checkpoint, work, receipt):
+    """Replay a new independently verified national fixture without revising accepted rows."""
+    from ops.cloud.historical_national_fixture import apply_fixture
+    candidate = local_path(read(checkpoint)['candidate'])
+    if (sha(candidate) != handoff['database_sha256']
+            or any(candidate == ROOT / relative_path(snapshot['database'])
+                   for snapshot in handoff['accepted_snapshots'].values())):
+        raise ValueError('NATIONAL_FIXTURE_REPLAY_REQUIRES_DISPOSABLE_BASE')
+    row = next(r for r in matrix['units'] if f'{r["club_id"]}:{r["unit"]}' == request['unit'])
+    if not row['source_ready'] or row['data_accepted']:
+        raise ValueError('NATIONAL_FIXTURE_REPLAY_REQUIRES_OPEN_SOURCE_READY_UNIT')
+    archive = download(store, request['retained_national_fixture'], work / 'retained-national-fixture.tar.gz')
+    retained = work / 'national-fixture-sources'
+    retained.mkdir()
+    with tarfile.open(archive) as package:
+        for entry in package:
+            path = PurePosixPath(entry.name)
+            if (path.is_absolute() or '..' in path.parts or not (entry.isfile() or entry.isdir())
+                    or path.parts[0] not in {'national-fixture-input.json', 'bodies'}):
+                raise ValueError('INVALID_NATIONAL_FIXTURE_ARCHIVE')
+            package.extract(entry, retained, filter='data')
+    packet = read(retained / 'national-fixture-input.json')
+    with closing(sqlite3.connect(candidate)) as db, db:
+        db.row_factory = sqlite3.Row
+        result = apply_fixture(db, packet, retained, unit_window(row))
+        fields = ('new_matches', 'new_player_facts', 'known_minutes')
+        if {k: result[k] for k in fields} != request['expected_increment']:
+            raise ValueError('RETAINED_NATIONAL_FIXTURE_INCREMENT_DIFFERS')
+        replay = apply_fixture(db, packet, retained, unit_window(row))
+        if replay['new_matches'] or replay['new_player_facts']:
+            raise ValueError('RETAINED_NATIONAL_FIXTURE_NOT_IDEMPOTENT')
+    inspect(candidate)
+    matrix = refresh_matrix(matrix, candidate)
+    report = dict(mode='RETAINED_NATIONAL_FIXTURE', status='VERIFIED_CANONICAL_NATIONAL_INCREMENT',
+                  unit=request['unit'], accepted=sum(r['data_accepted'] for r in matrix['units']),
+                  source_ready=sum(r['source_ready'] for r in matrix['units']),
+                  counts=dict(new_matches=0, new_player_match_rows=0, new_national_matches=result['new_matches'],
+                              new_national_player_rows=result['new_player_facts'], minutes_recovered=0),
+                  new_national_numeric_minutes=result['known_minutes'],
+                  source_requests=0, ordinary_export='PASS', audit_followup=dict(rounds=0),
+                  run=f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}")
+    write(work / 'national-fixture-verdict.json', dict(report=report, replay=result))
+    receipt('national-fixture-verified', new_matches=result['new_matches'], new_rows=result['new_player_facts'])
+    return report, candidate, matrix
+
+
 def replay_retained_national(store, handoff, request, matrix, checkpoint, work, receipt):
     source = request['retained_national_evidence']
     candidate = local_path(read(checkpoint)['candidate'])
@@ -1696,6 +1743,13 @@ def run_delivery(request_path, entry_path, base_checkout):
             write(work / 'foundation-acceptance.json', report['foundation_acceptance'])
             receipt('foundation-promotion-verified', source_ready=report['source_ready'],
                     matches=foundation['matches'], frozen=foundation['frozen_players'])
+        write(matrix_path, matrix)
+        reports = [report]
+    elif request.get('matrix_mode') == 'RETAINED_NATIONAL_FIXTURE':
+        if rebuild_sha or request.get('probe') or request.get('sources'):
+            raise ValueError('NATIONAL_FIXTURE_REPLAY_REQUIRES_STANDARD_SCOPE')
+        report, candidate, matrix = replay_retained_national_fixture(
+            store, handoff, request, matrix, checkpoint, work, receipt)
         write(matrix_path, matrix)
         reports = [report]
     elif request.get('matrix_mode') == 'RETAINED_NATIONAL_OBLIGATION':
