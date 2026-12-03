@@ -1497,7 +1497,8 @@ def publish_foundation(store, handoff, request, matrix, checkpoint, work, receip
     store.publish_foundation_receipt(parent, matrix_bytes, {
         'historical-handoff.json': handoff, freeze_path: freezes, 'HANDOFF_READY': marker,
         'historical-foundation-acceptance.json': dict(report, fixtures=verdict['fixtures'])})
-    receipt('foundation-promotion-verified', **report)
+    receipt('foundation-promotion-verified', source_ready=report['source_ready'],
+            matches=count, frozen=len(freeze['player_ids']), freeze_sha256=freeze['freeze_sha256'])
 
 
 def run_delivery(request_path, entry_path, base_checkout):
