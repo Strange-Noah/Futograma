@@ -47,10 +47,12 @@ def bench_facts(text, name, own, kickoff, score, ordered_labels):
     return bench - active_shirts
 
 
-def apply_bench_batch(db, records, service, unit):
+def apply_bench_batch(db, records, service, unit, admit_missing=False):
     from datetime import datetime
 
     results = Counter(supplemented=0, already_accepted=0, unbound=0)
+    if admit_missing:
+        results['new_rows'] = 0
     for item in records:
         request, obs, _ = replay(service, item['detail'])
         mid = item['canonical_match']
@@ -107,14 +109,88 @@ def apply_bench_batch(db, records, service, unit):
             if existed and tuple(existed) == ('UNUSED_SUBSTITUTE', 0):
                 results['already_accepted'] += 1
                 continue
-            if not existed or existed['minutes'] is not None:
+            if (not existed and not admit_missing) or (existed and existed['minutes'] is not None):
                 raise ValueError('FIFA_BENCH_REQUIRES_EXISTING_UNKNOWN')
             confirmed = dict(player, provider_key=key, minutes=0, participation_status='UNUSED_SUBSTITUTE',
                              minutes_precision='OFFICIAL_COMPLETE_PLAYED_SET_WITH_MATCHDAY_BENCH',
                              source_path='FIFA Full Time Match Report roster and minutes tables')
             status = apply_appearance(db, unit['club_id'], mid, confirmed, source, canonical['local_date'],
                                       'BACKFILL', canonical_player_id=pid, supplement_unknown=True)
-            if status['state'] != 'SUPPLEMENTED_UNKNOWN':
+            if not existed and status['state'] == 'RECORDED' and status['quality']['decision'] == 'ACCEPT':
+                results['new_rows'] += 1
+            elif status['state'] == 'SUPPLEMENTED_UNKNOWN':
+                results['supplemented'] += 1
+            else:
                 raise ValueError('FIFA_BENCH_APPEARANCE_GATE_REJECTED')
-            results['supplemented'] += 1
     return dict(results)
+
+
+def admit_roster_identities(db, configuration, service, unit):
+    """Reconcile distinct provider identities against a retained official registration."""
+    from datetime import datetime
+
+    from ops.cloud.historical_unit import artifact
+    from squad_pipeline.identity_pipeline import Candidate, Record, persist_verified_alias, verify_identity
+    from squad_pipeline.identity_registry import forms
+    from squad_pipeline.identity_sources import fotmob
+    from squad_pipeline.source_player_registration import register
+
+    source = artifact(configuration['official'])
+    url = source.request.url
+    if not url.startswith('https://fdp.fifa.org/assetspublic/') or not url.endswith('/SquadLists-English.pdf'):
+        raise ValueError('OFFICIAL_FIFA_REGISTRATION_REQUIRED')
+    if not service.store.read(source).startswith(b'%PDF-'):
+        raise ValueError('OFFICIAL_FIFA_REGISTRATION_PDF_REQUIRED')
+    fingerprint = configuration['text_sha256']
+    if not re.fullmatch(r'[a-f0-9]{64}', fingerprint):
+        raise ValueError('FIFA_REGISTRATION_TEXT_DIGEST_INVALID')
+    text = (service.store.root / 'bodies' / (fingerprint + '.txt')).read_bytes()
+    if sha(text) != fingerprint:
+        raise ValueError('FIFA_REGISTRATION_TEXT_DIGEST_DIFFERS')
+    lines = text.decode().replace('\x00','').splitlines()
+    if lines.count(configuration['club_heading']) != 1 or not any('PLAYER NAME' in line and 'DOB' in line for line in lines):
+        raise ValueError('FIFA_REGISTRATION_CLUB_OR_LAYOUT_DIFFERS')
+    club = unit['club_id']
+    for spec in configuration['profiles']:
+        capture = artifact(spec['profile'])
+        metadata = dict(capture.metadata, url=capture.request.url, sha256=capture.content_sha256)
+        record, = fotmob(service.store.read(capture).decode(), metadata)
+        native = record.provider_ids['FotMob']
+        if (native != str(capture.request.expected_ids['player'])
+                or not capture.request.url.startswith(f'https://www.fotmob.com/players/{native}/')):
+            raise ValueError('FIFA_REGISTRATION_PROFILE_ID_DIFFERS')
+        match, = [line for line in lines if ' '.join(line.split()) == spec['official_row']]
+        date = re.search(r'\b\d{2}/\d{2}/\d{4}\b', match)
+        if not date or (datetime.strptime(date[0], '%d/%m/%Y').date().isoformat() != record.birth_date
+                        or spec['legal_name'].casefold() not in match.casefold()
+                        or not forms(spec['public_name']) & forms(record.names[0])
+                        or spec['public_name'].split()[-1].casefold() not in match.casefold()):
+            raise ValueError('FIFA_REGISTRATION_PLAYER_EVIDENCE_DIFFERS')
+        official = Record(url, source.content_sha256, 'FIFA club squad table', 'FIFA',
+                          [spec['public_name'], spec['legal_name']], birth_date=record.birth_date,
+                          official_clubs=[str(club)], authority='OFFICIAL',
+                          raw_fields=dict(club_heading=configuration['club_heading'], exact_registration_row=match,
+                                          text_sha256=fingerprint))
+        proof = verify_identity(record, Candidate(int(native), official.names, [official]))
+        if not proof['verified']:
+            raise ValueError('FIFA_REGISTRATION_CROSS_SOURCE_PROOF_REQUIRED')
+        old = db.execute("SELECT player_id FROM verified_identity_links WHERE provider='FotMob' AND provider_player_id=?",
+                         (native,)).fetchone()
+        expected = spec.get('existing_player_id')
+        if expected is not None:
+            person = db.execute("SELECT display_name FROM players WHERE player_id=? AND EXISTS (SELECT 1 "
+                                "FROM verified_identity_links WHERE player_id=? AND provider='PSG_STATS_PERFORM')",
+                                (expected, expected)).fetchone()
+            if not person or not forms(person[0]) & forms(spec['legal_name']) or old and old[0] != expected:
+                raise ValueError('FIFA_REGISTRATION_CANONICAL_ID_CONFLICT')
+            pid = expected
+        elif old:
+            pid = old[0]
+        else:
+            pid = register(db, club, dict(name=record.names[0], provider_key='fotmob:' + native),
+                           dict(provider='FotMob', url=capture.request.url, sha256=capture.content_sha256,
+                                response_timestamp=capture.metadata.get('response_timestamp')))
+        for identity in (record, official):
+            persist_verified_alias(db, identity, dict(identity_status='VERIFIED', player_id=pid,
+                                   identity_proof=proof['proof'], source_record=identity.evidence()),
+                                   record.observed_on)
