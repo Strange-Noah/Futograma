@@ -108,6 +108,8 @@ def corroborated_club_bench(page, url, match, detail, side):
             parts = re.split(r'[\s-]+', player['name'])
             exact_names = {canon(' '.join(parts[i:j])) for i in range(len(parts))
                            for j in range(i + 1, len(parts) + 1)}
+            if len(parts) > 1:
+                exact_names.add(canon(parts[0][0] + ' ' + ' '.join(parts[1:])))
             if name in exact_names:
                 players.append(str(player['provider_player_id']))
         if len(players) != 1:
