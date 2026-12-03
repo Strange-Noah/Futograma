@@ -4,13 +4,13 @@ from collections import Counter
 import re
 
 from ops.cloud.coldstart_acceptance import apply_appearance
-from ops.cloud.foundation_acceptance import retained_directory
+from ops.cloud.foundation_acceptance import retained_directory, replay
 from ops.cloud.historical_unit import artifact
 from squad_pipeline.canonical_fixture import instant, score_fields
 from squad_pipeline.identity_registry import lookup
 from squad_pipeline.international_discovery import payload
 from squad_pipeline.international_fotmob import parse_public_club_match
-from squad_pipeline.live_parse import Tree
+from squad_pipeline.live_parse import Tree, canon
 
 
 def lineup_numbers(page):
@@ -63,10 +63,14 @@ def apply_batch(db, records, service, unit):
         capture = artifact(item['detail'])
         raw = service.store.read(capture).decode()
         mid = item['canonical_match']
+        official_match = item.get('official_match')
+        official_capture = artifact(official_match) if official_match else None
+        provider, source_match = ('PSG', official_capture.request.expected_ids['match']) if official_match else (
+            'FotMob', capture.request.expected_ids['match'])
         stored = db.execute("""
             SELECT m.* FROM matches m JOIN canonical_fixture_sources s USING(match_id)
-            WHERE m.match_id=? AND s.domain='CLUB' AND s.provider='FotMob' AND s.provider_match_id=?
-            """, (mid, str(capture.request.expected_ids['match']))).fetchone()
+            WHERE m.match_id=? AND s.domain='CLUB' AND s.provider=? AND s.provider_match_id=?
+            """, (mid, provider, str(source_match))).fetchone()
         if not stored or not unit['start'] <= stored['local_date'] < unit['end_exclusive']:
             raise ValueError('BENCH_REPORT_REQUIRES_EXACT_ADMITTED_MATCH')
         club = unit['club_id']
@@ -74,12 +78,12 @@ def apply_batch(db, records, service, unit):
         if stored[side + '_id'] != club or stored['competition_id'] != item['competition']:
             raise ValueError('BENCH_REPORT_CLUB_HANDOFF_MISMATCH')
         proof = item['official']
-        page = retained_directory(proof, service, 'ligue1.com')
+
         resource = capture.request
         context = resource.context
         fixture = dict(provider_match_id=resource.expected_ids['match'],
                        home=dict(id=context['home_id']),away=dict(id=context['away_id']),
-                       kickoff=stored['kickoff'],competition_key=str(item['competition']),
+                       kickoff=stored['kickoff'],competition_key=str(item.get('provider_competition', item['competition'])),
                        official_mens_fixture=dict(scope='EXACT_OFFICIAL_MENS_CLUB_FIXTURE',
                            provider_match_id=resource.expected_ids['match'],match_source_sha256=capture.content_sha256,
                            official_source_sha256=proof['sha256']))
@@ -88,28 +92,57 @@ def apply_batch(db, records, service, unit):
                 or instant(detail['kickoff_utc']) != instant(stored['kickoff'])):
             raise ValueError('BENCH_REPORT_EXACT_DETAIL_DIFFERS')
         teams = detail['sheets']
-        shirt_groups = lineup_numbers(page)
-        scoped_sheets = []
-        for index, sheet in enumerate(teams):
-            full = True
-            for role, groups in shirt_groups.items():
-                shirts = [str(p['shirt']) for p in sheet['players'] if p['role'] == role]
-                full &= len(shirts) == len(set(shirts)) and groups.count(set(shirts)) == 1
-            if full:
-                scoped_sheets.append(index)
-        if scoped_sheets != [0,1]:
-            raise ValueError('BENCH_REPORT_BOTH_OFFICIAL_SQUADS_DIFFER')
         roster = teams[0 if side == 'home' else 1]
         unused = complete_provider_played(raw, detail, side)
-        source = dict(provider='LFP', url=proof['url'], sha256=proof['sha256'],
-                      path=f"bodies/{proof['sha256']}.response", match_events_sha256=capture.content_sha256)
+        if official_match:
+            _, observed, retained_source = replay(service, official_match)
+            fixture = observed.native['fixture']
+            sheet, = observed.native['sheets']
+            if (not observed.completeness.get('roster_structure') or not sheet['complete_squad']
+                    or sheet['configured_club_id'] != club
+                    or instant(fixture['kickoff']) != instant(stored['kickoff'])
+                    or str(fixture['source_teams'][side]['id']) != sheet['provider_team_id']
+                    or retained_source != proof):
+                raise ValueError('PSG_OFFICIAL_MATCHDAY_SCOPE_DIFFERS')
+            identities = {}
+            for p in roster['players']:
+                provider_id = str(p['provider_player_id'])
+                if provider_id not in unused:
+                    continue
+                names = [r for r in sheet['players'] if r['role'] == 'bench'
+                         and canon(p['name']) in {canon(n) for n in [r['name'], *r['source_names']]}]
+                if len(names) == 1:
+                    identities[provider_id] = (lookup(db, club, names[0]), names[0]['provider_key'])
+            source = dict(provider='PSG', **proof, path=official_capture.locator,
+                          match_events_sha256=capture.content_sha256)
+        else:
+            page = retained_directory(proof, service, 'ligue1.com')
+            shirt_groups = lineup_numbers(page)
+            for sheet in teams:
+                for role, groups in shirt_groups.items():
+                    shirts = [str(p['shirt']) for p in sheet['players'] if p['role'] == role]
+                    if len(shirts) != len(set(shirts)) or groups.count(set(shirts)) != 1:
+                        raise ValueError('BENCH_REPORT_BOTH_OFFICIAL_SQUADS_DIFFER')
+            identities = {}
+            source = dict(provider='LFP', **proof, path=f"bodies/{proof['sha256']}.response",
+                          match_events_sha256=capture.content_sha256)
         for player in roster['players']:
             if str(player['provider_player_id']) not in unused:
                 continue
             if player['role'] != 'bench':
                 raise ValueError('BENCH_REPORT_STARTER_NOT_IN_PLAYED_SET')
             key = 'fotmob:' + str(player['provider_player_id'])
-            pid = lookup(db, club, dict(player, provider_key=key))
+            if official_match:
+                pid, key = identities.get(str(player['provider_player_id']), (None, None))
+                if pid is None:
+                    continue
+                registered = db.execute("SELECT source_name FROM squad_observations "
+                                        "WHERE club_id=? AND match_id=? AND player_id=? AND role='bench'",
+                                        (club, mid, pid)).fetchone()
+                if not registered:
+                    continue
+            else:
+                pid = lookup(db, club, dict(player, provider_key=key))
             existing = db.execute('SELECT minutes,participation_status FROM player_match_minutes '
                                   'WHERE club_id=? AND match_id=? AND player_id=?',(club,mid,pid)).fetchone()
             if not existing:
