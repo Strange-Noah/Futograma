@@ -165,6 +165,153 @@ def certificate(candidate, row, supplied, service):
         return certify(db, unit, supplied, service)
 
 
+def psg_foundation_directory(directory, service, unit):
+    from squad_pipeline.live_parse import psg_catalogue
+
+    scope = directory['capture']
+    season = f'{unit.season[:4]}-{unit.season[-2:]}'
+    if scope['season'] != season:
+        raise ValueError('OFFICIAL_CLUB_COMPETITION_SEASON_MISMATCH')
+    page = retained_directory(scope, service, 'www.psg.fr')
+    proof = {key: scope[key] for key in ('url', 'sha256')}
+    for fixture in psg_catalogue(page, scope['url'], unit.club_id, season):
+        if (fixture['competition']['competition_short_name'] != scope['competition_label']
+                or not unit.start <= fixture['source_match_date'] < unit.end_exclusive):
+            continue
+        teams = fixture['teams']
+        if fixture['source_status'] != 'Played' or any(t.get('Gender') != 'Male' for t in teams.values()):
+            raise ValueError('OFFICIAL_CLUB_COMPETITION_FIXTURE_NOT_COMPLETE')
+        side = int(str(teams['away']['id']) == fixture['provider_team_id'])
+        score = f"{fixture['home_score']} - {fixture['away_score']}"
+        yield fixture['provider_match_id'], fixture['kickoff'], score, side, proof
+
+
+def fifa_score_directory(db, directory, service, unit):
+    from ops.cloud.historical_club_fixtures import official_scores
+
+    scope = directory['capture']
+    year = str(int(unit.season[:4]) + 1)
+    if urlsplit(scope['url']).hostname != f'fifaclubworldcup{year[-2:]}.hospitality.fifa.com':
+        raise ValueError('OFFICIAL_FIFA_COMPETITION_SEASON_MISMATCH')
+    aliases = {canon(key): canon(value) for key, value in directory.get('team_aliases', {}).items()}
+    club, = db.execute("SELECT name FROM canonical_entities WHERE kind='TEAM' AND entity_id=?",
+                      (f'club:{unit.club_id}',)).fetchone()
+    own = aliases.get(canon(club), canon(club))
+    proof = {key: scope[key] for key in ('url', 'sha256')}
+    for teams, kickoff, scores in official_scores(scope, service):
+        if own in teams and unit.start <= kickoff[:10] < unit.end_exclusive:
+            yield teams, kickoff, scores, proof
+
+
+def check_replayed_squad(db, unit, row, players, capture, service):
+    independent = capture.get('official_fixture')
+    if independent:
+        from squad_pipeline.international_fotmob import parse_public_club_match
+
+        supplied = artifact(capture)
+        request = supplied.request
+        native = request.expected_ids['match']
+        provider_fixture = db.execute("""SELECT 1 FROM canonical_fixture_sources
+          WHERE domain='CLUB' AND match_id=? AND provider='FotMob' AND provider_match_id=?""",
+                                      (row['match_id'], native)).fetchone()
+        official_fixture = db.execute("""SELECT 1 FROM canonical_fixture_sources
+          WHERE domain='CLUB' AND match_id=? AND provider='PSG' AND json_extract(evidence_json,'$.sha256')=?
+            AND json_extract(evidence_json,'$.url')=?""",
+                                      (row['match_id'], independent['sha256'], independent['url'])).fetchone()
+        if request.provider != 'FotMob' or not provider_fixture or not official_fixture:
+            raise ValueError('FOUNDATION_SQUAD_OFFICIAL_FIXTURE_BINDING_REQUIRED')
+        retained_directory(independent, service, 'www.psg.fr')
+        context = request.context
+        fixture = dict(provider_match_id=native, home=dict(id=context['home_id']),
+                       away=dict(id=context['away_id']), kickoff=context['kickoff'],
+                       competition_key=context['competition_id'],
+                       official_mens_fixture=dict(scope='EXACT_OFFICIAL_MENS_CLUB_FIXTURE',
+                          provider_match_id=native, match_source_sha256=supplied.content_sha256,
+                          official_source_sha256=independent['sha256']))
+        retained = dict(url=request.url, sha256=supplied.content_sha256)
+        observed = parse_public_club_match(service.store.read(supplied).decode(), retained, fixture)
+    else:
+        request, observation, retained = replay(service, capture)
+        observed = observation.native
+    provider = request.provider
+    if provider == 'FotMob':
+        sides = [dict(id=s['provider_team_id'], name=s['name']) for s in observed['sheets']]
+        own, = [s for s in observed['sheets'] if str(s['provider_team_id']) == str(unit.club_id)]
+        competition = capture.get('canonical_competition') if independent else request.context['competition_id']
+        bound = (all(match_side(db, row, side, team) for side, team in zip(('home','away'), sides, strict=True))
+                 and int(competition) == row['competition_id']
+                 and not observed['identity_issues']
+                 and instant(request.context['kickoff']) == instant(row['kickoff'])
+                 and score_fields(observed['score']) == score_fields(row['result']))
+        source_roles = Counter((lookup(db, unit.club_id, dict(p, provider_key='fotmob:' + str(p['provider_player_id']))),
+                                p['role']) for p in own['players'])
+        expected_roles = Counter((p['player_id'], p['role']) for p in players)
+    elif provider in {'PSG', 'Sky', 'Torlytics'}:
+        fixture = observed['fixture']
+        own, = [s for s in observed['sheets'] if s['configured_club_id'] == unit.club_id]
+        if provider == 'PSG':
+            side = 'home' if row['home_id'] == unit.club_id else 'away'
+            bound = str(fixture['source_teams'][side]['id']) == own['provider_team_id']
+            documented = {}
+            for alias in capture.get('documented_aliases', []):
+                from squad_pipeline.identity_sources import meta
+
+                page = retained_directory(alias, service, 'www.psg.fr')
+                metadata = meta(page)
+                common, full = alias['common_name'], alias['full_name']
+                if (not metadata.get('og:title', '').casefold().startswith(common.casefold())
+                        or f'contrat professionnel de {full}'.casefold()
+                        not in metadata.get('og:description', '').casefold()):
+                    raise ValueError('FOUNDATION_DOCUMENTED_PLAYER_ALIAS_DIFFERS')
+                person, = [p for p in players if canon(p['source_name']) == canon(common)]
+                documented[canon(full)] = person['player_id']
+            source_roles = Counter((lookup(db, unit.club_id, p) or documented.get(canon(p['name'])), p['role'])
+                                   for p in own['players'])
+            expected_roles = Counter((p['player_id'], p['role']) for p in players)
+            if documented:
+                retained['documented_aliases'] = capture['documented_aliases']
+        else:
+            mapping = observed['legacy_mapping_context']
+            side = 'home' if row['home_id'] == unit.club_id else 'away'
+            bound = (mapping[side + '_club_id'] == unit.club_id
+                     and mapping['competition_id'] == row['competition_id']
+                     and score_fields(fixture['score']) == score_fields(row['result']))
+            source_roles = Counter()
+            expected_roles = Counter((p['player_id'], p['role']) for p in players)
+            for p in own['players']:
+                same_name = {r['player_id'] for r in players
+                             if (canon(r['source_name']), r['role']) == (canon(p['name']), p['role'])}
+                attached = lookup(db, unit.club_id, p)
+                if not same_name and attached is None and p['shirt']:
+                    same_name = {r['player_id'] for r in players
+                                 if (r['shirt_number'], r['role']) == (str(p['shirt']), p['role'])}
+                if len(same_name) == 1:
+                    person, = same_name
+                    if attached is not None and attached != person:
+                        raise ValueError('FOUNDATION_EXACT_SQUAD_IDENTITY_CONFLICT:' + row['match_id'])
+                else:
+                    person = attached
+                source_roles[(person, p['role'])] += 1
+        refs = db.execute("""SELECT provider_match_id,json_extract(evidence_json,'$.url'),
+                                    json_extract(evidence_json,'$.sha256')
+                             FROM canonical_fixture_sources
+                             WHERE domain='CLUB' AND match_id=? AND provider=?""",
+                          (row['match_id'], provider)).fetchall()
+        native = str(request.expected_ids.get('match'))
+        admitted = any(native == str(match) or request.url == url for match, url, _ in refs)
+        fingerprints = {p['sha256'] for p in players}
+        fingerprints.update(sha256 for _, url, sha256 in refs if request.url == url)
+        bound = (bound and admitted and instant(fixture['kickoff']) == instant(row['kickoff'])
+                 and retained['sha256'] in fingerprints)
+    else:
+        raise ValueError('FOUNDATION_SQUAD_PROVIDER_UNSUPPORTED')
+    if not bound or not own['complete_squad']:
+        raise ValueError('FOUNDATION_EXACT_SQUAD_SOURCE_MISMATCH:' + row['match_id'])
+    if source_roles != expected_roles:
+        raise ValueError('FOUNDATION_EXACT_SQUAD_PLAYER_MISMATCH:' + row['match_id'])
+    return retained
+
+
 def certify(db, unit, supplied, service):
     own = str(unit.club_id)
     scope = db.execute("""
@@ -198,9 +345,26 @@ def certify(db, unit, supplied, service):
                 if len(bound) != 1:
                     raise ValueError('FOUNDATION_COMPETITION_FIXTURE_NOT_BOUND:' + fixture['provider_match_id'])
                 found.append((bound[0]['match_id'], proof))
-        elif directory['provider'] in {'DFB', 'BUNDESLIGA', 'LALIGA', 'UEFA'}:
+        elif directory['provider'] == 'FIFA':
+            aliases = {canon(key): canon(value)
+                       for key, value in directory.get('team_aliases', {}).items()}
+            def canonical_team_name(entity_id):
+                name, = db.execute("SELECT name FROM canonical_entities WHERE kind='TEAM' AND entity_id=?",
+                                   (entity_id,)).fetchone()
+                return aliases.get(canon(name), canon(name))
+            for names, kickoff, scores, proof in fifa_score_directory(db, directory, service, unit):
+                bound = [row for row in relevant if instant(row['kickoff']) == kickoff
+                         and score_fields(row['result']) == scores]
+                bound = [row for row in bound if tuple(canonical_team_name(row[side + '_key'])
+                         for side in ('home', 'away')) == names]
+                if len(bound) != 1:
+                    raise ValueError('FOUNDATION_OFFICIAL_SCORE_FIXTURE_NOT_BOUND:' + kickoff)
+                found.append((bound[0]['match_id'], proof))
+        elif directory['provider'] in {'DFB', 'BUNDESLIGA', 'LALIGA', 'UEFA', 'PSG'}:
             provider = directory['provider']
-            if provider == 'LALIGA':
+            if provider == 'PSG':
+                dates = psg_foundation_directory(directory, service, unit)
+            elif provider == 'LALIGA':
                 dates = laliga_directory(directory, service, unit)
             elif provider == 'UEFA':
                 proof = {key: directory[key] for key in ('url', 'sha256')}
@@ -241,7 +405,7 @@ def certify(db, unit, supplied, service):
         on = row['local_date']
         catalogue.append(dict(match_id=mid, on=on, state='COMPLETED', source=proof))
         players = db.execute("""
-            SELECT o.player_id,o.role,p.participation_status,p.minutes,a.sha256
+            SELECT o.player_id,o.role,o.source_name,o.shirt_number,p.participation_status,p.minutes,a.sha256
             FROM squad_observations o LEFT JOIN player_match_minutes p USING(club_id,match_id,player_id)
             LEFT JOIN raw_artifacts a ON a.artifact_id=o.artifact_id
             WHERE o.club_id=? AND o.match_id=? ORDER BY o.player_id
@@ -257,19 +421,7 @@ def certify(db, unit, supplied, service):
                     for p in players)):
             raise ValueError('FOUNDATION_SQUAD_OR_MINUTES_INCOMPLETE:' + mid)
         if mid in squad_captures:
-            request, observation, retained = replay(service, squad_captures[mid])
-            observed = observation.native
-            sides = [str(s['provider_team_id']) for s in observed['sheets']]
-            own_sheet = [s for s in observed['sheets'] if str(s['provider_team_id']) == own and s['complete_squad']]
-            if (sides != [str(row['home_id']), str(row['away_id'])] or len(own_sheet) != 1
-                    or instant(request.context['kickoff']) != instant(row['kickoff'])
-                    or int(request.context['competition_id']) != row['competition_id']
-                    or score_fields(observed['score']) != score_fields(row['result'])):
-                raise ValueError('FOUNDATION_EXACT_SQUAD_SOURCE_MISMATCH:' + mid)
-            source_roles = Counter((lookup(db, unit.club_id, dict(p, provider_key='fotmob:' + str(p['provider_player_id']))),
-                                    p['role']) for p in own_sheet[0]['players'])
-            if source_roles != Counter((p['player_id'], p['role']) for p in players):
-                raise ValueError('FOUNDATION_EXACT_SQUAD_PLAYER_MISMATCH:' + mid)
+            retained = check_replayed_squad(db, unit, row, players, squad_captures[mid], service)
         else:
             refs = [dict(ref) for ref in db.execute("""
                 SELECT json_extract(evidence_json,'$.url') url,json_extract(evidence_json,'$.sha256') sha256
