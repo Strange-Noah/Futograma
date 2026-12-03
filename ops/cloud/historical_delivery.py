@@ -1442,13 +1442,8 @@ def replay_retained_club(store, handoff, request, matrix, checkpoint, work, rece
 
 
 
-def publish_foundation(store, handoff, request, matrix, checkpoint, work, receipt, parent):
-    """Advance the matrix and freeze binding while retaining the verified database asset."""
-    key = request['unit']
-    row = next(row for row in matrix['units'] if f'{row["club_id"]}:{row["unit"]}' == key)
-    candidate = local_path(read(checkpoint)['candidate'])
-    if row['source_ready'] or row['data_accepted'] or sha(candidate) != handoff['database_sha256']:
-        raise ValueError('FOUNDATION_PROMOTION_REQUIRES_EXACT_OPEN_UNIT')
+def verify_foundation(store, request, row, candidate, work):
+    """Run the retained source certificate against the exact candidate facts."""
     archive = download(store, request['foundation_evidence'], work / 'foundation-evidence.tar.gz')
     retained = work / 'foundation-sources'
     retained.mkdir()
@@ -1474,13 +1469,25 @@ def publish_foundation(store, handoff, request, matrix, checkpoint, work, receip
                acceptance_assessment='APPLICABLE_NATIONAL_SCOPE_AND_UNIT_VERDICT_REQUIRED',
                next_action='Verify applicable national coverage and complete R1–R6 and whole-unit acceptance',
                next_action_priority=1)
-    report = dict(unit=key, status='SOURCE_READY_INDEPENDENT_REPLAY_PASS', matches=count,
+    report = dict(unit=request['unit'], status='SOURCE_READY_INDEPENDENT_REPLAY_PASS', matches=count,
                   competitions=verdict['competitions'], club_player_rows=verdict['club_player_rows'],
                   frozen_players=len(freeze['player_ids']), freeze_sha256=freeze['freeze_sha256'],
-                  source_ready=sum(r['source_ready'] for r in matrix['units']),
-                  accepted=sum(r['data_accepted'] for r in matrix['units']),
-                  database_sha256=handoff['database_sha256'], evidence=request['foundation_evidence'],
+                  database_sha256=sha(candidate), evidence=request['foundation_evidence'],
                   run=f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}")
+    return report, verdict
+
+
+def publish_foundation(store, handoff, request, matrix, checkpoint, work, receipt, parent):
+    """Advance the matrix and freeze binding while retaining the verified database asset."""
+    key = request['unit']
+    row = next(row for row in matrix['units'] if f'{row["club_id"]}:{row["unit"]}' == key)
+    candidate = local_path(read(checkpoint)['candidate'])
+    if row['source_ready'] or row['data_accepted'] or sha(candidate) != handoff['database_sha256']:
+        raise ValueError('FOUNDATION_PROMOTION_REQUIRES_EXACT_OPEN_UNIT')
+    report, verdict = verify_foundation(store, request, row, candidate, work)
+    freeze = verdict['population']
+    report.update(source_ready=sum(r['source_ready'] for r in matrix['units']),
+                  accepted=sum(r['data_accepted'] for r in matrix['units']))
     freeze_path = 'historical-foundation-freezes.json'
     freeze_file = store.api('GET', store.base + '/contents/' + freeze_path + '?ref=' + parent, allow404=True)
     freezes = json.loads(base64.b64decode(freeze_file['content'])) if freeze_file else {'units': {}}
@@ -1498,7 +1505,7 @@ def publish_foundation(store, handoff, request, matrix, checkpoint, work, receip
         'historical-handoff.json': handoff, freeze_path: freezes, 'HANDOFF_READY': marker,
         'historical-foundation-acceptance.json': dict(report, fixtures=verdict['fixtures'])})
     receipt('foundation-promotion-verified', source_ready=report['source_ready'],
-            matches=count, frozen=len(freeze['player_ids']), freeze_sha256=freeze['freeze_sha256'])
+            matches=report['matches'], frozen=len(freeze['player_ids']), freeze_sha256=freeze['freeze_sha256'])
 
 
 def run_delivery(request_path, entry_path, base_checkout):
@@ -1672,6 +1679,18 @@ def run_delivery(request_path, entry_path, base_checkout):
             raise ValueError('CLUB_REPLAY_REQUIRES_STANDARD_SCOPE')
         report, candidate, matrix = replay_retained_club(
             store, handoff, request, matrix, checkpoint, work, receipt)
+        if request.get('foundation_evidence'):
+            row = next(row for row in matrix['units'] if f'{row["club_id"]}:{row["unit"]}' == request['unit'])
+            if row['source_ready'] or row['data_accepted']:
+                raise ValueError('FOUNDATION_PROMOTION_REQUIRES_EXACT_OPEN_UNIT')
+            foundation, verdict = verify_foundation(store, request, row, candidate, work)
+            report['source_ready'] = sum(row['source_ready'] for row in matrix['units'])
+            foundation.update(source_ready=report['source_ready'], accepted=report['accepted'])
+            report['foundation_acceptance'] = dict(foundation, fixtures=verdict['fixtures'])
+            write(work / 'observed-population-freeze.json', verdict['population'])
+            write(work / 'foundation-acceptance.json', report['foundation_acceptance'])
+            receipt('foundation-promotion-verified', source_ready=report['source_ready'],
+                    matches=foundation['matches'], frozen=foundation['frozen_players'])
         write(matrix_path, matrix)
         reports = [report]
     elif request.get('matrix_mode') == 'RETAINED_NATIONAL_OBLIGATION':
@@ -1818,6 +1837,8 @@ def run_delivery(request_path, entry_path, base_checkout):
                      cloud_acceptance=dict(status='ASSETS_AND_DATABASE_READBACK_PASS',
                                            path='historical-cloud-acceptance.json',action=report['run'],
                                            expected_parent=parent))
+        if report.get('foundation_acceptance'):
+            entry['latest_foundation_acceptance'] = report['foundation_acceptance']
         if static_targets:
             entry['workstream_checkpoint'] = dict(handoff.get('workstream_checkpoint', {}), static=static_status)
         if adopted:

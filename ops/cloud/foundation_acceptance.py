@@ -74,6 +74,69 @@ def bundesliga_directory(directory, service):
         raise ValueError('OFFICIAL_BUNDESLIGA_SEASON_INCOMPLETE')
 
 
+def laliga_directory(directory, service, unit):
+    edition = unit.season.replace('/', '-')
+    weeks = set()
+    ids = set()
+    for source in directory['pages']:
+        page = retained_directory(source, service, 'www.laliga.com')
+        state, = re.findall(r'<script[^>]*id="__NEXT_DATA__"[^>]*>(.*?)</script>', page, re.S)
+        context = json.loads(state)
+        query = context['query']
+        data = context['props']['pageProps']
+        week = int(data['gameweek']['week'])
+        path = urlsplit(source['url']).path
+        if (query['season'] != edition or int(data['season']) != int(unit.season[:4])
+                or not path.endswith(f'/results/{edition}/gameweek-{week}') or week in weeks):
+            raise ValueError('OFFICIAL_LALIGA_EDITION_OR_WEEK_MISMATCH')
+        weeks.add(week)
+        for fixture in data['matches']:
+            team_ids = [str(fixture[side + '_team']['id']) for side in ('home', 'away')]
+            if str(directory['native_team']) not in team_ids:
+                continue
+            native = str(fixture['id'])
+            if native in ids:
+                raise ValueError('OFFICIAL_LALIGA_DUPLICATE_FIXTURE')
+            ids.add(native)
+            if not unit.start <= fixture['date'][:10] < unit.end_exclusive:
+                continue
+            if fixture['status'] != 'FINISHED' and fixture['status'] != 'FullTime':
+                raise ValueError('OFFICIAL_LALIGA_UNFINISHED_SCOPED_FIXTURE')
+            score = ' - '.join(str(fixture[side + '_score']) for side in ('home', 'away'))
+            yield native, fixture['date'], score, team_ids.index(str(directory['native_team'])), source
+    if weeks != set(range(1, 39)) or len(ids) != 38:
+        raise ValueError('OFFICIAL_LALIGA_SEASON_INCOMPLETE')
+
+
+def uefa_league_phase(directory, service, unit):
+    page = retained_directory(directory, service, 'www.uefa.com')
+    tree = Tree(page).root
+    if unit.half != 'H1' or not any(unit.season in n.txt() for n in tree.all(tag='title')):
+        raise ValueError('UEFA_LEAGUE_PHASE_EDITION_NOT_BOUND')
+    name = directory['team_label']
+    options = []
+    for row in tree.all(tag='p'):
+        links = []
+        for link in row.all(tag='a'):
+            url = urlsplit(link.attrs.get('href', ''))
+            native = re.fullmatch(r'/uefachampionsleague/match/([0-9]+)--[^/]+/?', url.path)
+            score = re.fullmatch(r'(.+?) (\d+)-(\d+) (.+)', ' '.join(link.txt().split()))
+            if not native or not score or url.hostname != 'www.uefa.com':
+                continue
+            home, hs, away_score, away = score.groups()
+            if name in (home, away):
+                links.append((native[1], hs + ' - ' + away_score, int(away == name)))
+        if len(links) == 8:
+            options.append((links, re.findall(r'\b(\d{2})/(\d{2})\s*:', row.txt())))
+    if len(options) != 1 or len(options[0][1]) != 8:
+        raise ValueError('UEFA_LEAGUE_PHASE_SCOPE_NOT_UNIQUE')
+    links, dates = options[0]
+    start = int(unit.season[:4])
+    for (native, score, side), (day, month) in zip(links, dates):
+        year = start if int(month) >= 7 else start + 1
+        yield native, f'{year}-{month}-{day}', score, side
+
+
 def match_side(db, row, side, native):
     key = row[side + '_key']
     if key.startswith('club:'):
@@ -135,16 +198,23 @@ def certify(db, unit, supplied, service):
                 if len(bound) != 1:
                     raise ValueError('FOUNDATION_COMPETITION_FIXTURE_NOT_BOUND:' + fixture['provider_match_id'])
                 found.append((bound[0]['match_id'], proof))
-        elif directory['provider'] in {'DFB', 'BUNDESLIGA'}:
+        elif directory['provider'] in {'DFB', 'BUNDESLIGA', 'LALIGA', 'UEFA'}:
             provider = directory['provider']
-            proof = {key: directory[key] for key in ('url', 'sha256')}
-            path = urlsplit(proof['url']).path.split('/')
-            start = int(unit.season[:4])
-            edition = unit.season.replace('/', '-') if provider == 'DFB' else f'{start}-{start + 1}'
-            if edition not in path:
-                raise ValueError('OFFICIAL_COMPETITION_SEASON_MISMATCH')
-            parser = dfb_directory if provider == 'DFB' else bundesliga_directory
-            for native, kickoff, score, side in parser(directory, service):
+            if provider == 'LALIGA':
+                dates = laliga_directory(directory, service, unit)
+            elif provider == 'UEFA':
+                proof = {key: directory[key] for key in ('url', 'sha256')}
+                dates = ((*entry, proof) for entry in uefa_league_phase(directory, service, unit))
+            else:
+                proof = {key: directory[key] for key in ('url', 'sha256')}
+                path = urlsplit(proof['url']).path.split('/')
+                start = int(unit.season[:4])
+                edition = unit.season.replace('/', '-') if provider == 'DFB' else f'{start}-{start + 1}'
+                if edition not in path:
+                    raise ValueError('OFFICIAL_COMPETITION_SEASON_MISMATCH')
+                parser = dfb_directory if provider == 'DFB' else bundesliga_directory
+                dates = ((*entry, proof) for entry in parser(directory, service))
+            for native, kickoff, score, side, proof in dates:
                 if not unit.start <= kickoff[:10] < unit.end_exclusive:
                     continue
                 bindings = db.execute("SELECT match_id FROM canonical_fixture_sources WHERE domain='CLUB' "
@@ -152,7 +222,8 @@ def certify(db, unit, supplied, service):
                 bound = [matches[x[0]] for x in bindings if x[0] in matches and matches[x[0]] in relevant]
                 bound = [row for row in bound
                              if row[('home_key', 'away_key')[side]] == 'club:' + own
-                             and instant(kickoff) in {instant(row['kickoff']), instant(row['scheduled_kickoff'])}
+                             and (kickoff == row['local_date'] if provider == 'UEFA' else
+                                  instant(kickoff) in {instant(row['kickoff']), instant(row['scheduled_kickoff'])})
                              and score_fields(score) == score_fields(row['result'])]
                 if len(bound) != 1:
                     raise ValueError('FOUNDATION_COMPETITION_FIXTURE_NOT_BOUND:' + native)
