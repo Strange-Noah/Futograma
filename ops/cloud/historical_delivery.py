@@ -1327,15 +1327,21 @@ def replay_retained_national_fixture(store, handoff, request, matrix, checkpoint
                 raise ValueError('INVALID_NATIONAL_FIXTURE_ARCHIVE')
             package.extract(entry, retained, filter='data')
     packet = read(retained / 'national-fixture-input.json')
+    packets = packet.get('fixtures') or [packet]
+    result = Counter()
+    outcomes = []
+    fields = ('new_matches', 'new_player_facts', 'known_minutes')
     with closing(sqlite3.connect(candidate)) as db, db:
         db.row_factory = sqlite3.Row
-        result = apply_fixture(db, packet, retained, unit_window(row))
-        fields = ('new_matches', 'new_player_facts', 'known_minutes')
-        if {k: result[k] for k in fields} != request['expected_increment']:
+        for entry in packets:
+            metrics = apply_fixture(db, entry, retained, unit_window(row))
+            outcomes.append(metrics)
+            result.update({field: metrics[field] for field in fields})
+            replay = apply_fixture(db, entry, retained, unit_window(row))
+            if replay['new_matches'] or replay['new_player_facts']:
+                raise ValueError('RETAINED_NATIONAL_FIXTURE_NOT_IDEMPOTENT')
+        if dict(result) != request['expected_increment']:
             raise ValueError('RETAINED_NATIONAL_FIXTURE_INCREMENT_DIFFERS')
-        replay = apply_fixture(db, packet, retained, unit_window(row))
-        if replay['new_matches'] or replay['new_player_facts']:
-            raise ValueError('RETAINED_NATIONAL_FIXTURE_NOT_IDEMPOTENT')
     inspect(candidate)
     matrix = refresh_matrix(matrix, candidate)
     report = dict(mode='RETAINED_NATIONAL_FIXTURE', status='VERIFIED_CANONICAL_NATIONAL_INCREMENT',
@@ -1346,7 +1352,7 @@ def replay_retained_national_fixture(store, handoff, request, matrix, checkpoint
                   new_national_numeric_minutes=result['known_minutes'],
                   source_requests=0, ordinary_export='PASS', audit_followup=dict(rounds=0),
                   run=f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}")
-    write(work / 'national-fixture-verdict.json', dict(report=report, replay=result))
+    write(work / 'national-fixture-verdict.json', dict(report=report, replay=outcomes))
     receipt('national-fixture-verified', new_matches=result['new_matches'], new_rows=result['new_player_facts'])
     return report, candidate, matrix
 

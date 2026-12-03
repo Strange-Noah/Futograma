@@ -105,12 +105,18 @@ def apply_fixture(db, packet, evidence_root, unit):
     if not unit['start'] <= date < unit['end_exclusive']:
         raise ValueError('NATIONAL_MATCH_OUTSIDE_UNIT')
     home, away = (str(fixture[side]['id']) for side in ('home', 'away'))
-    away_key = previous_team_bridge(db, detail, packet['bridge'], away, home)
-    known = db.execute("""
-        SELECT t.display_name FROM football_team_provider_ids i JOIN football_teams t USING(team_key)
-        WHERE i.provider='FotMob' AND i.provider_team_id=? AND i.evidence_id IS NOT NULL AND t.level='SENIOR'
-        """, (home,)).fetchone()
-    official_away = db.execute('SELECT display_name FROM football_teams WHERE team_key=?', (away_key,)).fetchone()
+    bridge = packet.get('bridge')
+    def registered(native):
+        return db.execute("""
+            SELECT t.display_name FROM football_team_provider_ids i JOIN football_teams t USING(team_key)
+            WHERE i.provider='FotMob' AND i.provider_team_id=? AND i.evidence_id IS NOT NULL AND t.level='SENIOR'
+            """, (native,)).fetchone()
+    known = registered(home)
+    if bridge:
+        away_key = previous_team_bridge(db, detail, bridge, away, home)
+        official_away = db.execute('SELECT display_name FROM football_teams WHERE team_key=?', (away_key,)).fetchone()
+    else:
+        official_away = registered(away)
     result = re.fullmatch(r'(.+?) (\d+)-(\d+) (.+)', target['official_result'])
     if (not known or not official_away
             or [known[0].casefold(), official_away[0].casefold()] != [result[1].casefold(), result[4].casefold()]):
@@ -123,11 +129,12 @@ def apply_fixture(db, packet, evidence_root, unit):
             raise ValueError('NATIONAL_MATCH_PLAYER_NOT_APPLICABLE')
         selected[str(links[0][0])] = pid
     purl = packet['provider']['request']['url']
-    eid = evidence(db, dict(provider='FotMob', url=purl, sha256=sha(detail), path=str(path),
-                       corroboration=dict(prior=packet['bridge'], official_fixture_sha256=sha(official),
-                                          official_directory_sha256=sha(directory))),
-                   'EXACT_PRIOR_ORDERED_MATCH_AND_VERIFIED_OPPONENT', 'RAW_RESPONSE_VERIFIED')
-    team(db, target['provider_names']['away'], 'SENIOR', eid, 'FotMob', away, verified_key=away_key)
+    if bridge:
+        eid = evidence(db, dict(provider='FotMob', url=purl, sha256=sha(detail), path=str(path),
+                           corroboration=dict(prior=bridge, official_fixture_sha256=sha(official),
+                                              official_directory_sha256=sha(directory))),
+                       'EXACT_PRIOR_ORDERED_MATCH_AND_VERIFIED_OPPONENT', 'RAW_RESPONSE_VERIFIED')
+        team(db, target['provider_names']['away'], 'SENIOR', eid, 'FotMob', away, verified_key=away_key)
     capture = dict(url=purl, sha256=sha(detail), status='SUCCESS',
                    provider_match_id=fixture['provider_match_id'], path=str(path), body=detail)
     metrics = offlineapply(db, dict(managing_club_id=unit['club_id'],
