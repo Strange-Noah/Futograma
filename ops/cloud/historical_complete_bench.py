@@ -199,9 +199,66 @@ def admit_lega_b_identity(db, service, unit, spec):
     return pid
 
 
+def add_retained_bench_rows(db, service, unit, item):
+    request, observation, proof = replay(service, item['archived_bench'])
+    mid = item['canonical_match']
+    if request.provider not in {'Sky', 'Torlytics'}:
+        raise ValueError('RETAINED_BENCH_EVENT_SOURCE_UNSUPPORTED')
+    match = db.execute("SELECT * FROM matches WHERE match_id=?", (mid,)).fetchone()
+    sheet, = [s for s in observation.native['sheets'] if s['configured_club_id'] == unit['club_id']]
+    fixture = observation.native['fixture']
+    side = 'home' if match['home_id'] == unit['club_id'] else 'away'
+    scope = observation.native['legacy_mapping_context']
+    exact = db.execute("""SELECT 1 FROM canonical_fixture_sources
+        WHERE domain='CLUB' AND match_id=? AND provider=? AND json_extract(evidence_json,'$.url')=?
+          AND json_extract(evidence_json,'$.sha256')=? LIMIT 1""",
+                       (mid, request.provider, proof['url'], proof['sha256'])).fetchone()
+    if (not exact or not unit['start'] <= match['local_date'] < unit['end_exclusive']
+            or scope[side + '_club_id'] != unit['club_id']
+            or scope['competition_id'] != match['competition_id']
+            or instant(fixture['kickoff']) != instant(match['kickoff'])
+            or score_fields(fixture['score']) != score_fields(match['result'])
+            or not sheet['complete_squad'] or not sheet['complete_events']):
+        raise ValueError('RETAINED_BENCH_EVENT_SOURCE_BINDING_DIFFERS')
+    stored = {(canon(name), role) for name, role in db.execute(
+        'SELECT source_name,role FROM squad_observations WHERE match_id=? AND club_id=?',
+        (mid, unit['club_id']))}
+    observed = {(canon(p['name']), p['role']) for p in sheet['players']}
+    if not stored <= observed:
+        raise ValueError('RETAINED_BENCH_EVENT_SOURCE_ROSTER_DIFFERS')
+    count = 0
+    for player in sheet['players']:
+        if (canon(player['name']), player['role']) in stored:
+            continue
+        if (player['role'] != 'bench' or player['status'] != 'UNUSED_SUBSTITUTE'
+                or player['derived_minutes'] != 0):
+            raise ValueError('RETAINED_BENCH_EVENT_SOURCE_HAS_PLAYED_ROWS')
+        pid = lookup(db, unit['club_id'], player)
+        if pid is None:
+            raise ValueError('RETAINED_BENCH_PLAYER_IDENTITY_UNBOUND')
+        verified_provider_id, = [r[0] for r in db.execute("""SELECT provider_player_id
+          FROM verified_identity_links WHERE provider='FotMob' AND player_id=?""", (pid,))]
+        source = dict(provider=request.provider, **proof, path=artifact(item['archived_bench']).locator,
+                      identity_source='verified_identity_links/FotMob')
+        fact = dict(player, provider_player_id=verified_provider_id,
+                    provider_key='fotmob:' + verified_provider_id, minutes=0,
+                    participation_status='UNUSED_SUBSTITUTE',
+                    minutes_precision='COMPLETE_MATCHDAY_SQUAD_AND_EVENT_REPLAY',
+                    source_path='Exact retained lineup, complete events and independently verified player identity')
+        result = apply_appearance(db, unit['club_id'], mid, fact, source, match['local_date'], 'BACKFILL',
+                                  canonical_player_id=pid)
+        if result['state'] != 'RECORDED' or result['quality']['decision'] != 'ACCEPT':
+            raise ValueError('RETAINED_BENCH_ADMISSION_GATE_REJECTED')
+        count += 1
+    return count
+
+
 def apply_batch(db, records, service, unit):
     counts = Counter(supplemented=0, already_accepted=0, new_rows=0)
     for item in records:
+        if 'archived_bench' in item:
+            counts['new_rows'] += add_retained_bench_rows(db, service, unit, item)
+            continue
         capture = artifact(item['detail'])
         raw = service.store.read(capture).decode()
         mid = item['canonical_match']
