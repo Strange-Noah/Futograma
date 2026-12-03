@@ -1439,6 +1439,56 @@ def replay_retained_national(store, handoff, request, matrix, checkpoint, work, 
 
 
 
+
+def replay_retained_club_fixtures(store, handoff, request, matrix, checkpoint, work, receipt):
+    from ops.cloud.historical_club_fixtures import apply_club_fixtures
+    candidate = local_path(read(checkpoint)['candidate'])
+    if (sha(candidate) != handoff['database_sha256']
+            or any(candidate == ROOT / relative_path(snapshot['database'])
+                   for snapshot in handoff['accepted_snapshots'].values())):
+        raise ValueError('CLUB_FIXTURE_REPLAY_REQUIRES_DISPOSABLE_BASE')
+    row = next(r for r in matrix['units'] if f'{r["club_id"]}:{r["unit"]}' == request['unit'])
+    if row['source_ready'] or row['data_accepted']:
+        raise ValueError('CLUB_FIXTURE_REPLAY_REQUIRES_OPEN_FOUNDATION_UNIT')
+    archive = download(store, request['retained_club_fixture'], work / 'retained-club-fixtures.tar.gz')
+    retained = work / 'club-fixture-sources'
+    retained.mkdir()
+    with tarfile.open(archive) as package:
+        for entry in package:
+            path = PurePosixPath(entry.name)
+            if (path.is_absolute() or '..' in path.parts or not (entry.isfile() or entry.isdir())
+                    or path.parts[0] not in {'club-fixtures-input.json', 'bodies'}):
+                raise ValueError('INVALID_CLUB_FIXTURE_ARCHIVE')
+            package.extract(entry, retained, filter='data')
+    payloads = read(retained / 'club-fixtures-input.json')
+    service = SourceService(EvidenceStore(retained), 'historical-club-fixture-replay', set(), max_calls=0)
+    unit = dict(unit_window(row), unit=row['unit'])
+    with closing(sqlite3.connect(candidate)) as db, db:
+        db.row_factory = sqlite3.Row
+        counts, results = apply_club_fixtures(db, payloads, service, unit)
+        if counts != request['expected_increment']:
+            raise ValueError('RETAINED_CLUB_FIXTURE_INCREMENT_DIFFERS')
+        replay, _ = apply_club_fixtures(db, payloads, service, unit)
+        if any(replay.values()):
+            raise ValueError('RETAINED_CLUB_FIXTURE_NOT_IDEMPOTENT')
+    inspect(candidate)
+    matrix = refresh_matrix(matrix, candidate)
+    report = dict(mode='RETAINED_CLUB_FIXTURE', status='VERIFIED_CANONICAL_CLUB_INCREMENT', unit=request['unit'],
+                  accepted=sum(r['data_accepted'] for r in matrix['units']),
+                  source_ready=sum(r['source_ready'] for r in matrix['units']),
+                  counts=dict(new_matches=counts['new_matches'], new_player_match_rows=counts['new_player_match_rows'],
+                              new_national_matches=0, new_national_player_rows=0, minutes_recovered=0),
+                  new_numeric_rows=counts['numeric_rows'], unresolved_on_new_fixtures=[
+                      dict(match=r['canonical_match'], count=len(r['unresolved_provider_players'])) for r in results
+                      if r['unresolved_provider_players']],
+                  source_requests=0, ordinary_export='PASS', audit_followup=dict(rounds=0),
+                  run=f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}")
+    write(work / 'club-fixture-verdict.json', dict(report=report, fixtures=results))
+    receipt('club-fixture-verified', new_matches=counts['new_matches'], new_rows=counts['new_player_match_rows'],
+            numeric_rows=counts['numeric_rows'])
+    return report, candidate, matrix
+
+
 def replay_retained_club(store, handoff, request, matrix, checkpoint, work, receipt):
     """Reproduce numeric enrichments from archived, already scoped club packets."""
     candidate = local_path(read(checkpoint)['candidate'])
@@ -1732,7 +1782,14 @@ def run_delivery(request_path, entry_path, base_checkout):
                 approved_plan_present=unit_key in config.get('unit_plans', {}))
         receipt('acceptance-input-inventory', **inventory, recovered_observed_freezes=recovered)
         return
-    if request.get('matrix_mode') == 'RETAINED_CLUB_OBLIGATIONS':
+    if request.get('matrix_mode') == 'RETAINED_CLUB_FIXTURE':
+        if rebuild_sha or request.get('probe') or request.get('sources'):
+            raise ValueError('CLUB_FIXTURE_REPLAY_REQUIRES_STANDARD_SCOPE')
+        report, candidate, matrix = replay_retained_club_fixtures(
+            store, handoff, request, matrix, checkpoint, work, receipt)
+        write(matrix_path, matrix)
+        reports = [report]
+    elif request.get('matrix_mode') == 'RETAINED_CLUB_OBLIGATIONS':
         if rebuild_sha or request.get('probe') or request.get('sources'):
             raise ValueError('CLUB_REPLAY_REQUIRES_STANDARD_SCOPE')
         report, candidate, matrix = replay_retained_club(
