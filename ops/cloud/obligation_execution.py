@@ -180,9 +180,24 @@ def corroborated_club_player(db, packet, observed, artifact, service):
     body = (service.store.root / 'bodies' / (digest + '.response')).read_bytes()
     if sha(body) != digest:
         return False
-    text = normalized(Tree(body.decode()).root.txt())
-    return all(re.search(r'(?<!\w)' + re.escape(name) + r'(?!\w)', text)
-               for name in (normalized(lineup[0][1]), normalized(observed['name'])))
+    document = Tree(body.decode()).root
+    canonical, source = map(normalized, (lineup[0][1], observed['name']))
+    def contains(text, name):
+        return re.search(r'(?<!\w)' + re.escape(name) + r'(?!\w)', text) is not None
+
+    text = normalized(document.txt())
+    if contains(text, canonical) and contains(text, source):
+        return True
+    if parsed_url.hostname != 'www.fcbarcelona.com':
+        return False
+    for link in document.all(tag='a'):
+        target = urlsplit(link.attrs.get('href', ''))
+        if target.hostname not in (None, parsed_url.hostname) or normalized(link.txt()) != canonical:
+            continue
+        profile = re.fullmatch(r'/en/football/first-team/players/[0-9]+/([a-z0-9-]+)', target.path)
+        if profile and contains(normalized(profile[1].replace('-', ' ')), source):
+            return True
+    return False
 
 
 def corroborated_matchday_player(db, packet, observed, source, service):
