@@ -204,6 +204,14 @@ def fifa_score_directory(db, directory, service, unit):
 
 
 def check_replayed_squad(db, unit, row, players, capture, service):
+    if capture.get('club_report'):
+        from ops.cloud.historical_complete_bench import official_club_report_increment
+
+        target = dict(club_id=unit.club_id, start=unit.start, end_exclusive=unit.end_exclusive)
+        counts = official_club_report_increment(db, service, target, capture, verify_only=True)
+        if counts['already_accepted'] != len(players):
+            raise ValueError('FOUNDATION_EXACT_SQUAD_PLAYER_MISMATCH:' + row['match_id'])
+        return capture['club_report']
     independent = capture.get('official_fixture')
     if independent:
         from squad_pipeline.international_fotmob import parse_public_club_match
@@ -285,6 +293,16 @@ def check_replayed_squad(db, unit, row, players, capture, service):
                 if not same_name and attached is None and p['shirt']:
                     same_name = {r['player_id'] for r in players
                                  if (r['shirt_number'], r['role']) == (str(p['shirt']), p['role'])}
+                    if not same_name and capture.get('reuse_unit_shirt_bindings'):
+                        observed_ids = db.execute("""SELECT o.player_id,COUNT(DISTINCT o.match_id)
+                            FROM squad_observations o JOIN matches USING(match_id)
+                            WHERE o.club_id=? AND o.shirt_number=? AND matches.local_date>=?
+                              AND matches.local_date<? AND o.match_id<>? GROUP BY o.player_id""",
+                            (unit.club_id, str(p['shirt']), unit.start, unit.end_exclusive, row['match_id'])).fetchall()
+                        if len(observed_ids) == 1 and observed_ids[0][1] >= 2:
+                            player_id = observed_ids[0][0]
+                            same_name = {r['player_id'] for r in players if r['player_id'] == player_id
+                                         and r['role'] == p['role'] and not r['shirt_number']}
                 if len(same_name) == 1:
                     person, = same_name
                     if attached is not None and attached != person:
@@ -322,12 +340,44 @@ def certify(db, unit, supplied, service):
     matches = {row['match_id']: row for row in scope}
     by_competition = {}
     for directory in supplied['directories']:
-        competition = int(directory['competition'])
+        competition = directory.get('competition')
+        if competition is not None:
+            competition = int(competition)
         if competition in by_competition:
             raise ValueError('DUPLICATE_FOUNDATION_COMPETITION_DIRECTORY')
         relevant = [row for row in scope if row['competition_id'] == competition]
         found = []
-        if directory['provider'] == 'FotMob':
+        if directory['provider'] == 'Mancity':
+            from squad_pipeline.live_parse import mancity_catalogue
+
+            if competition is not None or len(supplied['directories']) != 1:
+                raise ValueError('FOUNDATION_CLUB_DIRECTORY_REQUIRES_COMPLETE_COMPETITION_SCOPE')
+            proof = directory['capture']
+            season = f'{unit.season[:4]}-{unit.season[-2:]}'
+            page = retained_directory(proof, service, 'www.mancity.com')
+            aliases = {canon(key): canon(value)
+                       for key, value in directory.get('team_aliases', {}).items()}
+            official = mancity_catalogue(page, proof['url'], unit.club_id)
+            if {row['competition_id'] for row in scope} != set(directory['competition_ids']):
+                raise ValueError('FOUNDATION_OFFICIAL_CLUB_COMPETITION_SCOPE_DIFFERS')
+            for fixture in official:
+                kickoff = instant(fixture['source_start'])
+                if not unit.start <= kickoff[:10] < unit.end_exclusive:
+                    continue
+                names = [canon(fixture[side + '_name']) for side in ('home', 'away')]
+                scores = score_fields(fixture['score'])
+                bound = []
+                for row in scope:
+                    if instant(row['kickoff']) != kickoff or score_fields(row['result']) != scores:
+                        continue
+                    entities = [db.execute("SELECT name FROM canonical_entities WHERE kind='TEAM' AND entity_id=?",
+                                           (row[side + '_key'],)).fetchone()[0] for side in ('home', 'away')]
+                    if [aliases.get(canon(n), canon(n)) for n in entities] == names:
+                        bound.append(row['match_id'])
+                if len(bound) != 1:
+                    raise ValueError('FOUNDATION_OFFICIAL_CLUB_FIXTURE_NOT_BOUND:' + kickoff)
+                found.append((bound[0], proof))
+        elif directory['provider'] == 'FotMob':
             request, observation, proof = replay(service, directory['capture'])
             if (request.category != 'competition_history'
                     or str(request.expected_ids['competition']) != str(competition)

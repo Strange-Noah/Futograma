@@ -253,7 +253,7 @@ def add_retained_bench_rows(db, service, unit, item):
     return count
 
 
-def official_club_report_increment(db, service, unit, item):
+def official_club_report_increment(db, service, unit, item, *, verify_only=False):
     from squad_pipeline.live_parse import mancity_report_squad
     from squad_pipeline.minute_policy import select
 
@@ -369,6 +369,8 @@ def official_club_report_increment(db, service, unit, item):
                     raise ValueError('CLUB_REPORT_EXISTING_MINUTE_VALUE_DIFFERS')
             counts['already_accepted'] += 1
             continue
+        if verify_only:
+            raise ValueError('CLUB_REPORT_APPEARANCE_NOT_ADMITTED')
         result = apply_appearance(db, club, mid, player, source, stored['local_date'], 'BACKFILL',
                                   canonical_player_id=pid, supplement_unknown=True)
         if result['state'] == 'SUPPLEMENTED_UNKNOWN':
