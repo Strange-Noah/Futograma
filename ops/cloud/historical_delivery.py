@@ -394,16 +394,21 @@ def collect_national_directories(candidate, unit, work, reviewed_urls):
     """Resolve available team-history inputs from verified national affiliations."""
     with closing(sqlite3.connect(candidate.as_uri() + '?mode=ro', uri=True)) as db:
         teams = db.execute("""
-            SELECT DISTINCT ids.provider_team_id, teams.level
-            FROM national_affiliation_events affiliations
-            JOIN football_teams teams USING(team_key)
-            JOIN football_team_provider_ids ids USING(team_key)
-            JOIN player_match_minutes players ON players.player_id=affiliations.player_id
-            JOIN matches fixtures ON fixtures.match_id=players.match_id
-            WHERE ids.provider='FotMob' AND players.club_id=?
-              AND fixtures.local_date>=? AND fixtures.local_date<?
+            WITH observed_players AS MATERIALIZED (
+                SELECT DISTINCT p.player_id FROM player_match_minutes p JOIN matches f USING(match_id)
+                WHERE p.club_id=:club_id AND f.local_date>=:start AND f.local_date<:end_exclusive
+            ), source_teams AS (
+                SELECT a.team_key FROM national_affiliation_events a JOIN observed_players USING(player_id)
+                UNION
+                SELECT a.represented_team_key FROM international_appearances a
+                JOIN observed_players USING(player_id) JOIN international_matches m USING(match_id)
+                WHERE m.madrid_date>=:start AND m.madrid_date<:end_exclusive
+            )
+            SELECT DISTINCT ids.provider_team_id, teams.level FROM source_teams
+            JOIN football_teams teams USING(team_key) JOIN football_team_provider_ids ids USING(team_key)
+            WHERE ids.provider='FotMob' AND ids.evidence_id IS NOT NULL
             ORDER BY ids.provider_team_id, teams.level
-        """, (unit['club_id'], unit['start'], unit['end_exclusive'])).fetchall()
+        """, unit).fetchall()
     retained = retained_store(work)
     directory = work / 'national-directory-sources'
     # Cache restricted outcomes by exact URL as well as successful bodies.
