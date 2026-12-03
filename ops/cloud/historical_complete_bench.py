@@ -2,8 +2,8 @@
 
 from collections import Counter
 from datetime import datetime
-import re
 import json
+import re
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
@@ -11,7 +11,9 @@ from ops.cloud.coldstart_acceptance import apply_appearance
 from ops.cloud.foundation_acceptance import retained_directory, replay
 from ops.cloud.historical_unit import artifact
 from squad_pipeline.canonical_fixture import instant, score_fields
-from squad_pipeline.identity_registry import lookup
+from squad_pipeline.identity_pipeline import Candidate, Record, persist_verified_alias, verify_identity
+from squad_pipeline.identity_registry import forms, lookup
+from squad_pipeline.identity_sources import fotmob
 from squad_pipeline.international_discovery import payload
 from squad_pipeline.international_fotmob import parse_public_club_match
 from squad_pipeline.live_parse import Tree, canon
@@ -151,8 +153,54 @@ def complete_provider_played(raw, parsed, side):
     return set(sources) - played
 
 
+def admit_lega_b_identity(db, service, unit, spec):
+    profile = artifact(spec['profile'])
+    metadata = dict(profile.metadata, url=profile.request.url, sha256=profile.content_sha256)
+    person, = fotmob(service.store.read(profile).decode(), metadata)
+    native = person.provider_ids['FotMob']
+    team = person.raw_fields['primary_team']
+    if (urlsplit(profile.request.url).hostname != 'www.fotmob.com'
+            or native != str(profile.request.expected_ids['player'])
+            or str(unit['club_id']) not in person.raw_fields['career_clubs']):
+        raise ValueError('BENCH_IDENTITY_PROFILE_CAREER_DIFFERS')
+    official_capture = spec['official_roster']
+    official_url = official_capture['url']
+    if urlsplit(official_url).path != '/seriebkt/squadra/' + canon(team['teamName']):
+        raise ValueError('BENCH_IDENTITY_OFFICIAL_CLUB_SCOPE_DIFFERS')
+    page = retained_directory(official_capture, service, 'www.legab.it')
+    cards = Tree(page).root.all('card-rosa')
+    candidates = []
+    for card in cards:
+        name, = card.all(tag='h4')
+        if any(forms(name.txt()) & forms(alias) for alias in person.names):
+            dob, = re.findall(r'Nato il\s+(\d{2}/\d{2}/\d{4})', card.txt())
+            candidates.append((name.txt(), datetime.strptime(dob, '%d/%m/%Y').date().isoformat()))
+    (name, dob), = candidates
+    official = Record(official_url, official_capture['sha256'], 'Lega B roster player card name and birth date',
+                      'LegaB', [name], birth_date=dob, official_clubs=[str(team['teamId'])],
+                      authority='OFFICIAL')
+    official_request, squad, _ = replay(service, spec['retained_club_squad'])
+    sheet, = squad.native['sheets']
+    if sheet['configured_club_id'] != unit['club_id'] or not sheet['complete_squad']:
+        raise ValueError('BENCH_IDENTITY_EXISTING_CLUB_SQUAD_SCOPE_DIFFERS')
+    pid = spec['existing_player_id']
+    registered, = [p for p in sheet['players'] if lookup(db, unit['club_id'], p) == pid]
+    archived_names = [registered['name'], *registered['source_names']]
+    if (not any(forms(n) & forms(name) for n in archived_names)
+            or not db.execute("SELECT 1 FROM canonical_fixture_sources WHERE provider=? AND provider_match_id=?",
+                              (official_request.provider, official_request.expected_ids['match'])).fetchone()):
+        raise ValueError('BENCH_IDENTITY_CANONICAL_CLUB_SOURCE_DIFFERS')
+    proof = verify_identity(person, Candidate(pid, archived_names + [name], [official]))
+    if not proof['verified']:
+        raise ValueError('BENCH_IDENTITY_INDEPENDENT_VERIFICATION_REQUIRED')
+    for source in (person, official):
+        persist_verified_alias(db, source, dict(identity_status='VERIFIED', player_id=pid,
+                               identity_proof=proof['proof'], source_record=source.evidence()), person.observed_on)
+    return pid
+
+
 def apply_batch(db, records, service, unit):
-    counts = Counter(supplemented=0, already_accepted=0)
+    counts = Counter(supplemented=0, already_accepted=0, new_rows=0)
     for item in records:
         capture = artifact(item['detail'])
         raw = service.store.read(capture).decode()
@@ -203,6 +251,7 @@ def apply_batch(db, records, service, unit):
         roster = teams[0 if side == 'home' else 1]
         unused = complete_provider_played(raw, detail, side)
         verified_shirts = None
+        new_identities = set()
         if official_match:
             _, observed, retained_source = replay(service, official_match)
             fixture = observed.native['fixture']
@@ -240,6 +289,8 @@ def apply_batch(db, records, service, unit):
                 corroborated = corroborated_club_bench(page, proof['url'], stored, detail, side)
                 if not unused <= corroborated:
                     raise ValueError('CORROBORATING_UNUSED_BENCH_SCOPE_DIFFERS')
+                new_identities = {admit_lega_b_identity(db, service, unit, spec)
+                                  for spec in item.get('bench_identity_inputs', [])}
             elif source_host == 'www.asse.fr':
                 provider = 'ASSE'
                 page = retained_directory(proof, service, 'www.asse.fr')
@@ -301,19 +352,22 @@ def apply_batch(db, records, service, unit):
                     continue
             existing = db.execute('SELECT minutes,participation_status FROM player_match_minutes '
                                   'WHERE club_id=? AND match_id=? AND player_id=?',(club,mid,pid)).fetchone()
-            if not existing:
+            if not existing and pid not in new_identities:
                 raise ValueError('BENCH_REPORT_VERIFIED_EXISTING_PERSON_REQUIRED')
-            if tuple(existing) == (0,'UNUSED_SUBSTITUTE'):
+            if existing and tuple(existing) == (0,'UNUSED_SUBSTITUTE'):
                 counts['already_accepted'] += 1
                 continue
-            if existing[0] is not None or existing[1] != 'BENCH_PARTICIPATION_UNKNOWN':
+            if existing and (existing[0] is not None or existing[1] != 'BENCH_PARTICIPATION_UNKNOWN'):
                 raise ValueError('BENCH_REPORT_EXISTING_FACT_CONFLICT')
             fact = dict(player, provider_key=key, minutes=0, participation_status='UNUSED_SUBSTITUTE',
                         minutes_precision='OFFICIAL_MATCHDAY_SCOPE_COMPLETE_PAIRED_EVENT_REPLAY',
                         source_path='Official starting and substitutes sets; exact finished FotMob events and minute stats')
             result = apply_appearance(db, club, mid, fact, source, stored['local_date'], 'BACKFILL',
                                       canonical_player_id=pid, supplement_unknown=True)
-            if result['state'] != 'SUPPLEMENTED_UNKNOWN':
+            if not existing and result['state'] == 'RECORDED' and result['quality']['decision'] == 'ACCEPT':
+                counts['new_rows'] += 1
+            elif result['state'] == 'SUPPLEMENTED_UNKNOWN':
+                counts['supplemented'] += 1
+            else:
                 raise ValueError('BENCH_REPORT_PARTICIPATION_GATE_REJECTED')
-            counts['supplemented'] += 1
     return dict(counts)

@@ -1477,8 +1477,12 @@ def replay_retained_club_fixtures(store, handoff, request, matrix, checkpoint, w
             if additional.is_file():
                 from ops.cloud.historical_complete_bench import apply_batch
                 extra = read(additional)
-                outcome['supplemented'] += apply_batch(db, extra, service, unit)['supplemented']
-                if apply_batch(db, extra, service, unit)['supplemented']:
+                bench_outcome = apply_batch(db, extra, service, unit)
+                outcome['supplemented'] += bench_outcome['supplemented']
+                if bench_outcome['new_rows']:
+                    outcome['new_rows'] = outcome.get('new_rows', 0) + bench_outcome['new_rows']
+                replayed_bench = apply_batch(db, extra, service, unit)
+                if replayed_bench['supplemented'] or replayed_bench['new_rows']:
                     raise ValueError('OFFICIAL_BENCH_EVENT_REPLAY_NOT_IDEMPOTENT')
             if outcome != request['expected_increment']:
                 raise ValueError('FIFA_BENCH_REPORT_INCREMENT_DIFFERS')
