@@ -79,13 +79,31 @@ def apply_club_fixtures(db, payloads, service, unit):
     club_id = unit['club_id']
     scope = payloads['official']
     expected_competition = str(payloads['competition'])
-    req, directory, source = replay(service, payloads['directory'])
-    if (req.category != 'competition_history' or str(req.expected_ids['competition']) != expected_competition
-            or req.context['season'] != payloads['competition_edition']):
-        raise ValueError('CLUB_FIXTURE_EDITION_NOT_BOUND')
-    fixtures = payload(service.store.read(artifact(payloads['directory'])).decode())['fixtures']['allMatches']
-    originals = {str(row['id']): row for row in fixtures}
-    discovered = {item['provider_match_id']: item for item in directory.native['matches']}
+    if payloads.get('head_to_head'):
+        a = artifact(payloads['directory'])
+        if a.request.provider != 'FotMob' or urlsplit(a.request.url).hostname != 'www.fotmob.com':
+            raise ValueError('CLUB_FIXTURE_HEAD_TO_HEAD_SCOPE_INVALID')
+        source = dict(url=a.request.url, sha256=a.content_sha256)
+        records = payload(service.store.read(a).decode())['content']['h2h']['matches']
+        discovered = {}
+        originals = {}
+        for entry in records:
+            if str(entry['league']['id']) != expected_competition or not entry['status']['finished']:
+                continue
+            path, suffix, native = entry['matchUrl'].rpartition('#')
+            if not suffix or not native.isdigit() or not path.startswith('/matches/') or native in originals:
+                raise ValueError('CLUB_FIXTURE_HEAD_TO_HEAD_REFERENCE_INVALID')
+            originals[native] = dict(entry, id=native)
+            discovered[native] = dict(home=entry['home'], away=entry['away'],
+                                      kickoff=entry['status']['utcTime'], score=entry['status']['scoreStr'])
+    else:
+        req, directory, source = replay(service, payloads['directory'])
+        if (req.category != 'competition_history' or str(req.expected_ids['competition']) != expected_competition
+                or req.context['season'] != payloads['competition_edition']):
+            raise ValueError('CLUB_FIXTURE_EDITION_NOT_BOUND')
+        fixtures = payload(service.store.read(artifact(payloads['directory'])).decode())['fixtures']['allMatches']
+        originals = {str(row['id']): row for row in fixtures}
+        discovered = {item['provider_match_id']: item for item in directory.native['matches']}
     psg_scope = scope.get('provider') == 'PSG'
     official = list(official_psg_scores(scope, service, club_id) if psg_scope else official_scores(scope, service))
     canonical_competition = str(payloads.get('canonical_competition', expected_competition))
@@ -96,6 +114,8 @@ def apply_club_fixtures(db, payloads, service, unit):
         source_capture = artifact(record)
         native = str(source_capture.request.expected_ids['match'])
         hint = discovered[native]
+        if source_capture.request.url != f'https://www.fotmob.com/match/{native}':
+            raise ValueError('CLUB_FIXTURE_DIRECT_DETAIL_REQUIRED')
         names = tuple(canon(descriptions.get(hint[s]['name'], hint[s]['name'])) for s in ('home', 'away'))
         kickoff = canonical.instant(hint['kickoff'])
         scores = canonical.score_fields(hint['score'])
