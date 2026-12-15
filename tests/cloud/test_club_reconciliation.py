@@ -1,5 +1,5 @@
 import unittest
-from ops.cloud.club_reconciliation import bind,counterpart
+from ops.cloud.club_reconciliation import bind,counterpart,exact_support
 
 
 class RetainedScope(unittest.TestCase):
@@ -20,3 +20,12 @@ class RetainedScope(unittest.TestCase):
         for changes in [dict(score='1-2'),dict(competition_key='8'),dict(provider_match_id='8'),dict(kickoff_utc='2026-02-01T21:00:00Z')]:
             with self.assertRaises(ValueError):
                 bind(f,dict(club_id=1),c,dict(m,**changes))
+
+    def test_no_ambiguous_provider_bridge(self):
+        p=dict(name='Eric Test',shirt='23',role='bench',status='UNUSED')
+        one=(dict(p,shirt=''),42,'digest')
+        self.assertEqual(exact_support(p,{'url':one}),one)
+        self.assertIsNone(exact_support(dict(p,name='Eric'),{'url':one}))
+        for links in ({'a':one,'b':one},{'a':(dict(p,shirt='24'),42,'digest')}):
+            with self.assertRaises(ValueError):
+                exact_support(p,links)

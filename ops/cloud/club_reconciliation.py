@@ -16,7 +16,7 @@ from squad_pipeline.live_parse import sky_detail, torly_detail, catalogs
 from squad_pipeline.live_ingest import apply_sheet
 from squad_pipeline.live_sources import Client
 from squad_pipeline.source_redirects import fetch_fixture_discovery
-from squad_pipeline.identity_registry import lookup,forms
+from squad_pipeline.identity_registry import lookup
 from squad_pipeline.source_player_registration import register
 from squad_pipeline.identity_pipeline import variants
 from squad_pipeline.minute_policy import select
@@ -66,12 +66,14 @@ def corroboration(db, tasks, sheets, secondary, fixture, club):
             continue
         [own]=[x for x in ss if x['club_id']==club]
         for person in own['players']:
-            if not person['shirt'] or len(person['name'].split())<2:
+            pid=lookup(db,club,person)
+            if pid is None:
                 continue
-            linked=db.execute("SELECT player_id FROM verified_identity_links WHERE provider='Torlytics' AND provider_player_id=?",
-                              (person['provider_key'],)).fetchone()
-            if linked:
-                links[(str(person['shirt']),person['role'])]=(person,linked[0],record['sha256'])
+            # Require the actual stable URL, not just a name certificate.
+            hit=db.execute("SELECT player_id FROM verified_identity_links WHERE provider='Torlytics' AND provider_player_id=?",
+                           (person['provider_key'],)).fetchone()
+            if hit and hit[0]==pid:
+                links[person['provider_key']]=(person,pid,record['sha256'])
     return links
 
 
@@ -92,31 +94,45 @@ def shared_tasks(db, archive, sheets, end):
     return tasks
 
 
-def reconcile(db, fixture, sheet, secondary, source, run, day, links):
+def exact_support(p, links):
+    def full(x):
+        return variants(x['name'])['forms'].get('LATIN_TRANSLITERATION')
+    if not full(p) or len(p['name'].split())<2:
+        return None
+    matches=[q for q in links.values() if full(q[0])==full(p) and q[0]['role']==p['role']]
+    if len(matches)>1:
+        raise ValueError('AMBIGUOUS_CORROBORATION')
+    if not matches:
+        return None
+    x=matches[0][0]
+    if x['status']!=p['status'] or (str(x['shirt']).isdigit() and str(x['shirt'])!=str(p['shirt'])):
+        raise ValueError('SECONDARY_ROLE_CONFLICT')
+    return matches[0]
+
+
+def reconcile(db, fixture, sheet, secondary, source, run, day, links, history):
     club=sheet['club_id']
     bindings=[]
     for p in sheet['players']:
         if lookup(db,club,p) is not None:
             continue
         slot=(str(p['shirt']),p['role'])
-        proof=links.get(slot)
-        if proof:
-            independent,known,checksum=proof
-            if independent['status']!=p['status']:
-                raise ValueError('SECONDARY_ROLE_CONFLICT')
-            try:
-                counterpart(p,[independent])
-            except ValueError:
-                proof=None
+        proof=exact_support(p,links)
         candidates=[x for x in secondary if (str(x['shirt']),x['role'])==slot]
         if len(candidates)!=1:
             raise ValueError('MISSING_OR_AMBIGUOUS_SECONDARY_SLOT:'+p['name'])
         member=candidates[0]
         fid=member['provider_player_id']
         verified=db.execute("SELECT player_id FROM verified_identity_links WHERE provider='FotMob' AND provider_player_id=?",(fid,)).fetchone()
-        print('IDENTITY_SCOPE',club,p['name'],member['name'],fid,verified[0] if verified else None,
-              proof[1] if proof else None,[(r[0],r[1]) for r in db.execute('SELECT player_id,display_name FROM players')
-              if forms(r[1]) & forms(p['name'])],flush=True)
+        anchor=(club,p['name'],str(p['shirt']),fid,member['name'])
+        if proof:
+            history[anchor]=proof
+        elif anchor in history:
+            proof=history[anchor]
+        if proof:
+            independent,known,checksum=proof
+        else:
+            print('UNBRIDGED',club,p['name'],fid,member['name'],[(x['name'],x['shirt']) for x,_,_ in links.values() if x['role']==p['role']],flush=True)
         if proof and verified and proof[1]!=verified[0]:
             raise ValueError('INDEPENDENT_PLAYER_ID_CONFLICT')
         other=member if proof and verified and proof[1]==verified[0] else counterpart(p,secondary)
@@ -170,7 +186,8 @@ def apply(db, archive, cfg, client):
             raise ValueError('SUPPLEMENTARY_ARCHIVE_CHANGED')
         cache={r['url']:(r,body.encode()) for r,body in records(prior)}
     results=[]
-    for mid,claims in sorted(scope.items()):
+    history={}
+    for mid,claims in sorted(scope.items(),key=lambda i:(i[1][0]["competition_key"]=="42",i[0])):
         f=claims[0]
         if any(any(c[k]!=f[k] for k in ('home','away','kickoff','competition_key')) for c in claims):
             raise ValueError('CONFLICTING_HISTORY')
@@ -215,7 +232,9 @@ def apply(db, archive, cfg, client):
                 with db:
                     db.execute('BEGIN')
                     links=corroboration(db,relevant,sheets,secondary,fixture,club)
-                    out=reconcile(db,fixture,sheet,secondary,src,os.environ['GITHUB_RUN_ID'],end,links)
+                    pending=history.copy()
+                    out=reconcile(db,fixture,sheet,secondary,src,os.environ['GITHUB_RUN_ID'],end,links,pending)
+                history=pending
                 result.update(out)
             except (ValueError,KeyError,TypeError,StopIteration,RuntimeError) as exc:
                 db.rollback()
