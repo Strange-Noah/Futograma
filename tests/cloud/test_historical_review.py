@@ -114,3 +114,14 @@ class HistoricalReview(unittest.TestCase):
         from ops.cloud.historical_frozen_scope import verified_registrations
         with self.assertRaisesRegex(ValueError,'REGISTRATION_EVIDENCE_CONFLICT'):
             verified_registrations(None,{}, {},dict(body='e30=',sha256='bad'))
+
+    def test_new_match_requires_bound_registration_and_digest(self):
+        from ops.cloud.historical_national_fixture import apply_fixture
+        with self.assertRaisesRegex(ValueError,'KNOCKOUT_REQUIRES_VERIFIED_REGISTRATION'):
+            apply_fixture(None,dict(kind='VERIFIED_KNOCKOUT'),None,{})
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root/'bodies').mkdir()
+            (root/'bodies'/('a'*64+'.response')).write_bytes(b'not the expected source')
+            with self.assertRaisesRegex(ValueError,'NATIONAL_SOURCE_DIGEST_MISMATCH'):
+                apply_fixture(None,dict(official=dict(content_sha256='a'*64)),root,{})

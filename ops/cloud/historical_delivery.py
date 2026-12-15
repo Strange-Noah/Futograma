@@ -1338,7 +1338,7 @@ def replay_foundation_minutes(store, handoff, request, matrix, checkpoint, work,
 
 
 
-def replay_retained_national_fixture(store, handoff, request, matrix, checkpoint, work, receipt):
+def replay_retained_national_fixture(store, handoff, request, matrix, checkpoint, work, receipt, config):
     """Replay a new independently verified national fixture without revising accepted rows."""
     from ops.cloud.historical_national_fixture import apply_fixture
     candidate = local_path(read(checkpoint)['candidate'])
@@ -1361,16 +1361,27 @@ def replay_retained_national_fixture(store, handoff, request, matrix, checkpoint
             package.extract(entry, retained, filter='data')
     packet = read(retained / 'national-fixture-input.json')
     packets = packet.get('fixtures') or [packet]
+    registration = None
+    if any(entry.get('kind') == 'VERIFIED_KNOCKOUT' for entry in packets):
+        def pinned(name):
+            item = store.api('GET',store.base + '/contents/' + name + '?ref=' + os.environ['GITHUB_SHA'])
+            return json.loads(store.read_content(item))
+        audit = handoff['workstream_checkpoint']['audit']
+        proof = pinned(audit['registration_source'])
+        if proof['unit'] != request['unit']:
+            raise ValueError('REGISTRATION_UNIT_DIFFERS')
+        frozen = pinned(audit['recovered_frozen_inputs'])['units'][proof['unit']]
+        registration = (frozen, read(ROOT / relative_path(proof['cohorts'])), proof['source'])
     result = Counter()
     outcomes = []
     fields = ('new_matches', 'new_player_facts', 'known_minutes')
     with closing(sqlite3.connect(candidate)) as db, db:
         db.row_factory = sqlite3.Row
         for entry in packets:
-            metrics = apply_fixture(db, entry, retained, unit_window(row))
+            metrics = apply_fixture(db, entry, retained, unit_window(row), registered_scope=registration)
             outcomes.append(metrics)
             result.update({field: metrics[field] for field in fields})
-            replay = apply_fixture(db, entry, retained, unit_window(row))
+            replay = apply_fixture(db, entry, retained, unit_window(row), registered_scope=registration)
             if replay['new_matches'] or replay['new_player_facts']:
                 raise ValueError('RETAINED_NATIONAL_FIXTURE_NOT_IDEMPOTENT')
         if dict(result) != request['expected_increment']:
@@ -1385,6 +1396,30 @@ def replay_retained_national_fixture(store, handoff, request, matrix, checkpoint
                   new_national_numeric_minutes=result['known_minutes'],
                   source_requests=0, ordinary_export='PASS', audit_followup=dict(rounds=0),
                   run=f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}")
+    if registration:
+        from ops.cloud.historical_frozen_scope import verified_registrations, international_scope
+        folder = work / 'post-ingest'
+        folder.mkdir()
+        frozen, cohort, proof = registration
+        window = unit_window(row)
+        with closing(sqlite3.connect(candidate.as_uri() + '?mode=ro', uri=True)) as reader:
+            reader.row_factory = sqlite3.Row
+            registrations = verified_registrations(reader, frozen, cohort, proof)
+            scope = international_scope(reader, frozen, window, registrations)
+        audit, audited, _ = runtime_report(candidate, matrix, request['unit'], handoff, config,
+            folder / 'review.json', request, receipt, 1, frozen=frozen, registrations=registrations)
+        if audited != candidate or audit['audit'].get('status') == 'AUDIT_INPUT_BLOCKER':
+            raise ValueError('NATIONAL_INCREMENT_AUDIT_REQUIRES_REVIEW')
+        audit['run'] = report['run']
+        sync_delivery_matrix(matrix, audit)
+        inputs = write_whole_unit_inputs(folder,request['unit'],candidate,matrix,config,audit)
+        if scope['pending']:
+            inputs['missing'].append('DATED_MEMBERSHIP_OR_MINUTES')
+        report.update(replayed=outcomes, evidence=request['retained_national_fixture'],
+                      audit=audit['audit'], audit_followup=dict(audit['audit_followup'],rounds=1),
+                      observed_national_scope=scope, whole_unit_input_plan=inputs,
+                      input_sha256=handoff['database_sha256'], output_sha256=sha(candidate),
+                      audit_sha256=sha(folder / 'audit-private.json'))
     write(work / 'national-fixture-verdict.json', dict(report=report, replay=outcomes))
     receipt('national-fixture-verified', new_matches=result['new_matches'], new_rows=result['new_player_facts'])
     return report, candidate, matrix
@@ -2092,7 +2127,7 @@ def run_delivery(request_path, entry_path, base_checkout):
         if rebuild_sha or request.get('probe') or request.get('sources'):
             raise ValueError('NATIONAL_FIXTURE_REPLAY_REQUIRES_STANDARD_SCOPE')
         report, candidate, matrix = replay_retained_national_fixture(
-            store, handoff, request, matrix, checkpoint, work, receipt)
+            store, handoff, request, matrix, checkpoint, work, receipt, config)
         write(matrix_path, matrix)
         reports = [report]
     elif request.get('matrix_mode') == 'RETAINED_NATIONAL_OBLIGATION':
@@ -2239,6 +2274,16 @@ def run_delivery(request_path, entry_path, base_checkout):
                      cloud_acceptance=dict(status='ASSETS_AND_DATABASE_READBACK_PASS',
                                            path='historical-cloud-acceptance.json',action=report['run'],
                                            expected_parent=parent))
+        if entry.get('historical_execution'):
+            entry['historical_execution'].update(restore_commit=code)
+        streams = entry.get('workstream_checkpoint', {})
+        if 'foundations' in streams:
+            streams['foundations'].update(candidate=info['version'], source_ready=report['source_ready'],
+                remaining_units=len(matrix['units'])-report['source_ready'])
+        if report.get('audit_sha256') and 'audit' in streams:
+            streams['audit'].setdefault('verified_reviews',{})[report['unit']] = dict(
+                path='historical-cloud-acceptance.json',action=report['run'],database_sha256=report['output_sha256'],
+                code=code,audit_sha256=report['audit_sha256'])
         if report.get('foundation_acceptance'):
             entry['latest_foundation_acceptance'] = report['foundation_acceptance']
         if static_targets:

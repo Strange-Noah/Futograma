@@ -80,7 +80,7 @@ def previous_team_bridge(db, raw, context, home, away):
     return check['home_team_key']
 
 
-def apply_fixture(db, packet, evidence_root, unit):
+def apply_fixture(db, packet, evidence_root, unit, *, registered_scope=None):
     """Apply a retained, independently bound match using the normal selected-player writer."""
     from squad_pipeline.coldstart_national import offlineapply
     from squad_pipeline.international_store import evidence, team
@@ -96,6 +96,11 @@ def apply_fixture(db, packet, evidence_root, unit):
             raise ValueError('RETAINED_NATIONAL_SOURCE_DIGEST_MISMATCH')
         return raw, locator
 
+    if packet.get('kind') == 'VERIFIED_KNOCKOUT':
+        from ops.cloud.historical_knockout import admit
+        if not registered_scope:
+            raise ValueError('KNOCKOUT_REQUIRES_VERIFIED_REGISTRATION')
+        return admit(db, packet, unit, retained, *registered_scope)
     official, _ = retained(packet['official'])
     directory, _ = retained(packet['directory'])
     detail, path = retained(packet['provider'])
