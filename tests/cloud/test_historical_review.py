@@ -48,3 +48,16 @@ class HistoricalReview(unittest.TestCase):
         store.api.assert_called_once_with('GET','/repos/test/git/blobs/a')
         with self.assertRaises(ValueError):
             HistoricalStore.read_content(store, dict(sha='b',encoding='none',content=''))
+
+    def test_ref_visibility_only_retries_unchanged_parent(self):
+        from ops.cloud.historical_delivery import HistoricalStore, GitHubStore, StaleWriter
+        store = HistoricalStore('private/repo','unused','codex/historical-example')
+        def ref(commit):
+            return dict(object=dict(sha=commit))
+        args = ('PATCH',store.base + '/git/refs/heads/' + store.ref,dict(sha='next',force=False))
+        with patch('time.sleep'), patch.object(GitHubStore,'api') as api:
+            api.side_effect = [ref('next'),dict(parents=[dict(sha='base')]),ref('base'),ref('next')]
+            self.assertEqual(store.api(*args),ref('next'))
+            api.side_effect = [ref('next'),dict(parents=[dict(sha='base')]),ref('third')]
+            with self.assertRaises(StaleWriter):
+                store.api(*args)

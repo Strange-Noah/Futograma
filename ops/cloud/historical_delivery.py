@@ -78,6 +78,25 @@ class HistoricalStore(GitHubStore):
                 time.sleep(delay)
 
 
+    def api(self, method, path, data=None, allow404=False):
+        response = super().api(method, path, data, allow404)
+        if method == 'PATCH' and path == self.base + '/git/refs/heads/' + quote(self.ref, safe='/'):
+            if response['object']['sha'] != data['sha'] or data['force'] is not False:
+                raise StaleWriter('HISTORICAL_REF_CONFIRMATION_MISMATCH')
+            commit = super().api('GET', self.base + '/git/commits/' + data['sha'])
+            previous, = commit['parents']
+            for delay in (0, 2, 5, 10):
+                if delay:
+                    time.sleep(delay)
+                seen = super().api('GET', self.base + '/git/ref/heads/' + quote(self.ref, safe='/'))['object']['sha']
+                if seen == data['sha']:
+                    break
+                if seen != previous['sha']:
+                    raise StaleWriter('HISTORICAL_UNEXPECTED_REF')
+            else:
+                raise StaleWriter('HISTORICAL_REF_READBACK_PENDING')
+        return response
+
     def read_content(self, item):
         if item.get('encoding') == 'none':
             blob = self.api('GET', self.base + '/git/blobs/' + item['sha'])
@@ -1723,7 +1742,7 @@ def reconcile_units(store, handoff, request, matrix, candidate, config, work, re
     summary = folder + '/review.json'
     checkpoint = handoff['workstream_checkpoint']['audit']
     checkpoint.update(ready_units=sorted(eligible), latest_review=summary, review_action=action)
-    handoff['next_action'] = 'Resolve verified national scope and mandatory evidence in latest_review before whole-unit acceptance.'
+    handoff['next_action']['review'] = summary
     marker = private('HANDOFF_READY')
     marker.update(actions_url=action, expected_parent=parent)
     records.update({summary:report, 'historical-handoff.json':handoff, freeze_path:index, 'HANDOFF_READY':marker})
@@ -1934,7 +1953,37 @@ def run_delivery(request_path, entry_path, base_checkout):
                 approved_plan_present=unit_key in config.get('unit_plans', {}))
         receipt('acceptance-input-inventory', **inventory, recovered_observed_freezes=recovered)
         return
-    if request.get('matrix_mode') in {'RETAINED_CLUB_FIXTURE', 'RETAINED_CLUB_BENCH_REPORT'}:
+    if request.get('matrix_mode') == 'SERIAL_RETAINED_BENCH':
+        tasks = request['tasks']
+        if (not 1 <= len(tasks) <= 4 or len({item['unit'] for item in tasks}) != len(tasks)
+                or request['unit'] != tasks[0]['unit'] or adopted or rebuild_sha or request.get('sources')
+                or any(item['matrix_mode'] != 'RETAINED_CLUB_BENCH_REPORT'
+                       or item['expected_increment']['supplemented'] <= 0 for item in tasks)):
+            raise ValueError('INVALID_RETAINED_BENCH_BATCH')
+        reports = []
+        previous = handoff['database_sha256']
+        for number, task in enumerate(tasks):
+            if store.head()[0] != parent:
+                raise StaleWriter('HISTORICAL_BATCH_PARENT_MOVED')
+            folder = work / f'retained-{number}'
+            folder.mkdir()
+            result, candidate, matrix = replay_retained_club_fixtures(
+                store, dict(handoff, database_sha256=previous), task, matrix, checkpoint, folder, receipt)
+            after = sha(candidate)
+            if previous == after or not result['counts']['minutes_recovered']:
+                raise ValueError('NO_VERIFIED_BENCH_INCREMENT')
+            result.update(input_sha256=previous, output_sha256=after, evidence=task['retained_club_fixture'])
+            previous = after
+            reports.append(result)
+            write(folder / 'verified.json', result)
+        report = dict(reports[-1], mode=request['matrix_mode'], units=reports,
+                      counts={field:sum(r['counts'][field] for r in reports) for field in reports[0]['counts']})
+        report.pop('input_sha256')
+        report.pop('evidence')
+        report.pop('unit')
+        write(matrix_path, matrix)
+        write(work / 'scope.json', report)
+    elif request.get('matrix_mode') in {'RETAINED_CLUB_FIXTURE', 'RETAINED_CLUB_BENCH_REPORT'}:
         if rebuild_sha or request.get('probe') or request.get('sources'):
             raise ValueError('CLUB_FIXTURE_REPLAY_REQUIRES_STANDARD_SCOPE')
         report, candidate, matrix = replay_retained_club_fixtures(
