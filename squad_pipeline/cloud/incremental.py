@@ -57,12 +57,19 @@ def run(database,work,isolated=False,at=None):
     # Actual failed discoveries are durable tasks, so the scan checkpoint can advance without losing them.
     db.execute('INSERT OR REPLACE INTO pipeline_checkpoints VALUES(?,?)',('international',end.isoformat()));db.commit();db.close()
     from .. import live_ingest
+    recovery={}
+    def recover(db,club_client,report):
+        from ops.cloud.club_reconciliation import daily
+        club_client.blocked.update(client.blocked)
+        recovery.update(daily(db,club_client,report,captures,settings['club_recovery'],start,end,asset_ref))
+        return recovery
     previous=live_ingest.DB;live_ingest.DB=Path(database)
-    try:club_code=live_ingest.run(types.SimpleNamespace(preflight=False,recheck=False,budget=160,max_details=72 if isolated and settings["lookback_hours"]>72 else 36,isolated_prelaunch=isolated))
+    try:club_code=live_ingest.run(types.SimpleNamespace(preflight=False,recheck=False,budget=160,max_details=72 if isolated and settings["lookback_hours"]>72 else 36,isolated_prelaunch=isolated,
+        recover=recover if settings.get('club_recovery') else None))
     finally:live_ingest.DB=previous
     from ..canonical_adapters import reconcile_failed_sources
     db=sqlite3.connect(database);db.row_factory=sqlite3.Row;reconcile_failed_sources(db);db.commit();db.close()
-    if client.records:
+    if client.records or recovery:
         from ..live_sources import OUT
         log=OUT/'http_requests.jsonl'
         if log.is_file():
@@ -71,9 +78,12 @@ def run(database,work,isolated=False,at=None):
                 if item.get('path') and item.get('sha256') and str(item.get('request_timestamp',''))>=str(at.date()):captures.append(item)
     archive=work/'daily-evidence.tar.gz'
     with tarfile.open(archive,'w:gz') as t:
+        packed=set()
         for item in captures:
             if not item.get('path'):continue
-            raw=ROOT/item['path']
+            if item['path'] in packed:continue
+            packed.add(item['path'])
+            raw=(ROOT/item['path']).resolve()
             if not raw.is_relative_to(ROOT):raise ValueError('EVIDENCE_OUTSIDE_RUNNER')
             if raw.is_file():
                 assert hashlib.sha256(raw.read_bytes()).hexdigest()==item['sha256'];t.add(raw,arcname=item['path'])
@@ -81,4 +91,4 @@ def run(database,work,isolated=False,at=None):
                 if not metadata.exists():
                     with metadata.open('x') as f:json.dump(item,f)
                     t.add(metadata,arcname='metadata/'+metadata.name)
-    return dict(roster=roster,club_exit=club_code,national=national,retained_profiles_available=len(retained),evidence_archive=str(archive),evidence_tag=asset_ref,isolated=isolated,formal_ingestion=not isolated)
+    return dict(roster=roster,club_exit=club_code,club_recovery=recovery,national=national,retained_profiles_available=len(retained),evidence_archive=str(archive),evidence_tag=asset_ref,isolated=isolated,formal_ingestion=not isolated)

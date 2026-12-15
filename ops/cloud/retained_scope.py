@@ -22,6 +22,24 @@ from squad_pipeline.source_redirects import fetch_fixture_discovery
 
 
 def records(archive):
+    # During the daily run the same evidence has not yet been packed.
+    if isinstance(archive, (list,tuple)):
+        seen=set()
+        for rec in archive:
+            if rec.get('http_status')!=200 or rec.get('status')!='SUCCESS':
+                continue
+            key=(rec['url'],rec.get('purpose'),rec['sha256'])
+            if key in seen:
+                continue
+            raw=(ROOT/rec['path']).resolve()
+            if not raw.is_relative_to(ROOT) or not raw.is_file() or raw.stat().st_size>6000000:
+                raise ValueError('INVALID_SOURCE_BODY')
+            b=raw.read_bytes()
+            if hashlib.sha256(b).hexdigest()!=rec['sha256']:
+                raise ValueError('RETAINED_CAPTURE_HASH')
+            seen.add(key)
+            yield rec,b.decode('utf-8','replace')
+        return
     with tarfile.open(archive) as package:
         for item in package.getmembers():
             if not item.isfile() or not item.name.startswith('metadata/') or not item.name.endswith('.metadata.json'):

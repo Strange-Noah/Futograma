@@ -272,6 +272,8 @@ def run(args):
  # Queue any work over the daily detail budget; never silently drop it.
  for c in selected[args.max_details:]:task(db,c,dict(status='PENDING',error='DAILY_DETAIL_BUDGET_DEFERRED'),runid)
  if not args.preflight:
+  if getattr(args,'recover',None):
+   report['club_recovery']=args.recover(db,client,report)
   for tid in CLUBS:
    for p in db.execute('SELECT DISTINCT player_id FROM player_match_minutes WHERE club_id=?',(tid,)):correction_rollups(db,tid,p[0],asof,asof)
    if all(x['status']=='SUCCESS' for x in report['catalogs'] if x['club_id']==tid) and not any(x['club_id']==tid for x in report['coverage_limitations']):db.execute('INSERT OR REPLACE INTO live_checkpoints VALUES(?,?,?,?,?)',(tid,'COMPLETED_RUN',asof,'SUCCESS',runid))

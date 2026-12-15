@@ -410,8 +410,13 @@ def apply(db, archive, cfg, client):
     fetch=official_fetcher(client,cfg.get('directories',{}),cache)
     for mid,claims in sorted(scope.items(),key=lambda i:(i[1][0]["competition_key"]=="42",i[0])):
         f=claims[0]
+        if cfg.get('bounds') and not cfg['bounds'][0]<=instant(f['kickoff'])<=cfg['bounds'][1]:
+            continue
         if any(any(c[k]!=f[k] for k in ('home','away','kickoff','competition_key')) for c in claims):
-            raise ValueError('CONFLICTING_HISTORY')
+            if not cfg.get('bounds'):
+                raise ValueError('CONFLICTING_HISTORY')
+            results.append(dict(fixture=mid,status='OPEN',error='CONFLICTING_HISTORY'))
+            continue
         for club in sorted({int(c['represented_team_provider_id']) for c in claims}):
             day=f['kickoff'][:10]
             if db.execute('SELECT 1 FROM player_match_minutes p JOIN matches m USING(match_id) WHERE club_id=? AND m.local_date=?',(club,day)).fetchone():
@@ -420,6 +425,8 @@ def apply(db, archive, cfg, client):
             results.append(result)
             try:
                 relevant=[r for r in tasks if r['club_id']==club and r['match_date']==day]
+                # Never select an unrelated or absent body from an older queue entry.
+                relevant=[r for r in relevant if (json.loads(r['evidence_json']).get('source') or {}).get('sha256') in sheets]
                 if not relevant:
                     relevant=resolve_directory(client,f,club,sheets,end,pages,cache)
                 if urlsplit(f['url']).hostname!='www.fotmob.com':
@@ -427,6 +434,7 @@ def apply(db, archive, cfg, client):
                 src,b=cache.get(f['url']) or fetch_fixture_discovery(client,f['url'],'independent_club_directory')
                 if src.get('status')!='SUCCESS':
                     raise ValueError(str(src.get('error') or src.get('http_status')))
+                cache[f['url']]=(src,b)
                 src=dict(src,provider='FotMob',provider_match_id=mid,acquired_at=src['response_timestamp'])
                 match=parse_public_club_match(b.decode('utf-8','replace'),src,f,claims)
                 task=min(relevant,key=lambda t:t['provider']!='Sky')
@@ -462,6 +470,26 @@ def apply(db, archive, cfg, client):
                 result['error']=type(exc).__name__+':'+str(exc)[:180]
             print('RECONCILE',json.dumps({k:v for k,v in result.items() if k!='source'}),flush=True)
     return results
+
+
+def daily(db, client, report, profiles, settings, start, end, asset):
+    """Spend only unused club requests, in the original run and transaction domain."""
+    limit=settings.get('max_requests',0)
+    if type(limit) is not int or limit<0:
+        raise ValueError('INVALID_RECOVERY_BUDGET')
+    spent=client.calls
+    available=min(limit,max(0,client.budget-spent))
+    if not available:
+        return dict(requests=0,budget=0,results=[],state='NO_BUDGET')
+    start=min([start]+[instant(row['from_utc']) for row in report.get('missed_window_catchup',[])])
+    cfg=dict(start=start.date().isoformat(),end=end.date().isoformat(),asset=asset,
+             bounds=(start,end),directories=settings.get('directories',{}))
+    # This hook runs after primary ingestion. Preserve rate limits, blocked hosts and robots.
+    client.budget=spent+available
+    client.hosts={'www.uefa.com','www.skysports.com','www.fotmob.com'}
+    results=apply(db,profiles+client.records,cfg,client)
+    return dict(requests=client.calls-spent,budget=available,results=results,
+                state='OPEN' if any(r['status']=='OPEN' for r in results) else 'CHECKED')
 
 
 def run(database,work,isolated=False):
