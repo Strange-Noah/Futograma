@@ -180,7 +180,7 @@ def catalogs(raw,provider,tid,asof):
     out.append(dict(url=url,date=m[1],provider=provider,club_id=tid,catalog_completed=scored if anchor else m[1]<asof))
  else:
   for payload in re.findall(r'data-state="([^"<>]*&quot;matchURL&quot;[^"<>]*)"',raw):
-   d=json.loads(html.unescape(payload));ds=re.sub(r'(\d)(?:st|nd|rd|th)\b',r'\1',d['start']['date']);year=int(asof[:4]);md=datetime.strptime(ds,'%A %d %B');year=year-1 if md.month>int(asof[5:7])+6 else year;date_=md.replace(year=year).date().isoformat();path=d['matchURL'];parts=path.rsplit('/',1);url='https://www.skysports.com'+parts[0]+'/teams/'+parts[1]
+   d=json.loads(html.unescape(payload));ds=re.sub(r'(\d)(?:st|nd|rd|th)\b',r'\1',d['start']['date']);year=int(asof[:4]);md=datetime.strptime(ds+' 2000','%A %d %B %Y');year=year-1 if md.month>int(asof[5:7])+6 else year;date_=md.replace(year=year).date().isoformat();path=d['matchURL'];parts=path.rsplit('/',1);url='https://www.skysports.com'+parts[0]+'/teams/'+parts[1]
    out.append(dict(url=url,date=date_,provider=provider,club_id=tid,catalog_completed=bool(d['isResult']) and d['status']=='FT',catalog_provider_id=str(d['id']),catalog_competition=d['competition']['name']['full'],catalog_home=canon(d['teams']['home']['name']['full']),catalog_away=canon(d['teams']['away']['name']['full']),date_precision='CURRENT_MONTH_DIRECTORY;DETAIL_VERIFIES_YEAR_AND_KICKOFF',catalog_team_labels={side:dict(provider_team_id=str(d['teams'][side].get('id','')),full_name=d['teams'][side]['name']['full'],short_name=d['teams'][side]['name'].get('short')) for side in ('home','away')}))
  if not out:raise ParseError('EMPTY_DIRECTORY_IS_NOT_NO_MATCHES')
  return out

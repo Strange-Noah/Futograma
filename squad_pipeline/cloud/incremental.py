@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 from .hosted_guard import require_hosted
 from ..core import ROOT,BASE
 from ..live_sources import Client,HOSTS
-from ..source_redirects import fetch_public_redirects
+from ..source_redirects import fetch_fixture_discovery
 from ..international_incremental import acquire
 from ..minute_reconciliation import apply_existing
 
@@ -28,8 +28,20 @@ def run(database,work,isolated=False,at=None):
     os.environ.update(FUTBOL_DATABASE_PATH=str(database),FUTBOL_SETTINGS_PATH=str(ROOT/'ops/cloud/runtime.json'),FUTBOL_RUN_ORIGIN='github_actions_isolated_prelaunch' if isolated else 'github_actions_automatic')
     client=Client('daily-national-'+os.environ['GITHUB_RUN_ID'],budget=750);captures=[]
     HOSTS.update({'www.mancity.com','www.arsenal.com','fcbayern.com','www.psg.fr','www.fcbarcelona.com','www.inter.it','www.fotmob.com'})
+    retained_path = os.environ.get('FUTOGRAMA_ISOLATED_RETAINED_PROFILES')
+    retained = json.loads(Path(retained_path).read_text()) if isolated and retained_path else {}
     def fetch(url,purpose):
-        r,b=fetch_public_redirects(client,url,purpose);r=dict(r,provider='Sky' if 'www.skysports.com/' in url else 'FotMob');captures.append(r)
+        if url in retained:
+            r = retained[url]
+            source_path = (ROOT / r['path']).resolve()
+            if not source_path.is_relative_to(ROOT):
+                raise ValueError('RETAINED_PROFILE_OUTSIDE_RUNNER')
+            b = source_path.read_bytes()
+            if hashlib.sha256(b).hexdigest() != r['sha256']:
+                raise ValueError('RETAINED_PROFILE_HASH_MISMATCH')
+            captures.append(r)
+            return r,b.decode('utf-8','replace')
+        r,b=fetch_fixture_discovery(client,url,purpose);r=dict(r,provider='Sky' if 'www.skysports.com/' in url else 'FotMob');captures.append(r)
         if r['status']!='SUCCESS':raise ValueError('SOURCE_UNAVAILABLE:'+str(r.get('error') or 'HTTP_'+str(r.get('http_status'))))
         return r,b.decode('utf-8','replace')
     from ..roster_refresh import refresh
@@ -46,7 +58,7 @@ def run(database,work,isolated=False,at=None):
     db.execute('INSERT OR REPLACE INTO pipeline_checkpoints VALUES(?,?)',('international',end.isoformat()));db.commit();db.close()
     from .. import live_ingest
     previous=live_ingest.DB;live_ingest.DB=Path(database)
-    try:club_code=live_ingest.run(types.SimpleNamespace(preflight=False,recheck=False,budget=160,max_details=36,isolated_prelaunch=isolated))
+    try:club_code=live_ingest.run(types.SimpleNamespace(preflight=False,recheck=False,budget=160,max_details=72 if isolated and settings["lookback_hours"]>72 else 36,isolated_prelaunch=isolated))
     finally:live_ingest.DB=previous
     from ..canonical_adapters import reconcile_failed_sources
     db=sqlite3.connect(database);db.row_factory=sqlite3.Row;reconcile_failed_sources(db);db.commit();db.close()
@@ -69,4 +81,4 @@ def run(database,work,isolated=False,at=None):
                 if not metadata.exists():
                     with metadata.open('x') as f:json.dump(item,f)
                     t.add(metadata,arcname='metadata/'+metadata.name)
-    return dict(roster=roster,club_exit=club_code,national=national,evidence_archive=str(archive),evidence_tag=asset_ref,isolated=isolated,formal_ingestion=not isolated)
+    return dict(roster=roster,club_exit=club_code,national=national,retained_profiles_available=len(retained),evidence_archive=str(archive),evidence_tag=asset_ref,isolated=isolated,formal_ingestion=not isolated)

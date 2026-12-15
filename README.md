@@ -11,11 +11,11 @@ GitHub Actions runs acquisition and publication separately. This public reposito
 - `squad_pipeline/` handles sources, identity, rosters and match facts. Its `cloud/` package handles incremental updates, snapshots, gates and exports.
 - `ops/cloud/` contains hosted entry points and workflow templates. Deployed workflows and pinned source revisions determine what actually runs.
 - `web/` contains HTML, CSS and JavaScript. Pages stages these files with version-checked JSON.
-- The historical pipeline runs on a separate reviewed revision. See the [module map](docs/ARCHITECTURE.md) before assuming a feature is on main.
+- Historical work stays on its own separate revision. See the [module map](docs/ARCHITECTURE.md) before assuming a feature is on main.
 
 ## Development
 
-Use Python 3.12+ and Node for syntax checks. From a clean checkout run
+Use Python 3.14 (the supported Actions version) and Node for syntax checks. From a clean checkout run
 
 ```sh
 python -m pip install -r requirements-cloud.txt

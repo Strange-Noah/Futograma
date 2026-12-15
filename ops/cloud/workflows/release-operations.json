@@ -43,21 +43,21 @@
       "runs-on": "ubuntu-latest",
       "env": {
         "GITHUB_TOKEN": "${{ github.token }}",
-        "EXPECTED_CODE_SHA": "CODE_SHA_PLACEHOLDER",
-        "FUTOGRAMA_APPROVED_CODE_SHA": "CODE_SHA_PLACEHOLDER",
+        "FUTOGRAMA_APPROVED_CODE_SHA": "__APPROVED_SHA__",
         "FUTOGRAMA_RELEASE_APPROVAL": "${{ inputs.approval }}",
         "OPERATION": "${{ inputs.operation }}",
         "SOURCE_REF": "${{ inputs.source_ref }}",
         "SOURCE_HEAD": "${{ inputs.expected_source_head }}",
         "PRODUCTION_HEAD": "${{ inputs.expected_production_head }}",
-        "DATABASE_SHA": "${{ inputs.expected_sqlite_sha256 }}"
+        "DATABASE_SHA": "${{ inputs.expected_sqlite_sha256 }}",
+        "PYTHONPATH": "${{ github.workspace }}"
       },
       "steps": [
         {
           "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
           "with": {
             "repository": "Strange-Noah/Futograma",
-            "ref": "CODE_SHA_PLACEHOLDER",
+            "ref": "${{ env.EXPECTED_CODE_SHA }}",
             "persist-credentials": false
           }
         },
@@ -68,12 +68,19 @@
           }
         },
         {
-          "run": "python -m ops.cloud.phase3_ci_gate"
+          "run": "python -m ops.cloud.phase3_ci_gate",
+          "id": "software",
+          "name": "Verify reviewed software and exact CI"
         },
         {
           "run": "python -m ops.cloud.release_ops --operation \"$OPERATION\" --source-ref \"$SOURCE_REF\" --expected-source-head \"$SOURCE_HEAD\" --expected-production-head \"$PRODUCTION_HEAD\" --expected-sqlite-sha256 \"$DATABASE_SHA\""
         }
       ]
     }
+  },
+  "env": {
+    "EXPECTED_CODE_SHA": "__APPROVED_SHA__",
+    "REPORTING_CODE_SHA": "__APPROVED_SHA__",
+    "REVIEWED_SOFTWARE": "__SOFTWARE_RECEIPT__"
   }
 }
