@@ -86,6 +86,9 @@ def with_audits(original):
             for item in previous:target.addfile(item,previous.extractfile(item) if item.isfile() else None)
             for path in (work/'audits').rglob('*'):
                 if path.is_file():target.add(path,arcname='audits/'+str(path.relative_to(work/'audits')))
+        if any(row.get('retry_state')=='PENDING' for row in result.get('club_recovery',{}).get('results',[])):
+            from ops.cloud.club_reconciliation import bind_daily_archive
+            bind_daily_archive(database,result['evidence_tag'],combined)
         print(json.dumps(dict(supplementary_audits=summary),ensure_ascii=False))
         return dict(result,audits=summary,evidence_archive=str(combined))
     return update

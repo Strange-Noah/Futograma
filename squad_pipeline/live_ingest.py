@@ -234,7 +234,9 @@ def run(args):
    except Exception as e:
     report['catalogs'].append(dict(club_id=tid,provider=provider,status='SOURCE_UNAVAILABLE',error=type(e).__name__+':'+str(e)))
  # Durable outstanding work survives catalog truncation, but runs are bounded and retry times respected.
- candidates.extend(pending.due_candidates(db));db.commit()
+ due=pending.due_candidates(db)
+ candidates.extend(c for c in due if c.get('task_kind')!='CLUB_CROSSCHECK')
+ db.commit()
  seen=set();selected=[]
  for c in sorted(candidates,key=lambda x:(x['date'],x['provider']!='Torlytics'),reverse=True):
   if c['url'] not in seen:seen.add(c['url']);selected.append(c)
@@ -273,7 +275,7 @@ def run(args):
  for c in selected[args.max_details:]:task(db,c,dict(status='PENDING',error='DAILY_DETAIL_BUDGET_DEFERRED'),runid)
  if not args.preflight:
   if getattr(args,'recover',None):
-   report['club_recovery']=args.recover(db,client,report)
+   report['club_recovery']=args.recover(db,client,report,[c for c in due if c.get('task_kind')=='CLUB_CROSSCHECK'])
   for tid in CLUBS:
    for p in db.execute('SELECT DISTINCT player_id FROM player_match_minutes WHERE club_id=?',(tid,)):correction_rollups(db,tid,p[0],asof,asof)
    if all(x['status']=='SUCCESS' for x in report['catalogs'] if x['club_id']==tid) and not any(x['club_id']==tid for x in report['coverage_limitations']):db.execute('INSERT OR REPLACE INTO live_checkpoints VALUES(?,?,?,?,?)',(tid,'COMPLETED_RUN',asof,'SUCCESS',runid))

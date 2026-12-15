@@ -58,10 +58,10 @@ def run(database,work,isolated=False,at=None):
     db.execute('INSERT OR REPLACE INTO pipeline_checkpoints VALUES(?,?)',('international',end.isoformat()));db.commit();db.close()
     from .. import live_ingest
     recovery={}
-    def recover(db,club_client,report):
+    def recover(db,club_client,report,due):
         from ops.cloud.club_reconciliation import daily
         club_client.blocked.update(client.blocked)
-        recovery.update(daily(db,club_client,report,captures,settings['club_recovery'],start,end,asset_ref))
+        recovery.update(daily(db,club_client,report,captures,settings['club_recovery'],start,end,asset_ref,due,work))
         return recovery
     previous=live_ingest.DB;live_ingest.DB=Path(database)
     try:club_code=live_ingest.run(types.SimpleNamespace(preflight=False,recheck=False,budget=160,max_details=72 if isolated and settings["lookback_hours"]>72 else 36,isolated_prelaunch=isolated,

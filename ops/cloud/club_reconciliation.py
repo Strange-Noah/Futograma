@@ -20,6 +20,7 @@ from squad_pipeline.identity_registry import lookup
 from squad_pipeline.source_player_registration import register
 from squad_pipeline.identity_pipeline import variants
 from squad_pipeline.minute_policy import select
+from squad_pipeline import pending_matches as retry
 
 
 def bind(f, sheet, claim, match):
@@ -419,6 +420,15 @@ def apply(db, archive, cfg, client):
             continue
         for club in sorted({int(c['represented_team_provider_id']) for c in claims}):
             day=f['kickoff'][:10]
+            task_key=(club,str(mid))
+            if 'only' in cfg and task_key not in cfg['only']:
+                continue
+            probe=dict(task_kind='CLUB_CROSSCHECK',club_id=club,date=day,provider='FotMob',
+                       provider_match_id=str(mid),url=f['url'],archive_tag=cfg['asset'])
+            if cfg.get('bounds') and not cfg.get('only') and db.execute(
+                    "SELECT 1 FROM match_retry_queue WHERE match_key=? AND state!='RESOLVED'",
+                    (retry.key(probe),)).fetchone():
+                continue
             if db.execute('SELECT 1 FROM player_match_minutes p JOIN matches m USING(match_id) WHERE club_id=? AND m.local_date=?',(club,day)).fetchone():
                 continue
             result=dict(club_id=club,match_date=day,competition=f['competition_key'],fixture=mid,status='OPEN')
@@ -468,11 +478,47 @@ def apply(db, archive, cfg, client):
             except (ValueError,KeyError,TypeError,StopIteration,RuntimeError) as exc:
                 db.rollback()
                 result['error']=type(exc).__name__+':'+str(exc)[:180]
+            if cfg.get('bounds'):
+                previous=cfg.get('only',{}).get(task_key)
+                failure=dict(result,status='SOURCE_UNAVAILABLE')
+                # Only a transient source failure gets a new retry. Existing quarantines stay separate.
+                if previous or (result['status']=='OPEN' and retry.classify(failure,probe,cfg['bounds'][1])[1]):
+                    retry.observe(db,previous or probe,failure if result['status']=='OPEN' else result,
+                                  os.environ['GITHUB_RUN_ID'],cfg['bounds'][1])
+                    db.commit()
+                    result['retry_state']=db.execute('SELECT state FROM match_retry_queue WHERE match_key=?',
+                                                    (retry.key(probe),)).fetchone()[0]
             print('RECONCILE',json.dumps({k:v for k,v in result.items() if k!='source'}),flush=True)
     return results
 
 
-def daily(db, client, report, profiles, settings, start, end, asset):
+def bind_daily_archive(database, tag, archive):
+    """Bind outstanding cross-checks to the exact evidence uploaded before publication."""
+    with closing(sqlite3.connect(database)) as db, db:
+        digest=None
+        for key,encoded in db.execute("SELECT match_key,candidate_json FROM match_retry_queue WHERE state='PENDING'").fetchall():
+            task=json.loads(encoded)
+            if task.get('task_kind')=='CLUB_CROSSCHECK' and task['archive_tag']==tag and 'archive_digest' not in task:
+                digest=digest or sha(archive)
+                task['archive_digest']=digest
+                db.execute('UPDATE match_retry_queue SET candidate_json=? WHERE match_key=?',(json.dumps(task),key))
+
+
+def previous_input(tag, digest, work):
+    import re
+    if not re.fullmatch(r'daily-evidence-\d+',tag) or not re.fullmatch(r'[a-f0-9]{64}',digest):
+        raise ValueError('UNBOUND_RECOVERY_ARCHIVE')
+    store=release.store('main')
+    published=store.api('GET',store.base+'/releases/tags/'+tag)
+    [asset]=[r for r in published['assets'] if r['name']=='daily-with-audits.tar.gz']
+    archive=work/(tag+'.tar.gz')
+    store.download(asset['id'],archive)
+    if sha(archive)!=digest:
+        raise ValueError('CHANGED_RECOVERY_ARCHIVE')
+    return archive
+
+
+def daily(db, client, report, profiles, settings, start, end, asset, due=(), work=None):
     """Spend only unused club requests, in the original run and transaction domain."""
     limit=settings.get('max_requests',0)
     if type(limit) is not int or limit<0:
@@ -487,7 +533,19 @@ def daily(db, client, report, profiles, settings, start, end, asset):
     # This hook runs after primary ingestion. Preserve rate limits, blocked hosts and robots.
     client.budget=spent+available
     client.hosts={'www.uefa.com','www.skysports.com','www.fotmob.com'}
-    results=apply(db,profiles+client.records,cfg,client)
+    primary=profiles+client.records
+    results=[]
+    # Oldest group first, at most one retained archive per scheduled run.
+    if due:
+        tag=due[0]['archive_tag']
+        group=[c for c in due if c['archive_tag']==tag]
+        [digest]={c['archive_digest'] for c in group}
+        archive=previous_input(tag,digest,work)
+        first=min(c['date'] for c in group)
+        scoped=dict(cfg,start=first,asset=tag,bounds=(instant(first+'T00:00:00Z'),end),
+                    only={(c['club_id'],str(c['provider_match_id'])):c for c in group})
+        results.extend(apply(db,archive,scoped,client))
+    results.extend(apply(db,primary,cfg,client))
     return dict(requests=client.calls-spent,budget=available,results=results,
                 state='OPEN' if any(r['status']=='OPEN' for r in results) else 'CHECKED')
 

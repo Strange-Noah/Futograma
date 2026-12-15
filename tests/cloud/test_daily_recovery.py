@@ -53,3 +53,37 @@ class DailyRecovery(unittest.TestCase):
                 list(records([row]))
             with self.assertRaisesRegex(ValueError,'INVALID_SOURCE_BODY'):
                 list(records([dict(row,path='../outside')]))
+
+    def test_delayed_task_uses_only_the_original_archive(self):
+        from ops.cloud.club_reconciliation import bind_daily_archive,previous_input
+        from squad_pipeline import pending_matches as retry
+        import sqlite3,json,shutil
+        from contextlib import closing
+        with tempfile.TemporaryDirectory(dir=ROOT) as folder:
+            work=Path(folder)
+            asset=work/'daily-with-audits.tar.gz'
+            asset.write_bytes(b'retained')
+            database=work/'db'
+            task=dict(club_id=1,provider='FotMob',provider_match_id='5',date='2026-01-01',
+                      url='https://www.fotmob.com/fixture',task_kind='CLUB_CROSSCHECK',archive_tag='daily-evidence-1')
+            with closing(sqlite3.connect(database)) as db,db:
+                db.row_factory=sqlite3.Row
+                retry.migrate(db)
+                retry.observe(db,task,dict(status='SOURCE_UNAVAILABLE',error='TimeoutError'),'a',self.start)
+                self.assertFalse(retry.due_candidates(db,self.start))
+            bind_daily_archive(database,'daily-evidence-1',asset)
+            with closing(sqlite3.connect(database)) as db, db:
+                db.row_factory=sqlite3.Row
+                [due]=retry.due_candidates(db,self.end)
+                self.assertEqual(due['task_kind'],'CLUB_CROSSCHECK')
+                with patch('ops.cloud.club_reconciliation.release.store') as store:
+                    store.return_value.base='repo'
+                    store.return_value.api.return_value={'assets':[dict(name=asset.name,id=1)]}
+                    store.return_value.download.side_effect=lambda _,path:shutil.copyfile(asset,path)
+                    restored=previous_input(due['archive_tag'],due['archive_digest'],work)
+                    self.assertEqual(restored.read_bytes(),b'retained')
+                    asset.write_bytes(b'changed')
+                    with self.assertRaisesRegex(ValueError,'CHANGED_RECOVERY_ARCHIVE'):
+                        previous_input(due['archive_tag'],due['archive_digest'],work)
+                retry.observe(db,due,dict(status='NEW_MATCH',match_id='m'),'b',self.end)
+                self.assertEqual(db.execute('select state from match_retry_queue').fetchone()[0],'RESOLVED')
