@@ -131,6 +131,7 @@ class HistoricalStore(GitHubStore):
             item = self.api('GET', self.base + '/contents/' + path + '?ref=' + actual)
             if self.read_content(item) != body:
                 raise ValueError('FOUNDATION_PROMOTION_READBACK_DIFFERS:' + path)
+        return actual
 
 
 class DeliveryReceipt:
@@ -1662,6 +1663,27 @@ def verify_foundation(store, request, row, candidate, work):
     return report, verdict
 
 
+def next_review(request, report, prior, eligible, verified):
+    """One bounded follow-on job, only for changed inputs after measured progress."""
+    queue = request.get('next_review_units', [])
+    if not queue or request.get('continuation_of'):
+        return []
+    if (not isinstance(queue, list) or len(queue) > 3 or len(set(queue)) != len(queue)
+            or not set(queue) <= eligible - set(report['audits'])):
+        raise ValueError('INVALID_FOLLOWUP_SCOPE')
+    advanced = False
+    for key, result in report['audits'].items():
+        metrics = result['audit'].get('metrics', {})
+        if not result.get('audit_sha256') or metrics.get('conflicts', 1):
+            return []
+        if prior.get(key) is not None and metrics['source_work_required'] < prior[key]:
+            advanced = True
+    if not advanced:
+        return []
+    return [k for k in queue if verified.get(k, {}).get('database_sha256') != report['database']
+            or verified[k].get('code') != report['code']]
+
+
 def reconcile_units(store, handoff, request, matrix, candidate, config, work, receipt, parent):
     """Recount the authoritative snapshots and audit open scopes without promoting partial facts."""
     from ops.cloud.historical_batch import recount
@@ -1687,6 +1709,10 @@ def reconcile_units(store, handoff, request, matrix, candidate, config, work, re
                   units={}, audits={}, corrected=[], recovered=[], open_inputs={})
     records = {}
     folder = 'reports/historical/' + os.environ['GITHUB_RUN_ID']
+    if request.get('continuation_of'):
+        folder += '/continuation'
+    prior = {k: rows[k].get('audit_execution', {}).get('metrics', {}).get('source_work_required')
+             for k in targets}
     for key, row in rows.items():
         snapshot = snapshots.get(key)
         db = ROOT / relative_path(snapshot['database']) if snapshot else candidate
@@ -1757,11 +1783,22 @@ def reconcile_units(store, handoff, request, matrix, candidate, config, work, re
     summary = folder + '/review.json'
     checkpoint = handoff['workstream_checkpoint']['audit']
     checkpoint.update(ready_units=sorted(eligible), latest_review=summary, review_action=action)
+    verified = checkpoint.setdefault('verified_reviews', {})
+    for key, result in report['audits'].items():
+        if result.get('audit_sha256'):
+            verified[key] = dict(path=summary, audit_sha256=result['audit_sha256'],
+                                 database_sha256=report['database'], code=report['code'])
+    follow = next_review(request, report, prior, eligible, verified)
+    report['next_units'] = follow
+    checkpoint['next_review_units'] = follow
     handoff['next_action']['review'] = summary
     marker = private('HANDOFF_READY')
     marker.update(actions_url=action, expected_parent=parent)
     records.update({summary:report, 'historical-handoff.json':handoff, freeze_path:index, 'HANDOFF_READY':marker})
-    store.publish_foundation_receipt(parent, matrix_bytes, records)
+    published = store.publish_foundation_receipt(parent, matrix_bytes, records)
+    if follow:
+        with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+            print('verified_head=' + published, file=output)
     receipt('matrix-readback', checked=len(rows), recovered=report['recovered'], corrected=report['corrected'])
 
 
@@ -1801,6 +1838,20 @@ def run_delivery(request_path, entry_path, base_checkout):
     ref = handoff['data_ref']
     repository = os.environ['GITHUB_REPOSITORY']
     parent = os.environ['GITHUB_SHA']
+    follow_head = os.environ.get('HISTORICAL_VERIFIED_HEAD')
+    if follow_head:
+        marker = read(entry_path.parent / 'HANDOFF_READY')
+        tasks = handoff['workstream_checkpoint']['audit']['next_review_units']
+        if (not tasks or os.environ['GITHUB_EVENT_NAME'] != 'push'
+                or request.get('probe') != 'matrix-review' or not set(tasks) <= set(request['next_review_units'])
+                or marker['expected_parent'] != parent or marker['actions_url'].split('/')[-1] != os.environ['GITHUB_RUN_ID']
+                or subprocess.check_output(['git','rev-parse','HEAD^'],cwd=entry_path.parent,text=True).strip()!=parent
+                or subprocess.check_output(['git','rev-parse','HEAD'],cwd=entry_path.parent,text=True).strip()!=follow_head):
+            raise StaleWriter('HISTORICAL_CONTINUATION_MISMATCH')
+        request = dict(mode='deliver', probe='matrix-review', expected_parent=follow_head,
+                       continuation_of=parent, unit=tasks[0], retained_audit_units=tasks,
+                       database_sha256=handoff['database_sha256'],code_commit=request['code_commit'])
+        parent = follow_head
     if (repository != 'Strange-Noah/Futograma-data' or not ref.startswith('codex/historical-')
             or os.environ['GITHUB_REF'] != 'refs/heads/' + ref):
         raise ValueError('ISOLATED_HISTORICAL_RUNNER_REQUIRED')
@@ -1816,6 +1867,8 @@ def run_delivery(request_path, entry_path, base_checkout):
     temp.mkdir(exist_ok=False)
     receipt = DeliveryReceipt(store, pointer['current']['release_id'], temp, request,
                               handoff['evidence_asset']['size'])
+    if follow_head:
+        receipt.number = 1000
     receipt('restore-start', evidence_bytes=handoff['evidence_asset']['size'])
     verified, adopted = stage(store, handoff, base_checkout, temp)
     receipt('restore-done', evidence_files=verified['evidence_files'])

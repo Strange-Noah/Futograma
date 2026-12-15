@@ -7,6 +7,9 @@ from .acquisition import robots_rules,NoRedirect
 OUT=BASE/'audit/live_deployment';RAW=BASE/'raw/live';UA='FutbolResearch/1.0 (personal football participation research)'
 HOSTS={'torlytics.de','www.skysports.com','sport.sky.de','www.fcbarcelona.com','www.fcbarcelona.es','www.liverpoolfc.com','www.premierleague.com','www.inter.it','fcbayern.com','www.mancity.com','www.psg.fr','www.laliga.com','www.bvb.de','www.bundesliga.com','www.tottenhamhotspur.com','media.slbenfica.pt','arsenal-fc.shorthandstories.com'}
 CLUB_FEEDS={8456:('manchester-city','manchester-city'),9825:('arsenal','arsenal'),9823:('fc-bayern-muenchen','bayern-munich'),9847:('paris-saint-germain','paris-saint-germain'),8634:('fc-barcelona','barcelona'),8636:('inter','inter-milan')}
+def challenge_only(body):
+ return b'Cloudflare Turnstile' in body and b'__NEXT_DATA__' not in body and b'<html' in body[:512].lower()
+
 class Client:
  def __init__(self,run_id,budget=60,transport=None,sleeper=time.sleep,storage_root=None,allowed_hosts=None):
   self.isolated_storage=storage_root is not None
@@ -94,7 +97,7 @@ class Client:
   if not allowed:return dict(url=url,purpose=purpose,status='SOURCE_UNAVAILABLE',error='ROBOTS_DISALLOWED'),b''
   if delay>2:self.sleep(max(0,self.last.get(host,-1e8)+delay-time.monotonic()))
   r,b=self.raw(url,purpose,conditional)
-  if r['status']=='SUCCESS' and (not b or re.search(r'<title[^>]*>[^<]*(?:access denied|just a moment|verify)',b.decode('utf-8','replace'),re.I) or b'cf-chl-' in b):r['status']='SOURCE_UNAVAILABLE';r['error']='EMPTY_OR_ACCESS_CHALLENGE'
+  if r['status']=='SUCCESS' and (not b or re.search(r'<title[^>]*>[^<]*(?:access denied|just a moment|verify)',b.decode('utf-8','replace'),re.I) or b'cf-chl-' in b or challenge_only(b)):r['status']='SOURCE_UNAVAILABLE';r['error']='EMPTY_OR_ACCESS_CHALLENGE'
   if r.get('path'):self._write((self.root/r['path']).with_suffix('.metadata.json'),r)
   return r,b
 

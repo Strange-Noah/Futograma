@@ -88,3 +88,24 @@ class HistoricalReview(unittest.TestCase):
             freeze['players']['3']['observed_dates'] = ['2024-08-06']
             with self.assertRaisesRegex(ValueError,'SCOPE_UNVERIFIED'):
                 verify_scope(db,freeze,unit)
+
+    def test_bounded_followup(self):
+        from ops.cloud.historical_delivery import next_review
+        request = dict(next_review_units=['b','c'])
+        metrics = dict(conflicts=0,source_work_required=2)
+        report = dict(audits={'a':dict(audit=dict(metrics=metrics),audit_sha256='ok')},database='db',code='v')
+        def check():
+            return next_review(request,report,{'a':3},{'a','b','c'},{'b':dict(database_sha256='db',code='v')})
+        self.assertEqual(check(),['c'])
+        metrics['source_work_required'] = 3
+        self.assertEqual(check(),[])
+        metrics.update(source_work_required=1,conflicts=1)
+        self.assertEqual(check(),[])
+        metrics['conflicts'] = 0
+        request['continuation_of'] = 'parent'
+        self.assertEqual(check(),[])
+
+    def test_blocked_html_is_not_a_match_response(self):
+        from squad_pipeline.live_sources import challenge_only
+        self.assertTrue(challenge_only(b'<html><title>Provider</title>Cloudflare Turnstile'))
+        self.assertFalse(challenge_only(b'<html>Match report'))
