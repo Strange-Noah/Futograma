@@ -8,15 +8,15 @@ import tarfile
 from urllib.parse import urlsplit
 
 from ops.cloud import release_acceptance as release
-from ops.cloud.retained_scope import discover
+from ops.cloud.retained_scope import discover, records
 from squad_pipeline.cloud.quality import sha
 from squad_pipeline.core import ROOT, BASE
 from squad_pipeline.international_fotmob import parse_public_club_match, instant
-from squad_pipeline.live_parse import sky_detail, torly_detail, canon
+from squad_pipeline.live_parse import sky_detail, torly_detail, catalogs
 from squad_pipeline.live_ingest import apply_sheet
 from squad_pipeline.live_sources import Client
 from squad_pipeline.source_redirects import fetch_fixture_discovery
-from squad_pipeline.identity_registry import lookup
+from squad_pipeline.identity_registry import lookup,forms
 from squad_pipeline.source_player_registration import register
 from squad_pipeline.identity_pipeline import variants
 from squad_pipeline.minute_policy import select
@@ -46,13 +46,80 @@ def counterpart(p, players):
     return matches[0]
 
 
-def reconcile(db, fixture, sheet, secondary, source, run, day):
+def corroboration(db, tasks, sheets, secondary, fixture, club):
+    """Bind exact, unique shirt-role identities to independently verified provider URLs."""
+    links={}
+    for task in tasks:
+        if task['provider']!='Torlytics':
+            continue
+        c=json.loads(task['candidate_json'])
+        key=(json.loads(task['evidence_json']).get('source') or {}).get('sha256')
+        if key not in sheets:
+            continue
+        record,raw=sheets[key]
+        if record['url']!=task['url']:
+            raise ValueError('RETAINED_URL_MISMATCH')
+        f,ss=torly_detail(raw,dict(record,catalog_candidate=c))
+        if (instant(f['kickoff'])!=instant(fixture['kickoff']) or f['score']!=fixture['score']
+                or f['competition_id']!=fixture['competition_id']
+                or f['home_id']!=fixture['home_id'] or f['away_id']!=fixture['away_id']):
+            continue
+        [own]=[x for x in ss if x['club_id']==club]
+        for person in own['players']:
+            if not person['shirt'] or len(person['name'].split())<2:
+                continue
+            linked=db.execute("SELECT player_id FROM verified_identity_links WHERE provider='Torlytics' AND provider_player_id=?",
+                              (person['provider_key'],)).fetchone()
+            if linked:
+                links[(str(person['shirt']),person['role'])]=(person,linked[0],record['sha256'])
+    return links
+
+
+def shared_tasks(db, archive, sheets, end):
+    # Both teams can use a single disclosed provider sheet. Never generate a fixture ID.
+    by_url={r['url']:r for r,_ in sheets.values()}
+    tasks=[]
+    for r,body in records(archive):
+        if not r.get('purpose','').startswith('catalog_') or urlsplit(r['url']).hostname!='www.skysports.com':
+            continue
+        club=int(r['purpose'].split('_')[1])
+        for c in catalogs(body,'Sky',club,end):
+            if c['url'] not in by_url or not c.get('catalog_completed'):
+                continue
+            c['catalog_source']=r
+            tasks.append(dict(club_id=club,match_date=c['date'],url=c['url'],provider='Sky',
+                candidate_json=json.dumps(c),evidence_json=json.dumps(dict(source=by_url[c['url']]))))
+    return tasks
+
+
+def reconcile(db, fixture, sheet, secondary, source, run, day, links):
     club=sheet['club_id']
     bindings=[]
     for p in sheet['players']:
         if lookup(db,club,p) is not None:
             continue
-        other=counterpart(p,secondary)
+        slot=(str(p['shirt']),p['role'])
+        proof=links.get(slot)
+        if proof:
+            independent,known,checksum=proof
+            if independent['status']!=p['status']:
+                raise ValueError('SECONDARY_ROLE_CONFLICT')
+            try:
+                counterpart(p,[independent])
+            except ValueError:
+                proof=None
+        candidates=[x for x in secondary if (str(x['shirt']),x['role'])==slot]
+        if len(candidates)!=1:
+            raise ValueError('MISSING_OR_AMBIGUOUS_SECONDARY_SLOT:'+p['name'])
+        member=candidates[0]
+        fid=member['provider_player_id']
+        verified=db.execute("SELECT player_id FROM verified_identity_links WHERE provider='FotMob' AND provider_player_id=?",(fid,)).fetchone()
+        print('IDENTITY_SCOPE',club,p['name'],member['name'],fid,verified[0] if verified else None,
+              proof[1] if proof else None,[(r[0],r[1]) for r in db.execute('SELECT player_id,display_name FROM players')
+              if forms(r[1]) & forms(p['name'])],flush=True)
+        if proof and verified and proof[1]!=verified[0]:
+            raise ValueError('INDEPENDENT_PLAYER_ID_CONFLICT')
+        other=member if proof and verified and proof[1]==verified[0] else counterpart(p,secondary)
         if other['participation_status'] not in (p['status'],'BENCH_PARTICIPATION_UNKNOWN'):
             raise ValueError('MATERIAL_PARTICIPATION_CONFLICT')
         if other['minutes'] is not None and other['participation_status']==p['status']:
@@ -64,16 +131,21 @@ def reconcile(db, fixture, sheet, secondary, source, run, day):
         native=dict(provider_key=key,name=other['name'],json_path=other['source_path'])
         hit=db.execute("SELECT player_id FROM verified_identity_links WHERE provider='FotMob' AND provider_player_id=?",
                        (other['provider_player_id'],)).fetchone()
-        pid=hit[0] if hit else register(db,club,native,source)
+        if proof:
+            pid=known
+            key=independent['provider_key']
+            native=independent
+        else:
+            pid=hit[0] if hit else register(db,club,native,source)
         if lookup(db,club,native)!=pid:
             raise ValueError('IDENTITY_BINDING_FAILED')
         bindings.append(dict(original=p['provider_key'],verified=key,locator=other['source_path'],
-                             player_id=pid,role=p['role'],shirt=p['shirt']))
+                             support_sha256=checksum if proof else None,player_id=pid,role=p['role'],shirt=p['shirt']))
         p['original_provider_key']=p['provider_key']
         p['provider_key']=key
     sheet['source']['match_crosscheck']=dict(source=source,bindings=bindings)
     outcome=apply_sheet(db,fixture,sheet,run,day)
-    if outcome['status']!='NEW_MATCH' or outcome.get('updated_rows'):
+    if outcome['status'] not in ('NEW_MATCH','UPDATED_MATCH') or outcome.get('updated_rows') or not outcome['inserted_rows']:
         raise ValueError('ONLY_NEW_FACTS_PERMITTED')
     count=db.execute('SELECT count(*) FROM player_match_minutes').fetchone()[0]
     db.execute('SAVEPOINT repeated')
@@ -89,6 +161,14 @@ def apply(db, archive, cfg, client):
     start,end=cfg['start'],cfg['end']
     scope,sheets=discover(archive,db,start,end)
     tasks=list(db.execute("SELECT * FROM match_retry_queue WHERE match_date BETWEEN ? AND ? AND state!='RESOLVED'",(start,end)))
+    tasks.extend(shared_tasks(db, archive, sheets, end))
+    cache={}
+    if cfg.get('extra'):
+        prior=ROOT/'.cloud/extra-replay.tar.gz'
+        release.store(release.REF).download(cfg['extra']['asset_id'],prior)
+        if sha(prior)!=cfg['extra']['sha256']:
+            raise ValueError('SUPPLEMENTARY_ARCHIVE_CHANGED')
+        cache={r['url']:(r,body.encode()) for r,body in records(prior)}
     results=[]
     for mid,claims in sorted(scope.items()):
         f=claims[0]
@@ -106,7 +186,7 @@ def apply(db, archive, cfg, client):
                     raise ValueError('NO_RETAINED_PRIMARY_SHEET')
                 if urlsplit(f['url']).hostname!='www.fotmob.com':
                     raise ValueError('INVALID_MATCH_LINK')
-                src,b=fetch_fixture_discovery(client,f['url'],'independent_club_directory')
+                src,b=cache.get(f['url']) or fetch_fixture_discovery(client,f['url'],'independent_club_directory')
                 if src.get('status')!='SUCCESS':
                     raise ValueError(str(src.get('error') or src.get('http_status')))
                 src=dict(src,provider='FotMob',provider_match_id=mid,acquired_at=src['response_timestamp'])
@@ -134,7 +214,8 @@ def apply(db, archive, cfg, client):
                 sheet['source']['retained_archive']=cfg['asset']
                 with db:
                     db.execute('BEGIN')
-                    out=reconcile(db,fixture,sheet,secondary,src,os.environ['GITHUB_RUN_ID'],end)
+                    links=corroboration(db,relevant,sheets,secondary,fixture,club)
+                    out=reconcile(db,fixture,sheet,secondary,src,os.environ['GITHUB_RUN_ID'],end,links)
                 result.update(out)
             except (ValueError,KeyError,TypeError,StopIteration,RuntimeError) as exc:
                 db.rollback()
@@ -159,7 +240,7 @@ def run(database,work,isolated=False):
         db.row_factory=sqlite3.Row
         db.execute('PRAGMA foreign_keys=ON')
         results=apply(db,archive,cfg,client)
-    if not any(x['status']=='NEW_MATCH' for x in results):
+    if not any(x.get('inserted_rows') for x in results):
         raise ValueError('NO_VERIFIED_INCREMENT')
     latest=BASE/'audit/live_deployment/latest_run.json'
     latest.parent.mkdir(parents=True,exist_ok=True)
