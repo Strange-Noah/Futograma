@@ -97,3 +97,27 @@ class RetainedScope(unittest.TestCase):
         for n in (0,46,None,False):
             with self.assertRaises(ValueError):
                 Client('test',timeout=n)
+
+    def test_missing_prior_shirt_requires_affiliation_and_uniqueness(self):
+        import sqlite3,json
+        from ops.cloud.club_reconciliation import academy_anchor
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript('''CREATE TABLE players(player_id,display_name);
+          CREATE TABLE squad_observations(player_id,club_id,shirt_number,role);
+          CREATE TABLE roster_verification_dossiers(player_id,club_id,payload_json);
+          CREATE TABLE verified_identity_links(player_id);
+          INSERT INTO players VALUES(1,'Eric Test');
+          INSERT INTO squad_observations VALUES(1,2,NULL,'bench');''')
+        p=dict(name='Eric Test',role='bench',shirt='8')
+        self.assertIsNone(academy_anchor(db,2,p))
+        dossier=dict(player_id='1',club_id=2,name=p['name'],academy_affiliation_status='VERIFIED_LEGACY_ACADEMY_ASSOCIATION',
+                     academy_legacy_sources=[[dict(url='https://official.example/academy',sha256='a'*64,status='SUCCESS')]])
+        db.execute('INSERT INTO roster_verification_dossiers VALUES(1,2,?)',(json.dumps(dossier),))
+        self.assertEqual(academy_anchor(db,2,p),(1,'a'*64))
+        self.assertIsNone(academy_anchor(db,3,p))
+        db.execute("UPDATE squad_observations SET shirt_number='9'")
+        self.assertIsNone(academy_anchor(db,2,p))
+        db.execute("UPDATE squad_observations SET shirt_number=NULL")
+        db.execute("INSERT INTO players VALUES(3,'Eric Test')")
+        self.assertIsNone(academy_anchor(db,2,p))

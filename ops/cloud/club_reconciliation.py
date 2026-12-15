@@ -176,6 +176,32 @@ def official_candidates(roster,name):
     return exact or [row for row in roster if any(similarity(n,name)>=.82 for n in row.names)]
 
 
+def academy_anchor(db,club,p):
+    """A missing historical shirt needs a prior, hash-backed club record and two new biographies."""
+    rows=list(db.execute("""SELECT a.player_id,s.shirt_number,d.payload_json FROM players a
+        JOIN squad_observations s USING(player_id)
+        JOIN roster_verification_dossiers d ON d.player_id=a.player_id AND d.club_id=s.club_id
+        WHERE s.club_id=? AND a.display_name=? AND s.role=?
+        AND NOT EXISTS (SELECT 1 FROM verified_identity_links v WHERE v.player_id=a.player_id)
+        AND NOT EXISTS (SELECT 1 FROM players other WHERE other.display_name=a.display_name
+                        AND other.player_id<>a.player_id)""",(club,p['name'],p['role'])))
+    if not rows or any(shirt is not None for _,shirt,_ in rows):
+        return None
+    evidence=[]
+    for pid,_,raw in rows:
+        dossier=json.loads(raw)
+        if (dossier.get('academy_affiliation_status')!='VERIFIED_LEGACY_ACADEMY_ASSOCIATION'
+                or dossier.get('name')!=p['name'] or str(dossier.get('club_id'))!=str(club)
+                or str(dossier.get('player_id'))!=str(pid)):
+            continue
+        for bundle in dossier.get('academy_legacy_sources',[]):
+            for source in bundle:
+                if (source.get('status')=='SUCCESS' and len(source.get('sha256',''))==64
+                        and source.get('url','').startswith('https://')):
+                    evidence.append((pid,source['sha256']))
+    return evidence[0] if evidence else None
+
+
 def biography(db,club,p,member,fetch,on):
     from squad_pipeline.identity_sources import uefa_profile,uefa_squad,fotmob
     from squad_pipeline.identity_pipeline import resolve,Candidate,persist_verified_alias
@@ -183,10 +209,13 @@ def biography(db,club,p,member,fetch,on):
         WHERE s.club_id=? AND a.display_name=? AND s.shirt_number=? AND s.role=?
         AND NOT EXISTS(SELECT 1 FROM verified_identity_links v WHERE v.player_id=a.player_id)""",
         (club,p['name'],str(p['shirt']),p['role'])))
-    if len(prior)!=1 or len(p['name'].split())<2 or not str(p['shirt']).isdigit():
+    if len(prior)>1 or len(p['name'].split())<2 or not str(p['shirt']).isdigit():
+        return
+    academy=None if prior else academy_anchor(db,club,p)
+    if not prior and not academy:
         return
     counterpart(p,[member])
-    pid=prior[0][0]
+    pid=prior[0][0] if prior else academy[0]
     roster=fetch('squad',club,uefa_squad)
     matching=official_candidates(roster,p['name'])
     if len(matching)!=1:
@@ -195,12 +224,18 @@ def biography(db,club,p,member,fetch,on):
     if record.provider_ids!=matching[0].provider_ids or str(club) not in record.official_clubs:
         raise ValueError('OFFICIAL_ID_OR_CLUB_CONFLICT')
     [provider]=fetch('fotmob','https://www.fotmob.com/players/'+member['provider_player_id'],fotmob)
+    if provider.provider_ids.get('FotMob')!=member['provider_player_id']:
+        raise ValueError('PROFILE_MATCH_ID_CONFLICT')
+    if academy and not all(p['name'] in rec.names for rec in (matching[0],record,provider)):
+        raise ValueError('EXACT_ACADEMY_NAME_REQUIRED')
     checked=resolve(provider,[Candidate(pid,[p['name']],[record])])
     if (checked['identity_status']!='VERIFIED' or
             not any(x['method'] in ('INDEPENDENT_DOB_NAME_OFFICIAL_AFFILIATION',
                 'INDEPENDENT_DOB_NAME_DOCUMENTED_CAREER_ASSOCIATION') and str(club) in x.get('clubs',x.get('historical_clubs',[]))
                     for x in checked['identity_proof'])):
         raise ValueError('OFFICIAL_DOB_CLUB_PROOF_REQUIRED')
+    if academy:
+        checked['prior_academy_source_sha256']=academy[1]
     persist_verified_alias(db,provider,checked,on)
 
 
