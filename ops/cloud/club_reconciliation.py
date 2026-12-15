@@ -198,7 +198,7 @@ def biography(db,club,p,member,fetch,on):
     checked=resolve(provider,[Candidate(pid,[p['name']],[record])])
     if (checked['identity_status']!='VERIFIED' or
             not any(x['method'] in ('INDEPENDENT_DOB_NAME_OFFICIAL_AFFILIATION',
-                'INDEPENDENT_DOB_NAME_DOCUMENTED_CAREER_ASSOCIATION') and str(club) in x.get('clubs',[])
+                'INDEPENDENT_DOB_NAME_DOCUMENTED_CAREER_ASSOCIATION') and str(club) in x.get('clubs',x.get('historical_clubs',[]))
                     for x in checked['identity_proof'])):
         raise ValueError('OFFICIAL_DOB_CLUB_PROOF_REQUIRED')
     persist_verified_alias(db,provider,checked,on)

@@ -70,3 +70,22 @@ class RetainedScope(unittest.TestCase):
         self.assertEqual(resolve(other,[target])['identity_proof'][0]['method'],'INDEPENDENT_DOB_NAME_DOCUMENTED_CAREER_ASSOCIATION')
         other.raw_fields['career_clubs']=[]
         self.assertNotEqual(resolve(other,[target])['identity_status'],'VERIFIED')
+
+    def test_biography_binds_only_identity_to_exact_prior_player(self):
+        from ops.cloud.club_reconciliation import biography
+        from squad_pipeline.identity_pipeline import Record
+        from unittest.mock import Mock, patch
+        db=Mock()
+        db.execute.return_value=[(7,)]
+        record=Record('https://official.example/player','a'*64,'row','UEFA',['Eric Example'],authority='OFFICIAL',official_clubs=['10'],birth_date='2000-01-01',raw_fields={'profile_url':'https://official.example/player'},provider_ids={'UEFA':'43'})
+        fm=Record('https://provider.example/player','b'*64,'profile','FotMob',['Eric Example'],official_clubs=['12'],raw_fields={'career_clubs':['10']},birth_date='2000-01-01',provider_ids={'FotMob':'45'})
+        player=dict(name='Eric Example',shirt=8,role='bench')
+        def fetch(kind,key,parser):
+            return [fm if kind=='fotmob' else record]
+        with patch('squad_pipeline.identity_pipeline.persist_verified_alias') as apply:
+            biography(db,10,player,dict(player,provider_player_id='45'),fetch,'2026-12-15')
+            apply.assert_called_once()
+            self.assertEqual(int(apply.call_args.args[2]['player_id']),7)
+            fm.raw_fields['career_clubs']=[]
+            with self.assertRaises(ValueError):
+                biography(db,10,player,dict(player,provider_player_id='45'),fetch,'2026-12-15')
