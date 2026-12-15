@@ -1,6 +1,6 @@
 {
-  "recorded_at": "2026-10-31T14:40:35.266624+00:00",
-  "data_commit": "b84ab3add6c7baaee071788253ce3595aefdfbc9",
-  "sqlite_sha256": "00fdaef7e9f66e5f41bcc8cf8e5ce847e5ff6f04b4ca3fd9908d1a07abd7edd2",
+  "recorded_at": "2026-12-15T16:41:41.110097+00:00",
+  "data_commit": "397dfa354e7a7384f29d0511609a925df7e5502e",
+  "sqlite_sha256": "a721edbfb8459642f2987573b0736106969e3bc38ced5752097a3fae80bc7608",
   "purpose": "Verified data publication health receipt; no football database stored in code Git history"
 }
