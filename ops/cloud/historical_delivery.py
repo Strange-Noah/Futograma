@@ -589,7 +589,7 @@ def apply_scoped_national_fixtures(candidate, work, scratch, unit, request, rece
     return metrics
 
 
-def runtime_report(candidate, matrix, key, handoff, config, destination, request, receipt, round_number, *, frozen=None):
+def runtime_report(candidate, matrix, key, handoff, config, destination, request, receipt, round_number, *, frozen=None, registrations=None):
     row = next(row for row in matrix['units'] if f'{row["club_id"]}:{row["unit"]}' == key)
     unit = unit_window(row)
     work = destination.parent
@@ -654,7 +654,7 @@ def runtime_report(candidate, matrix, key, handoff, config, destination, request
         adapter_type = FrozenAdapter if frozen else RetainedAdapter
         adapter = adapter_type(db, ROOT / '.cloud', unit['club_id'], calendars, source_service=service)
         if frozen:
-            adapter.bind(frozen, unit)
+            adapter.bind(frozen, unit, registrations)
         try:
             receipt('audit-start', round=round_number, candidate_bytes=candidate.stat().st_size)
             audit = run(db, adapter, begin, cutoff, mode='BACKFILL' if frozen else 'INCREMENTAL', max_attempts=None)
@@ -1713,6 +1713,8 @@ def reconcile_units(store, handoff, request, matrix, candidate, config, work, re
         folder += '/continuation'
     prior = {k: rows[k].get('audit_execution', {}).get('metrics', {}).get('source_work_required')
              for k in targets}
+    proof_file = handoff['workstream_checkpoint']['audit'].get('registration_source')
+    supplement = private(proof_file) if proof_file else {}
     for key, row in rows.items():
         snapshot = snapshots.get(key)
         db = ROOT / relative_path(snapshot['database']) if snapshot else candidate
@@ -1731,9 +1733,17 @@ def reconcile_units(store, handoff, request, matrix, candidate, config, work, re
         scope = work / key.replace('/', '_').replace(':', '-')
         scope.mkdir()
         result = dict(audit={}, pending={'status': 'REQUIRES_VERIFIED_APPLICABILITY'})
+        registrations = {}
+        if supplement.get('unit') == key:
+            from ops.cloud.historical_frozen_scope import verified_registrations
+            cohort = read(ROOT / relative_path(supplement['cohorts']))
+            with closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)) as con:
+                registrations = verified_registrations(con, indexed[key], cohort, supplement['source'])
         if key in targets:
             result, updated, _ = runtime_report(db, matrix, key, handoff, config, scope / 'review.json',
-                                                request, receipt, targets.index(key)+1, frozen=indexed.get(key))
+                                                request, receipt, targets.index(key)+1, frozen=indexed.get(key), registrations=registrations)
+            if updated != db and registrations:
+                raise ValueError('REVIEW_REGISTRATIONS_REQUIRE_ISOLATED_AUDIT')
             if updated != db:
                 raise ValueError('REVIEW_NEEDS_SERIAL_CANDIDATE_COMMIT:' + key)
             result['run'] = action
@@ -1766,7 +1776,8 @@ def reconcile_units(store, handoff, request, matrix, candidate, config, work, re
             with closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)) as con:
                 con.row_factory = sqlite3.Row
                 status['verified_sheets'] = len(verify_scope(con, freeze, unit_window(row)))
-                national = international_scope(con, freeze, unit_window(row))
+                national = international_scope(con, freeze, unit_window(row), registrations)
+                national['review_registrations'] = registrations
                 status['observed_cohorts'] = national['cohorts']
                 records[folder + '/' + scope.name + '-national.json'] = national
                 if national['pending']:

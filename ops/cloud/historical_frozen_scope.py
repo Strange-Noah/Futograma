@@ -43,7 +43,7 @@ def verify_scope(db, freeze, window):
     return fixtures
 
 
-def international_scope(db, freeze, window):
+def international_scope(db, freeze, window, registrations=None):
     """Count observed rows only. A missing call-up or membership is not a negative fact."""
     dossiers = latest(db)
     counts = Counter()
@@ -58,6 +58,10 @@ def international_scope(db, freeze, window):
          (window['start'],window['end_exclusive'],*ids)):
         decision = roster_decision(db,window['club_id'],pid,day,dossiers)
         cohort = decision['cohort']
+        evidence = (registrations or {}).get(pid)
+        if (cohort == 'UNKNOWN' and evidence and evidence['effective_from'] <= day < evidence['end_exclusive']
+                and decision.get('status') != 'RETURN_UNVERIFIED'):
+            cohort = 'FIRST_TEAM_RETAINED_REGISTRATION'
         counts[cohort] += 1
         if cohort == 'UNKNOWN' or minutes is None:
             unresolved.append(dict(match=mid,date=day,player=pid,team=team,level=level,
@@ -66,10 +70,18 @@ def international_scope(db, freeze, window):
 
 
 class FrozenAdapter(RetainedAdapter):
-    def bind(self, freeze, window):
+    def bind(self, freeze, window, registrations=None):
+        from squad_pipeline.managed_roster import add_event
+        for pid, ev in (registrations or {}).items():
+            source = dict(url=ev['source_url'],sha256=ev['source_sha256'],provider=ev['provider'],source_locator=ev['locator'])
+            add_event(self.db,window['club_id'],pid,'FIRST_TEAM',ev['effective_from'],ev['observed_on'],
+                      [source],'Retained official senior registration within verified period',
+                      end_exclusive=ev['end_exclusive'],precision=ev['date_precision'])
+        if registrations:
+            self.dossiers = latest(self.db)
         self.sheets = verify_scope(self.db,freeze,window)
         self.fingerprint = freeze['freeze_sha256']
-        self.version = digest([self.version,self.fingerprint,'dated-complete-squads/1'])
+        self.version = digest([self.version,self.fingerprint,registrations,'dated-complete-squads/1'])
         self.window = window
 
     def discover(self,start,cutoff,mode):
@@ -95,3 +107,42 @@ class FrozenAdapter(RetainedAdapter):
                     count += 1
         self.coverage.update(verified_frozen_sheets=len(clubs),dated_absences=count)
         return members,fixtures,statuses,windows
+
+
+def verified_registrations(db, freeze, cohort, proof):
+    """Replay original dated official registration evidence only for missing management rows."""
+    from base64 import b64decode
+    import hashlib
+    from urllib.parse import urlsplit
+    from squad_pipeline.live_parse import Tree
+    from squad_pipeline.identity_sources import key
+    raw = b64decode(proof['body'],validate=True)
+    if (hashlib.sha256(raw).hexdigest() != proof['sha256']
+            or urlsplit(proof['url']).netloc != 'datencenter.dfb.de'
+            or not proof['url'].startswith('https://')
+            or cohort['freeze_sha256'] != freeze['freeze_sha256']
+            or set(cohort['classifications']) != set(freeze['players']) or cohort['exceptions']):
+        raise ValueError('REGISTRATION_EVIDENCE_CONFLICT')
+    text = ' '.join(Tree(raw.decode()).root.txt().split())
+    roster = text.split('Shirt Player name Birthday Trainer',1)[1].split('Match plan DFB-Pokal',1)[0]
+    unit = freeze['unit']
+    approved = {}
+    for pid, entry in cohort['classifications'].items():
+        ev = entry.get('evidence') or {}
+        if (entry['decision']['cohort'] != 'FIRST_TEAM' or ev.get('source_sha256') != proof['sha256']
+                or ev.get('provider') != 'DFB' or ev.get('scope') != 'SENIOR_REGISTRATION'):
+            continue
+        if (ev['authority'] != 'OFFICIAL' or ev['source_status'] != 'SUCCESS'
+                or ev['official_clubs'] != [str(unit['club_id'])] or ev['source_url'] != proof['url']
+                or ev not in entry['decision']['evidence'] or not ev['retrieved']):
+            raise ValueError('REGISTRATION_PROVENANCE_DIFFERS')
+        if db.execute('SELECT 1 FROM club_management_events WHERE club_id=? AND player_id=?',
+                      (unit['club_id'],int(pid))).fetchone():
+            continue
+        identity = db.execute('SELECT display_name FROM players WHERE player_id=?',(int(pid),)).fetchone()
+        through = (datetime.date.fromisoformat(unit['end_exclusive']) - datetime.timedelta(days=1)).isoformat()
+        if (identity and key(identity[0]) == key(entry['name']) == key(ev['locator'])
+                and roster.count(ev['locator'] + ' (until ' + through + ')') == 1
+                and ev['effective_from'] == unit['start'] and ev['end_exclusive'] == unit['end_exclusive']):
+            approved[int(pid)] = ev
+    return approved

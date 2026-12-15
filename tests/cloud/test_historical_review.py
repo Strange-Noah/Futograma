@@ -109,3 +109,8 @@ class HistoricalReview(unittest.TestCase):
         from squad_pipeline.live_sources import challenge_only
         self.assertTrue(challenge_only(b'<html><title>Provider</title>Cloudflare Turnstile'))
         self.assertFalse(challenge_only(b'<html>Match report'))
+
+    def test_unverified_registration_rejected(self):
+        from ops.cloud.historical_frozen_scope import verified_registrations
+        with self.assertRaisesRegex(ValueError,'REGISTRATION_EVIDENCE_CONFLICT'):
+            verified_registrations(None,{}, {},dict(body='e30=',sha256='bad'))
