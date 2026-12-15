@@ -29,3 +29,21 @@ class RetainedScope(unittest.TestCase):
         for links in ({'a':one,'b':one},{'a':(dict(p,shirt='24'),42,'digest')}):
             with self.assertRaises(ValueError):
                 exact_support(p,links)
+
+    def test_visible_slots(self):
+        from ops.cloud.production_report import schedule_check
+        r=dict(id=2,head_branch='main',event='schedule',created_at='2026-12-03T08:31:00Z')
+        self.assertEqual(schedule_check(r,[r])['state'],'NO_COMPARABLE_SLOT')
+        old=dict(r,id=1,created_at='2026-12-01T09:00:00Z',conclusion='failure')
+        self.assertEqual(schedule_check(r,[r,old])['missing_visible_slots'],1)
+        old.update(created_at='2026-12-02T08:00:00Z')
+        self.assertEqual(schedule_check(r,[r,old])['state'],'OBSERVED')
+
+    def test_short_label_requires_two_stable_ids(self):
+        from ops.cloud.club_reconciliation import prior_support
+        p=dict(name='Eric Doe',role='bench',shirt='22',status='UNUSED')
+        q=dict(p,name='Eric')
+        cert=(q,12,'digest')
+        for pid,expected in [(12,cert),(13,None)]:
+            self.assertEqual(prior_support(None,1,p,q,(pid,),{'url':cert},None),expected)
+        self.assertIsNone(prior_support(None,1,dict(p,shirt='23'),q,(12,),{'url':cert},None))

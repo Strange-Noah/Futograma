@@ -72,6 +72,8 @@ def corroboration(db, tasks, sheets, secondary, fixture, club):
             # Require the actual stable URL, not just a name certificate.
             hit=db.execute("SELECT player_id FROM verified_identity_links WHERE provider='Torlytics' AND provider_player_id=?",
                            (person['provider_key'],)).fetchone()
+            if not hit:
+                print('SECONDARY_ALIAS',person['name'],pid,person['shirt'],flush=True)
             if hit and hit[0]==pid:
                 links[person['provider_key']]=(person,pid,record['sha256'])
     return links
@@ -110,6 +112,41 @@ def exact_support(p, links):
     return matches[0]
 
 
+def prior_support(db, club, p, member, verified, links, day):
+    # Both independent stable IDs must resolve to the same player, even for short labels.
+    if verified:
+        matches=[q for q in links.values() if q[1]==verified[0] and
+                 str(q[0]['shirt'])==str(p['shirt']) and q[0]['role']==p['role'] and
+                 q[0]['status']==p['status'] and q[0]['name']==member['name']]
+        if len(matches)==1 and str(p['shirt']).isdigit() and p['name'].startswith(member['name']+' '):
+            return matches[0]
+        return None
+    # A previous verified sheet has to identify the original provider entity by ID,
+    # club, shirt and full name. Never insert a global cross-provider alias.
+    if len(p['name'].split())<2 or not str(p['shirt']).isdigit():
+        return None
+    counterpart(p,[member])
+    hits={}
+    for pid,key,name in db.execute("""SELECT v.player_id,v.provider_player_id,p.display_name
+        FROM verified_identity_links v JOIN players p USING(player_id) WHERE v.provider='Torlytics'"""):
+        if name!=p['name'] or not key.startswith('https://torlytics.de/spieler/'):
+            continue
+        if db.execute("SELECT 1 FROM verified_identity_links WHERE player_id=? AND provider='FotMob'",(pid,)).fetchone():
+            raise ValueError('EXISTING_OTHER_PROVIDER_ID')
+        for sha256,payload in db.execute("""SELECT s.version_sha,s.payload_json FROM live_sheets s
+            JOIN matches m USING(match_id) JOIN player_match_minutes a USING(match_id,club_id)
+            WHERE s.club_id=? AND a.player_id=? AND m.local_date<? AND m.local_date>=date(?,'-90 days')
+            ORDER BY m.local_date DESC""",(club,pid,day,day)):
+            for row in json.loads(payload)['players']:
+                if (row.get('player_id')==pid and row.get('provider_key')==key and row['name']==name and
+                        str(row['shirt'])==str(p['shirt']) and len(sha256)==64):
+                    hits[pid]=(row,pid,sha256)
+        print('PRIOR_BRIDGE',club,pid,len(hits),flush=True)
+    if len(hits)>1:
+        raise ValueError('AMBIGUOUS_PREVIOUS_SHEETS')
+    return next(iter(hits.values()),None)
+
+
 def reconcile(db, fixture, sheet, secondary, source, run, day, links, history):
     club=sheet['club_id']
     bindings=[]
@@ -125,6 +162,8 @@ def reconcile(db, fixture, sheet, secondary, source, run, day, links, history):
         fid=member['provider_player_id']
         verified=db.execute("SELECT player_id FROM verified_identity_links WHERE provider='FotMob' AND provider_player_id=?",(fid,)).fetchone()
         anchor=(club,p['name'],str(p['shirt']),fid,member['name'])
+        if not proof and anchor not in history:
+            proof=prior_support(db,club,p,member,verified,links,fixture['match_date'])
         if proof:
             history[anchor]=proof
         elif anchor in history:
@@ -132,7 +171,7 @@ def reconcile(db, fixture, sheet, secondary, source, run, day, links, history):
         if proof:
             independent,known,checksum=proof
         else:
-            print('UNBRIDGED',club,p['name'],fid,member['name'],[(x['name'],x['shirt']) for x,_,_ in links.values() if x['role']==p['role']],flush=True)
+            print('UNBRIDGED',club,p['name'],fid,member['name'],list(map(tuple,db.execute("""SELECT a.player_id,v.provider,v.provider_player_id FROM players a LEFT JOIN verified_identity_links v USING(player_id) WHERE a.display_name=?""",(p['name'],)))),flush=True)
         if proof and verified and proof[1]!=verified[0]:
             raise ValueError('INDEPENDENT_PLAYER_ID_CONFLICT')
         other=member if proof and verified and proof[1]==verified[0] else counterpart(p,secondary)
@@ -173,6 +212,49 @@ def reconcile(db, fixture, sheet, secondary, source, run, day, links, history):
     return dict(outcome,bindings=len(bindings),repeat=again['status'])
 
 
+def resolve_directory(client, claim, club, sheets, end, pages):
+    from squad_pipeline.live_sources import CLUB_FEEDS
+    from squad_pipeline.live_parse import canon
+    from squad_pipeline.source_redirects import fetch_public_redirects
+    import re
+    day=claim['kickoff'][:10]
+    slug=CLUB_FEEDS[club][1]
+    routes=[slug+'-results']
+    if claim['competition_label']=='Champions League':
+        routes+=['champions-league-scores-fixtures','champions-league-results']
+    for path in routes:
+        if path not in pages:
+            record,data=fetch_public_redirects(client,'https://www.skysports.com/'+path,'secondary_catalog')
+            pages[path]=[]
+            if record.get('status')!='SUCCESS':
+                print('SECONDARY_CATALOG',path,record.get('http_status'))
+                continue
+            try:
+                items=catalogs(data.decode('utf-8','replace'),'Sky',club,end)
+            except ValueError as exc:
+                print('SECONDARY_CATALOG',path,str(exc)[:60])
+                continue
+            for item in items:
+                item['catalog_source']=record
+            pages[path]=items
+        for c in pages[path]:
+            if c['date']!=day or canon(slug) not in (c['catalog_home'],c['catalog_away']):
+                continue
+            url=c['url']
+            if not re.fullmatch(r'https://www[.]skysports[.]com/football/[a-z0-9-]+/teams/[0-9]+',url):
+                continue
+            if url.rsplit('/',1)[1]!=c['catalog_provider_id']:
+                continue
+            r,b=client.fetch(url,'match_detail',conditional=False)
+            print('SECONDARY_SHEET',club,day,c['catalog_competition'],r.get('http_status'),flush=True)
+            if r.get('status')!='SUCCESS':
+                continue
+            sheets[r['sha256']]=(r,b.decode('utf-8','replace'))
+            return [dict(provider='Sky',club_id=club,match_date=day,url=url,
+                         candidate_json=json.dumps(dict(c,club_id=club)),evidence_json=json.dumps(dict(source=r)))]
+    raise ValueError('NO_VERIFIED_PRIMARY_SHEET')
+
+
 def apply(db, archive, cfg, client):
     start,end=cfg['start'],cfg['end']
     scope,sheets=discover(archive,db,start,end)
@@ -187,6 +269,7 @@ def apply(db, archive, cfg, client):
         cache={r['url']:(r,body.encode()) for r,body in records(prior)}
     results=[]
     history={}
+    pages={}
     for mid,claims in sorted(scope.items(),key=lambda i:(i[1][0]["competition_key"]=="42",i[0])):
         f=claims[0]
         if any(any(c[k]!=f[k] for k in ('home','away','kickoff','competition_key')) for c in claims):
@@ -200,7 +283,7 @@ def apply(db, archive, cfg, client):
             try:
                 relevant=[r for r in tasks if r['club_id']==club and r['match_date']==day]
                 if not relevant:
-                    raise ValueError('NO_RETAINED_PRIMARY_SHEET')
+                    relevant=resolve_directory(client,f,club,sheets,end,pages)
                 if urlsplit(f['url']).hostname!='www.fotmob.com':
                     raise ValueError('INVALID_MATCH_LINK')
                 src,b=cache.get(f['url']) or fetch_fixture_discovery(client,f['url'],'independent_club_directory')
@@ -254,7 +337,7 @@ def run(database,work,isolated=False):
     release.store(release.REF).download(cfg['asset'],archive)
     if sha(archive)!=cfg['sha256']:
         raise ValueError('EVIDENCE_CHANGED')
-    client=Client('club-'+os.environ['GITHUB_RUN_ID'],budget=65,allowed_hosts={'www.fotmob.com'})
+    client=Client('club-'+os.environ['GITHUB_RUN_ID'],budget=65,allowed_hosts={'www.fotmob.com','www.skysports.com'})
     with closing(sqlite3.connect(database)) as db:
         db.row_factory=sqlite3.Row
         db.execute('PRAGMA foreign_keys=ON')

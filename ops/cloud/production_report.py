@@ -31,6 +31,19 @@ def delta(before,after):
     out['TOTAL']={k:sum(out[t][k] for t in ('CLUB','NATIONAL')) for k in ('new','updated','unchanged')}
     return out
 
+def schedule_check(run, rows):
+    from squad_pipeline.production_reliability import timeline, instant
+    slot=timeline(run)['expected_trigger']
+    earlier=[r for r in rows if r['event']=='schedule' and r['head_branch']=='main'
+             and r['id']!=run['id'] and r['created_at']<run['created_at']]
+    if not slot or not earlier:
+        return {'state':'NO_COMPARABLE_SLOT'}
+    prior=max(earlier,key=lambda r:r['created_at'])
+    days=(instant(slot)-instant(timeline(prior)['expected_trigger'])).days
+    return dict(state='SLOT_GAP' if days>1 else 'OBSERVED',prior=prior['id'],
+                missing_visible_slots=max(0,days-1),prior_conclusion=prior['conclusion'])
+
+
 def enrich_timing(s,record):
     # Timing is additive and must never prevent the durable operation receipt.
     try:
@@ -49,6 +62,18 @@ def enrich_timing(s,record):
         if record.get('after',{}).get('created_at'):
             record['publication_age']=policy_freshness(utc(),record['after']['created_at'])
 
+        if run['event']=='schedule' and record.get('finalized_by_independent_job'):
+            try:
+                rows=s.api('GET',s.base+'/actions/workflows/data-platform.yml/runs?event=schedule&branch=main&per_page=5')
+                check=schedule_check(run,rows['workflow_runs'])
+                record['schedule_check']=check
+                if check['state']!='OBSERVED':
+                    print('::warning::Scheduled update history needs review',check)
+                if check.get('prior_conclusion')=='failure' and failures:
+                    print('::error::Repeated scheduled failure',failures[0])
+                    record['consecutive_schedule_failure']=True
+            except Exception as exc:
+                record['schedule_check']={'state':'UNAVAILABLE','reason':type(exc).__name__}
     except Exception as exc:
         record=dict(record,timing=dict(state='UNAVAILABLE',error_type=type(exc).__name__))
 
