@@ -1362,7 +1362,7 @@ def replay_retained_national_fixture(store, handoff, request, matrix, checkpoint
     packet = read(retained / 'national-fixture-input.json')
     packets = packet.get('fixtures') or [packet]
     registration = None
-    if any(entry.get('kind') in ('VERIFIED_KNOCKOUT', 'DFB_SENIOR') for entry in packets):
+    if any(entry.get('kind') in ('VERIFIED_KNOCKOUT', 'DFB_SENIOR', 'NAMED_FRIENDLY') for entry in packets):
         def pinned(name):
             item = store.api('GET',store.base + '/contents/' + name + '?ref=' + os.environ['GITHUB_SHA'])
             return json.loads(store.read_content(item))
