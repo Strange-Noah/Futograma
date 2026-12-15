@@ -61,3 +61,30 @@ class HistoricalReview(unittest.TestCase):
             api.side_effect = [ref('next'),dict(parents=[dict(sha='base')]),ref('third')]
             with self.assertRaises(StaleWriter):
                 store.api(*args)
+
+    def test_roster_requires_exact_days_and_original_fingerprint(self):
+        from ops.cloud.historical_frozen_scope import verify_scope,digest
+        from contextlib import closing
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.executescript("""
+                CREATE TABLE matches(match_id,local_date);
+                CREATE TABLE squad_observations(club_id,match_id,player_id,role);
+                CREATE TABLE player_match_minutes(club_id,match_id,player_id,participation_status,minutes);
+                INSERT INTO matches VALUES(1,'2024-08-05');
+            """)
+            for pid in range(11):
+                db.execute("INSERT INTO squad_observations VALUES(1,1,?,'starters')",(pid,))
+                db.execute("INSERT INTO player_match_minutes VALUES(1,1,?,'STARTER',90)",(pid,))
+            unit = dict(club_id=1,start='2024-07-01',end_exclusive='2025-01-01')
+            freeze = dict(player_ids=list(range(11)),observed_population_accepted=True,unit=unit,
+                players={str(i):dict(observed_dates=['2024-08-05']) for i in range(11)},
+                verified_full_squads=1,required_squads=1,catalogue_fixtures=1,
+                missing_squads=[],unresolved_source_entities=[])
+            freeze['freeze_sha256'] = digest(freeze)
+            self.assertEqual(len(verify_scope(db,freeze,unit)),1)
+            db.execute("UPDATE matches SET local_date='2024-08-06'")
+            with self.assertRaisesRegex(ValueError,'OBSERVATION_SCOPE_CONFLICT'):
+                verify_scope(db,freeze,unit)
+            freeze['players']['3']['observed_dates'] = ['2024-08-06']
+            with self.assertRaisesRegex(ValueError,'SCOPE_UNVERIFIED'):
+                verify_scope(db,freeze,unit)

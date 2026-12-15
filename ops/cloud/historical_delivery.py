@@ -588,7 +588,7 @@ def apply_scoped_national_fixtures(candidate, work, scratch, unit, request, rece
     return metrics
 
 
-def runtime_report(candidate, matrix, key, handoff, config, destination, request, receipt, round_number):
+def runtime_report(candidate, matrix, key, handoff, config, destination, request, receipt, round_number, *, frozen=None):
     row = next(row for row in matrix['units'] if f'{row["club_id"]}:{row["unit"]}' == key)
     unit = unit_window(row)
     work = destination.parent
@@ -649,10 +649,14 @@ def runtime_report(candidate, matrix, key, handoff, config, destination, request
         db.row_factory = sqlite3.Row
         service = SourceService(retained_store(work),
                                 'historical-delivery-audit', set(), max_calls=0)
-        adapter = RetainedAdapter(db, ROOT / '.cloud', unit['club_id'], calendars, source_service=service)
+        from ops.cloud.historical_frozen_scope import FrozenAdapter
+        adapter_type = FrozenAdapter if frozen else RetainedAdapter
+        adapter = adapter_type(db, ROOT / '.cloud', unit['club_id'], calendars, source_service=service)
+        if frozen:
+            adapter.bind(frozen, unit)
         try:
             receipt('audit-start', round=round_number, candidate_bytes=candidate.stat().st_size)
-            audit = run(db, adapter, begin, cutoff, max_attempts=None)
+            audit = run(db, adapter, begin, cutoff, mode='BACKFILL' if frozen else 'INCREMENTAL', max_attempts=None)
             receipt('audit-done', round=round_number, **audit['metrics'])
             required = {(finding['domain'],mid,finding['player']) for finding in audit['gaps']
                         for mid in finding.get('opportunities', ())}
@@ -666,7 +670,7 @@ def runtime_report(candidate, matrix, key, handoff, config, destination, request
             write(work / 'adjudication-private.json', decisions)
             audit_adopted = bool(adjudicated['RECORDED_NEW'] or adjudicated['SUPPLEMENTED_UNKNOWN'])
             if audit_adopted:
-                audit = run(db, adapter, begin, cutoff, max_attempts=None)
+                audit = run(db, adapter, begin, cutoff, mode='BACKFILL' if frozen else 'INCREMENTAL', max_attempts=None)
                 db.commit()
             write(work / 'audit-private.json', audit)
             followup = audit_followup(db, audit)
@@ -1703,7 +1707,7 @@ def reconcile_units(store, handoff, request, matrix, candidate, config, work, re
         result = dict(audit={}, pending={'status': 'REQUIRES_VERIFIED_APPLICABILITY'})
         if key in targets:
             result, updated, _ = runtime_report(db, matrix, key, handoff, config, scope / 'review.json',
-                                                request, receipt, targets.index(key)+1)
+                                                request, receipt, targets.index(key)+1, frozen=indexed.get(key))
             if updated != db:
                 raise ValueError('REVIEW_NEEDS_SERIAL_CANDIDATE_COMMIT:' + key)
             result['run'] = action
@@ -1732,6 +1736,17 @@ def reconcile_units(store, handoff, request, matrix, candidate, config, work, re
             elif indexed[key] != freeze:
                 raise ValueError('REVIEW_FREEZE_CONFLICT')
             status['freeze_sha256'] = freeze['freeze_sha256']
+            from ops.cloud.historical_frozen_scope import international_scope, verify_scope
+            with closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)) as con:
+                con.row_factory = sqlite3.Row
+                status['verified_sheets'] = len(verify_scope(con, freeze, unit_window(row)))
+                national = international_scope(con, freeze, unit_window(row))
+                status['observed_cohorts'] = national['cohorts']
+                records[folder + '/' + scope.name + '-national.json'] = national
+                if national['pending']:
+                    status['missing'].append('DATED_MEMBERSHIP_OR_MINUTES')
+                if sum(national['cohorts'].values()) != row['canonical_national_player_rows']:
+                    raise ValueError('NATIONAL_INPUT_CARDINALITY_MISMATCH')
         elif key in indexed:
             status['index_conflict'] = True
         status['national_scope'] = row.get('national_coverage')
