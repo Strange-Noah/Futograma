@@ -96,6 +96,11 @@ def apply_fixture(db, packet, evidence_root, unit, *, registered_scope=None):
             raise ValueError('RETAINED_NATIONAL_SOURCE_DIGEST_MISMATCH')
         return raw, locator
 
+    if packet.get('kind') == 'DFB_SENIOR':
+        from ops.cloud.historical_dfb import admit
+        if not registered_scope:
+            raise ValueError('VERIFIED_REGISTRATION_REQUIRED')
+        return admit(db, packet, unit, retained, *registered_scope)
     if packet.get('kind') == 'VERIFIED_KNOCKOUT':
         from ops.cloud.historical_knockout import admit
         if not registered_scope:
