@@ -168,6 +168,14 @@ def official_slot(db,club,p,member,verified):
     return None
 
 
+def official_candidates(roster,name):
+    # Rank only to select a biography for retrieval, never for acceptance.
+    from squad_pipeline.identity_pipeline import similarity
+    key=lambda n:variants(n)['forms'].get('LATIN_TRANSLITERATION')
+    exact=[row for row in roster if key(name) and any(key(n)==key(name) for n in row.names)]
+    return exact or [row for row in roster if any(similarity(n,name)>=.82 for n in row.names)]
+
+
 def biography(db,club,p,member,fetch,on):
     from squad_pipeline.identity_sources import uefa_profile,uefa_squad,fotmob
     from squad_pipeline.identity_pipeline import resolve,Candidate,persist_verified_alias
@@ -180,24 +188,24 @@ def biography(db,club,p,member,fetch,on):
     counterpart(p,[member])
     pid=prior[0][0]
     roster=fetch('squad',club,uefa_squad)
-    matching=[row for row in roster if any(variants(n)['forms'].get('LATIN_TRANSLITERATION')==
-              variants(p['name'])['forms'].get('LATIN_TRANSLITERATION') for n in row.names)]
+    matching=official_candidates(roster,p['name'])
     if len(matching)!=1:
-        raise ValueError('OFFICIAL_UNIQUE_FULL_NAME_REQUIRED')
+        raise ValueError('OFFICIAL_UNIQUE_CANDIDATE_REQUIRED')
     [record]=fetch('profile',matching[0].raw_fields['profile_url'],uefa_profile)
     if record.provider_ids!=matching[0].provider_ids or str(club) not in record.official_clubs:
         raise ValueError('OFFICIAL_ID_OR_CLUB_CONFLICT')
     [provider]=fetch('fotmob','https://www.fotmob.com/players/'+member['provider_player_id'],fotmob)
     checked=resolve(provider,[Candidate(pid,[p['name']],[record])])
     if (checked['identity_status']!='VERIFIED' or
-            not any(x['method']=='INDEPENDENT_DOB_NAME_OFFICIAL_AFFILIATION' for x in checked['identity_proof'])):
+            not any(x['method'] in ('INDEPENDENT_DOB_NAME_OFFICIAL_AFFILIATION',
+                'INDEPENDENT_DOB_NAME_DOCUMENTED_CAREER_ASSOCIATION') and str(club) in x.get('clubs',[])
+                    for x in checked['identity_proof'])):
         raise ValueError('OFFICIAL_DOB_CLUB_PROOF_REQUIRED')
     persist_verified_alias(db,provider,checked,on)
 
 
-def official_fetcher(client,entries):
+def official_fetcher(client,entries,cache):
     from squad_pipeline.source_redirects import fetch_public_redirects
-    cache={}
     def fetch(kind,key,parser):
         url=entries.get(str(key)) if kind=='squad' else key
         if not url:
@@ -349,7 +357,22 @@ def apply(db, archive, cfg, client):
     results=[]
     history={}
     pages={}
-    fetch=official_fetcher(client,cfg.get('directories',{}))
+    if cfg.get('identity_asset'):
+        asset=cfg['identity_asset']
+        dossier=ROOT/'.cloud/identity-replay.tar.gz'
+        release.store(release.REF).download(asset['asset_id'],dossier)
+        if sha(dossier)!=asset['sha256']:
+            raise ValueError('IDENTITY_ARCHIVE_CHANGED')
+        for r,body in records(dossier):
+            if r.get('purpose') in ('official_identity','identity_profile'):
+                for url in [r['url'],r.get('requested_url')]:
+                    if url:
+                        cache[url]=(r,body.encode())
+                if r.get('purpose')=='identity_profile' and '/players/' in r['url']:
+                    native=r['url'].split('/players/')[1].split('/')[0]
+                    if native.isdigit() and urlsplit(r['url']).hostname=='www.fotmob.com':
+                        cache['https://www.fotmob.com/players/'+native]=(r,body.encode())
+    fetch=official_fetcher(client,cfg.get('directories',{}),cache)
     for mid,claims in sorted(scope.items(),key=lambda i:(i[1][0]["competition_key"]=="42",i[0])):
         f=claims[0]
         if any(any(c[k]!=f[k] for k in ('home','away','kickoff','competition_key')) for c in claims):

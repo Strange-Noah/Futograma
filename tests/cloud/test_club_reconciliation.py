@@ -57,3 +57,16 @@ class RetainedScope(unittest.TestCase):
           INSERT INTO squad_observations VALUES(1,2,'8','Eric Test');
           CREATE TABLE verified_identity_links(player_id,provider,evidence_json);''')
         self.assertIsNone(official_slot(db,1,dict(name='Test',shirt='8'),dict(name='Eric Test'),(2,)))
+
+    def test_candidate_discovery_is_not_proof(self):
+        from ops.cloud.club_reconciliation import official_candidates
+        from squad_pipeline.identity_pipeline import Record, Candidate, resolve
+        club=Record('https://official.example/roster','a'*64,'row','Official',['Eric Example'],authority='OFFICIAL',official_clubs=['10'],birth_date='2000-01-01')
+        other=Record('https://provider.example/player','b'*64,'profile','FotMob',['Eric Example'],official_clubs=['12'],raw_fields={'career_clubs':['10']},birth_date='2000-01-02')
+        self.assertEqual(official_candidates([club],'Eric Example'),[club])
+        target=Candidate(7,club.names,[club])
+        self.assertNotEqual(resolve(other,[target])['identity_status'],'VERIFIED')
+        other.birth_date=club.birth_date
+        self.assertEqual(resolve(other,[target])['identity_proof'][0]['method'],'INDEPENDENT_DOB_NAME_DOCUMENTED_CAREER_ASSOCIATION')
+        other.raw_fields['career_clubs']=[]
+        self.assertNotEqual(resolve(other,[target])['identity_status'],'VERIFIED')
