@@ -2,6 +2,7 @@
 import argparse
 import datetime
 import fcntl
+import hashlib
 import json
 import re
 import sqlite3
@@ -226,28 +227,49 @@ def unit_window(row):
     return dict(club_id=row['club_id'], start=start, end_exclusive=end)
 
 
-def refresh_matrix(matrix, candidate):
+def recount(candidate, row):
+    """Use one fixture window for both the total and the competition split."""
+    unit = unit_window(row)
+    args = tuple(unit.values())
     with closing(sqlite3.connect(candidate.as_uri() + '?mode=ro', uri=True)) as db:
-        for row in matrix['units']:
-            if row['data_accepted']:
-                continue
-            unit = unit_window(row)
-            args = tuple(unit.values())
-            ids = [r[0] for r in db.execute(
-                'SELECT DISTINCT p.player_id FROM player_match_minutes p JOIN matches m USING(match_id) '
-                'WHERE club_id=? AND local_date>=? AND local_date<?', args)]
-            if not ids:
-                continue  # A separate isolated candidate may own this unit.
-            result = counts(candidate, unit, ids)
-            row.update(canonical_matches=result['club_fixtures'],
-                       canonical_player_rows=result['club_rows'],
-                       unknown_minutes=result['club_unknown_minutes'],
-                       numeric_minutes=result['club_rows'] - result['club_unknown_minutes'],
-                       canonical_national_matches=result['national_fixtures'],
-                       canonical_national_player_rows=result['national_rows'],
-                       national_numeric_minutes=result['national_rows'] - result['national_unknown_minutes'])
+        ids = [r[0] for r in db.execute(
+            'SELECT DISTINCT p.player_id FROM player_match_minutes p JOIN matches m USING(match_id) '
+            'WHERE club_id=? AND local_date>=? AND local_date<?', args)]
+        if not ids:
+            return False
+        split = db.execute("""
+            SELECT m.competition_id,count(DISTINCT m.match_id),count(*),
+                   count(p.minutes),sum(nullif(m.kickoff, '') IS NULL),coalesce(sum(p.minutes),0)
+            FROM player_match_minutes p JOIN matches m USING(match_id)
+            WHERE p.club_id=? AND m.local_date>=? AND m.local_date<?
+            GROUP BY m.competition_id ORDER BY m.competition_id
+        """, args).fetchall()
+    result = counts(candidate, unit, ids)
+    if tuple(sum(c[i] for c in split) for i in (1, 2, 3)) != (
+            result['club_fixtures'], result['club_rows'], result['club_rows'] - result['club_unknown_minutes']):
+        raise ValueError('COMPETITION_COVERAGE_MISMATCH')
+    row.update(canonical_matches=result['club_fixtures'], canonical_player_rows=result['club_rows'],
+               unknown_minutes=result['club_unknown_minutes'], numeric_minutes=result['club_rows'] - result['club_unknown_minutes'],
+               club_minutes=sum(c[5] for c in split),
+               club_competition_coverage=[dict(competition_id=c[0], matches=c[1], appearances=c[2],
+                                               numeric_minutes=c[3], missing_kickoff_rows=c[4]) for c in split],
+               canonical_national_matches=result['national_fixtures'],
+               canonical_national_player_rows=result['national_rows'],
+               national_numeric_minutes=result['national_rows'] - result['national_unknown_minutes'])
+    return True
+
+
+def refresh_matrix(matrix, candidate):
+    for row in matrix['units']:
+        if not row['data_accepted']:
+            recount(candidate, row)
     matrix['candidate'] = str(candidate.relative_to(ROOT))
     return matrix
+
+
+def review_key(database_sha, plan_hash, inputs):
+    dependencies = [(str(path.relative_to(ROOT)), sha(path)) for path in sorted(set(inputs))]
+    return hashlib.sha256(json.dumps([database_sha, plan_hash, dependencies]).encode()).hexdigest()
 
 
 def continue_batches(config_path, work, national_unit=None, national_sources=(), *, national_only=True, duration_certificates=(), selection_certificates=(), receipt=None, foundations_only=False):
@@ -523,17 +545,12 @@ def consume_sources(config, work, national_unit=None, national_sources=(), *, na
                 ranked.append((-sum(affected), -len(affected), url, kind))
         return [(url, kind) for _, _, url, kind in sorted(ranked)]
 
-    def check_ready_units(before=None):
-        fields = ('canonical_matches', 'canonical_player_rows', 'unknown_minutes',
-                  'canonical_national_matches', 'canonical_national_player_rows',
-                  'national_numeric_minutes')
+    def check_ready_units():
+        database_sha = None
         for row in active_rows:
             key = f'{row["club_id"]}:{row["unit"]}'
             plan_path = config.get('unit_plans', {}).get(key)
             if row['data_accepted']:
-                continue
-            metrics = tuple(row.get(field) for field in fields)
-            if before is not None and before.get(key) == metrics:
                 continue
             if not row['source_ready'] or not plan_path:
                 row['acceptance_assessment'] = ('COMPLETE_FIXTURE_AND_SQUAD_SCOPE_REQUIRED'
@@ -542,14 +559,28 @@ def consume_sources(config, work, national_unit=None, national_sources=(), *, na
             plan_path = local_path(plan_path)
             plan_hash = sha(plan_path)
             previous = unit_checks.get(key, {})
-            if previous.get('plan_sha256') == plan_hash:
-                continue
             plan = json.loads(plan_path.read_text())
+            database_sha = database_sha or sha(candidate)
+            files = [plan['source'], plan['freeze'], *plan.get('source_receipts', []),
+                     *(step['script'] for step in plan['steps']), *config.get('source_ledgers', []),
+                     *config.get('catalogues', [])]
+            if config.get('calendar'):
+                files.append(config['calendar'])
+            inputs = [local_path(path) for path in files]
+            inputs.extend(work.glob('batch-*/acquisition/results-private.json'))
+            fingerprint = review_key(database_sha, plan_hash, inputs)
+            if previous.get('review_sha256') == fingerprint:
+                continue
+            if plan['source_sha256'] != database_sha:
+                row['acceptance_assessment'] = 'REFRESH_UNIT_PLAN_SOURCE_BINDING'
+                unit_checks[key] = dict(plan_sha256=plan_hash, accepted=False, stale_source=True)
+                continue
             unit = json.loads(local_path(plan['freeze']).read_text())['unit']
             if any(unit[field] != value for field, value in unit_window(row).items()):
                 raise ValueError('CONTINUATION_UNIT_PLAN_MISMATCH')
             unit_work = config.get('unit_work', {}).get(key)
-            result = run(plan_path, Path(unit_work) if unit_work else work / f'unit-{row["club_id"]}-{plan_hash[:16]}')
+            folder = Path(unit_work) if unit_work else work / f'unit-{row["club_id"]}-{plan_hash[:16]}'
+            result = run(plan_path, folder.with_name(folder.name + '-' + fingerprint[:20]))
             detail = json.loads(local_path(result['detailed_receipt']).read_text())
             last = detail['steps'][-1] if detail['steps'] else None
             verdict = json.loads(local_path(last['details']).read_text()) if last else {}
@@ -557,7 +588,7 @@ def consume_sources(config, work, national_unit=None, national_sources=(), *, na
                         and result['stages_completed'] == len(plan['steps'])
                         and (verdict.get('data_accepted') is True or verdict.get('DATA_ACCEPTED') is True)
                         and verdict.get('sqlite_sha256') == sha(local_path(detail['candidate'])))
-            unit_checks[key] = dict(plan_sha256=plan_hash, receipt=result['detailed_receipt'],
+            unit_checks[key] = dict(plan_sha256=plan_hash, review_sha256=fingerprint, receipt=result['detailed_receipt'],
                                     accepted=accepted, exceptions=result['exceptions'])
             if accepted:
                 row.update(data_accepted=True, acceptance_receipt=last['details'],
@@ -684,12 +715,9 @@ def consume_sources(config, work, national_unit=None, national_sources=(), *, na
         processed.update(map(source_id, result['attempted_urls']))
         replayed.update(result.get('replayed_urls', []))
         write(state_path, state)
-        before = {f'{row["club_id"]}:{row["unit"]}': tuple(row.get(field) for field in (
-            'canonical_matches', 'canonical_player_rows', 'unknown_minutes', 'canonical_national_matches',
-            'canonical_national_player_rows', 'national_numeric_minutes')) for row in matrix['units']}
         refresh_matrix(matrix, candidate)
-        if progress and not foundations_only:
-            check_ready_units(before)
+        if not foundations_only and result['ordinary_export'] == 'PASS':
+            check_ready_units()
         write(matrix_path, matrix)
         if result['source_stop'] in {'ACCESS_RESTRICTED', 'RATE_LIMITED', 'ROBOTS_DISALLOWED'}:
             source_stop = result['source_stop']

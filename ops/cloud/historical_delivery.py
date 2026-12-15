@@ -201,7 +201,8 @@ def overlay_retained_batch(store, handoff, staging, temp):
 def stage(store, handoff, source, temp):
     directory = temp / 'restore'
     verified = verify(store, handoff, directory, source)
-    if verified['source_ready'] != handoff['source_ready']:
+    if (verified['source_ready'] != handoff['source_ready'] or
+            (handoff.get('matrix_file') and sha(directory / relative_path(handoff['matrix'])) != handoff['matrix_file']['sha256'])):
         matrix_path = directory / relative_path(handoff['matrix'])
         archived = read(matrix_path)
         record = handoff['matrix_file']
@@ -1630,6 +1631,98 @@ def verify_foundation(store, request, row, candidate, work):
     return report, verdict
 
 
+def reconcile_units(store, handoff, request, matrix, candidate, config, work, receipt, parent):
+    """Recount the authoritative snapshots and audit open scopes without promoting partial facts."""
+    from ops.cloud.historical_batch import recount
+    snapshots = handoff['accepted_snapshots']
+    rows = {f'{r["club_id"]}:{r["unit"]}': r for r in matrix['units']}
+    if len(rows) != handoff['total'] or set(snapshots) != {k for k,r in rows.items() if r['data_accepted']}:
+        raise ValueError('MATRIX_ACCEPTED_SET_MISMATCH')
+    eligible = {k for k,r in rows.items() if r['source_ready'] and not r['data_accepted']}
+    targets = request['retained_audit_units']
+    if len(set(targets)) != len(targets) or not 1 <= len(targets) <= 3 or not set(targets) <= eligible:
+        raise ValueError('REVIEW_SCOPE_INVALID')
+    if sha(candidate) != handoff['database_sha256']:
+        raise ValueError('REVIEW_CANDIDATE_CHANGED')
+    def private(path):
+        file = store.api('GET', store.base + '/contents/' + path + '?ref=' + parent)
+        return json.loads(base64.b64decode(file['content']))
+    freeze_path = handoff['workstream_checkpoint']['foundation_freezes']
+    index = private(freeze_path)
+    indexed = {**private(handoff['workstream_checkpoint']['audit']['recovered_frozen_inputs'])['units'],
+               **index['units']}
+    action = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
+    report = dict(code=request['code_commit'], parent=parent, action=action, database=handoff['database_sha256'],
+                  units={}, audits={}, corrected=[], recovered=[], open_inputs={})
+    records = {}
+    folder = 'reports/historical/' + os.environ['GITHUB_RUN_ID']
+    for key, row in rows.items():
+        snapshot = snapshots.get(key)
+        db = ROOT / relative_path(snapshot['database']) if snapshot else candidate
+        old = row.get('club_competition_coverage')
+        if not recount(db, row):
+            raise ValueError('REVIEW_EMPTY_SCOPE:' + key)
+        if old != row['club_competition_coverage']:
+            report['corrected'].append(key)
+        report['units'][key] = dict(source_ready=row['source_ready'], accepted=row['data_accepted'],
+            sha256=snapshot['sha256'] if snapshot else report['database'], matches=row['canonical_matches'],
+            rows=row['canonical_player_rows'], minutes=row['club_minutes'], unknown=row['unknown_minutes'],
+            national_observed_rows=row['canonical_national_player_rows'],
+            national_unknown=row['canonical_national_player_rows']-row['national_numeric_minutes'])
+        if key not in eligible:
+            continue
+        scope = work / key.replace('/', '_').replace(':', '-')
+        scope.mkdir()
+        result = dict(audit={}, pending={'status': 'REQUIRES_VERIFIED_APPLICABILITY'})
+        if key in targets:
+            result, updated, _ = runtime_report(db, matrix, key, handoff, config, scope / 'review.json',
+                                                request, receipt, targets.index(key)+1)
+            if updated != db:
+                raise ValueError('REVIEW_NEEDS_SERIAL_CANDIDATE_COMMIT:' + key)
+            result['run'] = action
+            sync_delivery_matrix(matrix, result)
+            report['audits'][key] = result
+            if (scope / 'audit-private.json').exists():
+                audit = read(scope / 'audit-private.json')
+                result['path_review'] = classify_unperformed_paths(audit['resolutions'])
+                detail = read(scope / 'audit-followup-private.json')
+                records[folder + '/' + scope.name + '-followup.json'] = detail
+                result['audit_sha256'] = sha(scope / 'audit-private.json')
+        status = write_whole_unit_inputs(scope, key, db, matrix, config, result)
+        inputs = read(ROOT / status['path'])
+        entries = inputs['frozen_populations']
+        if len(entries) == 1:
+            freeze = read(ROOT / relative_path(entries[0]['path']))
+            with closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True)) as con:
+                ids = {str(v[0]) for v in con.execute(
+                    'SELECT DISTINCT p.player_id FROM player_match_minutes p JOIN matches m USING(match_id) '
+                    'WHERE p.club_id=? AND m.local_date>=? AND m.local_date<?', tuple(unit_window(row).values()))}
+            if ids != set(map(str,freeze['player_ids'])):
+                status['missing'].append('OBSERVED_ROSTER_RECONCILIATION')
+            elif key not in indexed:
+                index['units'][key] = freeze
+                report['recovered'].append(key)
+            elif indexed[key] != freeze:
+                raise ValueError('REVIEW_FREEZE_CONFLICT')
+            status['freeze_sha256'] = freeze['freeze_sha256']
+        elif key in indexed:
+            status['index_conflict'] = True
+        status['national_scope'] = row.get('national_coverage')
+        status.pop('path')
+        report['open_inputs'][key] = status
+    matrix_bytes = (json.dumps(matrix, ensure_ascii=False, indent=2) + '\n').encode()
+    handoff['matrix_file']['sha256'] = hashlib.sha256(matrix_bytes).hexdigest()
+    summary = folder + '/review.json'
+    checkpoint = handoff['workstream_checkpoint']['audit']
+    checkpoint.update(ready_units=sorted(eligible), latest_review=summary, review_action=action)
+    handoff['next_action'] = 'Resolve verified national scope and mandatory evidence in latest_review before whole-unit acceptance.'
+    marker = private('HANDOFF_READY')
+    marker.update(actions_url=action, expected_parent=parent)
+    records.update({summary:report, 'historical-handoff.json':handoff, freeze_path:index, 'HANDOFF_READY':marker})
+    store.publish_foundation_receipt(parent, matrix_bytes, records)
+    receipt('matrix-readback', checked=len(rows), recovered=report['recovered'], corrected=report['corrected'])
+
+
 def publish_foundation(store, handoff, request, matrix, checkpoint, work, receipt, parent):
     """Advance the matrix and freeze binding while retaining the verified database asset."""
     key = request['unit']
@@ -1752,6 +1845,12 @@ def run_delivery(request_path, entry_path, base_checkout):
     work = checkpoint.parent / ('delivery-' + os.environ['GITHUB_RUN_ID'])
     work.mkdir()
     matrix = read(matrix_path)
+    if request.get('probe') == 'matrix-review':
+        if rebuild_sha or adopted or request.get('sources'):
+            raise ValueError('REVIEW_REQUIRES_VERIFIED_SHARED_BASE')
+        reconcile_units(store, handoff, request, matrix, local_path(state_before['candidate']),
+                        config, work, receipt, parent)
+        return
     if request.get('probe') == 'foundation-acceptance':
         if rebuild_sha or request.get('sources'):
             raise ValueError('FOUNDATION_ACCEPTANCE_REQUIRES_STANDARD_SCOPE')
