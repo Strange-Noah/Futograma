@@ -78,6 +78,14 @@ class HistoricalStore(GitHubStore):
                 time.sleep(delay)
 
 
+    def read_content(self, item):
+        if item.get('encoding') == 'none':
+            blob = self.api('GET', self.base + '/git/blobs/' + item['sha'])
+            if blob['sha'] != item['sha'] or blob['encoding'] != 'base64':
+                raise ValueError('HISTORICAL_BLOB_READBACK_INVALID')
+            item = blob
+        return base64.b64decode(item['content'])
+
     def publish_foundation_receipt(self, parent, matrix, records):
         head, pointer = self.head()
         if head != parent:
@@ -102,7 +110,7 @@ class HistoricalStore(GitHubStore):
             raise ValueError('FOUNDATION_PROMOTION_POINTER_CHANGED')
         for path, body in payload.items():
             item = self.api('GET', self.base + '/contents/' + path + '?ref=' + actual)
-            if base64.b64decode(item['content']) != body:
+            if self.read_content(item) != body:
                 raise ValueError('FOUNDATION_PROMOTION_READBACK_DIFFERS:' + path)
 
 
@@ -1646,7 +1654,7 @@ def reconcile_units(store, handoff, request, matrix, candidate, config, work, re
         raise ValueError('REVIEW_CANDIDATE_CHANGED')
     def private(path):
         file = store.api('GET', store.base + '/contents/' + path + '?ref=' + parent)
-        return json.loads(base64.b64decode(file['content']))
+        return json.loads(store.read_content(file))
     freeze_path = handoff['workstream_checkpoint']['foundation_freezes']
     index = private(freeze_path)
     indexed = {**private(handoff['workstream_checkpoint']['audit']['recovered_frozen_inputs'])['units'],
@@ -1736,7 +1744,7 @@ def publish_foundation(store, handoff, request, matrix, checkpoint, work, receip
                   accepted=sum(r['data_accepted'] for r in matrix['units']))
     freeze_path = 'historical-foundation-freezes.json'
     freeze_file = store.api('GET', store.base + '/contents/' + freeze_path + '?ref=' + parent, allow404=True)
-    freezes = json.loads(base64.b64decode(freeze_file['content'])) if freeze_file else {'units': {}}
+    freezes = json.loads(store.read_content(freeze_file)) if freeze_file else {'units': {}}
     if key in freezes['units']:
         raise ValueError('FOUNDATION_FREEZE_ALREADY_REGISTERED')
     freezes['units'][key] = freeze

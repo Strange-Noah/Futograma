@@ -38,3 +38,13 @@ class HistoricalReview(unittest.TestCase):
             self.assertNotEqual(key(), new)
             batch.recount(path, row)
             self.assertEqual((row['canonical_matches'],row['unknown_minutes'],row['club_minutes']), (2,1,80))
+
+    def test_large_frozen_index(self):
+        from ops.cloud.historical_delivery import HistoricalStore
+        from unittest.mock import Mock
+        store = Mock(base='/repos/test')
+        store.api.return_value = dict(sha='a',encoding='base64',content='e30=')
+        self.assertEqual(HistoricalStore.read_content(store, dict(sha='a',encoding='none',content='')), b'{}')
+        store.api.assert_called_once_with('GET','/repos/test/git/blobs/a')
+        with self.assertRaises(ValueError):
+            HistoricalStore.read_content(store, dict(sha='b',encoding='none',content=''))
