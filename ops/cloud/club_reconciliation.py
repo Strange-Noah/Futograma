@@ -440,7 +440,7 @@ def run(database,work,isolated=False):
     release.store(release.REF).download(cfg['asset'],archive)
     if sha(archive)!=cfg['sha256']:
         raise ValueError('EVIDENCE_CHANGED')
-    client=Client('club-'+os.environ['GITHUB_RUN_ID'],budget=65,allowed_hosts={'www.fotmob.com','www.skysports.com','www.uefa.com'})
+    client=Client('club-'+os.environ['GITHUB_RUN_ID'],budget=65,timeout=cfg.get('timeout',18),allowed_hosts={'www.fotmob.com','www.skysports.com','www.uefa.com'})
     with closing(sqlite3.connect(database)) as db:
         db.row_factory=sqlite3.Row
         db.execute('PRAGMA foreign_keys=ON')

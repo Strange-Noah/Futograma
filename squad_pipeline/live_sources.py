@@ -8,7 +8,9 @@ OUT=BASE/'audit/live_deployment';RAW=BASE/'raw/live';UA='FutbolResearch/1.0 (per
 HOSTS={'torlytics.de','www.skysports.com','sport.sky.de','www.fcbarcelona.com','www.fcbarcelona.es','www.liverpoolfc.com','www.premierleague.com','www.inter.it','fcbayern.com','www.mancity.com','www.psg.fr','www.laliga.com','www.bvb.de','www.bundesliga.com','www.tottenhamhotspur.com','media.slbenfica.pt','arsenal-fc.shorthandstories.com'}
 CLUB_FEEDS={8456:('manchester-city','manchester-city'),9825:('arsenal','arsenal'),9823:('fc-bayern-muenchen','bayern-munich'),9847:('paris-saint-germain','paris-saint-germain'),8634:('fc-barcelona','barcelona'),8636:('inter','inter-milan')}
 class Client:
- def __init__(self,run_id,budget=60,transport=None,sleeper=time.sleep,storage_root=None,allowed_hosts=None):
+ def __init__(self,run_id,budget=60,transport=None,sleeper=time.sleep,storage_root=None,allowed_hosts=None,timeout=18):
+  if type(timeout) is not int or not 1<=timeout<=45:raise ValueError('INVALID_SOURCE_TIMEOUT')
+  self.timeout=timeout
   self.isolated_storage=storage_root is not None
   if self.isolated_storage and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,180}',run_id):raise ValueError('INVALID_SOURCE_RUN_ID')
   self.root=Path(storage_root).resolve() if storage_root is not None else ROOT
@@ -27,7 +29,7 @@ class Client:
   if self.transport:return self.transport(url,headers)
   try:
    req=urllib.request.Request(url,headers=headers)
-   with urllib.request.build_opener(NoRedirect(),urllib.request.HTTPSHandler(context=ssl.create_default_context())).open(req,timeout=18) as r:return r.status,dict(r.headers),r.read(6000001)
+   with urllib.request.build_opener(NoRedirect(),urllib.request.HTTPSHandler(context=ssl.create_default_context())).open(req,timeout=self.timeout) as r:return r.status,dict(r.headers),r.read(6000001)
   except urllib.error.HTTPError as e:return e.code,dict(e.headers),e.read(200000)
  def raw(self,url,purpose,conditional=True):
   host=urllib.parse.urlsplit(url).netloc;headers={'User-Agent':UA,'Accept':'text/html,text/plain,application/xhtml+xml'};cached=self.cache.get(url)

@@ -89,3 +89,11 @@ class RetainedScope(unittest.TestCase):
             fm.raw_fields['career_clubs']=[]
             with self.assertRaises(ValueError):
                 biography(db,10,player,dict(player,provider_player_id='45'),fetch,'2026-12-15')
+
+    def test_bounded_source_timeout(self):
+        from squad_pipeline.live_sources import Client
+        self.assertEqual(Client('test').timeout,18)
+        self.assertEqual(Client('test',timeout=45).timeout,45)
+        for n in (0,46,None,False):
+            with self.assertRaises(ValueError):
+                Client('test',timeout=n)
