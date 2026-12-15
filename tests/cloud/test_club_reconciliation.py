@@ -47,3 +47,13 @@ class RetainedScope(unittest.TestCase):
         for pid,expected in [(12,cert),(13,None)]:
             self.assertEqual(prior_support(None,1,p,q,(pid,),{'url':cert},None),expected)
         self.assertIsNone(prior_support(None,1,dict(p,shirt='23'),q,(12,),{'url':cert},None))
+
+    def test_short_display_needs_independent_official_proof(self):
+        import sqlite3
+        from ops.cloud.club_reconciliation import official_slot
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript('''CREATE TABLE squad_observations(club_id,player_id,shirt_number,source_name);
+          INSERT INTO squad_observations VALUES(1,2,'8','Eric Test');
+          CREATE TABLE verified_identity_links(player_id,provider,evidence_json);''')
+        self.assertIsNone(official_slot(db,1,dict(name='Test',shirt='8'),dict(name='Eric Test'),(2,)))

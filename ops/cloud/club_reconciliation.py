@@ -147,7 +147,77 @@ def prior_support(db, club, p, member, verified, links, day):
     return next(iter(hits.values()),None)
 
 
-def reconcile(db, fixture, sheet, secondary, source, run, day, links, history):
+def official_slot(db,club,p,member,verified):
+    # A short display label supplies no identity. Use the verified full-name
+    # sheet from the second provider and an independent official identity.
+    if not verified or len(p['name'].split())!=1 or len(member['name'].split())<2:
+        return None
+    if not str(p['shirt']).isdigit() or p['name'] not in member['name'].split():
+        return None
+    pid=verified[0]
+    if not db.execute("""SELECT 1 FROM squad_observations WHERE club_id=? AND player_id=?
+          AND shirt_number=? AND source_name=?""",(club,pid,str(p['shirt']),member['name'])).fetchone():
+        return None
+    for row in db.execute("SELECT evidence_json FROM verified_identity_links WHERE player_id=? AND provider!='FotMob'",(pid,)):
+        cert=json.loads(row[0])
+        src=cert.get('source_record',{})
+        if (cert.get('identity_status')=='VERIFIED' and cert.get('identity_proof') and
+                src.get('authority')=='OFFICIAL' and str(club) in map(str,src.get('official_clubs',[]))
+                and src.get('provider_ids') and len(src.get('source_sha256',''))==64):
+            return (dict(name=member['name'],provider_key='fotmob:'+member['provider_player_id']),pid,src['source_sha256'])
+    return None
+
+
+def biography(db,club,p,member,fetch,on):
+    from squad_pipeline.identity_sources import uefa_profile,uefa_squad,fotmob
+    from squad_pipeline.identity_pipeline import resolve,Candidate,persist_verified_alias
+    prior=list(db.execute("""SELECT DISTINCT a.player_id FROM players a JOIN squad_observations s USING(player_id)
+        WHERE s.club_id=? AND a.display_name=? AND s.shirt_number=? AND s.role=?
+        AND NOT EXISTS(SELECT 1 FROM verified_identity_links v WHERE v.player_id=a.player_id)""",
+        (club,p['name'],str(p['shirt']),p['role'])))
+    if len(prior)!=1 or len(p['name'].split())<2 or not str(p['shirt']).isdigit():
+        return
+    counterpart(p,[member])
+    pid=prior[0][0]
+    roster=fetch('squad',club,uefa_squad)
+    matching=[row for row in roster if any(variants(n)['forms'].get('LATIN_TRANSLITERATION')==
+              variants(p['name'])['forms'].get('LATIN_TRANSLITERATION') for n in row.names)]
+    if len(matching)!=1:
+        raise ValueError('OFFICIAL_UNIQUE_FULL_NAME_REQUIRED')
+    [record]=fetch('profile',matching[0].raw_fields['profile_url'],uefa_profile)
+    if record.provider_ids!=matching[0].provider_ids or str(club) not in record.official_clubs:
+        raise ValueError('OFFICIAL_ID_OR_CLUB_CONFLICT')
+    [provider]=fetch('fotmob','https://www.fotmob.com/players/'+member['provider_player_id'],fotmob)
+    checked=resolve(provider,[Candidate(pid,[p['name']],[record])])
+    if (checked['identity_status']!='VERIFIED' or
+            not any(x['method']=='INDEPENDENT_DOB_NAME_OFFICIAL_AFFILIATION' for x in checked['identity_proof'])):
+        raise ValueError('OFFICIAL_DOB_CLUB_PROOF_REQUIRED')
+    persist_verified_alias(db,provider,checked,on)
+
+
+def official_fetcher(client,entries):
+    from squad_pipeline.source_redirects import fetch_public_redirects
+    cache={}
+    def fetch(kind,key,parser):
+        url=entries.get(str(key)) if kind=='squad' else key
+        if not url:
+            raise ValueError('NO_OFFICIAL_DIRECTORY')
+        if url not in cache:
+            if kind=='fotmob':
+                rec,body=fetch_fixture_discovery(client,url,'identity_profile')
+            else:
+                if urlsplit(url).hostname!='www.uefa.com':
+                    raise ValueError('OFFICIAL_HOST_REQUIRED')
+                rec,body=fetch_public_redirects(client,url,'official_identity',allowed_hosts={'www.uefa.com'})
+            cache[url]=(rec,body)
+        rec,body=cache[url]
+        if rec.get('status')!='SUCCESS':
+            raise ValueError(kind+':'+str(rec.get('error') or rec.get('http_status')))
+        return parser(body.decode('utf-8','replace'),rec)
+    return fetch
+
+
+def reconcile(db, fixture, sheet, secondary, source, run, day, links, history, fetch):
     club=sheet['club_id']
     bindings=[]
     for p in sheet['players']:
@@ -164,14 +234,16 @@ def reconcile(db, fixture, sheet, secondary, source, run, day, links, history):
         anchor=(club,p['name'],str(p['shirt']),fid,member['name'])
         if not proof and anchor not in history:
             proof=prior_support(db,club,p,member,verified,links,fixture['match_date'])
+        if not proof and verified:
+            proof=official_slot(db,club,p,member,verified)
         if proof:
             history[anchor]=proof
         elif anchor in history:
             proof=history[anchor]
         if proof:
             independent,known,checksum=proof
-        else:
-            print('UNBRIDGED',club,p['name'],fid,member['name'],list(map(tuple,db.execute("""SELECT a.player_id,v.provider,v.provider_player_id FROM players a LEFT JOIN verified_identity_links v USING(player_id) WHERE a.display_name=?""",(p['name'],)))),flush=True)
+        elif not verified:
+            biography(db,club,p,member,fetch,day)
         if proof and verified and proof[1]!=verified[0]:
             raise ValueError('INDEPENDENT_PLAYER_ID_CONFLICT')
         other=member if proof and verified and proof[1]==verified[0] else counterpart(p,secondary)
@@ -212,7 +284,7 @@ def reconcile(db, fixture, sheet, secondary, source, run, day, links, history):
     return dict(outcome,bindings=len(bindings),repeat=again['status'])
 
 
-def resolve_directory(client, claim, club, sheets, end, pages):
+def resolve_directory(client, claim, club, sheets, end, pages, cache):
     from squad_pipeline.live_sources import CLUB_FEEDS
     from squad_pipeline.live_parse import canon
     from squad_pipeline.source_redirects import fetch_public_redirects
@@ -224,7 +296,7 @@ def resolve_directory(client, claim, club, sheets, end, pages):
         routes+=['champions-league-scores-fixtures','champions-league-results']
     for path in routes:
         if path not in pages:
-            record,data=fetch_public_redirects(client,'https://www.skysports.com/'+path,'secondary_catalog')
+            record,data=cache.get('https://www.skysports.com/'+path) or fetch_public_redirects(client,'https://www.skysports.com/'+path,'secondary_catalog')
             pages[path]=[]
             if record.get('status')!='SUCCESS':
                 print('SECONDARY_CATALOG',path,record.get('http_status'))
@@ -245,7 +317,7 @@ def resolve_directory(client, claim, club, sheets, end, pages):
                 continue
             if url.rsplit('/',1)[1]!=c['catalog_provider_id']:
                 continue
-            r,b=client.fetch(url,'match_detail',conditional=False)
+            r,b=cache.get(url) or client.fetch(url,'match_detail',conditional=False)
             print('SECONDARY_SHEET',club,day,c['catalog_competition'],r.get('http_status'),flush=True)
             if r.get('status')!='SUCCESS':
                 continue
@@ -267,9 +339,17 @@ def apply(db, archive, cfg, client):
         if sha(prior)!=cfg['extra']['sha256']:
             raise ValueError('SUPPLEMENTARY_ARCHIVE_CHANGED')
         cache={r['url']:(r,body.encode()) for r,body in records(prior)}
+    if cfg.get('supplement'):
+        later=ROOT/'.cloud/later-replay.tar.gz'
+        release.store(release.REF).download(cfg['supplement']['asset_id'],later)
+        if sha(later)!=cfg['supplement']['sha256']:
+            raise ValueError('SUPPLEMENT_CHANGED')
+        for r,body in records(later):
+            cache[r['url']]=(r,body.encode())
     results=[]
     history={}
     pages={}
+    fetch=official_fetcher(client,cfg.get('directories',{}))
     for mid,claims in sorted(scope.items(),key=lambda i:(i[1][0]["competition_key"]=="42",i[0])):
         f=claims[0]
         if any(any(c[k]!=f[k] for k in ('home','away','kickoff','competition_key')) for c in claims):
@@ -283,7 +363,7 @@ def apply(db, archive, cfg, client):
             try:
                 relevant=[r for r in tasks if r['club_id']==club and r['match_date']==day]
                 if not relevant:
-                    relevant=resolve_directory(client,f,club,sheets,end,pages)
+                    relevant=resolve_directory(client,f,club,sheets,end,pages,cache)
                 if urlsplit(f['url']).hostname!='www.fotmob.com':
                     raise ValueError('INVALID_MATCH_LINK')
                 src,b=cache.get(f['url']) or fetch_fixture_discovery(client,f['url'],'independent_club_directory')
@@ -316,7 +396,7 @@ def apply(db, archive, cfg, client):
                     db.execute('BEGIN')
                     links=corroboration(db,relevant,sheets,secondary,fixture,club)
                     pending=history.copy()
-                    out=reconcile(db,fixture,sheet,secondary,src,os.environ['GITHUB_RUN_ID'],end,links,pending)
+                    out=reconcile(db,fixture,sheet,secondary,src,os.environ['GITHUB_RUN_ID'],end,links,pending,fetch)
                 history=pending
                 result.update(out)
             except (ValueError,KeyError,TypeError,StopIteration,RuntimeError) as exc:
@@ -337,7 +417,7 @@ def run(database,work,isolated=False):
     release.store(release.REF).download(cfg['asset'],archive)
     if sha(archive)!=cfg['sha256']:
         raise ValueError('EVIDENCE_CHANGED')
-    client=Client('club-'+os.environ['GITHUB_RUN_ID'],budget=65,allowed_hosts={'www.fotmob.com','www.skysports.com'})
+    client=Client('club-'+os.environ['GITHUB_RUN_ID'],budget=65,allowed_hosts={'www.fotmob.com','www.skysports.com','www.uefa.com'})
     with closing(sqlite3.connect(database)) as db:
         db.row_factory=sqlite3.Row
         db.execute('PRAGMA foreign_keys=ON')
