@@ -57,7 +57,7 @@ class DailyRecovery(unittest.TestCase):
     def test_delayed_task_uses_only_the_original_archive(self):
         from ops.cloud.club_reconciliation import bind_daily_archive,previous_input
         from squad_pipeline import pending_matches as retry
-        import sqlite3,json,shutil
+        import sqlite3,shutil
         from contextlib import closing
         with tempfile.TemporaryDirectory(dir=ROOT) as folder:
             work=Path(folder)
@@ -87,3 +87,85 @@ class DailyRecovery(unittest.TestCase):
                         previous_input(due['archive_tag'],due['archive_digest'],work)
                 retry.observe(db,due,dict(status='NEW_MATCH',match_id='m'),'b',self.end)
                 self.assertEqual(db.execute('select state from match_retry_queue').fetchone()[0],'RESOLVED')
+
+
+class FailureIsolation(unittest.TestCase):
+    def setUp(self):
+        import os,sqlite3
+        from squad_pipeline import pending_matches
+        self.retry=pending_matches
+        self.db=sqlite3.connect(':memory:')
+        self.addCleanup(self.db.close)
+        self.db.row_factory=sqlite3.Row
+        pending_matches.migrate(self.db)
+        self.db.executescript('CREATE TABLE facts(n INTEGER); INSERT INTO facts VALUES(7);')
+        self.at=datetime.now(timezone.utc)
+        self.tag='daily-evidence-123'
+        self.task=dict(club_id=1,provider='FotMob',provider_match_id='44',url='https://www.fotmob.com/match',
+                       archive_tag=self.tag,archive_digest=hashlib.sha256(b'evidence').hexdigest(),
+                       date=self.at.date().isoformat(),task_kind='CLUB_CROSSCHECK')
+        pending_matches.observe(self.db,self.task,dict(status='SOURCE_UNAVAILABLE',error='TimeoutError'),'first',self.at-timedelta(days=1))
+        self.db.commit()
+        self.client=Client('daily',budget=160)
+        self.client.calls=150
+        env=patch.dict(os.environ,{'GITHUB_RUN_ID':'2'})
+        env.start()
+        self.addCleanup(env.stop)
+        tmp=tempfile.TemporaryDirectory(dir=ROOT)
+        self.work=Path(tmp.name)
+        self.addCleanup(tmp.cleanup)
+
+    def run_daily(self):
+        return daily(self.db,self.client,{},[],dict(max_requests=65),self.at-timedelta(days=3),self.at,
+                     'daily-evidence-2',self.retry.due_candidates(self.db,self.at),self.work)
+
+    def test_outage_preserves_task_and_allows_independent_work(self):
+        import json
+        def current(db,inputs,cfg,client):
+            self.assertNotIn('only',cfg)
+            db.execute('insert into facts values(8)')
+            return []
+        with patch('ops.cloud.club_reconciliation.release.store') as store,patch('ops.cloud.club_reconciliation.apply',side_effect=current):
+            store.return_value.api.side_effect=RuntimeError('GITHUB_HTTP_503 GET /release')
+            result=self.run_daily()
+        self.assertEqual([r[0] for r in self.db.execute('SELECT n FROM facts')],[7,8])
+        row=self.db.execute('select * from match_retry_queue').fetchone()
+        self.assertEqual(row['state'],'PENDING')
+        self.assertIn('503',row['last_error'])
+        self.assertEqual(json.loads(row['candidate_json'])['archive_digest'],self.task['archive_digest'])
+        self.assertEqual(self.retry.due_candidates(self.db,self.at),[])
+        self.assertEqual(len(self.retry.due_candidates(self.db,self.at+timedelta(days=1))),1)
+        self.assertEqual((result['budget'],result['requests'],result['state']),(10,0,'OPEN'))
+
+    def test_changed_archive_cannot_reach_apply(self):
+        with patch('ops.cloud.club_reconciliation.release.store') as store,patch('ops.cloud.club_reconciliation.apply',return_value=[]) as run:
+            store.return_value.api.return_value={'assets':[dict(name='daily-with-audits.tar.gz',id=2)]}
+            store.return_value.download.side_effect=lambda _,p:p.write_bytes(b'changed')
+            with patch('builtins.print') as alarm:
+                out=self.run_daily()
+                self.assertIn('::error::CHANGED_RECOVERY_ARCHIVE',alarm.call_args.args[0])
+        run.assert_called_once()
+        self.assertNotIn('only',run.call_args.args[2])
+        self.assertEqual(out['results'][0]['retry_state'],'QUARANTINED')
+        self.assertEqual(out['results'][0]['error'],'CHANGED_RECOVERY_ARCHIVE')
+
+    def test_restricted_redirect_and_database_errors_propagate(self):
+        import sqlite3
+        from squad_pipeline.cloud.storage import UploadFailed
+        with patch('ops.cloud.club_reconciliation.release.store') as store:
+            store.return_value.api.side_effect=UploadFailed('UNEXPECTED_ASSET_REDIRECT')
+            with self.assertRaises(UploadFailed):self.run_daily()
+        with patch('ops.cloud.club_reconciliation.previous_input',return_value=[]),patch('ops.cloud.club_reconciliation.apply',side_effect=sqlite3.IntegrityError()):
+            with self.assertRaises(sqlite3.IntegrityError):self.run_daily()
+
+    def test_single_source_timeout_and_identity_gate(self):
+        from ops.cloud import club_reconciliation as club
+        from squad_pipeline.live_ingest import IdentityError
+        claim=dict(home={},away={},kickoff=self.at.isoformat(),competition_key='x',represented_team_provider_id='2',url=self.task['url'])
+        self.db.executescript('CREATE TABLE matches(match_id,local_date); CREATE TABLE player_match_minutes(match_id,club_id);')
+        cfg=dict(start=claim['kickoff'][:10],end=claim['kickoff'][:10],bounds=(self.at,self.at),asset='daily-evidence-2')
+        with patch.object(club,'discover',return_value=({'1':[claim],'2':[claim]},{})),patch.object(club,'resolve_directory',side_effect=[TimeoutError(),ValueError('NO_VERIFIED_PRIMARY_SHEET'),IdentityError('CONFLICT')]):
+            results=club.apply(self.db,[],cfg,self.client)
+            self.assertEqual([r['retry_state'] for r in results],['PENDING','QUARANTINED'])
+            claim['represented_team_provider_id']='3'
+            with self.assertRaises(IdentityError):club.apply(self.db,[],cfg,self.client)

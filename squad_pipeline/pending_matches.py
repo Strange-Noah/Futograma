@@ -36,6 +36,8 @@ def classify(result,candidate,at=None):
  at=at or clock();p=policy();error=result.get('error') or '';context=result.get('source_context') or {};status=result['status'];recent=False
  try:recent=0<=(at.date()-datetime.fromisoformat(candidate['date']).date()).days<=p['max_recent_days']
  except (ValueError,KeyError):pass
+ if candidate.get('task_kind')=='CLUB_CROSSCHECK' and error.startswith('ARCHIVE_UNAVAILABLE:'):
+  return 'TEMPORARY_SOURCE_UNAVAILABLE',True
  if any(x in error for x in ['HTTP_429','HTTP_500','HTTP_502','HTTP_503','HTTP_504','Timeout','timed out']):return 'TEMPORARY_SOURCE_UNAVAILABLE',True
  if any(x in error for x in ('RETURNED_MATCH_ID_MISMATCH','LINEUP_MATCH_ID_MISMATCH')):return 'SOURCE_MATCH_ID_MISMATCH',False
  if any(x in error for x in ('PHYSICAL_MATCH_IDENTITY_CONFLICT','ORDERED_TEAM_ID_MISMATCH','MATCH_KICKOFF_MISMATCH','MATCH_COMPETITION_ID_MISMATCH')):return 'FIXTURE_IDENTITY_CONFLICT',False

@@ -40,20 +40,27 @@ def records(archive):
             seen.add(key)
             yield rec,b.decode('utf-8','replace')
         return
-    with tarfile.open(archive) as package:
-        for item in package.getmembers():
-            if not item.isfile() or not item.name.startswith('metadata/') or not item.name.endswith('.metadata.json'):
+    # Avoid rewinding the compressed Release for every metadata/body pair.
+    pending={}
+    with tarfile.open(archive,'r|*') as package:
+        for item in package:
+            if item.isfile() and item.name.startswith('metadata/') and item.name.endswith('.metadata.json'):
+                rec=json.load(package.extractfile(item))
+                if rec.get('http_status')==200:
+                    pending.setdefault(rec['path'],[]).append(rec)
+    with tarfile.open(archive,'r|*') as package:
+        for body in package:
+            if body.name not in pending:
                 continue
-            rec=json.load(package.extractfile(item))
-            if rec.get('http_status')!=200:
-                continue
-            body=package.getmember(rec['path'])
             if not body.isfile() or body.size>6000000:
                 raise ValueError('INVALID_SOURCE_BODY')
             b=package.extractfile(body).read()
-            if hashlib.sha256(b).hexdigest()!=rec['sha256']:
-                raise ValueError('RETAINED_CAPTURE_HASH')
-            yield rec,b.decode('utf-8','replace')
+            for rec in pending.pop(body.name):
+                if hashlib.sha256(b).hexdigest()!=rec['sha256']:
+                    raise ValueError('RETAINED_CAPTURE_HASH')
+                yield rec,b.decode('utf-8','replace')
+    if pending:
+        raise ValueError('MISSING_RETAINED_CAPTURE')
 
 
 def discover(archive,db,start,end):

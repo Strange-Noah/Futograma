@@ -6,6 +6,10 @@ import os
 import sqlite3
 import tarfile
 from urllib.parse import urlsplit
+from urllib.error import URLError
+from http.client import IncompleteRead, RemoteDisconnected
+import re
+from squad_pipeline.live_ingest import IdentityError, Conflict
 
 from ops.cloud import release_acceptance as release
 from ops.cloud.retained_scope import discover, records
@@ -21,6 +25,25 @@ from squad_pipeline.source_player_registration import register
 from squad_pipeline.identity_pipeline import variants
 from squad_pipeline.minute_policy import select
 from squad_pipeline import pending_matches as retry
+
+
+class ArchiveUnavailable(Exception):
+    """Only a failed read of optional, already pinned evidence."""
+
+
+class ArchiveMismatch(ValueError):
+    """Reject the affected archive and escalate its tasks."""
+
+
+def track(db, task, result, end):
+    failure=dict(result,status='SOURCE_UNAVAILABLE')
+    observed=failure if result['status']=='OPEN' else result
+    retry.observe(db,task,observed,os.environ['GITHUB_RUN_ID'],end)
+    row=db.execute('SELECT state,next_retry_at FROM match_retry_queue WHERE match_key=?',
+                   (retry.key(task),)).fetchone()
+    if row:
+        result['retry_state'],result['next_retry_at']=row
+    db.commit()
 
 
 def bind(f, sheet, claim, match):
@@ -88,7 +111,12 @@ def shared_tasks(db, archive, sheets, end):
         if not r.get('purpose','').startswith('catalog_') or urlsplit(r['url']).hostname!='www.skysports.com':
             continue
         club=int(r['purpose'].split('_')[1])
-        for c in catalogs(body,'Sky',club,end):
+        try:
+            entries=catalogs(body,'Sky',club,end)
+        except ValueError as exc:
+            print('::warning::Supplemental catalog rejected',club,type(exc).__name__)
+            continue
+        for c in entries:
             if c['url'] not in by_url or not c.get('catalog_completed'):
                 continue
             c['catalog_source']=r
@@ -251,12 +279,12 @@ def official_fetcher(client,entries,cache):
                 rec,body=fetch_fixture_discovery(client,url,'identity_profile')
             else:
                 if urlsplit(url).hostname!='www.uefa.com':
-                    raise ValueError('OFFICIAL_HOST_REQUIRED')
+                    raise Conflict('OFFICIAL_HOST_REQUIRED')
                 rec,body=fetch_public_redirects(client,url,'official_identity',allowed_hosts={'www.uefa.com'})
             cache[url]=(rec,body)
         rec,body=cache[url]
         if rec.get('status')!='SUCCESS':
-            raise ValueError(kind+':'+str(rec.get('error') or rec.get('http_status')))
+            raise ValueError(kind+':'+str(rec.get('error') or 'HTTP_'+str(rec.get('http_status'))))
         return parser(body.decode('utf-8','replace'),rec)
     return fetch
 
@@ -309,7 +337,7 @@ def reconcile(db, fixture, sheet, secondary, source, run, day, links, history, f
         else:
             pid=hit[0] if hit else register(db,club,native,source)
         if lookup(db,club,native)!=pid:
-            raise ValueError('IDENTITY_BINDING_FAILED')
+            raise Conflict('IDENTITY_BINDING_FAILED')
         bindings.append(dict(original=p['provider_key'],verified=key,locator=other['source_path'],
                              support_sha256=checksum if proof else None,player_id=pid,role=p['role'],shirt=p['shirt']))
         p['original_provider_key']=p['provider_key']
@@ -317,12 +345,12 @@ def reconcile(db, fixture, sheet, secondary, source, run, day, links, history, f
     sheet['source']['match_crosscheck']=dict(source=source,bindings=bindings)
     outcome=apply_sheet(db,fixture,sheet,run,day)
     if outcome['status'] not in ('NEW_MATCH','UPDATED_MATCH') or outcome.get('updated_rows') or not outcome['inserted_rows']:
-        raise ValueError('ONLY_NEW_FACTS_PERMITTED')
+        raise Conflict('ONLY_NEW_FACTS_PERMITTED')
     count=db.execute('SELECT count(*) FROM player_match_minutes').fetchone()[0]
     db.execute('SAVEPOINT repeated')
     again=apply_sheet(db,fixture,sheet,run,day)
     if again['status']!='UNCHANGED' or count!=db.execute('SELECT count(*) FROM player_match_minutes').fetchone()[0]:
-        raise ValueError('NON_IDEMPOTENT_REPLAY')
+        raise Conflict('NON_IDEMPOTENT_REPLAY')
     db.execute('ROLLBACK TO repeated')
     db.execute('RELEASE repeated')
     return dict(outcome,bindings=len(bindings),repeat=again['status'])
@@ -411,13 +439,12 @@ def apply(db, archive, cfg, client):
     fetch=official_fetcher(client,cfg.get('directories',{}),cache)
     for mid,claims in sorted(scope.items(),key=lambda i:(i[1][0]["competition_key"]=="42",i[0])):
         f=claims[0]
+        if 'only' in cfg and not any(k[1]==str(mid) for k in cfg['only']):
+            continue
         if cfg.get('bounds') and not cfg['bounds'][0]<=instant(f['kickoff'])<=cfg['bounds'][1]:
             continue
         if any(any(c[k]!=f[k] for k in ('home','away','kickoff','competition_key')) for c in claims):
-            if not cfg.get('bounds'):
-                raise ValueError('CONFLICTING_HISTORY')
-            results.append(dict(fixture=mid,status='OPEN',error='CONFLICTING_HISTORY'))
-            continue
+            raise Conflict('CONFLICTING_HISTORY')
         for club in sorted({int(c['represented_team_provider_id']) for c in claims}):
             day=f['kickoff'][:10]
             task_key=(club,str(mid))
@@ -440,10 +467,10 @@ def apply(db, archive, cfg, client):
                 if not relevant:
                     relevant=resolve_directory(client,f,club,sheets,end,pages,cache)
                 if urlsplit(f['url']).hostname!='www.fotmob.com':
-                    raise ValueError('INVALID_MATCH_LINK')
+                    raise Conflict('INVALID_MATCH_LINK')
                 src,b=cache.get(f['url']) or fetch_fixture_discovery(client,f['url'],'independent_club_directory')
                 if src.get('status')!='SUCCESS':
-                    raise ValueError(str(src.get('error') or src.get('http_status')))
+                    raise ValueError(str(src.get('error') or 'HTTP_'+str(src.get('http_status'))))
                 cache[f['url']]=(src,b)
                 src=dict(src,provider='FotMob',provider_match_id=mid,acquired_at=src['response_timestamp'])
                 match=parse_public_club_match(b.decode('utf-8','replace'),src,f,claims)
@@ -475,19 +502,24 @@ def apply(db, archive, cfg, client):
                     out=reconcile(db,fixture,sheet,secondary,src,os.environ['GITHUB_RUN_ID'],end,links,pending,fetch)
                 history=pending
                 result.update(out)
+            except (IdentityError,Conflict):
+                db.rollback()
+                raise
+            except (TimeoutError,ConnectionError,URLError,IncompleteRead) as exc:
+                db.rollback()
+                result['error']='TimeoutError' if isinstance(exc,TimeoutError) else 'RemoteDisconnected:'+type(exc).__name__
             except (ValueError,KeyError,TypeError,StopIteration,RuntimeError) as exc:
                 db.rollback()
+                if isinstance(exc,RuntimeError) and str(exc)!='NETWORK_BUDGET_EXHAUSTED':
+                    raise
+                if any(k in str(exc) for k in ('CONFLICT','COLLISION','REDIRECT','MISMATCH',
+                       'AMBIGUOUS_VERIFIED','HASHED_VALIDATED','POLICY_RESTRICTED')):
+                    raise
                 result['error']=type(exc).__name__+':'+str(exc)[:180]
             if cfg.get('bounds'):
                 previous=cfg.get('only',{}).get(task_key)
-                failure=dict(result,status='SOURCE_UNAVAILABLE')
-                # Only a transient source failure gets a new retry. Existing quarantines stay separate.
-                if previous or (result['status']=='OPEN' and retry.classify(failure,probe,cfg['bounds'][1])[1]):
-                    retry.observe(db,previous or probe,failure if result['status']=='OPEN' else result,
-                                  os.environ['GITHUB_RUN_ID'],cfg['bounds'][1])
-                    db.commit()
-                    result['retry_state']=db.execute('SELECT state FROM match_retry_queue WHERE match_key=?',
-                                                    (retry.key(probe),)).fetchone()[0]
+                if previous or result['status']=='OPEN':
+                    track(db,previous or probe,result,cfg['bounds'][1])
             print('RECONCILE',json.dumps({k:v for k,v in result.items() if k!='source'}),flush=True)
     return results
 
@@ -496,7 +528,7 @@ def bind_daily_archive(database, tag, archive):
     """Bind outstanding cross-checks to the exact evidence uploaded before publication."""
     with closing(sqlite3.connect(database)) as db, db:
         digest=None
-        for key,encoded in db.execute("SELECT match_key,candidate_json FROM match_retry_queue WHERE state='PENDING'").fetchall():
+        for key,encoded in db.execute("SELECT match_key,candidate_json FROM match_retry_queue WHERE state IN ('PENDING','QUARANTINED')").fetchall():
             task=json.loads(encoded)
             if task.get('task_kind')=='CLUB_CROSSCHECK' and task['archive_tag']==tag and 'archive_digest' not in task:
                 digest=digest or sha(archive)
@@ -505,28 +537,39 @@ def bind_daily_archive(database, tag, archive):
 
 
 def previous_input(tag, digest, work):
-    import re
     if not re.fullmatch(r'daily-evidence-\d+',tag) or not re.fullmatch(r'[a-f0-9]{64}',digest):
         raise ValueError('UNBOUND_RECOVERY_ARCHIVE')
     store=release.store('main')
-    published=store.api('GET',store.base+'/releases/tags/'+tag)
-    [asset]=[r for r in published['assets'] if r['name']=='daily-with-audits.tar.gz']
     archive=work/(tag+'.tar.gz')
-    store.download(asset['id'],archive)
+    try:
+        published=store.api('GET',store.base+'/releases/tags/'+tag)
+        assets=[r for r in published['assets'] if r['name']=='daily-with-audits.tar.gz']
+        if not assets:
+            raise ArchiveUnavailable('MISSING_ASSET')
+        if len(assets)!=1:
+            raise ValueError('AMBIGUOUS_RECOVERY_ARCHIVE')
+        store.download(assets[0]['id'],archive)
+    except (TimeoutError,ConnectionError,URLError,IncompleteRead,RemoteDisconnected) as exc:
+        raise ArchiveUnavailable(type(exc).__name__) from exc
+    except RuntimeError as exc:
+        reason=str(exc).split(' ',1)[0]
+        if not re.fullmatch(r'(GITHUB_HTTP_|ASSET_DOWNLOAD_HTTP_)[0-9]{3}',reason):
+            raise
+        raise ArchiveUnavailable(reason) from exc
     if sha(archive)!=digest:
-        raise ValueError('CHANGED_RECOVERY_ARCHIVE')
+        raise ArchiveMismatch('CHANGED_RECOVERY_ARCHIVE')
     return archive
 
 
 def daily(db, client, report, profiles, settings, start, end, asset, due=(), work=None):
     """Spend only unused club requests, in the original run and transaction domain."""
     limit=settings.get('max_requests',0)
-    if type(limit) is not int or limit<0:
+    if type(limit) is not int or not 0<=limit<=65:
         raise ValueError('INVALID_RECOVERY_BUDGET')
     spent=client.calls
     available=min(limit,max(0,client.budget-spent))
     if not available:
-        return dict(requests=0,budget=0,results=[],state='NO_BUDGET')
+        return dict(requests=0,budget=0,results=[],state='NO_BUDGET',deferred=len(due))
     start=min([start]+[instant(row['from_utc']) for row in report.get('missed_window_catchup',[])])
     cfg=dict(start=start.date().isoformat(),end=end.date().isoformat(),asset=asset,
              bounds=(start,end),directories=settings.get('directories',{}))
@@ -540,14 +583,33 @@ def daily(db, client, report, profiles, settings, start, end, asset, due=(), wor
         tag=due[0]['archive_tag']
         group=[c for c in due if c['archive_tag']==tag]
         [digest]={c['archive_digest'] for c in group}
-        archive=previous_input(tag,digest,work)
-        first=min(c['date'] for c in group)
-        scoped=dict(cfg,start=first,asset=tag,bounds=(instant(first+'T00:00:00Z'),end),
-                    only={(c['club_id'],str(c['provider_match_id'])):c for c in group})
-        results.extend(apply(db,archive,scoped,client))
+        try:
+            archive=previous_input(tag,digest,work)
+        except (ArchiveUnavailable,ArchiveMismatch) as exc:
+            corrupt=isinstance(exc,ArchiveMismatch)
+            reason=str(exc) if corrupt else 'ARCHIVE_UNAVAILABLE:'+str(exc)
+            print(('::error::' if corrupt else '::warning::')+reason,tag,flush=True)
+            for task in group:
+                row=dict(status='OPEN',error=reason,club_id=task['club_id'],match_date=task['date'],
+                         fixture=task['provider_match_id'],archive_tag=tag,archive_digest=digest)
+                track(db,task,row,end)
+                results.append(row)
+        else:
+            first=min(c['date'] for c in group)
+            scoped=dict(cfg,start=first,asset=tag,bounds=(instant(first+'T00:00:00Z'),end),
+                        only={(c['club_id'],str(c['provider_match_id'])):c for c in group})
+            results.extend(apply(db,archive,scoped,client))
+            attempted={(r['club_id'],str(r['fixture'])) for r in results}
+            for key,task in scoped['only'].items():
+                if key not in attempted:
+                    row=dict(status='OPEN',error='RETRY_SCOPE_REQUIRES_REVIEW',club_id=key[0],
+                             fixture=key[1],match_date=task['date'],archive_tag=tag)
+                    track(db,task,row,end)
+                    results.append(row)
     results.extend(apply(db,primary,cfg,client))
-    return dict(requests=client.calls-spent,budget=available,results=results,
-                state='OPEN' if any(r['status']=='OPEN' for r in results) else 'CHECKED')
+    deferred=len(due)-len(group) if due else 0
+    return dict(requests=client.calls-spent,budget=available,results=results,deferred=deferred,
+                state='OPEN' if deferred or any(r['status']=='OPEN' for r in results) else 'CHECKED')
 
 
 def run(database,work,isolated=False):
