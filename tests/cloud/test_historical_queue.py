@@ -79,7 +79,7 @@ class Scheduler(unittest.TestCase):
 
     def test_template_untrusted(self):
         with self.assertRaises(ValueError):compile_acceptance_plan(dict(approval={}),None,None,None)
-        self.assertEqual(len(policy()['scripts']),5)
+        self.assertIn('historical_coverage',policy()['scripts'])
 
     def test_deferred_attempts_and_last_job(self):
         for index,progress,phase in [(0,True,'RESOURCE_CHECKPOINT'),(1,False,'WAITING_FOR_RETRY'),(3,True,'WAITING_FOR_RETRY')]:

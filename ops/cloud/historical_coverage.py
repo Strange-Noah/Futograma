@@ -1,0 +1,194 @@
+"""Pre-audit national coverage from dated affiliations, directories and accepted observations."""
+from collections import defaultdict,Counter
+from datetime import date, timedelta,datetime
+import json,re
+from urllib.parse import urlsplit
+from squad_pipeline.international_store import digest
+from squad_pipeline.roster_policy import dated_roster_decision,latest
+from squad_pipeline.cloud.quality import sha
+from squad_pipeline.international_discovery import team_payload
+from ops.cloud.historical_batch import local_path
+
+KINDS=('membership','calendar','callups','appearances')
+
+
+def directory(db,team,window,ref):
+    """An undated, paginated or current-only directory cannot certify a historical window."""
+    path=local_path(ref['path'])
+    if sha(path)!=ref['sha256']:raise ValueError('DIRECTORY_DIGEST_MISMATCH')
+    ids={str(r[0])for r in db.execute("""SELECT provider_team_id FROM football_team_provider_ids
+            WHERE provider='FotMob' AND team_key=? AND evidence_id IS NOT NULL""",(team,))}
+    if len(ids)!=1:raise ValueError('AMBIGUOUS_TEAM_BINDING')
+    native=ids.pop()
+    if ref['url']!='https://www.fotmob.com/teams/'+native+'/fixtures':raise ValueError('TEAM_DIRECTORY_URL')
+    data,_=team_payload(path.read_text(),native)
+    page=data['fixtures']['allFixtures']
+    if not isinstance(page,dict) or page.get('hasMore') is not False or not page.get('fixtures'):
+        raise ValueError('TEAM_PERIOD_UNPROVEN')
+    rows=page['fixtures']
+    dates=[r['status']['utcTime'][:10] for r in rows]
+    if min(dates)>window['start'] or max(dates)<window['end_exclusive']:
+        raise ValueError('TEAM_PERIOD_TRUNCATED')
+    result=[]
+    for match,day in zip(rows,dates):
+        if not window['start']<=day<window['end_exclusive']:continue
+        if match['status'].get('cancelled'):continue
+        sides=[str(match[k]['id']) for k in ('home','away')]
+        if not match['status'].get('finished') or sides.count(native)!=1:raise ValueError('UNRESOLVED_TEAM_FIXTURE')
+        bound=db.execute("""SELECT i.match_id,m.home_team_key,m.away_team_key,m.madrid_date,m.kickoff_utc
+               FROM international_match_provider_ids i JOIN international_matches m USING(match_id)
+               WHERE i.provider='FotMob' AND i.provider_match_id=? AND i.evidence_id IS NOT NULL""",(str(match['id']),)).fetchall()
+        if len(bound)!=1 or bound[0][1+sides.index(native)]!=team or bound[0][3]!=day:
+            raise ValueError('TEAM_FIXTURE_NOT_BOUND:'+str(match['id']))
+        if datetime.fromisoformat(bound[0][4])!=datetime.fromisoformat(match['status']['utcTime']):
+            raise ValueError('TEAM_TIME_MISMATCH')
+        for key,provider_id in zip(bound[0][1:3],sides):
+            if not db.execute("SELECT 1 FROM football_team_provider_ids WHERE team_key=? AND provider='FotMob' AND provider_team_id=? AND evidence_id IS NOT NULL",(key,provider_id)).fetchone():
+                raise ValueError('TEAM_OPPONENT_NOT_BOUND')
+        result.append(bound[0][0])
+    if not result or len(result)!=len(set(result)):raise ValueError('EMPTY_OR_DUPLICATED_TEAM_CALENDAR')
+    return sorted(result)
+
+
+def differences(expected,actual):
+    want,got=Counter(expected),Counter(actual)
+    return dict(missing=sorted((want-got).elements()),unexpected=sorted((got-want).elements()))
+
+
+def proof_rows(db,freeze,refs=None,registration=None):
+    window=freeze['unit']
+    cid,start,end=(window[k]for k in ('club_id','start','end_exclusive'))
+    people=sorted(set(map(int,freeze['player_ids'])))
+    if not people:raise ValueError('EMPTY_POPULATION')
+    keys=','.join('?' for _ in people)
+    links=defaultdict(list)
+    open_items=[]
+    conflicts=[]
+    exclusions=[]
+    dossiers=latest(db)
+    registrations={}
+    if registration:
+        from ops.cloud.historical_frozen_scope import verified_registrations
+        registrations=verified_registrations(db,freeze,registration['cohort'],registration['proof'])
+    for pid,team,begin,until,observed,precision,eid,url,token,level in db.execute(f"""
+        SELECT a.player_id,a.team_key,a.effective_from,a.end_exclusive,a.observed_on,a.date_precision,
+               a.evidence_id,p.source_url,p.body_sha256,t.level
+        FROM national_affiliation_events a JOIN football_teams t USING(team_key)
+        LEFT JOIN persistent_source_evidence p USING(evidence_id)
+        WHERE a.player_id IN ({keys}) AND t.team_type='NATIONAL' ORDER BY a.event_id""",people):
+        if precision.startswith('MATCH_DATE_ONLY'):
+            # A capture date is not a registration interval. Use the associated appearances below.
+            continue
+        if (begin and begin[:10]>=end) or (until and until[:10]<start):
+            exclusions.append([pid,team,'OUTSIDE_AFFILIATION',eid])
+            continue
+        if not begin or not url or not url.startswith('https://') or not token or not re.fullmatch('[a-f0-9]{64}',token):
+            open_items.append(['AFFILIATION_SOURCE',pid,team])
+            continue
+        links[pid,team].append([begin[:10],until[:10] if until else end,eid,token,level])
+    facts={}
+    for mid,pid,team,status,minutes,day,scope in db.execute(f"""SELECT a.match_id,a.player_id,a.represented_team_key,
+        a.participation_status,a.minutes,m.madrid_date,a.evidence_scope FROM international_appearances a
+        JOIN international_matches m USING(match_id) WHERE player_id IN ({keys})
+        AND m.madrid_date>=? AND m.madrid_date<? ORDER BY 1,2""",[*people,start,end]):
+        facts[mid,pid]=[team,status,minutes,day,scope]
+        if not any(lo<=day<hi for lo,hi,*_ in links[pid,team]):
+            links[pid,team].append([day,(date.fromisoformat(day)+timedelta(days=1)).isoformat(),mid,None,'OBSERVATION_ONLY'])
+            open_items.append(['VERIFY_TEAM_INTERVAL',pid,team,day])
+    for pid in people:
+        if not db.execute("SELECT 1 FROM verified_identity_links WHERE player_id=? AND provider_player_id IS NOT NULL",(pid,)).fetchone():
+            open_items.append(['IDENTITY_EVIDENCE',pid])
+    for pid in set(people)-{k[0]for k in links}:
+        open_items.append(['AFFILIATION_OR_EXCLUSION',pid])
+    membership=[]
+    calendar=[]
+    callups=[]
+    appearances=[]
+    for team in sorted({k[1]for k in links}):
+        matches=list(db.execute("""SELECT match_id,madrid_date,home_team_key,away_team_key,match_state,competition_key
+               FROM international_matches WHERE ? IN (home_team_key,away_team_key) AND madrid_date>=? AND madrid_date<?
+               ORDER BY madrid_date,match_id""",(team,start,end)))
+        ref=(refs or {}).get(team)
+        if not ref:open_items.append(['INDEPENDENT_TEAM_CALENDAR',team])
+        else:
+            try:
+                external=directory(db,team,window,ref)
+                delta=differences(external,[x[0]for x in matches])
+                if any(delta.values()):open_items.append(['CALENDAR_DIFFERENCE',team,delta])
+            except (ValueError,KeyError,TypeError,FileNotFoundError) as exc:
+                open_items.append(['INDEPENDENT_TEAM_CALENDAR',team,str(exc)[:100]])
+        for mid,day,home,away,state,competition in matches:
+            calendar.append([team,mid,day,home,away,state,competition,ref and ref['sha256']])
+            if state not in ('COMPLETED','FINISHED') or not competition:open_items.append(['MATCH_SCOPE',mid])
+            for (pid,affiliation),periods in sorted(links.items()):
+                if team!=affiliation or not any(lo<=day<hi for lo,hi,*_ in periods):continue
+                key=[pid,team,mid,day]
+                decision=dated_roster_decision(db,cid,pid,day,dossiers)
+                cohort=decision['cohort']
+                # Never extrapolate a registration snapshot from a single day.
+                if decision.get('date_precision')=='OBSERVED_SNAPSHOT' and not db.execute("""
+                     SELECT 1 FROM club_management_events WHERE club_id=? AND player_id=? AND observed_on=?
+                     AND verification_status='VERIFIED'""",(cid,pid,day)).fetchone():cohort='UNKNOWN'
+                role=registrations.get(pid)
+                if (cohort=='UNKNOWN' and decision.get('status')!='RETURN_UNVERIFIED' and role
+                        and role['effective_from']<=day<role['end_exclusive']):
+                    cohort='FIRST_TEAM'
+                    decision=role
+                membership.append([key,cohort,digest(decision),periods])
+                if cohort in ('EXCLUDED','YOUTH'):
+                    exclusions.append([key,cohort,digest(decision)])
+                    continue
+                if cohort!='FIRST_TEAM':open_items.append(['MANAGEMENT_INTERVAL',key])
+                fact=facts.get((mid,pid))
+                if not fact:
+                    open_items.append(['CALLUP_OR_COMPLETE_SHEET',key])
+                    continue
+                if fact[0]!=team or fact[3]!=day:
+                    conflicts.append(['TEAM_DATE_CONFLICT',key])
+                    continue
+                sources={}
+                for eid,url,token,claim in db.execute("""SELECT e.evidence_id,p.source_url,p.body_sha256,e.claim_json
+                      FROM international_fact_evidence e JOIN persistent_source_evidence p USING(evidence_id)
+                      WHERE e.match_id=? AND e.player_id=? AND e.accepted=1 ORDER BY e.evidence_id""",(mid,pid)):
+                    obj=json.loads(claim)
+                    if not url or urlsplit(url).scheme!='https' or not re.fullmatch('[a-f0-9]{64}',token or ''):continue
+                    if not isinstance(obj,dict):continue
+                    if any(k in obj and str(obj[k])!=str(value) for k,value in
+                           [('match_id',mid),('player_id',pid),('represented_team_key',team),
+                            ('participation_status',fact[1]),('minutes',fact[2])]):
+                        conflicts.append(['CLAIM_DIFFERENCE',key,eid])
+                        continue
+                    if obj.get('minutes') is None or obj.get('participation_status')!=fact[1]:continue
+                    sources.setdefault(token,[eid,url,token,digest(obj)])
+                if fact[2] is None or not sources or (fact[2]==0 and fact[1] not in ('UNUSED_SUBSTITUTE','NOT_IN_MATCHDAY_SQUAD')):
+                    open_items.append(['POSITIVE_PARTICIPATION_MINUTES',key])
+                    continue
+                evidence=sorted(sources.values())
+                if fact[1]=='NOT_IN_MATCHDAY_SQUAD' and 'COMPLETE' not in str(fact[4]):
+                    open_items.append(['EXPLICIT_SQUAD_EXCLUSION',key])
+                    continue
+                callups.append([key,fact[1],evidence])
+                appearances.append([key,fact[1],fact[2],evidence])
+    covered={(x[0][2],x[0][0]) for x in membership}
+    for mid,pid in facts.keys()-covered:conflicts.append(['UNBOUND_OBSERVATION',mid,pid])
+    sets=dict(membership=membership,calendar=calendar,callups=callups,appearances=appearances)
+    for kind,rows in sets.items():
+        if not rows:open_items.append(['EMPTY_SET',kind])
+    return dict(sets=sets,exclusions=sorted(exclusions,key=digest),missing=sorted(open_items,key=digest),
+                conflicts=sorted(conflicts,key=digest),teams=sorted({t for _,t in links}))
+
+
+def summary(proof):
+    return dict(fingerprint=digest(proof),counts={k:len(v) for k,v in proof['sets'].items()},
+                missing=dict(Counter(r[0]for r in proof['missing'])),conflicts=len(proof['conflicts']),
+                exclusions=len(proof['exclusions']),teams=len(proof['teams']))
+
+
+def stable_receipt(audit,dependency,freeze):
+    stages=['R1','R2','R5','R3_R4','R6']
+    resolutions=audit['resolutions']
+    if (audit['stages']!=stages or not resolutions or any(r['state']!='RESOLVED' or r.get('next_retry_on')
+            for r in resolutions) or audit.get('final_gaps') or any(audit['metrics'].get(k) for k in
+            ('conflicts','source_work_required','unperformed_paths','human_pending','pending','accepted_challenges'))):
+        raise ValueError('UNSTABLE_REVIEW')
+    return dict(dependency=dependency,freeze=freeze,review=digest(audit),resolutions=digest(resolutions))

@@ -183,10 +183,11 @@ def verify(store, handoff, root, code):
         reused += 1
     if reused != accepted:
         raise ValueError('ACCEPTED_SNAPSHOT_COUNT_MISMATCH')
-    scope = root / relative_path(handoff['next_action']['cohorts'])
+    witnesses = handoff.get('recovery_inputs', handoff['next_action'])
+    scope = root / relative_path(witnesses['cohorts'])
     if not scope.is_file() or not handoff['next_action']['obligation']:
         raise ValueError('NEXT_SCOPE_MISSING')
-    source_receipt = root / relative_path(handoff['next_action']['retained_source_receipt'])
+    source_receipt = root / relative_path(witnesses['retained_source_receipt'])
     stored = EvidenceStore(source_receipt.parent, archives=[root])
     captures = json.loads(source_receipt.read_text())
     proof = next(row['artifact'] for row in captures if row.get('outcome') == 'FOUND' and row.get('artifact'))
@@ -196,7 +197,7 @@ def verify(store, handoff, root, code):
     return dict(status='PASS', code_commit=executed, data_commit=head, database_sha256=sha(candidate),
                 evidence_sha256=evidence_sha, evidence_files=len(manifest['files']), accepted=accepted,
                 source_ready=source_ready, total=manifest['units'], accepted_snapshots_reused=reused,
-                ordinary_export='PASS', evidence_replay='PASS', next_scope=handoff['next_action']['unit'],
+                ordinary_export='PASS', evidence_replay='PASS', next_scope=witnesses['unit'],
                 mac_files_required=False)
 
 

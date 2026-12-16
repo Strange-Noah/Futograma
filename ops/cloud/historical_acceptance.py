@@ -12,7 +12,7 @@ RULES=('UNIQUE_FREEZE','DATED_MEMBERSHIP','NATIONAL_CALENDAR_CALLUPS_FACTS','R5_
 
 def policy():
     return dict(version='whole-unit-v1',rules=digest(RULES),engine=sha(ROOT/'squad_pipeline/reconstruction/engine.py'),scripts={name:sha(Path(__file__).with_name(name+'.py'))
-        for name in ('historical_acceptance','historical_batch','historical_frozen_scope','historical_delivery','historical_verdict')})
+        for name in ('historical_acceptance','historical_batch','historical_frozen_scope','historical_delivery','historical_verdict','historical_coverage','historical_catalogue','foundation_acceptance')})
 
 
 def dependencies(db,window,freeze,calendar,evidence,rules,code):
@@ -47,21 +47,24 @@ def dependencies(db,window,freeze,calendar,evidence,rules,code):
 
 def assess(db,row,freeze,scope,config,code,approved,current):
     unit=str(row['club_id'])+':'+row['unit']
-    national=config.get('national_certificates',{}).get(unit)
+    from ops.cloud.historical_coverage import proof_rows,summary
+    refs=config.get('team_directories',{})
+    registration=config.get('dated_registrations',{}).get(unit)
+    raw=proof_rows(db,freeze,refs,registration)
+    national=dict(summary(raw),team_keys=raw["teams"])
+    if config.get('scope_work'):
+        folder=local_path(config['scope_work'])
+        write(folder/('scope-'+national['fingerprint']+'.json'),raw)
+    if not raw['missing'] and not raw['conflicts']:
+        national.update(sets=raw['sets'],directories={k:refs[k]for k in raw['teams']},registration=registration)
     calendar=sha(local_path(config['calendar'])) if config.get('calendar') else None
     binding=dependencies(db,unit_window(row),freeze,calendar,[scope,national],policy(),code)
     missing=[]
     if not row['source_ready'] or row['unknown_minutes']:missing.append('CLUB_SCOPE')
     if scope['pending']:missing.append('DATED_MEMBERSHIP_OR_MINUTES')
-    if not calendar or not str(row.get('national_coverage','')).startswith('PASS / VERIFIED') or not national:
-        missing.append('VERIFIED_APPLICABLE_NATIONAL_COVERAGE')
-    if national:
-        for item in ('membership','calendar','callups','appearances','stable'):
-            proof=national.get(item)
-            if not proof or sha(local_path(proof['path']))!=proof['sha256']:missing.append(item);continue
-            record=json.loads(local_path(proof['path']).read_bytes())
-            if not all(record.get(k)==v for k,v in dict(unit=unit,sqlite_sha256=current,kind=item,verified=True,
-                      freeze_sha256=freeze['freeze_sha256'],code=code).items()):missing.append(item)
+    if not calendar:missing.append('FIFA_CALENDAR')
+    missing.extend(sorted(national['missing']))
+    if national['conflicts']:missing.append('NATIONAL_CONFLICT')
     status=('MISSING_TEMPLATE_AUTHORIZATION' if not approved else 'STALE_TEMPLATE' if approved!=policy() else
             'MISSING_BUSINESS_EVIDENCE' if missing else 'READY_TO_COMPILE')
     return dict(unit=unit,dependency=binding,source_sha256=current,approval=approved,code=code,
@@ -73,10 +76,11 @@ def compile_acceptance_plan(record,candidate,freeze,work):
         record['source_sha256']!=sha(candidate) or not record['national'] or record['freeze']!=freeze['freeze_sha256']
         or digest({k:v for k,v in freeze.items()if k!='freeze_sha256'})!=record['freeze']):
         raise ValueError('INVALID_ACCEPTANCE_INPUT')
-    if set(record['national'])!={'membership','calendar','callups','appearances','stable'}:
+    from ops.cloud.historical_coverage import KINDS
+    national=record['national']
+    if (not all(national.get('sets',{}).get(k) for k in KINDS) or not national.get('directories')
+            or national.get('missing') or national.get('conflicts')):
         raise ValueError('MISSING_INDEPENDENT_EVIDENCE')
-    if len(set(entry['sha256'] for entry in record['national'].values()))!=5:
-        raise ValueError('DUPLICATE_INDEPENDENT_PROOF')
     folder=work/record['dependency']
     folder.mkdir(exist_ok=True)
     script=folder/'verdict.py'

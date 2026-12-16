@@ -70,10 +70,11 @@ def dimensions(db):
     return tuple(db.execute('SELECT count(*),count(minutes),sum(minutes) FROM player_match_minutes').fetchone())
 
 
-def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=False):
+def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=False,max_jobs=4):
     from pypdf.errors import PdfReadError
     from ops.cloud.historical_acceptance import assess
     from ops.cloud.historical_delivery import retained_store
+    if type(max_jobs)!=int or not 1<=max_jobs<=4:raise ValueError('INVALID_JOB_BOUND')
     run=os.environ['GITHUB_RUN_ID']
     candidate=Path(load(checkpoint)['candidate']).resolve()
     initial=sha(candidate)
@@ -90,6 +91,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             check(freezes.setdefault(key,freeze)==freeze,'AMBIGUOUS_FREEZE')
     freezes.update(track.get('promoted_freezes',{}))
     registered=proof['unit']
+    config=dict(config,scope_work=str(work),dated_registrations={registered:
+        dict(cohort=load(ROOT/proof['cohorts']),proof=proof['source'])})
     rows={unit_key(r):r for r in matrix['units']}
     with closing(sqlite3.connect(candidate)) as db:
         db.row_factory=sqlite3.Row
@@ -123,6 +126,12 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     routes={}
     hopstore=EvidenceStore(work/'hops')
     service=SourceService(hopstore,'foundation-hops',{'www.fotmob.com'},max_calls=12,max_bytes=32000000)
+    from ops.cloud import historical_catalogue as catalogues, historical_inputs as inputs
+    prior_sets=prior.get('source_sets',[])
+    recovered_sources=inputs.recover(store,[source.get('competition_archive'),*prior_sets],work/'previous-captures')
+    catalogues_by_key=catalogues.index([ROOT/'.cloud'])
+    team_refs=catalogues.team_index([ROOT/'.cloud'])
+    comparisons={}
     ledger=[]
     from ops.cloud.historical_membership import profile_batches
     batches=[]
@@ -298,12 +307,27 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         missing=[]
         if row['unknown_minutes']:missing.append('UNKNOWN_MINUTES')
         if not lines or any(x[3]!=11 or x[5] for x in lines):missing.append('INCOMPLETE_SHEET')
-        if not binding:missing.append('INDEPENDENT_COMPETITION_AND_SQUAD_CERTIFICATE')
+        if not binding and not missing:
+            diff=comparisons[key]
+            if diff['missing_from_candidate']:missing.append('MISSING_FIXTURES')
+            if diff['conflicts']:missing.append('FIXTURE_IDENTITY_OR_SCORE')
+            if diff['unverified']:missing.append('OPEN_COMPETITION_SCOPE')
+            if diff['unmatched_canonical']:missing.append('UNMATCHED_CANONICAL_FIXTURE')
         checks[key]=dict(fixtures=len(lines),missing=missing,unknown=row['unknown_minutes'])
         if missing:return Result('BLOCKED',details=checks[key])
         target=work/t['task_id']
         target.mkdir()
-        report,verdict=verify_foundation(store,dict(binding,unit=key),row,candidate,target)
+        if binding:
+            report,verdict=verify_foundation(store,dict(binding,unit=key),row,candidate,target)
+        else:
+            from ops.cloud.historical_delivery import admit_foundation
+            try:
+                verdict=catalogues.replay_package(candidate,row,comparisons[key],catalogues_by_key,target)
+            except (KeyError,ValueError)as exc:
+                checks[key]['missing'].append(str(exc)[:140])
+                return Result('BLOCKED',details=checks[key])
+            report,verdict=admit_foundation(dict(unit=key,foundation_evidence=dict(
+                sha256=sha(target/'foundation-evidence.tar.gz'))),row,verdict,candidate)
         freeze=verdict['population']
         write(target/('freeze-'+freeze['freeze_sha256']+'.json'),freeze)
         track.setdefault('promoted_freezes',{})[key]=freeze
@@ -338,6 +362,11 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                                       frozen=freezes[key],registrations=roles if key==registered else None)
         if out!=candidate or not result['audit'].get('stages'):
             return Result('BLOCKED',details=dict(reason='REVIEW_REQUIRES_NEW_INPUT'))
+        from ops.cloud.historical_coverage import stable_receipt
+        try:
+            stable=stable_receipt(load(path.parent/'audit-private.json'),plans[key]['dependency'],freezes[key]['freeze_sha256'])
+        except ValueError as exc:return Result('BLOCKED',details=dict(reason=str(exc)))
+        write(path.parent/'stable.json',stable)
         offer(task('RUN_ACCEPTANCE',key,[sha(path),sha(path.parent/'review.json')],key,9),path)
         return Result()
     def accept(t):
@@ -364,7 +393,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             return Result('DEFERRED',details=dict(reason='REQUEST_BUDGET',attempted=False))
         if acquired.outcome in {'ACCESS_RESTRICTED','ROBOTS_DISALLOWED','RATE_LIMITED'}:
             stage['paused']=acquired.outcome
-        item=dict(request=asdict(request),obligations=targets,outcome=acquired.outcome,reason=acquired.reason,
+        item=dict(request=asdict(request),obligations=targets,cached=cached,outcome=acquired.outcome,reason=acquired.reason,
                   artifact=asdict(acquired.artifact)if acquired.artifact else None,observation=asdict(obs)if obs else None)
         ledger.append(item)
         outcome='DONE' if obs else 'EXHAUSTED' if acquired.outcome in ('NOT_FOUND','ROBOTS_DISALLOWED','ACCESS_RESTRICTED') else 'RETRY'
@@ -386,8 +415,9 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                     club=int(unit.split(':')[0])
                     src=dict(provider=request.provider,url=request.url,sha256=acquired.artifact.content_sha256,
                              via='DIRECTORY',path=acquired.artifact.locator)
-                    offer(task('PARSE_EVIDENCE',[hint['match'],club,src['sha256']], [src,stage['parser']],unit,9,[src['sha256']]),
-                          (hint['match'],club,src,acquired.artifact))
+                    child=task('PARSE_EVIDENCE',[hint['match'],club,src['sha256']],[src,stage['parser']],unit,9,[src['sha256']])
+                    child.update(capture=asdict(acquired.artifact),source=src)
+                    offer(child,(hint['match'],club,src,acquired.artifact))
         return Result(outcome,evidence=int(parsed and not cached),details=dict(outcome=acquired.outcome,cached=cached,
                        parser=obs.outcome if obs else None))
     def live_side(t):
@@ -399,13 +429,28 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 return Result('RETIRED')
             try:
                 with live:
-                    delta=match_side(live,mid,cid,src,hopstore.read(artifact))
+                    delta=match_side(live,mid,cid,src,artifact.read_bytes() if isinstance(artifact,Path) else hopstore.read(artifact))
             except (Hold,ParseError)as e:
                 return Result('CONFLICT' if 'CONFLICT' in str(e) else 'BLOCKED',details=dict(reason=str(e)))
         changes.append(dict(match=mid,club=cid,provider=src['provider'],via='DIRECTORY',proof=src['sha256'],
                             rows=len(delta),minutes=sum(v for _,v in delta)))
         return Result(facts=len(delta),details=changes[-1])
+    with closing(sqlite3.connect(candidate))as scan:
+        from squad_pipeline.source_interface import SourceRequest
+        teams,linked=catalogues.team_routes(scan,matrix['units'],plans)
+        for (native,level),units in sorted(teams.items(),key=lambda x:(-len(x[1]),x[0])):
+            if native in team_refs:continue
+            windows=[unit_window(rows[k])for k in units]
+            req=SourceRequest('FotMob','team_history',f'https://www.fotmob.com/teams/{native}/fixtures',
+                'Verified team calendar',expected_ids=dict(team=native),context=dict(level=level,
+                start=min(w['start']for w in windows),cutoff=max(w['end_exclusive']for w in windows)),policy='LIVE_ALLOWED')
+            offer(task('DISCOVER_SOURCE',req.url,[asdict(req),sorted(units)],priority=6 if level=='NATIONAL' else 4,refs=[req.url]),(req,[]))
+        for req,units in catalogues.requests(scan,matrix['units']):
+            if (req.expected_ids['competition'],req.context['season']) in catalogues_by_key:continue
+            offer(task('DISCOVER_SOURCE',req.url,[asdict(req),units,stage['parser']],priority=5,refs=[req.url]),(req,[]))
+    scheduled={item['entity']for item in pending if item['task_type']=='DISCOVER_SOURCE'}
     for req,targets in plan(candidate,matrix['units']):
+        if req.url in scheduled:continue
         offer(task('DISCOVER_SOURCE',req.url,[asdict(req),targets,sha(Path(__file__).with_name('foundation_hops.py'))],
                    priority=10,refs=[req.url]),(req,targets))
     # Complete new source writes before freezing the business dependency set.
@@ -413,6 +458,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     pending.clear()
     for item in scope_tasks:
         if item['task_type']=='DISCOVER_SOURCE':pending.append(item)
+    for child,data in inputs.previous_parses(dormant,ROOT/'.cloud',stage['parser'],{k for k,r in rows.items()if r['unknown_minutes']}):
+        offer(child,data)
     for child,data in rehydrate_children(dormant,stage['parser'],{k for k,v in rows.items() if v['unknown_minutes']}):
         offer(child,data)
     q.run(discover,dict(DISCOVER_SOURCE=search,ACQUIRE_SOURCE=search,PARSE_EVIDENCE=live_side),persist)
@@ -432,6 +479,25 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                     item['dependency_fingerprint']=digest(plans[k]['dependency'])
                 elif item['task_type']=='VERIFY_FIXTURE_SCOPE':
                     item['dependency_fingerprint']=digest([item['dependency_fingerprint'],rows[k]['unknown_minutes']])
+    catalogues_by_key=catalogues.index([ROOT/'.cloud'])
+    team_refs=catalogues.team_index([ROOT/'.cloud'])
+    config['team_directories']={k:team_refs[token]for k,token in linked.items()if token in team_refs}
+    with closing(sqlite3.connect(candidate)) as fresh:
+        fresh.row_factory=sqlite3.Row
+        for item in scope_tasks:
+            if item['task_type']=='VERIFY_NATIONAL_SCOPE' and config['team_directories']:
+                k=item['unit']
+                plans[k]=assess(fresh,rows[k],freezes[k],after[k],config,software,policy,current)
+                material[item['task_id']]=plans[k]
+                item['dependency_fingerprint']=digest(plans[k]['dependency'])
+            key=item['unit']
+            if item['task_type']!='VERIFY_FIXTURE_SCOPE' or rows[key]['unknown_minutes']:continue
+            diff=catalogues.compare(fresh,rows[key],catalogues_by_key)
+            diff['club_calendar']=team_refs.get(str(rows[key]['club_id']))
+            comparisons[key]=diff
+            item['dependency_fingerprint']=digest([item['dependency_fingerprint'],diff,sha(Path(catalogues.__file__))])
+    write(work/'catalogues.json',comparisons)
+
     # Rebuild transient compiler inputs even if the national check already finished.
     planned=set()
     def plan_tasks(k,record):
@@ -447,12 +513,15 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     q.run(discover,dict(VERIFY_FIXTURE_SCOPE=fixture,VERIFY_NATIONAL_SCOPE=national,BUILD_ACCEPTANCE_PLAN=compile_plan,
                        RUN_AUDIT=review,RUN_ACCEPTANCE=accept),persist)
     write(work/'foundation-hop-receipt.json',dict(rows=ledger))
+    write(work/'coverage-obligations.json',{key:load(work/('scope-'+rec['national']['fingerprint']+'.json'))
+                                        for key,rec in plans.items()})
     write(work/'scope-ledger.json',dict(groups=remaining,units=after,plans=plans,checks=checks))
     original=sum(map(len,groups.values()))
     left=sum(len(x['dates'])for x in remaining.values())
     # Four existing bounded jobs at most. A deferred URL has not made an attempt.
     changed=bool(last[1]-first[1] or events or any(b['verified_responses'] and b['requests'] for b in batches) or q.progress['evidence_progress'] or q.progress['delivery_progress'])
-    q.finish_window(int(os.environ.get('HIST_BATCH','0')),changed)
+    index=int(os.environ.get('HIST_BATCH','0'))
+    q.finish_window(index,changed and index+1<max_jobs)
     state=q.snapshot()
     state.update(epoch=run,source_sha256=current,code=software,group_count=len(remaining),scope_rows=left,
                  original_rows=original,units=after,plans=plans,checks=checks,profiles=prior.get('profiles'),
@@ -483,10 +552,16 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         counts=counts,changes=changes,events=events,phase=state['phase'],progress=state['progress'],recovery=state['recovery'],
         executed=dict(Counter(v['type']for v in q.results)),ordinary_export='PASS',audit_followup=dict(rounds=0),
         run=action(),input_sha256=initial,output_sha256=current)
+    report['catalogues']={k:{name:len(v[name])for name in ('bound','missing_from_candidate','conflicts','unverified','unmatched_canonical')} for k,v in comparisons.items()}
+    report['budget']=dict(max_jobs=max_jobs,job=index,network_bytes=service.bytes+transfer_service.bytes,
+                          excludes=['registration','github'],agent_decisions=0)
+    report['source_material']=dict(restored=sum(recovered_sources.values()),cached=sum(r.get('cached',False) for r in ledger))
     if current==initial:
+        extra=inputs.retain(store,receipt.release_id,work,ledger,hopstore)
+        state['source_sets']=prior_sets+([extra] if extra and extra not in prior_sets else [])
         # Persist actual responses even when there is no new SQLite image.
         extras={}
-        for name in ('directory.json','senior-directory.json','foundation-hop-receipt.json','scope-ledger.json'):
+        for name in ('directory.json','senior-directory.json','foundation-hop-receipt.json','scope-ledger.json','catalogues.json','coverage-obligations.json'):
             path=work/name
             if not path.is_file():continue
             extras[name]=sha(path)

@@ -287,10 +287,13 @@ def retained_store(work):
                 locator = path.parent / locator
             records.append(dict(record['metadata'], url=row['url'], sha256=record['content_sha256'],
                                 path=str(locator), provider=record['request']['provider']))
-    for path in sorted(root.glob('**/national-match-sources/artifacts/*.json')):
+    for path in sorted(root.glob('**/artifacts/*.json')):
         entry = read(path)
+        if not isinstance(entry,dict) or not {'request','metadata','content_sha256','locator'}<=entry.keys():continue
         detail = entry['request']
+        if not detail.get('url'):continue
         locator = path.parent.parent / entry['locator']
+        if not locator.resolve().is_relative_to(root.resolve()) or not locator.is_file():continue
         records.append(dict(entry['metadata'], url=detail['url'], sha256=entry['content_sha256'],
                             path=str(locator), provider=detail['provider']))
     return EvidenceStore(work / 'audit-sources', archives=[root], index=index, records=records)
@@ -1678,6 +1681,11 @@ def verify_foundation(store, request, row, candidate, work):
     freeze = verdict['population']
     if freeze['freeze_sha256'] != request['expected_freeze_sha256']:
         raise ValueError('FOUNDATION_FREEZE_INDEPENDENT_REPLAY_DIFFERS')
+    return admit_foundation(request,row,verdict,candidate)
+
+
+def admit_foundation(request,row,verdict,candidate):
+    freeze=verdict['population']
     count = len(verdict['fixtures'])
     row.update(source_ready=True, canonical_matches=count, fixture_catalogue_completion=f'PASS / VERIFIED: {count} competitive fixtures',
                xi_bench=f'Verified {count}/{count} complete XI and bench inputs',
@@ -2084,7 +2092,7 @@ def run_delivery(request_path, entry_path, base_checkout):
     if automatic:
         from ops.cloud.historical_autonomy import apply,exercise_static
         report,candidate,matrix=apply(store,handoff,work,entry_path.parent,checkpoint,config,matrix,receipt,parent,
-                 fault=request.get('interrupt_after')=='ACQUIRE_SOURCE' and not follow_head)
+                 fault=request.get('interrupt_after')=='ACQUIRE_SOURCE' and not follow_head,max_jobs=request.get('max_jobs',4))
         if request.get('static_regression') and not follow_head:
             regression=temp/'isolated-replay'
             regression.mkdir()
@@ -2289,7 +2297,7 @@ def run_delivery(request_path, entry_path, base_checkout):
             folder='reports/historical/'+os.environ['GITHUB_RUN_ID']+'/control-'+os.environ.get('HIST_BATCH','0')
             records={'historical-autonomous-receipt.json':report}
             for name,checksum in state.get('sidecars',{}).items():
-                if name not in ('directory.json','senior-directory.json','foundation-hop-receipt.json','scope-ledger.json') or sha(work/name)!=checksum:
+                if name not in ('directory.json','senior-directory.json','foundation-hop-receipt.json','scope-ledger.json','catalogues.json','coverage-obligations.json') or sha(work/name)!=checksum:
                     raise ValueError('CONTROL_RESPONSE_CHANGED')
                 records[folder+'/'+name]=read(work/name)
             state['control_folder']=folder

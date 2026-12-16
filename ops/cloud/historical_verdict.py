@@ -23,21 +23,27 @@ def verify(source,out,folder):
         or any(metrics.get(k)for k in ('final_gap_count','accepted_challenges','human_pending','pending'))
         or digest({k:v for k,v in freeze.items()if k!='freeze_sha256'})!=freeze['freeze_sha256']):
         raise ValueError('OPEN_UNIT_REVIEW')
-    for k in ('membership','calendar','callups','appearances','stable'):
-        ref=plan['national'][k]
-        path=local_path(ref['path'])
-        proof=json.loads(path.read_bytes())
-        if sha(path)!=ref['sha256'] or proof['verified'] is not True or proof['unit']!=plan['unit'] or proof['kind']!=k or proof['sqlite_sha256']!=sha(source) or proof['freeze_sha256']!=freeze['freeze_sha256'] or proof['code']!=plan['code']:
-            raise ValueError('SCOPE_NOT_VERIFIED')
+    from ops.cloud.historical_coverage import proof_rows,summary,stable_receipt
+    from ops.cloud.historical_acceptance import policy
     from contextlib import closing
+    if plan['approval']!=policy() or plan['unit']!=freeze['unit_key'].replace(':H','-H'):
+        raise ValueError('UNBOUND_TEMPLATE_OR_UNIT')
     with closing(sqlite3.connect(source.resolve().as_uri()+'?mode=ro',uri=True))as db:
+        db.row_factory=sqlite3.Row
         verify_scope(db,freeze,freeze['unit'])
+        supplied=plan['national']
+        actual=proof_rows(db,freeze,supplied['directories'],supplied.get('registration'))
+        if (actual['missing'] or actual['conflicts'] or actual['sets']!=supplied['sets']
+                or summary(actual)['fingerprint']!=supplied['fingerprint']):
+            raise ValueError('SCOPE_NOT_VERIFIED')
+    stable=stable_receipt(original,plan['dependency'],freeze['freeze_sha256'])
+    if read('stable.json')!=stable:raise ValueError('STALE_AUDIT_RECEIPT')
     totals=counts(source,freeze['unit'],freeze['player_ids'])
     if totals['club_unknown_minutes'] or totals['national_unknown_minutes']:raise ValueError('UNKNOWN_MINUTES')
     out.mkdir()
     shutil.copyfile(source,out/'candidate.sqlite')
     write(out/'SUMMARY_PRIVATE.json',dict(totals,data_accepted=True,sqlite_sha256=sha(source),unit=plan['unit'],
-        frozen_union_sha256=freeze['freeze_sha256'],review_sha256=sha(folder/'audit-private.json'),metrics=metrics))
+        stable=stable,frozen_union_sha256=freeze['freeze_sha256'],review_sha256=sha(folder/'audit-private.json'),metrics=metrics))
 
 
 if __name__=='__main__':
