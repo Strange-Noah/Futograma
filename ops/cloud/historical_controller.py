@@ -466,9 +466,10 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             elif obs:
                 detail['reason']=obs.outcome
             return Result(outcome,evidence=int(parsed and not cached and outcome!='CONFLICT'),details=detail)
-        if parsed and request.category=='match':
+        if request.category=='match' and obs and obs.outcome in ('PARSED','INCOMPLETE') and obs.native.get('sheets'):
             for hint in targets:
                 for unit in hint['units']:
+                    if (hint['match'],unit) not in active_pairs:continue
                     club=int(unit.split(':')[0])
                     src=dict(provider=request.provider,url=request.url,sha256=acquired.artifact.content_sha256,
                              via='DIRECTORY',path=acquired.artifact.locator)
@@ -483,6 +484,20 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             live.row_factory=sqlite3.Row
             live.execute('PRAGMA foreign_keys=ON')
             if not live.execute('SELECT 1 FROM player_match_minutes WHERE club_id=? AND match_id=? AND minutes IS NULL',(cid,mid)).fetchone():
+                if (mid,t['unit']) in active_pairs:
+                    from ops.cloud.historical_queue import roster_comparison
+                    from ops.cloud.historical_unit import artifact as restored_capture
+                    ref=restored_capture(t['capture']) if isinstance(artifact,Path) else artifact
+                    body=artifact.read_bytes() if isinstance(artifact,Path) else hopstore.read(artifact)
+                    check(hashlib.sha256(body).hexdigest()==ref.content_sha256==src['sha256'],'CHILD_CONTENT_CHANGED')
+                    identity=live.execute('SELECT home_id,away_id,kickoff,result FROM matches WHERE match_id=?',(mid,)).fetchone()
+                    from squad_pipeline.canonical_fixture import instant
+                    context=ref.request.context
+                    if (not identity or str(cid) not in (str(identity[0]),str(identity[1])) or
+                           [str(identity[i]) for i in (0,1)]!=[str(context.get(k+'_id'))for k in ('home','away')]
+                           or not context.get('kickoff') or instant(identity[2])!=instant(context['kickoff'])):
+                        return Result('BLOCKED',details=dict(reason='RECHECK_MATCH_IDENTITY'))
+                    return roster_comparison(live,mid,cid,ref,body,'home' if str(identity[0])==str(cid) else 'away')
                 return Result('RETIRED')
             try:
                 with live:
@@ -506,7 +521,11 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             if (req.expected_ids['competition'],req.context['season']) in catalogues_by_key:continue
             offer(task('DISCOVER_SOURCE',req.url,[asdict(req),units,stage['parser']],priority=5,refs=[req.url]),(req,[]))
     scheduled={item['entity']for item in pending if item['task_type']=='DISCOVER_SOURCE'}
+    from ops.cloud.historical_queue import child_scope
+    active_units=child_scope(matrix['units'])
+    active_pairs=set()
     for req,targets in plan(candidate,matrix['units']):
+        active_pairs.update((t['match'],t['unit']) for t in targets)
         if req.url in scheduled:continue
         offer(task('DISCOVER_SOURCE',req.url,[asdict(req),targets,sha(Path(__file__).with_name('foundation_hops.py'))],
                    priority=10,refs=[req.url]),(req,targets))
@@ -515,9 +534,9 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     pending.clear()
     for item in scope_tasks:
         if item['task_type']=='DISCOVER_SOURCE':pending.append(item)
-    for child,data in historical_inputs.previous_parses(dormant,ROOT/'.cloud',stage['parser'],{k for k,r in rows.items()if r['unknown_minutes']}):
+    for child,data in historical_inputs.previous_parses(dormant,ROOT/'.cloud',stage['parser'],active_units):
         offer(child,data)
-    for child,data in rehydrate_children(dormant,stage['parser'],{k for k,v in rows.items() if v['unknown_minutes']}):
+    for child,data in rehydrate_children(dormant,stage['parser'],active_units,active_pairs):
         offer(child,data)
     q.run(discover,dict(DISCOVER_SOURCE=search,ACQUIRE_SOURCE=search,PARSE_EVIDENCE=live_side),persist)
     if any(item['via']=='DIRECTORY' for item in changes):

@@ -126,12 +126,13 @@ def resume(t, previous, now=None):
     return dict(old)
 
 
-def rehydrate_children(prior,parser,active_units):
+def rehydrate_children(prior,parser,active_units,active_pairs=None):
     from squad_pipeline.source_interface import SourceRequest
     for old in prior.values():
         if old['task_type']!='ACQUIRE_SOURCE' or 'inputs' not in old:continue
         req,targets=old['inputs']
-        if not any(active_units.intersection(h['units']) for h in targets):continue
+        if not any(u in active_units and (active_pairs is None or (h['match'],u) in active_pairs)
+                   for h in targets for u in h['units']):continue
         if digest(old['inputs'])!=old['inputs_sha256']:raise ValueError('CHILD_INPUT_MISMATCH')
         request=SourceRequest(**req)
         if request.url!=old['entity'] or request.provider!='FotMob' or request.category!='match':
@@ -139,3 +140,52 @@ def rehydrate_children(prior,parser,active_units):
         item=task('ACQUIRE_SOURCE',request.url,[targets,parser],priority=9,refs=old['evidence_refs'])
         item.update(inputs=old['inputs'],inputs_sha256=old['inputs_sha256'])
         yield item,(request,targets)
+
+
+def recover_unfinished(prior,current,active):
+    """Recover lost deferred children only for the same published candidate and workflow."""
+    if not all(current.get(k) and current[k]==prior.get(k) for k in ('source_sha256','workflow','code')):
+        raise ValueError('RECOVERY_BASE_CHANGED')
+    present={t['task_id'] for t in current['tasks']}
+    for old in prior['tasks']:
+        if (old['task_type']!='ACQUIRE_SOURCE' or old['task_id'] in present
+                or old['status']!='RETRY' or old['attempts'] or not old.get('inputs')):continue
+        request,targets=old['inputs']
+        if not any((h['match'],u) in active for h in targets for u in h['units']):continue
+        if (digest(old['inputs'])!=old['inputs_sha256'] or request['url']!=old['entity']
+                or request['provider']!='FotMob' or request['category']!='match'
+                or old['task_id']!=task('ACQUIRE_SOURCE',request['url'],None)['task_id']
+                or not old['retry_after'] or any(h['url']!=request['url'] for h in targets)):
+            raise ValueError('RECOVERY_CHILD_INVALID')
+        present.add(old['task_id'])
+        yield dict(old)
+
+
+def child_scope(rows):
+    return {str(r['club_id'])+':'+r['unit'] for r in rows if not r['source_ready'] and not r['data_accepted']}
+
+
+def roster_comparison(db,mid,cid,source,body,side):
+    """Check one complete provider side against known roles, without certifying a whole season."""
+    from squad_pipeline.source_parsing import parse
+    from collections import Counter
+    observed=parse(source,body)
+    if observed.outcome not in ('PARSED','INCOMPLETE'):return Result('BLOCKED',details=dict(reason=observed.outcome))
+    native=observed.native
+    sheets=[r for r in native.get('sheets',()) if str(r['provider_team_id'])==str(cid) and r['side']==side]
+    if len(sheets)!=1 or not sheets[0]['complete_squad']:return Result('BLOCKED',details=dict(reason='INCOMPLETE_PROVIDER_ROSTER'))
+    expected=Counter((int(r[0]),r[1])for r in db.execute(
+        'SELECT player_id,role FROM squad_observations WHERE match_id=? AND club_id=?',(mid,cid)))
+    seen=Counter()
+    for player in sheets[0]['players']:
+        ids=list(db.execute("SELECT DISTINCT player_id FROM verified_identity_links WHERE provider='FotMob' AND provider_player_id=?",
+                          (str(player['provider_player_id']),)))
+        if len(ids)!=1:return Result('BLOCKED',details=dict(reason='UNVERIFIED_SQUAD_IDENTITY'))
+        seen[int(ids[0][0]),player['role']]+=1
+    details=dict(source=source.content_sha256,match=mid,missing=sorted((seen-expected).elements()),
+                 unexpected=sorted((expected-seen).elements()))
+    if seen!=expected:return Result('CONFLICT',details=dict(details,reason='SQUAD_DIFFERENCE'))
+    if (not expected or sum(k[1]=='starters' for k in seen)!=11 or len(seen)<=11 or
+            len({k[0]for k in seen})!=sum(seen.values())):
+        return Result('BLOCKED',details=dict(details,reason='INCOMPLETE_SHEET'))
+    return Result(details=dict(details,reason='ROSTER_IDENTITIES_MATCH'))

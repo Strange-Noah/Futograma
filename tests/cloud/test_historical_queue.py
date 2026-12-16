@@ -117,3 +117,51 @@ class ControllerBindings(unittest.TestCase):
                      if isinstance(n,ast.alias) and n.name=='historical_inputs')
         self.assertFalse(any(isinstance(n,ast.Name) and n.id==adapter and isinstance(n.ctx,ast.Store)
                              for n in ast.walk(code)))
+
+class SquadContinuation(unittest.TestCase):
+    def test_zero_unknown_is_not_a_squad_certificate(self):
+        from ops.cloud.historical_queue import recover_unfinished,child_scope,rehydrate_children,resume
+        from squad_pipeline.international_store import digest
+        unit='1:2000/01-H1'
+        row=dict(club_id=1,unit='2000/01-H1',source_ready=False,data_accepted=False,unknown_minutes=0)
+        url='https://www.fotmob.com/match/42'
+        req=dict(url=url,provider='FotMob',category='match',resource='fixture')
+        hints=[dict(match='m',url=url,units=[unit])]
+        original=task('ACQUIRE_SOURCE',url,[hints,1])
+        original.update(status='RETRY',retry_after=101,inputs=[req,hints],inputs_sha256=digest([req,hints]))
+        before=dict(code='a',workflow='b',source_sha256='c',tasks=[original])
+        current=dict(before,tasks=[])
+        active={('m',unit)}
+        child,=recover_unfinished(before,current,active)
+        self.assertEqual(child,original)
+        self.assertFalse(list(recover_unfinished(before,before,active)))
+        self.assertFalse(list(recover_unfinished(before,current,set())))
+        with self.assertRaises(ValueError):list(recover_unfinished(before,dict(current,source_sha256='d'),active))
+        children={child['task_id']:child}
+        (item,_),=rehydrate_children(children,1,child_scope([row]),active)
+        self.assertEqual(resume(item,children,99)['retry_after'],101)
+        self.assertFalse(list(rehydrate_children(children,1,child_scope([dict(row,source_ready=True)]),active)))
+        self.assertFalse(list(rehydrate_children(children,1,child_scope([row]),set())))
+
+    def test_squad_identity_difference_never_completes(self):
+        from ops.cloud.historical_queue import roster_comparison
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from contextlib import closing
+        people=[dict(provider_player_id=i,role='starters' if i<11 else 'bench') for i in range(12)]
+        source=SimpleNamespace(content_sha256='sha')
+        sheet=dict(provider_team_id=1,side='home',complete_squad=True,players=people)
+        with closing(sqlite3.connect(':memory:'))as db,patch('squad_pipeline.source_parsing.parse',
+            return_value=SimpleNamespace(outcome='INCOMPLETE',native=dict(sheets=[sheet]))):
+            db.executescript('CREATE TABLE squad_observations(player_id,role,match_id,club_id);'
+                            'CREATE TABLE verified_identity_links(provider,provider_player_id TEXT,player_id);')
+            for person in people:
+                pid=person['provider_player_id']
+                db.execute("insert into verified_identity_links values('FotMob',?,?)",(pid,pid))
+                db.execute('insert into squad_observations values(?,?,2,1)',(pid,person['role']))
+            def run():return roster_comparison(db,2,1,source,b'','home').status
+            self.assertEqual(run(),'DONE')
+            db.execute('delete from squad_observations where player_id=11')
+            self.assertEqual(run(),'CONFLICT')
+            db.execute('delete from verified_identity_links where player_id=11')
+            self.assertEqual(run(),'BLOCKED')
