@@ -1745,7 +1745,7 @@ def reconcile_units(store, handoff, request, matrix, candidate, config, work, re
     records = {}
     folder = 'reports/historical/' + os.environ['GITHUB_RUN_ID']
     if request.get('continuation_of'):
-        folder += '/continuation'
+        folder += '/continuation' + os.environ.get('HIST_BATCH','')
     prior = {k: rows[k].get('audit_execution', {}).get('metrics', {}).get('source_work_required')
              for k in targets}
     proof_file = handoff['workstream_checkpoint']['audit'].get('registration_source')
@@ -1835,6 +1835,9 @@ def reconcile_units(store, handoff, request, matrix, candidate, config, work, re
             verified[key] = dict(path=summary, audit_sha256=result['audit_sha256'],
                                  database_sha256=report['database'], code=report['code'])
     follow = next_review(request, report, prior, eligible, verified)
+    if request.get('matrix_mode')=='AUTONOMOUS':
+        from ops.cloud.historical_autonomy import progress
+        follow=progress(handoff,report,records,folder,config,rows,verified,targets)
     report['next_units'] = follow
     checkpoint['next_review_units'] = follow
     handoff['next_action']['review'] = summary
@@ -1885,7 +1888,19 @@ def run_delivery(request_path, entry_path, base_checkout):
     repository = os.environ['GITHUB_REPOSITORY']
     parent = os.environ['GITHUB_SHA']
     follow_head = os.environ.get('HISTORICAL_VERIFIED_HEAD')
-    if follow_head:
+    automatic=request.get('matrix_mode')=='AUTONOMOUS'
+    if follow_head and automatic:
+        marker=read(entry_path.parent/'HANDOFF_READY')
+        state=handoff['workstream_checkpoint']['autonomous']
+        prev=subprocess.check_output(['git','rev-parse','HEAD^'],cwd=entry_path.parent,text=True).strip()
+        if (state['epoch']!=os.environ['GITHUB_RUN_ID'] or not state['pending']
+                or marker['expected_parent']!=prev or marker['actions_url'].split('/')[-1]!=state['epoch']
+                or state['source_sha256']!=handoff['database_sha256']):
+            raise StaleWriter('AUTONOMOUS_PARENT_CHANGED')
+        parent=follow_head
+        request=dict(request,expected_parent=prev,database_sha256=state['source_sha256'],
+                     continuation_of=prev,probe='matrix-review',retained_audit_units=state['pending'][:3])
+    elif follow_head:
         marker = read(entry_path.parent / 'HANDOFF_READY')
         tasks = handoff['workstream_checkpoint']['audit']['next_review_units']
         if (not tasks or os.environ['GITHUB_EVENT_NAME'] != 'push'
@@ -1911,10 +1926,10 @@ def run_delivery(request_path, entry_path, base_checkout):
         raise ValueError('HISTORICAL_REQUEST_CODE_MISMATCH')
     temp = Path(os.environ['RUNNER_TEMP']) / 'historical-delivery'
     temp.mkdir(exist_ok=False)
-    receipt = DeliveryReceipt(store, pointer['current']['release_id'], temp, request,
+    receipt = DeliveryReceipt(store, pointer['current']['release_id'], temp, dict(request,unit='automatic') if automatic else request,
                               handoff['evidence_asset']['size'])
     if follow_head:
-        receipt.number = 1000
+        receipt.number = 1000 * int(os.environ.get("HIST_BATCH","1"))
     receipt('restore-start', evidence_bytes=handoff['evidence_asset']['size'])
     verified, adopted = stage(store, handoff, base_checkout, temp)
     receipt('restore-done', evidence_files=verified['evidence_files'])
@@ -1923,6 +1938,10 @@ def run_delivery(request_path, entry_path, base_checkout):
     config_path = ROOT / relative_path(handoff['runner_config'])
     checkpoint = ROOT / relative_path(handoff['checkpoint'])
     matrix_path = ROOT / relative_path(handoff['matrix'])
+    if automatic:
+        if request.get('sources') or request.get('rebuild_from_previous_sha256') or request.get('expected_increment'):
+            raise ValueError('AUTONOMOUS_INPUT_CONFLICT')
+        request['unit']=next(unit_key for unit_key in sorted(handoff['workstream_checkpoint']['audit']['ready_units']))
     key = request['unit']
     if not re.fullmatch(r'\d+:\d{4}/\d{2}-H[12]', key):
         raise ValueError('INVALID_HISTORICAL_UNIT')
@@ -1983,7 +2002,7 @@ def run_delivery(request_path, entry_path, base_checkout):
         if not path.exists():
             path.write_bytes(raw)
         config.update(calendar=str(path.relative_to(ROOT)), calendar_observed_at=material['observed_at'])
-    work = checkpoint.parent / ('delivery-' + os.environ['GITHUB_RUN_ID'])
+    work = checkpoint.parent / ('delivery-' + os.environ['GITHUB_RUN_ID'] + ('-review-'+os.environ['HIST_BATCH'] if automatic and follow_head else ''))
     work.mkdir()
     matrix = read(matrix_path)
     if request.get('probe') == 'matrix-review':
@@ -2067,7 +2086,25 @@ def run_delivery(request_path, entry_path, base_checkout):
                 approved_plan_present=unit_key in config.get('unit_plans', {}))
         receipt('acceptance-input-inventory', **inventory, recovered_observed_freezes=recovered)
         return
-    if request.get('matrix_mode') == 'SERIAL_RETAINED_BENCH':
+    if automatic:
+        from ops.cloud.historical_autonomy import apply,exercise_static
+        report,candidate,matrix=apply(store,handoff,work,entry_path.parent,checkpoint,config,matrix,receipt,parent)
+        if request.get('static_regression'):
+            regression=temp/'isolated-replay'
+            regression.mkdir()
+            try:
+                report['static_regression']=exercise_static(store,handoff,config,matrix,regression,receipt)
+            except (ValueError,KeyError,URLError,OSError,UploadFailed) as error:
+                report['static_regression']=dict(status='RETRY_STATIC_ONLY',error=str(error)[:180])
+                receipt('regression-hold',reason=type(error).__name__)
+
+        if report['input_sha256']==report['output_sha256']:
+            receipt('scope-no-increment',result=report)
+            receipt.archive(work)
+            return
+        reports=[report]
+        write(matrix_path,matrix)
+    elif request.get('matrix_mode') == 'SERIAL_RETAINED_BENCH':
         tasks = request['tasks']
         if (not 1 <= len(tasks) <= 4 or len({item['unit'] for item in tasks}) != len(tasks)
                 or request['unit'] != tasks[0]['unit'] or adopted or rebuild_sha or request.get('sources')
@@ -2304,6 +2341,9 @@ def run_delivery(request_path, entry_path, base_checkout):
     receipt('publish-start')
     head, published = store.publish(candidate, compressed, parent, code,
                                     evidence=evidence, companion=companion)
+    if automatic and handoff['workstream_checkpoint']['autonomous']['pending']:
+        with open(os.environ['GITHUB_OUTPUT'],'a') as output:
+            print('verified_head='+head,file=output)
     print('HISTORICAL_DELIVERY=' + json.dumps(dict(report, data_commit=head,
           version=published['current']['version']), ensure_ascii=False))
 

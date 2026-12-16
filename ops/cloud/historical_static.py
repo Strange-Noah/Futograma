@@ -100,7 +100,7 @@ def update_static_progress(previous, projection):
     return status
 
 
-def publish_static(store, handoff, config, matrix, work, receipt, selected=(), recovered_frozen_inputs=None):
+def publish_static(store, handoff, config, matrix, work, receipt, selected=(), recovered_frozen_inputs=None, *, regression=False):
     if selected and not set(selected) <= set(handoff['accepted_snapshots']):
         raise ValueError('STATIC_PROJECTION_REQUIRES_ACCEPTED_TARGETS')
     eligible = {key: item for key, item in handoff['accepted_snapshots'].items()
@@ -164,9 +164,9 @@ def publish_static(store, handoff, config, matrix, work, receipt, selected=(), r
                             static_bytes=dest.stat().st_size, counts=counts, facts_sha256=payload['facts_sha256'])
         assets.append((key, dest))
     if assets:
-        tag = 'historical-static-' + os.environ['GITHUB_RUN_ID']
+        tag = ('historical-static-regression-' if regression else 'historical-static-') + os.environ['GITHUB_RUN_ID']
         release = store.api('POST', store.base + '/releases', dict(
-            tag_name=tag, target_commitish=store.ref, name='Verified historical static units',
+            tag_name=tag, target_commitish=store.ref, prerelease=regression, name='Static equivalence regression' if regression else 'Verified historical static units',
             body='Scoped exports; original independently accepted recovery assets remain authoritative.', draft=True))
         for key, asset in assets:
             remote = store.upload(release['id'], asset)
