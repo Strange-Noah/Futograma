@@ -131,6 +131,73 @@ def sky_competition(label, catalog=None):
  """Match a full provider label after the fixture delimiter. Preserve round text."""
  found={k for k in COMP if re.search(r'\.\s*'+re.escape(k)+r'\b',label)}
  if not found:return None
+ if 'Spanish Copa del Rey' in found and not re.search(
+     r'\.\s*Spanish Copa del Rey(?:\s+(?:Round of [1-9]\d*|Quarter-Finals?|Semi-Finals?|Final|(?:First|Second|Third|Fourth) Round))?\.?\s*
+ if len({COMP[k] for k in found})!=1:raise ParseError('MATCH_COMPETITION_ID_MISMATCH')
+ name=max(found,key=len)
+ if catalog and COMP.get(catalog)!=COMP[name]:
+  raise ParseError('MATCH_COMPETITION_ID_MISMATCH')
+ return name
+
+def sky_detail(raw,r):
+ root=Tree(raw).root;headers=root.all('sdc-site-match-header')
+ if not headers:raise ParseError('SKY_MATCH_HEADER_MISSING')
+ h=headers[0]
+ if h.attrs.get('data-status')!='4':raise Pending('SKY_NOT_FULL_TIME')
+ # Never infer FT from hidden status template labels.
+ if 'After Extra Time' in h.one('sdc-site-match-header__detail-fixture').txt():raise Pending('EXTRA_TIME_REVIEW')
+ label=h.one('sdc-site-match-header__detail-fixture').txt();comp=sky_competition(label,(r.get('catalog_candidate') or {}).get('catalog_competition'))
+ names=h.all('sdc-site-match-header__team-name-block-target');kick=uk_datetime(h.one('sdc-site-match-header__detail-time').txt());scores=[n.txt() for n in h.all('sdc-site-match-header__team-score-block')]
+ if len(names)!=2 or len(scores)!=2:raise ParseError('SKY_TEAM_SCORE_MISSING')
+ f=fixture(comp,kick,names[0].txt(),names[1].txt(),'-'.join(scores),src(r));f['source_evidence'][0].update(detail_label=label,catalog_competition=(r.get('catalog_candidate') or {}).get('catalog_competition'));return _sky_lineups(root,f,r)
+
+def certified_catalog_side(observed,fixture,side,source):
+ c=source.get('catalog_candidate') or {};labels=c.get('catalog_team_labels') or {};label=labels.get(side) or {};other=labels.get('away' if side=='home' else 'home') or {};catalog=c.get('catalog_source') or {}
+ provider_id=str(c.get('catalog_provider_id') or '')
+ return bool(provider_id and source['url'].rstrip('/').rsplit('/',1)[-1]==provider_id and len(catalog.get('sha256',''))==64 and catalog.get('url','').startswith('https://www.skysports.com/') and str(label.get('provider_team_id','')).isdigit() and str(other.get('provider_team_id','')).isdigit() and int(label['provider_team_id'])>0 and int(other['provider_team_id'])>0 and label['provider_team_id']!=other['provider_team_id'] and canon(label.get('full_name',''))==fixture[side+'_team'] and canon(label.get('short_name',''))==canon(observed) and c.get('catalog_'+side)==fixture[side+'_team'])
+
+def _sky_lineups(root,f,r):
+ cols=root.all('sdc-site-team-lineup__col');sheets=[];all_names=[]
+ if len(cols)!=2:raise Pending('SKY_TWO_LINEUP_COLUMNS_REQUIRED')
+ for side,col in zip(['home','away'],cols):
+  own=col.one('sdc-site-team-lineup__team-name').txt()
+  if canon(own)!=f[side+'_team'] and not certified_catalog_side(own,f,side,r):raise ParseError('SKY_ROSTER_SIDE_MISMATCH')
+  tid=f.get(side+'_id');ps=[];evs=[]
+  for group in col.all('sdc-site-team-lineup__players'):
+   role='bench' if 'sdc-site-team-lineup__players--subs' in group.attrs.get('class','') else 'starters';numbers=group.all('sdc-site-team-lineup__player-number');dds=group.all('sdc-site-team-lineup__player-name')
+   if len(numbers)!=len(dds):raise ParseError('SKY_PLAYER_PAIRING_MISMATCH')
+   for n,dd in zip(numbers,dds):
+    full=(dd.one('sdc-site-team-lineup__player-initial').attrs.get('title','')+' '+dd.one('sdc-site-team-lineup__player-surname').txt()).strip()
+    if not full:raise ParseError('SKY_FULL_NAME_MISSING')
+    key='sky-name:'+str(tid or own)+':'+norm(full);ps.append(dict(provider_key=key,name=full,shirt=n.txt(),role=role,reported_minutes=None,json_path='sdc-site-team-lineup__col/'+side+'/'+role+'/full-title+surname'))
+    for e in dd.all('sdc-site-team-lineup__event'):
+     icon=e.one('sdc-site-team-lineup__item-event-icon');types=[x.split('icon--',1)[1] for x in icon.attrs.get('class','').split() if 'icon--' in x]
+     if len(types)!=1:raise ParseError('SKY_UNTYPED_EVENT')
+     evs.append(dict(type=types[0],provider_key=key,clock=clock(e.one('sdc-site-team-lineup__event_time').txt())))
+  all_names.append({norm(p['name']) for p in ps})
+  if tid:
+   s=finish(ps,evs,src(r),tid,'Sky');s['match_id']=f['match_id'];sheets.append(s)
+ if all_names[0]&all_names[1]:raise ParseError('PLAYER_ON_BOTH_SIDES')
+ return f,sheets
+
+def catalogs(raw,provider,tid,asof):
+ """Directory discovery independent of roster and cached fixture seeds."""
+ out=[]
+ if provider=='Torlytics':
+  for url in sorted(set(html.unescape(x) for x in re.findall(r'href="(https://torlytics.de/spiel/[^\"]+)"',raw))):
+   m=re.search(r'(\d{4}-\d{2}-\d{2})$',url)
+   if m:
+    anchor=re.search(r'<a href="'+re.escape(url)+r'" class="upcoming-fixture">(.*?)</a>',raw,re.S)
+    scored=bool(anchor and re.search(r'upcoming-fixture__score[^>]*>\s*\d+\s*[:–-]\s*\d+',anchor[1]))
+    out.append(dict(url=url,date=m[1],provider=provider,club_id=tid,catalog_completed=scored if anchor else m[1]<asof))
+ else:
+  for payload in re.findall(r'data-state="([^"<>]*&quot;matchURL&quot;[^"<>]*)"',raw):
+   d=json.loads(html.unescape(payload));ds=re.sub(r'(\d)(?:st|nd|rd|th)\b',r'\1',d['start']['date']);year=int(asof[:4]);md=datetime.strptime(ds+' 2000','%A %d %B %Y');year=year-1 if md.month>int(asof[5:7])+6 else year;date_=md.replace(year=year).date().isoformat();path=d['matchURL'];parts=path.rsplit('/',1);url='https://www.skysports.com'+parts[0]+'/teams/'+parts[1]
+   out.append(dict(url=url,date=date_,provider=provider,club_id=tid,catalog_completed=bool(d['isResult']) and d['status']=='FT',catalog_provider_id=str(d['id']),catalog_competition=d['competition']['name']['full'],catalog_home=canon(d['teams']['home']['name']['full']),catalog_away=canon(d['teams']['away']['name']['full']),date_precision='CURRENT_MONTH_DIRECTORY;DETAIL_VERIFIES_YEAR_AND_KICKOFF',catalog_team_labels={side:dict(provider_team_id=str(d['teams'][side].get('id','')),full_name=d['teams'][side]['name']['full'],short_name=d['teams'][side]['name'].get('short')) for side in ('home','away')}))
+ if not out:raise ParseError('EMPTY_DIRECTORY_IS_NOT_NO_MATCHES')
+ return out
+,label):
+  return None
  if len({COMP[k] for k in found})!=1:raise ParseError('MATCH_COMPETITION_ID_MISMATCH')
  name=max(found,key=len)
  if catalog and COMP.get(catalog)!=COMP[name]:

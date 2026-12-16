@@ -45,7 +45,7 @@ class CompetitionRecovery(unittest.TestCase):
         due = queue.due_candidates(self.db,when)
         self.assertEqual({t["retry_queue_key"] for t in due},set(self.pairs))
         self.assertTrue(all(t["durable_pending_retry"] and t["window_start_utc"] is None for t in due))
-        self.db.execute("UPDATE match_retry_queue SET state='QUARANTINED'")
+        self.db.execute("UPDATE match_retry_queue SET state='QUARANTINED', next_retry_at=NULL, failure_classification='UNSUPPORTED_OR_UNKNOWN_COMPETITION'")
         self.assertFalse(revalidate(self.db,when,verified_pairs=self.pairs))
         self.assertEqual(self.db.execute("SELECT count(*) FROM match_retry_history").fetchone()[0],3)
 
