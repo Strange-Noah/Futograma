@@ -75,7 +75,7 @@ def existing_fixture_sides(db, club_id, competition, kickoff, scores, hint):
             raise ValueError('CLUB_FIXTURE_CANONICAL_SCORE_CONFLICT')
     return dict(zip(('home','away'), keys))
 
-def apply_club_fixtures(db, payloads, service, unit):
+def apply_club_fixtures(db, payloads, service, unit, *, verified=None):
     club_id = unit['club_id']
     scope = payloads['official']
     expected_competition = str(payloads['competition'])
@@ -181,5 +181,7 @@ def apply_club_fixtures(db, payloads, service, unit):
             if prior is None:
                 counts['new_player_match_rows'] += 1
                 counts['numeric_rows'] += player['minutes'] is not None
+        if verified is not None:
+            verified.append((mid,proof,raw,detail['parsed']))
         outcomes.append(dict(provider_id=native, canonical_match=mid, unresolved_provider_players=holds))
     return dict(counts), outcomes

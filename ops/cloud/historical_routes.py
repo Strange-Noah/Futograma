@@ -38,19 +38,7 @@ def match_side(db,mid,club,source,body):
                      kickoff=match['kickoff'],competition_key=match['competition_id'])
         raw=parse_public_club_match(text,source,fixture)
         require(score_fields(raw['score'])==score_fields(match['result']) and raw['duration_minutes'] in (90,120),'SCORE_DURATION')
-        unused=complete_provider_played(text,raw,side)
-        for p in raw['sheets'][int(side=='away')]['players']:
-            key=str(p['provider_player_id'])
-            row=only(db.execute("""SELECT s.player_id,s.role FROM verified_identity_links i JOIN squad_observations s USING(player_id)
-                          WHERE i.provider='FotMob' AND i.provider_player_id=? AND s.club_id=? AND s.match_id=?""",
-                          (key,club,mid)),'EXACT_LINK_REQUIRED')
-            require(row[1]==p['role'],'ROLE_CONFLICT')
-            status='STARTER' if p['role']=='starters' else 'UNUSED_SUBSTITUTE' if key in unused else 'SUBSTITUTE_USED'
-            value=0 if key in unused else p['reported_minutes']
-            require(type(value) in (float,int) and 0<=value<=raw['duration_minutes'],'UNKNOWN_VALUE')
-            players.append(dict(player_id=row[0],status=status,provider_key=key,derived_minutes=value))
-        require(len(players)==len({p['player_id']for p in players}),'AMBIGUOUS_LINK')
-        require(sum(x['derived_minutes']for x in players)==11*raw['duration_minutes'],'CLOCK_TOTAL')
+        players=provider_players(db,mid,club,text,raw,side)
         source=dict(source,duration=raw['duration_minutes'],complete_events=True)
     elif source['provider']=='Sky':
         require(source['url'].startswith('https://www.skysports.com/football/'),'SOURCE_DOMAIN')
@@ -76,3 +64,21 @@ def match_side(db,mid,club,source,body):
     else:
         raise Hold('NO_SUPPORTED_RETAINED_ADAPTER')
     return reconcile(db,mid,club,dict(players=players),source)
+
+
+def provider_players(db,mid,club,text,raw,side):
+    players=[]
+    unused=complete_provider_played(text,raw,side)
+    for p in raw['sheets'][int(side=='away')]['players']:
+        key=str(p['provider_player_id'])
+        row=only(db.execute("""SELECT s.player_id,s.role FROM verified_identity_links i JOIN squad_observations s USING(player_id)
+                      WHERE i.provider='FotMob' AND i.provider_player_id=? AND s.club_id=? AND s.match_id=?""",
+                      (key,club,mid)),'EXACT_LINK_REQUIRED')
+        require(row[1]==p['role'],'ROLE_CONFLICT')
+        status='STARTER' if p['role']=='starters' else 'UNUSED_SUBSTITUTE' if key in unused else 'SUBSTITUTE_USED'
+        value=0 if key in unused else p['reported_minutes']
+        require(type(value) in (float,int) and 0<=value<=raw['duration_minutes'],'UNKNOWN_VALUE')
+        players.append(dict(player_id=row[0],status=status,provider_key=key,derived_minutes=value))
+    require(len(players)==len({p['player_id']for p in players}),'AMBIGUOUS_LINK')
+    require(sum(x['derived_minutes']for x in players)==11*raw['duration_minutes'],'CLOCK_TOTAL')
+    return players

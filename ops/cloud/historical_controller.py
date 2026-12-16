@@ -253,11 +253,59 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     q.tasks={}
     def reopen(t):
         return resume(t,dormant)
+    # Independent official admission is separate from provider acquisition. Resume from
+    # the published responses even when the acquisition task has already terminated.
+    additions=[]
+    reviews=[]
+    lookup={}
+    def capture(token):
+        if len(token)!=64 or any(c not in 'abcdef0123456789'for c in token):
+            raise RuntimeError('INVALID_CAPTURE_DIGEST')
+        if token not in lookup:
+            lookup[token]=next((ROOT/'.cloud').rglob(token+'.response'),None)
+        if lookup[token] and not lookup[token].resolve().is_relative_to((ROOT/'.cloud').resolve()):
+            raise RuntimeError('CAPTURE_PATH_OUT_OF_SCOPE')
+        return lookup[token]
+    def admit_gap(t):
+        row,entry,detail=material[t['task_id']]
+        try:
+            value=catalogues.replay_gap(db,row,entry,catalogues_by_key,detail,capture,work/t['task_id'])
+        except (ValueError,ParseError) as exc:
+            reason=str(exc)[:200]
+            reviews.append(dict(unit=t['unit'],match=t['entity'],reason=reason))
+            return Result('CONFLICT' if 'CONFLICT' in reason else 'BLOCKED',details=reviews[-1])
+        value['unit']=t['unit']
+        additions.append(value)
+        return Result(facts=1+value['new_player_match_rows'],details=value)
     with closing(sqlite3.connect(candidate)) as db,db:
         db.row_factory=sqlite3.Row
         db.execute('PRAGMA foreign_keys=ON')
         db.execute('BEGIN')
+        old=dimensions(db)
+        prior_count=db.execute('SELECT COUNT(*) FROM matches').fetchone()[0]
+        available=catalogues.retained_details(work/'previous-captures')
+        for key,row in rows.items():
+            if row['data_accepted'] or row['source_ready'] or row['unknown_minutes']:continue
+            for gap in catalogues.compare(db,row,catalogues_by_key)['missing_from_candidate']:
+                f=gap['fixture']
+                detail=available.get(f['url'])
+                if not detail:continue
+                refs=[gap['source']['sha256'],detail[1]['content_sha256']]
+                inputs=[gap,refs,sha(Path(catalogues.__file__)),stage['parser'],
+                        sorted(r[0]for r in db.execute('SELECT evidence_json FROM canonical_fixture_sources s '
+                            'JOIN canonical_field_values k USING(match_id) WHERE k.field=? AND json_extract(k.value_json,?)=? '
+                            'AND s.domain=?',('kickoff','$',catalogues.instant(f['kickoff']),'CLUB')))]
+                offer(task('VERIFY_IDENTITY',f['url'],inputs,key,2,refs),(row,gap,detail))
+        q.run(discover,dict(VERIFY_IDENTITY=admit_gap),persist)
         first=dimensions(db)
+        check(db.execute('SELECT COUNT(*) FROM matches').fetchone()[0]-prior_count==len(additions)
+              and [first[i]-old[i] for i in range(3)]==[sum(r['new_player_match_rows'] for r in additions),
+              sum(r['numeric_rows']+r['unused_verified'] for r in additions),
+              sum(r['minutes'] for r in additions)],'CATALOGUE_DIFFERENCE')
+        if additions:
+            # Do not reuse the previous scope when the new match still has unknown minutes.
+            for key in {r['unit']for r in additions}:
+                rows[key]['unknown_minutes']+=sum(v['unknown']for v in additions if v['unit']==key)
         inventory=task('DISCOVER_GAPS','matrix',[initial,stage,source.get('profiles'),archive])
         if inventory['task_id'] in dormant and reopen(inventory)['status']=='DONE':
             q.offer(reopen(inventory))
@@ -266,7 +314,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         for hold in audit.get('management_holds',[]):
             if all(hold.get(k) for k in ('player_id','club_id','obligation_type','applicable_interval','evidence_binding')):
                 offer(task('VERIFY_IDENTITY',digest(hold),[hold,source['candidates'],stage['membership']],priority=3),hold)
-        q.run(discover,dict(DISCOVER_GAPS=find,VERIFY_IDENTITY=guarded(transfer),RESTORE_MINUTES=guarded(recover),RESOLVE_MEMBERSHIP=guarded(membership)),persist)
+        q.run(discover,dict(DISCOVER_GAPS=find,VERIFY_IDENTITY=lambda t:admit_gap(t) if t['unit'] else guarded(transfer)(t),RESTORE_MINUTES=guarded(recover),RESOLVE_MEMBERSHIP=guarded(membership)),persist)
         after,remaining=dependents(db,matrix['units'],freezes,{registered:roles})
         last=dimensions(db)
         check([last[i]-first[i]for i in range(3)]==[0,sum(x['rows']for x in changes),sum(x['minutes']for x in changes)],'INCREMENT_MISMATCH')
@@ -536,7 +584,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     original=sum(map(len,groups.values()))
     left=sum(len(x['dates'])for x in remaining.values())
     # Four existing bounded jobs at most. A deferred URL has not made an attempt.
-    changed=bool(last[1]-first[1] or events or any(b['verified_responses'] and b['requests'] for b in batches) or q.progress['evidence_progress'] or q.progress['delivery_progress'])
+    changed=bool(additions or last[1]-first[1] or events or any(b['verified_responses'] and b['requests'] for b in batches) or q.progress['evidence_progress'] or q.progress['delivery_progress'])
     index=int(os.environ.get('HIST_BATCH','0'))
     q.finish_window(index,changed and index+1<max_jobs)
     state=q.snapshot()
@@ -559,8 +607,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                                  online=sum(x.get('origin')=='PUBLIC_PROFILE' for x in prior_profiles.values()),
                                  pending=len(set(groups)-set(prior_profiles)))
     track['autonomous']=state
-    counts=dict(new_matches=0,new_player_match_rows=0,new_national_matches=0,new_national_player_rows=0,
-                minutes_recovered=last[1]-first[1],new_minutes=last[2]-first[2],management_events=len(events),
+    counts=dict(new_matches=len(additions),new_player_match_rows=first[0]-old[0],new_national_matches=0,new_national_player_rows=0,
+                minutes_recovered=last[1]-first[1],new_minutes=last[2]-old[2],management_events=len(events),
                 scope_rows_closed=original-left)
     report=dict(mode='AUTONOMOUS',status='VERIFIED_INCREMENT' if current!=initial else 'CONTROL_ONLY',
         source_ready=sum(bool(r['source_ready'])for r in rows.values()),accepted=sum(bool(r['data_accepted'])for r in rows.values()),
@@ -569,6 +617,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         counts=counts,changes=changes,events=events,phase=state['phase'],progress=state['progress'],recovery=state['recovery'],
         executed=dict(Counter(v['type']for v in q.results)),ordinary_export='PASS',audit_followup=dict(rounds=0),
         run=action(),input_sha256=initial,output_sha256=current)
+    report['fixture_admission']=dict(added=additions,review=reviews,new_explicit=first[1]-old[1])
     report['catalogue_followup']=[dict(url=t['entity'],status=t['status'],attempts=t['attempts'],
         result=t.get('result',{}).get('details',{})) for t in state['tasks'] if t.get('catalogue_gap')]
     report['catalogues']={k:{name:len(v[name])for name in ('bound','missing_from_candidate','conflicts','unverified','unmatched_canonical')} for k,v in comparisons.items()}

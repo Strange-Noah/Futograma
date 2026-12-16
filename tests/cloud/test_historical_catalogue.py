@@ -65,3 +65,24 @@ class DirectoryTests(unittest.TestCase):
             return dependency_view(dict(club_calendar=dict(url='u',path=path,sha256=token)))
         self.assertEqual(view('a','1'),view('b','1'))
         self.assertNotEqual(view('a','1'),view('a','2'))
+
+    def test_shootout_requires_explicit_regulation_and_no_extra_period(self):
+        from ops.cloud.historical_catalogue import regulation_to_shootout
+        halves=dict(firstExtraHalfStarted='',secondExtraHalfStarted='',secondHalfEnded='end',gameEnded='end')
+        status=dict(finished=True,reason=dict(longKey='afterpenalties'),halfs=halves)
+        events=[dict(type='Half',time=45),dict(type='Half',time=90,halfStrShort='FT'),
+                dict(type='PenaltyShootout',time=121)]
+        self.assertEqual(regulation_to_shootout(status,events),90)
+        for bad in (events[:-1],events[:1]+events[2:],events[:1]+[dict(type='Goal',time=97)]+events[1:]):
+            with self.assertRaises(ValueError):regulation_to_shootout(status,bad)
+        for other in (dict(halves,firstExtraHalfStarted='extra'),{},dict(halves,gameEnded='')):
+            with self.assertRaises(ValueError):regulation_to_shootout(dict(status,halfs=other),events)
+
+    def test_no_official_identity_cannot_admit_provider_match(self):
+        from ops.cloud.historical_catalogue import official_packet
+        from unittest.mock import MagicMock
+        db=MagicMock()
+        db.execute.return_value=[]
+        entry=dict(fixture=dict(competition_key=42,kickoff='2001-01-10T18:00:00Z'))
+        with self.assertRaisesRegex(ValueError,'UNIQUE_SUPPORTED_OFFICIAL_DIRECTORY_REQUIRED'):
+            official_packet(db,dict(club_id=1,unit='2000/01-H2'),entry,{},None)

@@ -272,3 +272,156 @@ def gap_result(request,obligations,native):
             or any(s['starters']!=11 or s['players']<=11 or s['unknown'] for s in out['sheets'].values())):
         return 'BLOCKED',dict(out,reason='OPEN_LINEUP_IDENTITY_OR_MINUTES')
     return 'BLOCKED',dict(out,reason='OFFICIAL_RESULT_AND_CANONICAL_ROSTER_REQUIRED')
+
+
+def official_packet(db,row,entry,source,body):
+    """Bind a provider gap to an existing official fixture before admitting any row."""
+    from squad_pipeline.live_parse import canon,psg_catalogue
+    f=entry['fixture']
+    unit=unit_window(row)
+    season=row['unit'][:-3].replace('/','-')
+    cid=row['club_id']
+    canonical=141 if str(f['competition_key'])=='134' and f['competition_label']=='Coupe de France' else int(f['competition_key'])
+    keys=list(db.execute("""SELECT c.match_id,s.provider_match_id,s.evidence_json
+         FROM canonical_fixtures c JOIN canonical_field_values k USING(match_id)
+         JOIN canonical_fixture_sources s USING(match_id)
+         WHERE c.domain='CLUB' AND s.domain='CLUB' AND s.provider='PSG'
+         AND k.field='kickoff' AND json_extract(k.value_json,'$')=? AND c.competition_key=?
+         AND ? IN (c.home_key,c.away_key)""",(instant(f['kickoff']),str(canonical),'club:'+str(cid))))
+    if len(keys)!=1:raise ValueError('UNIQUE_SUPPORTED_OFFICIAL_DIRECTORY_REQUIRED')
+    mid,external,stored=keys[0]
+    if db.execute('SELECT 1 FROM matches WHERE match_id=?',(mid,)).fetchone():
+        raise ValueError('EXISTING_MATCH_REVIEW_REQUIRED')
+    official=json.loads(stored)
+    token=official['sha256']
+    page=body(token)
+    if not page:raise ValueError('OFFICIAL_DIRECTORY_BODY_REQUIRED')
+    if sha(page)!=token:raise RuntimeError('OFFICIAL_CAPTURE_CORRUPT')
+    fixtures=psg_catalogue(page.read_text(),official['url'],cid,season)
+    linked=[item for item in fixtures if str(item['provider_match_id'])==str(external)]
+    if len(linked)!=1:raise ValueError('OFFICIAL_IDENTIFIER_CONFLICT')
+    item=linked[0]
+    if (item['source_status']!='Played' or instant(item['kickoff'])!=instant(f['kickoff'])
+            or not unit['start']<=item['source_match_date']<unit['end_exclusive']
+            or dict(home_score=int(item['home_score']),away_score=int(item['away_score']))!=score_fields(f['score'])):
+        raise ValueError('OFFICIAL_RESULT_CONFLICT')
+    labels=official['directory_team_labels']
+    aliases={}
+    for side in ('home','away'):
+        team=item['teams'][side]
+        if (team['Gender']!='Male' or str(team['id'])!=str(labels[side]['provider_team_id'])
+                or canon(labels[side]['full_name'])!=canon(f[side]['name'])):
+            raise ValueError('OFFICIAL_TEAM_IDENTITY_CONFLICT')
+        aliases[f[side]['name']]=team['Name_official']
+    scope=dict(provider='PSG',season=season,sha256=token,url=official['url'],
+               competition_label=item['competition']['competition_short_name'])
+    return mid,dict(official=scope,official_team_aliases=aliases,competition=str(f['competition_key']),
+            canonical_competition=str(canonical),competition_label=f['competition_label'],
+            competition_edition=source['request']['context']['season'],directory=source)
+
+
+def replay_gap(db,row,entry,directories,detail,body,root):
+    from ops.cloud.historical_club_fixtures import apply_club_fixtures
+    from ops.cloud.historical_unit import artifact
+    from shutil import copyfile
+    f=entry['fixture']
+    found=[v for (native,_),index in directories.items() for token,v in index.items()
+           if native==str(f['competition_key']) and token==entry['source']['sha256']]
+    if len(found)!=1:raise ValueError('EDITION_SOURCE_NOT_UNIQUE')
+    path,src=found[0]
+    mid,packet=official_packet(db,row,entry,src,body)
+    dest=EvidenceStore(root)
+    for home,record in (found[0],detail):
+        raw=artifact(record)
+        archive=dest.import_body(raw.request,EvidenceStore(home).read(raw),raw.metadata,raw.authority)
+        if archive.content_sha256!=raw.content_sha256:raise RuntimeError('CAPTURE_MISMATCH')
+    if str(artifact(detail[1]).request.expected_ids['match'])!=str(f['provider_match_id']):
+        raise ValueError('DIFFERENT_DETAIL_ID')
+    official=packet['official']['sha256']
+    copyfile(body(official),root/'bodies'/(official+'.response'))
+    packet.update(details=[detail[1]])
+    service=SourceService(dest,'independent-club-replay',set(),max_calls=0)
+    unit=dict(unit_window(row),unit=row['unit'])
+    db.execute('SAVEPOINT catalogue_gap')
+    try:
+        verified=[]
+        counts,details=apply_club_fixtures(db,packet,service,unit,verified=verified)
+        if (len(details)!=1 or details[0]['canonical_match']!=mid or counts['new_matches']!=1
+                or not counts['numeric_rows']):
+            raise ValueError('CANONICAL_MATCH_OR_IDENTITIES_UNPROVEN')
+        replay,again=apply_club_fixtures(db,packet,service,unit)
+        if any(replay.values()) or details!=again:raise ValueError('REPLAY_MISMATCH')
+        n,numeric,minutes=db.execute("""SELECT count(*),count(minutes),sum(minutes) FROM player_match_minutes
+            WHERE match_id=? AND club_id=?""",(mid,row['club_id'])).fetchone()
+        if n!=counts['new_player_match_rows'] or numeric!=counts['numeric_rows']:
+            raise RuntimeError('INDEPENDENT_INCREMENT_MISMATCH')
+        from ops.cloud.historical_routes import provider_players
+        from ops.cloud.historical_match_report import reconcile,Hold
+        (_,proof,raw,parsed),=verified
+        side='home' if str(f['home']['id'])==str(row['club_id']) else 'away'
+        reason=None
+        filled=[]
+        if n>numeric:
+            db.execute('SAVEPOINT complete_events')
+            try:
+                if parsed['duration_minutes'] is None:
+                    from squad_pipeline.international_discovery import payload
+                    data=payload(raw.decode())
+                    parsed=dict(parsed,duration_minutes=regulation_to_shootout(data['header']['status'],
+                                         data['content']['matchFacts']['events']['events']))
+                    proof=dict(proof,clock_basis='EXPLICIT_FT_90_DIRECT_SHOOTOUT')
+                if details[0]['unresolved_provider_players'] or parsed['duration_minutes'] not in (90,120):
+                    raise ValueError('INCOMPLETE_PLAYERS_OR_DURATION')
+                players=provider_players(db,mid,row['club_id'],raw.decode(),parsed,side)
+                evidence=dict(proof,duration=parsed['duration_minutes'],complete_events=True)
+                filled=reconcile(db,mid,row['club_id'],dict(players=players),evidence)
+                if reconcile(db,mid,row['club_id'],dict(players=players),evidence):
+                    raise RuntimeError('EVENT_REPLAY_NOT_IDEMPOTENT')
+                if any(v!=0 for _,v in filled):raise RuntimeError('UNEXPECTED_NONZERO_BENCH')
+            except (Hold,ValueError,KeyError) as exc:
+                db.execute('ROLLBACK TO complete_events')
+                filled=[]
+                reason=str(exc)[:150]
+            finally:db.execute('RELEASE complete_events')
+        return dict(match=mid,**counts,minutes=minutes,unknown=n-numeric-len(filled),holds=details[0]['unresolved_provider_players'],
+                    unused_verified=len(filled),bench_review=reason,
+                    official=official,detail=detail[1]['content_sha256'],directory=entry['source']['sha256'])
+    except BaseException:
+        db.execute('ROLLBACK TO catalogue_gap')
+        raise
+    finally:db.execute('RELEASE catalogue_gap')
+
+
+def regulation_to_shootout(status,events):
+    """Positive FT at 90 followed directly by a shootout. A sentinel event time is not playing time."""
+    halves=status.get('halfs') or {}
+    if ((status.get('reason') or {}).get('longKey')!='afterpenalties' or not status.get('finished')
+            or not halves.get('secondHalfEnded') or not halves.get('gameEnded')
+            or any(halves.get(k)!='' for k in ('firstExtraHalfStarted','secondExtraHalfStarted'))
+            or len(events)<3 or events[-1]['type']!='PenaltyShootout'
+            or [(e.get('time'),e.get('halfStrShort'))for e in events if e['type']=='Half'][-1:]!=[(90,'FT')]
+            or events[-2]['type']!='Half' or any(e.get('time',0)>90 or e['type']=='PenaltyShootout' for e in events[:-1])):
+        raise ValueError('SHOOTOUT_REGULATION_NOT_PROVEN')
+    return 90
+
+
+def retained_details(root):
+    result=defaultdict(dict)
+    for path in sorted(root.glob('**/artifacts/*.json')):
+        if path.is_symlink() or path.stat().st_size>1000000:continue
+        obj=json.loads(path.read_bytes())
+        if not isinstance(obj,dict):continue
+        req=obj.get('request',{})
+        if (req.get('provider')!='FotMob' or req.get('category')!='match'
+                or req.get('context',{}).get('domain')!='CLUB'):continue
+        native=str(req.get('expected_ids',{}).get('match',''))
+        if not native.isdigit() or req.get('url')!='https://www.fotmob.com/match/'+native:continue
+        folder=path.parent.parent
+        token=obj['content_sha256']
+        if obj['locator']!='bodies/'+token+'.response':continue
+        body=folder/obj['locator']
+        if not body.is_file() or not body.resolve().is_relative_to(root.resolve()):continue
+        if sha(body)!=token:raise RuntimeError('DETAIL_CAPTURE_CORRUPT')
+        req['policy']='ARCHIVE_ONLY'
+        result[req['url']][token]=(folder,obj)
+    return {key:next(iter(v.values())) for key,v in result.items() if len(v)==1}
