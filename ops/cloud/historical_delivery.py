@@ -120,7 +120,7 @@ class HistoricalStore(GitHubStore):
             entries.append(dict(path=path, mode='100644', type='blob', sha=blob['sha']))
         tree = self.api('POST', self.base + '/git/trees', dict(base_tree=old['tree']['sha'], tree=entries))
         commit = self.api('POST', self.base + '/git/commits',
-                          dict(message='Record independently verified historical SOURCE-READY scope',
+                          dict(message='Record verified isolated historical checkpoint',
                                tree=tree['sha'], parents=[parent]))
         self.api('PATCH', self.base + '/git/refs/heads/' + quote(self.ref, safe='/'),
                  dict(sha=commit['sha'], force=False))
@@ -2263,23 +2263,26 @@ def run_delivery(request_path, entry_path, base_checkout):
     delivered = set(static_status.get('units', []))
     pending_static = set(static_status.get('pending', {}))
     static_targets = sorted((set(snapshots) | pending_static) - delivered)
-    if static_targets:
-        static_work = temp / 'accepted-static'
+    def deliver_static(selected):
+        static_work=temp/('accepted-static-'+digest(selected)[:20])
         static_work.mkdir()
         try:
             projection = publish_static(store, dict(handoff, accepted_snapshots=snapshots),
-                                        config, matrix, static_work, receipt, static_targets)
+                                        config, matrix, static_work, receipt, selected)
         except (OSError, RuntimeError, ValueError) as error:
             # Persist the accepted snapshot and retry only the downstream delivery.
             projection = dict(release=None, results={
                 key: dict(status='STATIC_DELIVERY_RETRY_REQUIRED', reason=type(error).__name__)
-                for key in static_targets})
+                for key in selected})
             receipt('automatic-static-deferred', error_type=type(error).__name__)
-        static_status = update_static_progress(static_status, projection)
-        report['automatic_static'] = projection
+        return projection
+    if static_targets and not automatic:
+        projection=deliver_static(static_targets)
+        static_status=update_static_progress(static_status,projection)
+        report['automatic_static']=projection
     if automatic:
-        from ops.cloud.historical_controller import checkpoint_only,finish_static
-        finish_static(handoff,static_status,report)
+        from ops.cloud.historical_controller import checkpoint_only,static_queue
+        static_status=static_queue(handoff,static_status,snapshots,report,deliver_static)
         write(work/'scope.json',report)
         if report['input_sha256']==report['output_sha256'] and snapshots==handoff['accepted_snapshots']:
             receipt('control-checkpoint',phase=report['phase'])

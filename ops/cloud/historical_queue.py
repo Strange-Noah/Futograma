@@ -60,6 +60,7 @@ class Queue:
         if any(eligible(t,time.time()) for t in self.tasks.values()):
             if len(self.results)>=self.limit or time.monotonic()>=self.until:return 'RESOURCE_CHECKPOINT'
             return 'CONTINUE'
+        if any(t['status']=='DEFERRED' for t in self.tasks.values()):return 'RESOURCE_CHECKPOINT'
         if any(t['status']=='RETRY' for t in self.tasks.values()):return 'WAITING_FOR_RETRY'
         if any(t['status']in ('BLOCKED','CONFLICT','EXHAUSTED') for t in self.tasks.values()):return 'WAITING_FOR_EVIDENCE'
         return 'COMPLETE'
@@ -70,7 +71,7 @@ class Queue:
             for t in discover():self.offer(t)
             if self.phase()!='CONTINUE':break
             ready=rank(self.tasks.values(),time.time())
-            t=min((row[-1]for row in ready),key=lambda x:(x['priority'],x['unit']==self.last_unit,x.get('last',0),x['task_id']))
+            t=min(ready,key=lambda row:(row[0],row[1],row[-1]['unit']==self.last_unit,row[2],row[3]))[-1]
             key=(t['task_id'],t['dependency_fingerprint'])
             if key in seen:
                 t.update(status='BLOCKED',reason='DEPENDENCY_CYCLE')
@@ -80,6 +81,10 @@ class Queue:
             t.update(status='RUNNING',last=time.time())
             persist(self)
             r=handlers[t['task_type']](t)
+            if r.status=='DEFERRED':
+                t.update(status='DEFERRED',result=asdict(r))
+                persist(self)
+                continue
             t['attempts']+=1
             if r.status=='RETRY':
                 if t['attempts']>=3:r.status='EXHAUSTED'
@@ -96,5 +101,5 @@ class Queue:
 
     def snapshot(self):
         return dict(tasks=[dict(x) for x in self.tasks.values()],progress=self.progress,phase=self.phase(),
-                    pending=[x['task_id']for x in self.tasks.values()if eligible(x,time.time())],
+                    pending=[x['task_id']for x in self.tasks.values()if eligible(x,time.time()) or x['status']=='DEFERRED'],
                     retry_after=min((x['retry_after'] for x in self.tasks.values() if x['status']=='RETRY'),default=None))

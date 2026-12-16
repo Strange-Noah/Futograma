@@ -104,7 +104,8 @@ def apply_periods(db,record,obligations):
     from ops.cloud.historical_match_report import require
     result=[]
     for cid in sorted({int(x['unit'].split(':')[0])for x in obligations}):
-        proofs=list(dfb(db,record,cid))
+        provider=record['task']['provider']
+        proofs=list({'DFB':dfb,'FotMob':senior_periods}[provider](db,record,cid))
         for day in sorted({x['date'] for x in obligations if int(x['unit'].split(':')[0])==cid}):
             matches=[p for p in proofs if p.effective_from<=day<p.end_exclusive]
             if not matches:continue
@@ -120,8 +121,107 @@ def apply_periods(db,record,obligations):
             # Attribute only applicable observations inside the documented retrospective senior period.
             end=(datetime.date.fromisoformat(day)+datetime.timedelta(days=1)).isoformat()
             eid=add_event(db,cid,ev.player_id,ev.event_type,day,record['observed'][:10],
-                          [dict(asdict(ev),provider='DFB',url=ev.source,sha256=ev.evidence_sha256)],
+                          [dict(asdict(ev),provider=provider,url=ev.source,sha256=ev.evidence_sha256)],
                           'Dated senior team career record with verified federation identity',end_exclusive=end)
             require(decision(db,cid,ev.player_id,day)['state']=='INCLUDED','UNRESOLVED_REGISTRATION')
             result.append(dict(day=day,event=eid,proof=asdict(ev)))
+    return result
+
+
+def federation_transfer(pid,cid,url,body,person,profile,until):
+    from urllib.parse import urlsplit
+    from ops.cloud.historical_autonomy import loan_record
+    host=urlsplit(url).netloc
+    if host!='www.tff.org':return None
+    dates=loan_record(body,host,person,profile,until)
+    if not dates:return None
+    return MembershipEvidence(pid,cid,'LOAN_OUT',*dates,url,hashlib.sha256(body).hexdigest())
+
+
+def senior_periods(db,record,cid):
+    """Retrospective senior-team intervals only. Never infer a return or a departure."""
+    import gzip,base64
+    from ops.cloud.historical_match_report import require,Hold
+    from squad_pipeline.identity_sources import next_data
+    task=record['task']
+    pid,native=task['player'],task['native']
+    require(native.isdigit() and re.fullmatch(r'https://www.fotmob.com/players/'+native+r'(?:/[A-Za-z0-9-]+)?/?',record['url']),'PROFILE_URI')
+    raw=gzip.decompress(base64.b64decode(record['body'],validate=True))
+    if hashlib.sha256(raw).hexdigest()!=record['sha256']:raise ValueError('PROFILE_DIGEST')
+    try:
+        data=next_data(raw.decode())['data']
+        history=data['careerHistory']['careerItems']['senior']['teamEntries']
+    except (KeyError,ValueError,TypeError) as e:raise Hold('NO_SENIOR_RECORD') from e
+    players=db.execute("""SELECT p.player_id,p.display_name FROM verified_identity_links i JOIN players p USING(player_id)
+                         WHERE provider='FotMob' AND provider_player_id=?""",(native,)).fetchall()
+    require(len(players)==1 and players[0][0]==pid and str(data.get('id'))==native and data.get('gender')=='male'
+            and not data.get('isCoach') and data.get('name') and key(data['name'])==key(players[0][1]),'PROFILE_IDENTITY_CONFLICT')
+    # The local club ID must also be independently bound in the same provider's canonical fixtures.
+    from squad_pipeline.six_club_validation import CLUBS
+    require(cid in CLUBS,'UNVERIFIED_CLUB_KEY')
+    periods=[]
+    for row in history:
+        if not row.get('startDate'):continue
+        try:
+            start=datetime.datetime.fromisoformat(row['startDate']).date()
+            end=datetime.datetime.fromisoformat(row['endDate']).date() if row.get('endDate') else None
+        except ValueError as e:raise Hold('AMBIGUOUS_SENIOR_PERIOD')from e
+        periods.append((start,end,row))
+    for start,end,row in periods:
+        if row.get('teamId')!=cid or not end:continue
+        require(str(row.get('participantId'))==native and row.get('teamGender')=='male' and row.get('hasUncertainData')is False
+                and row.get('active')is False and str(row.get('appearances','')).isdigit() and int(row['appearances'])>0
+                and start<end<=datetime.date.fromisoformat(record['observed'][:10]),'AMBIGUOUS_SENIOR_PERIOD')
+        require(not any(a<end and (not b or b>start)and x is not row for a,b,x in periods),'OVERLAPPING_CLUB_PERIOD')
+        # Exclude the transition dates, including an ambiguous contract end.
+        yield MembershipEvidence(pid,cid,'FIRST_TEAM',(start+datetime.timedelta(days=1)).isoformat(),
+                                 end.isoformat(),record['url'],record['sha256'])
+
+
+def registered_profiles(db,groups,assets,store,work,service):
+    """Choose archived captures by verified native ID and exact SQLite evidence digest."""
+    from ops.cloud.historical_delivery import download
+    import gzip,base64,tarfile
+    result={}
+    native={str(n):int(p) for n,p in db.execute("SELECT provider_player_id,player_id FROM verified_identity_links WHERE provider='FotMob'") if str(p) in groups}
+    eligible={}
+    for url,proof,tag,stamp in db.execute("""SELECT source_url,body_sha256,retained_asset_ref,fetched_at
+        FROM persistent_source_evidence WHERE provider='FotMob' OR provider IS NULL ORDER BY fetched_at DESC"""):
+        m=re.fullmatch(r'https://www.fotmob.com/players/([0-9]+)(?:/[A-Za-z0-9-]+)?/?',url or '')
+        if m and m[1]in native and tag in assets and proof:
+            eligible.setdefault(tag,{})[proof]=(native[m[1]],m[1],url,stamp)
+    def capture(pid,n,url,stamp,body,ref):
+        result[str(pid)]=dict(task=dict(player=pid,native=n,provider='FotMob'),status='FOUND',url=url,observed=stamp,
+                      body=base64.b64encode(gzip.compress(body,mtime=0)).decode(),sha256=hashlib.sha256(body).hexdigest(),origin=ref)
+    if eligible:
+        tag=max(eligible,key=lambda k:(len(set(row[0] for row in eligible[k].values())),k))
+        if assets[tag]['size']>64000000:raise ValueError('PROFILE_ARCHIVE_LIMIT')
+        archive=download(store,assets[tag],work/'directory.tar.gz')
+        total=0
+        with tarfile.open(archive,'r|gz')as package:
+            for item in package:
+                total+=item.size
+                if total>600000000:raise ValueError('ARCHIVE_EXPANSION_LIMIT')
+                if not item.isfile()or not item.name.endswith('.response') or item.size>5000000:continue
+                b=package.extractfile(item).read()
+                token=hashlib.sha256(b).hexdigest()
+                if token in eligible[tag]:
+                    pid,n,url,stamp=eligible[tag][token]
+                    if str(pid)not in result or result[str(pid)]['observed']<stamp:capture(pid,n,url,stamp,b,tag)
+    for n,pid in sorted(native.items(),key=lambda row:(-len({x['unit'] for x in groups[str(row[1])]}),-len(groups[str(row[1])]),row[0])):
+        if service.client.calls>=10:break
+        if str(pid)in result:continue
+        url='https://www.fotmob.com/players/'+n
+        dates=[item['date']for item in groups[str(pid)]]
+        req=SourceRequest('FotMob','player_history',url,'Verified senior history',
+                expected_ids=dict(player=n),context=dict(start=min(dates),cutoff=max(dates),include_club=True),policy='LIVE_ALLOWED')
+        got=service.acquire(req)
+        if got.outcome=='FOUND':
+            meta=got.artifact.metadata
+            body=service.store.read(got.artifact)
+            capture(pid,n,meta.get('returned_resource_url')or url,meta['response_timestamp'],body,'PUBLIC_PROFILE')
+        else:
+            result[str(pid)]=dict(task=dict(player=pid,native=n,provider='FotMob'),status='RETRY' if got.outcome in
+                    ('TEMPORARILY_FAILED','RATE_LIMITED','BUDGET_EXHAUSTED') else 'EXHAUSTED',reason=got.outcome)
+            if got.outcome in ('ACCESS_RESTRICTED','ROBOTS_DISALLOWED','RATE_LIMITED','BUDGET_EXHAUSTED'):break
     return result

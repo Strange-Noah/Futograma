@@ -33,6 +33,15 @@ def dependencies(db,window,freeze,calendar,evidence,rules,code):
           WHERE madrid_date>=? AND madrid_date<? AND (a.player_id IN ({marks}) OR
           home_team_key IN (SELECT team_key FROM national_affiliation_events WHERE player_id IN ({marks})) OR
           away_team_key IN (SELECT team_key FROM national_affiliation_events WHERE player_id IN ({marks})))""",[start,end]+ids*3)
+    # Include additions to the full scoped sets, not just old witness row IDs.
+    tables={r[0]for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for name in ('player_eligibility','validation_roster_membership','international_fact_evidence','live_conflicts','canonical_field_values'):
+        if name not in tables:continue
+        columns={r[1]for r in db.execute('PRAGMA table_info('+name+')')}
+        if 'player_id' in columns:
+            data[name]=rows(f'SELECT * FROM {name} WHERE player_id IN ({marks})',ids)
+        elif 'match_id' in columns:
+            data[name]=rows(f'SELECT * FROM {name} WHERE match_id IN (SELECT match_id'+clubs+')',unit)
     return digest(data)
 
 

@@ -71,6 +71,7 @@ def resolve(db,inputs,holds,profile,work,service):
             if task['person_id']!=pid:
                 continue
             cid=task['club_id']
+            if hold.get('club_id',cid)!=cid:continue
             for url in dict.fromkeys(task['routes']):
                 host=urlsplit(url).netloc
                 check(host in inputs['official_domains'] and url.startswith('https://'),'UNREVIEWED_SOURCE')
@@ -94,7 +95,9 @@ def resolve(db,inputs,holds,profile,work,service):
                     body=service.store.read(result.artifact)
                     meta=result.artifact.metadata
                     origin='LIVE'
-                boundaries=loan_record(body,host,person,profile,hold['official_until']) if host=='www.tff.org' else None
+                from ops.cloud.historical_membership import federation_transfer
+                typed=federation_transfer(pid,cid,url,body,person,profile,hold['official_until'])
+                boundaries=(typed.effective_from,typed.end_exclusive) if typed else None
                 outcomes.append(dict(url=url,state='VERIFIED_INTERVAL' if boundaries else 'NO_TYPED_INTERVAL',origin=origin))
                 if not boundaries:
                     continue

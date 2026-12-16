@@ -561,26 +561,35 @@ def consume_sources(config, work, national_unit=None, national_sources=(), *, na
             previous = unit_checks.get(key, {})
             plan = json.loads(plan_path.read_text())
             database_sha = database_sha or sha(candidate)
-            files = [plan['source'], plan['freeze'], *plan.get('source_receipts', []),
+            files = [plan['freeze'], *plan.get('source_receipts', []),
                      *(step['script'] for step in plan['steps']), *config.get('source_ledgers', []),
                      *config.get('catalogues', [])]
             if config.get('calendar'):
                 files.append(config['calendar'])
             inputs = [local_path(path) for path in files]
             inputs.extend(work.glob('batch-*/acquisition/results-private.json'))
-            fingerprint = review_key(database_sha, plan_hash, inputs)
-            if previous.get('review_sha256') == fingerprint:
-                continue
+            from ops.cloud.historical_acceptance import dependencies,policy
+            from squad_pipeline.international_store import digest
+            freeze=json.loads(local_path(plan['freeze']).read_bytes())
+            semantics=digest({k:v for k,v in plan.items() if k not in ('source','source_sha256')})
+            with closing(sqlite3.connect(candidate.as_uri()+'?mode=ro',uri=True)) as scope_db:
+                business=dependencies(scope_db,unit_window(row),freeze,None,[],policy(),plan.get('code'))
+            fingerprint=review_key(business,semantics,inputs)
+            # A scoped intermediate never certifies a different production/recovery image.
             if plan['source_sha256'] != database_sha:
                 row['acceptance_assessment'] = 'REFRESH_UNIT_PLAN_SOURCE_BINDING'
                 unit_checks[key] = dict(plan_sha256=plan_hash, accepted=False, stale_source=True)
                 continue
-            unit = json.loads(local_path(plan['freeze']).read_text())['unit']
+            if (previous.get('review_sha256')==fingerprint and previous.get('source_sha256')==database_sha
+                    and previous.get('plan_sha256')==plan_hash and previous.get('receipt')
+                    and local_path(previous['receipt']).is_file() and previous.get('receipt_sha256')==sha(local_path(previous['receipt']))):
+                continue
+            unit=freeze['unit']
             if any(unit[field] != value for field, value in unit_window(row).items()):
                 raise ValueError('CONTINUATION_UNIT_PLAN_MISMATCH')
             unit_work = config.get('unit_work', {}).get(key)
             folder = Path(unit_work) if unit_work else work / f'unit-{row["club_id"]}-{plan_hash[:16]}'
-            result = run(plan_path, folder.with_name(folder.name + '-' + fingerprint[:20]))
+            result = run(plan_path, folder.with_name(folder.name + '-' + fingerprint[:20] + '-' + database_sha[:16]))
             detail = json.loads(local_path(result['detailed_receipt']).read_text())
             last = detail['steps'][-1] if detail['steps'] else None
             verdict = json.loads(local_path(last['details']).read_text()) if last else {}
@@ -589,6 +598,7 @@ def consume_sources(config, work, national_unit=None, national_sources=(), *, na
                         and (verdict.get('data_accepted') is True or verdict.get('DATA_ACCEPTED') is True)
                         and verdict.get('sqlite_sha256') == sha(local_path(detail['candidate'])))
             unit_checks[key] = dict(plan_sha256=plan_hash, review_sha256=fingerprint, receipt=result['detailed_receipt'],
+                                     source_sha256=database_sha,receipt_sha256=sha(local_path(result['detailed_receipt'])),
                                     accepted=accepted, exceptions=result['exceptions'])
             if accepted:
                 row.update(data_accepted=True, acceptance_receipt=last['details'],
