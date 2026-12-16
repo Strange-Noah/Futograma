@@ -1,0 +1,64 @@
+{
+  "repository": "Strange-Noah/Futograma",
+  "base": "bea6ed19f1e68670c42881c4f6416c62810aab89",
+  "branches": {
+    "codex/architecture-review-20261215": "08138aaafc42f455cb2c6993311811706819e963",
+    "codex/canonical-fixtures-20261102": "666255afe5bb565f82156ba9908713a5bcbab8ed",
+    "codex/current-six-club-release-20261106": "9acd42e73882020dca5f7820c80c61cc7bc8b187",
+    "codex/futograma-historical-rules-20261126": "a3dd978ceaaf8f21d3c0e9feb19dc59c0c891206",
+    "codex/gate-b-obligations-20261105": "51c7bf988ffdd2ed2232cc238a48f92c4fd6e481",
+    "codex/managed-roster-mvp": "6812ebeb0490ef698087281c32fe8c5eee705b9c",
+    "codex/phase3-unified-verification": "fafbb328c57c11d573827e29362d6ec5373c5d82",
+    "codex/production-dossier-compat-20261113": "59025464445f338648404b4b76b6debe6f119779",
+    "codex/production-release-20261030": "6e3078bb15ca2e83323e80af86f7234e54910fd8",
+    "codex/reviewed-publication-20261104": "37bcc066e89474d4caefb98356246a053371a14c",
+    "codex/source-layer-publication-20261105": "53ace3a29596263ca57f39370e39f1243160fcdc"
+  },
+  "restore": "Use the original object ID under branches as the tip of the exact original ref after checking for name collisions. The archive tag is a retention index only. Do not merge it.",
+  "receipts": {
+    "codex/architecture-review-20261215": {
+      "decision": "integrated",
+      "unique": 0
+    },
+    "codex/canonical-fixtures-20261102": {
+      "decision": "integrated",
+      "unique": 0
+    },
+    "codex/current-six-club-release-20261106": {
+      "decision": "integrated",
+      "unique": 0
+    },
+    "codex/futograma-historical-rules-20261126": {
+      "decision": "integrated",
+      "unique": 0
+    },
+    "codex/gate-b-obligations-20261105": {
+      "decision": "integrated",
+      "unique": 0
+    },
+    "codex/managed-roster-mvp": {
+      "decision": "integrated",
+      "unique": 0
+    },
+    "codex/phase3-unified-verification": {
+      "decision": "integrated",
+      "unique": 0
+    },
+    "codex/production-dossier-compat-20261113": {
+      "decision": "integrated",
+      "unique": 0
+    },
+    "codex/production-release-20261030": {
+      "decision": "integrated",
+      "unique": 0
+    },
+    "codex/reviewed-publication-20261104": {
+      "decision": "integrated",
+      "unique": 0
+    },
+    "codex/source-layer-publication-20261105": {
+      "decision": "integrated",
+      "unique": 0
+    }
+  }
+}
