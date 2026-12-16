@@ -636,6 +636,15 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         counts=counts,changes=changes,events=events,phase=state['phase'],progress=state['progress'],recovery=state['recovery'],
         executed=dict(Counter(v['type']for v in q.results)),ordinary_export='PASS',audit_followup=dict(rounds=0),
         run=action(),input_sha256=initial,output_sha256=current)
+    from ops.cloud.historical_inspection import inspect_scope,review_accepted,reconcile_queue
+    with closing(sqlite3.connect(candidate.as_uri()+'?mode=ro',uri=True)) as check_db:
+        report['scope_review']=inspect_scope(check_db,comparisons)
+    report['prior_queue']=reconcile_queue(prior.get('tasks',[]),state['tasks'],ledger)
+    old_review=prior.get('exclusion_review',{})
+    if (set(old_review)!=set(handoff['accepted_snapshots']) or any(old_review[k].get('snapshot')!=v['sha256']
+            for k,v in handoff['accepted_snapshots'].items())):
+        old_review=review_accepted(handoff['accepted_snapshots'],rows)
+    state['exclusion_review']=report['exclusion_review']=old_review
     report['fixture_admission']=dict(added=additions,review=reviews,new_explicit=first[1]-old[1])
     report['catalogue_followup']=[dict(url=t['entity'],status=t['status'],attempts=t['attempts'],
         result=t.get('result',{}).get('details',{})) for t in state['tasks'] if t.get('catalogue_gap')]

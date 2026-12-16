@@ -34,7 +34,7 @@ def eligible(t,now):
 def rank(items,now):
     groups={}
     for t in sorted((v for v in items if eligible(v,now)),
-                    key=lambda t:(t.get('last',0),t['priority'],t['task_id'])):
+                    key=lambda t:(t['attempts']>0,t['priority'],t.get('last',0),t['task_id'])):
         groups.setdefault(t['unit'],[]).append(t)
     return sorted([ (n,t['priority'],t.get('last',0),t['task_id'],t) for g in groups.values()
                     for n,t in enumerate(g)],key=lambda row:row[:-1])
@@ -82,14 +82,24 @@ class Queue:
             t.update(status='RUNNING',last=time.time())
             persist(self)
             r=handlers[t['task_type']](t)
+            source=t['task_type'] in ('ACQUIRE_SOURCE','DISCOVER_SOURCE')
+            if source and r.details.get('attempted') is False and r.status in ('RETRY','BLOCKED','EXHAUSTED'):
+                r.status='DEFERRED'
             if r.status=='DEFERRED':
+                t['deferred_reason']=r.details.get('reason','WINDOW')
+                t['transport']='UNSENT'
                 t.update(status='DEFERRED',result=asdict(r))
                 persist(self)
                 continue
-            t['attempts']+=1
+            if source:
+                t.pop('deferred_reason',None)
+                t['transport']='CACHE' if r.details.get('cached') else 'REQUESTED'
+                if t['transport']=='REQUESTED':
+                    t.setdefault('history',[]).append(dict(at=t['last'],outcome=r.details.get('outcome',r.status)))
+            if not source or t['transport']=='REQUESTED':t['attempts']+=1
             if r.status=='RETRY':
                 if t['attempts']>=3:r.status='EXHAUSTED'
-                else:t['retry_after']=int(time.time())+3600*2**(t['attempts']-1)
+                else:t['retry_after']=int(time.time())+3600*2**max(0,t['attempts']-1)
             if r.status not in CLOSED|{'RETRY'}:raise ValueError('UNKNOWN_TASK_RESULT')
             t.update(status=r.status,result=asdict(r))
             self.results.append(dict(id=t['task_id'],type=t['task_type'],unit=t['unit'],**asdict(r)))
@@ -122,7 +132,7 @@ def resume(t, previous, now=None):
     # An unattempted budget deferral may have a scheduled wake. Never skip its deadline.
     if old['status']=='RETRY' and old['retry_after']<=(time.time() if now is None else now):
         if old.get('result',{}).get('details',{}).get('reason')=='PROVIDER_PAUSED_OR_BUDGET':
-            return dict(t)
+            return dict(old,status='READY')
     return dict(old)
 
 

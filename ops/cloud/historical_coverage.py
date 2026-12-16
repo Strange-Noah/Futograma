@@ -12,6 +12,12 @@ from ops.cloud.historical_batch import local_path
 KINDS=('membership','calendar','callups','appearances')
 
 
+COMPLETE_SHEETS=frozenset({'COMPLETE_SHEET','COMPLETE_MATCHDAY_SQUAD','COMPLETE_SQUAD','COMPLETE_MATCH_SHEET'})
+
+def complete_sheet(scope):
+    return isinstance(scope,str) and scope in COMPLETE_SHEETS
+
+
 def directory(db,team,window,ref):
     """An undated, paginated or current-only directory cannot certify a historical window."""
     path=local_path(ref['path'])
@@ -164,7 +170,7 @@ def proof_rows(db,freeze,refs=None,registration=None):
                     open_items.append(['POSITIVE_PARTICIPATION_MINUTES',key])
                     continue
                 evidence=sorted(sources.values())
-                if fact[1]=='NOT_IN_MATCHDAY_SQUAD' and 'COMPLETE' not in str(fact[4]):
+                if fact[1]=='NOT_IN_MATCHDAY_SQUAD' and not complete_sheet(fact[4]):
                     open_items.append(['EXPLICIT_SQUAD_EXCLUSION',key])
                     continue
                 callups.append([key,fact[1],evidence])
@@ -174,7 +180,14 @@ def proof_rows(db,freeze,refs=None,registration=None):
     sets=dict(membership=membership,calendar=calendar,callups=callups,appearances=appearances)
     for kind,rows in sets.items():
         if not rows:open_items.append(['EMPTY_SET',kind])
-    return dict(sets=sets,exclusions=sorted(exclusions,key=digest),missing=sorted(open_items,key=digest),
+    # One team sheet can address many players, with separate per-player verdicts.
+    grouped=defaultdict(set)
+    for item in open_items:
+        if item[0]=='CALLUP_OR_COMPLETE_SHEET':
+            pid,team,mid,day=item[1]
+            grouped[team,mid,day].add(pid)
+    return dict(sheet_requests=[[list(key),sorted(ids)] for key,ids in sorted(grouped.items())],
+                sets=sets,exclusions=sorted(exclusions,key=digest),missing=sorted(open_items,key=digest),
                 conflicts=sorted(conflicts,key=digest),teams=sorted({t for _,t in links}))
 
 
