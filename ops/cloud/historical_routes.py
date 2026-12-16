@@ -1,0 +1,78 @@
+"""Derive fixture routes from the existing match and both clubs' bound source records."""
+from pathlib import Path
+import hashlib,json,re
+from ops.cloud.historical_match_report import Hold,require,only,normalized,reconcile
+from ops.cloud.historical_complete_bench import complete_provider_played
+from squad_pipeline.international_fotmob import parse_public_club_match
+from squad_pipeline.live_parse import Tree,canon,_sky_lineups,uk_datetime
+from squad_pipeline.canonical_fixture import score_fields,instant
+
+
+def index_bodies(root,wanted):
+    return {p.stem:p for p in root.rglob('*.response') if p.stem in wanted and p.resolve().is_relative_to(root.resolve())}
+
+
+def alternatives(db,mid,club):
+    seen=set()
+    for cid,body in db.execute('SELECT club_id,evidence_json FROM player_match_minutes WHERE match_id=? ORDER BY club_id=?,player_id',(mid,club)):
+        row=json.loads(body)
+        for src in row.get('sources',[])+[row.get('source') or {}]:
+            if not isinstance(src,dict) or src.get('provider') not in ('FotMob','Sky'):continue
+            k=src.get('sha256')
+            if k and k not in seen:
+                seen.add(k)
+                yield dict(src,via='OPPONENT' if cid!=club else 'MATCH')
+
+
+def match_side(db,mid,club,source,body):
+    if hashlib.sha256(body).hexdigest()!=source['sha256']:
+        raise ValueError('RETAINED_FIXTURE_DIGEST')
+    match=db.execute('SELECT * FROM matches WHERE match_id=?',(mid,)).fetchone()
+    side=only((s for s in ('home','away')if match[s+'_id']==club),'SIDE_NOT_UNIQUE')
+    players=[]
+    text=body.decode()
+    if source['provider']=='FotMob':
+        native=source['url'].split('#')[-1]
+        require(native.isdigit() and source['url'].startswith('https://www.fotmob.com/matches/'),'NATIVE_ID')
+        fixture=dict(provider_match_id=native,home=dict(id=match['home_id']),away=dict(id=match['away_id']),
+                     kickoff=match['kickoff'],competition_key=match['competition_id'])
+        raw=parse_public_club_match(text,source,fixture)
+        require(score_fields(raw['score'])==score_fields(match['result']) and raw['duration_minutes'] in (90,120),'SCORE_DURATION')
+        unused=complete_provider_played(text,raw,side)
+        for p in raw['sheets'][int(side=='away')]['players']:
+            key=str(p['provider_player_id'])
+            row=only(db.execute("""SELECT s.player_id,s.role FROM verified_identity_links i JOIN squad_observations s USING(player_id)
+                          WHERE i.provider='FotMob' AND i.provider_player_id=? AND s.club_id=? AND s.match_id=?""",
+                          (key,club,mid)),'EXACT_LINK_REQUIRED')
+            require(row[1]==p['role'],'ROLE_CONFLICT')
+            status='STARTER' if p['role']=='starters' else 'UNUSED_SUBSTITUTE' if key in unused else 'SUBSTITUTE_USED'
+            value=0 if key in unused else p['reported_minutes']
+            require(type(value) in (float,int) and 0<=value<=raw['duration_minutes'],'UNKNOWN_VALUE')
+            players.append(dict(player_id=row[0],status=status,provider_key=key,derived_minutes=value))
+        require(len(players)==len({p['player_id']for p in players}),'AMBIGUOUS_LINK')
+        require(sum(x['derived_minutes']for x in players)==11*raw['duration_minutes'],'CLOCK_TOTAL')
+        source=dict(source,duration=raw['duration_minutes'],complete_events=True)
+    elif source['provider']=='Sky':
+        require(source['url'].startswith('https://www.skysports.com/football/'),'SOURCE_DOMAIN')
+        root=Tree(text).root
+        header=root.one('sdc-site-match-header')
+        require(header.attrs.get('data-status')=='4' and 'After Extra Time' not in header.one('sdc-site-match-header__detail-fixture').txt(),'DURATION_REVIEW')
+        scores=[n.txt() for n in header.all('sdc-site-match-header__team-score-block')]
+        names=[canon(n.txt())for n in header.all('sdc-site-match-header__team-name-block-target')]
+        require(len(names)==2 and score_fields('-'.join(scores))==score_fields(match['result'])
+                and instant(uk_datetime(header.one('sdc-site-match-header__detail-time').txt()))==instant(match['kickoff']),'HEADER_CONFLICT')
+        require(any(json.loads(x[0]).get('sha256')==source['sha256'] and json.loads(x[0]).get('source_identity_verified')
+                    for x in db.execute("select evidence_json from canonical_fixture_sources where match_id=? and domain='CLUB' and provider='Sky'",(mid,))),'UNVERIFIED_FIXTURE')
+        f=dict(match,home_team=names[0],away_team=names[1])
+        sheets=_sky_lineups(root,f,dict(source,path=source.get('path'),response_timestamp=source.get('acquired_at')))[1]
+        selected=only((s for s in sheets if s['club_id']==club),'SHEET_SCOPE')
+        require(selected['complete_events'] and not selected['issues'] and any(e['type']=='sub-on' for e in selected['events']),'INCOMPLETE_EVENTS')
+        for p in selected['players']:
+            row=only(db.execute('SELECT player_id,role,source_name FROM squad_observations WHERE club_id=? AND match_id=? AND shirt_number=?',(club,mid,p['shirt'])),'SQUAD_NUMBER')
+            require(row[1]==p['role'] and normalized(row[2])==normalized(p['name']),'PLAYER_CONFLICT')
+            players.append(dict(p,player_id=row[0]))
+        require(sum(x['derived_minutes']for x in players)==990,'TEAM_TOTAL_REVIEW')
+        source=dict(source,events=selected['events'],complete_events=True)
+    else:
+        raise Hold('NO_SUPPORTED_RETAINED_ADAPTER')
+    return reconcile(db,mid,club,dict(players=players),source)

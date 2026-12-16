@@ -1,0 +1,82 @@
+import unittest
+from ops.cloud.historical_queue import Queue,task,Result
+from ops.cloud.historical_membership import close_exact
+from ops.cloud.historical_acceptance import compile_acceptance_plan,policy
+from ops.cloud.historical_controller import dimensions
+import sqlite3
+
+class Scheduler(unittest.TestCase):
+    def drive(self,items,old=None,limit=240):
+        q=Queue(old,limit)
+        handlers={t['task_type']:lambda x:Result('BLOCKED' if x['entity']=='blocked' else 'DONE')for t in items}
+        q.run(lambda:items,handlers,lambda x:None)
+        return q
+
+    def test_finished_or_zero_report_never_ends_queue(self):
+        report=task('RESTORE_MINUTES','report',[1])
+        other=[task(kind,kind,1) for kind in ('RESOLVE_MEMBERSHIP','VERIFY_NATIONAL_SCOPE')]
+        old=self.drive([report]).snapshot()
+        for items,prior,n in (([report]+other,old,2),([report]+other,None,3),(other,None,2)):
+            q=self.drive(items,prior)
+            self.assertEqual(len(q.results),n)
+            self.assertEqual(q.results[-1]['type'],'VERIFY_NATIONAL_SCOPE')
+            self.assertEqual(q.progress['data_progress'],0)
+
+    def test_replan_on_working_increment(self):
+        state=['parent']
+        q=Queue()
+        def run(t):
+            state.append('child')
+            return Result(facts=1)
+        def read(t):
+            self.assertEqual(t['dependency_fingerprint'],task('RESOLVE_MEMBERSHIP','subject','child')['dependency_fingerprint'])
+            return Result()
+        q.run(lambda:[task('RESTORE_MINUTES','sheet',state[0]),task('RESOLVE_MEMBERSHIP','subject',state[-1])],
+              dict(RESTORE_MINUTES=run,RESOLVE_MEMBERSHIP=read),lambda x:None)
+        self.assertEqual(state,['parent','child'])
+
+    def test_static_and_source_without_write(self):
+        q=self.drive([task('STATIC_DELIVERY','ready',1),task('DISCOVER_SOURCE','scope',1)])
+        self.assertEqual(len(q.results),2)
+        self.assertEqual(q.phase(),'COMPLETE')
+        self.assertEqual(q.progress['data_progress'],0)
+        self.assertEqual(self.drive([]).phase(),'COMPLETE')
+        self.assertEqual(self.drive([task('VERIFY_FIXTURE_SCOPE','blocked',1)]).phase(),'WAITING_FOR_EVIDENCE')
+
+    def test_audit_reuse(self):
+        units=[task('RUN_AUDIT',i,[i],str(i))for i in range(9)]
+        first=self.drive(units)
+        self.assertEqual(first.progress['data_progress'],0)
+        self.assertEqual(self.drive(units,first.snapshot()).results,[])
+        units[0]=task('RUN_AUDIT',0,[0,1],'0')
+        self.assertEqual(len(self.drive(units,first.snapshot()).results),1)
+
+    def test_starvation_and_new_run(self):
+        jobs=[task('RESTORE_MINUTES',i,1,priority=i)for i in range(40)]
+        a=Queue(limit=32)
+        a.run(lambda:jobs,dict(RESTORE_MINUTES=lambda t:Result('BLOCKED')),lambda s:None)
+        b=self.drive(jobs,a.snapshot())
+        self.assertEqual(len(b.results),8)
+        self.assertEqual(b.phase(),'WAITING_FOR_EVIDENCE')
+        self.assertEqual(self.drive(jobs,b.snapshot()).results,[])
+
+    def test_interrupted_after_remote_receipt(self):
+        jobs=[task('ACQUIRE_SOURCE','response','sha'),task('PARSE_EVIDENCE','parse','sha')]
+        class Crash(Exception):pass
+        saved={}
+        def hook(q):
+            saved.update(q.snapshot())
+            if q.results:raise Crash
+        with self.assertRaises(Crash):
+            Queue().run(lambda:jobs,{'ACQUIRE_SOURCE':lambda t:Result(evidence=1)},hook)
+        self.assertEqual([x['type'] for x in self.drive(jobs,saved).results],['PARSE_EVIDENCE'])
+
+    def test_partial_interval(self):
+        a=dict(player_id=1,club_id=2,obligation_type='loan',evidence_binding='proof',applicable_interval=['01','04'])
+        b=dict(a,applicable_interval=['06','09'])
+        c=dict(a,club_id=3)
+        self.assertEqual(list(close_exact([a,b,c],a,'01','03')),[dict(a,applicable_interval=['03','04']),b,c])
+
+    def test_template_untrusted(self):
+        with self.assertRaises(ValueError):compile_acceptance_plan(dict(approval={}),None,None,None)
+        self.assertEqual(len(policy()['scripts']),5)

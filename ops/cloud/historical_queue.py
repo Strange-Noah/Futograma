@@ -1,0 +1,100 @@
+"""Durable bounded tasks, separated from the immutable release parent."""
+from dataclasses import dataclass, field, asdict
+import time
+from squad_pipeline.international_store import digest
+
+TYPES=['DISCOVER_GAPS','DISCOVER_SOURCE','ACQUIRE_SOURCE','PARSE_EVIDENCE','VERIFY_IDENTITY',
+       'RESTORE_MINUTES','RESOLVE_MEMBERSHIP','VERIFY_FIXTURE_SCOPE','VERIFY_NATIONAL_SCOPE',
+       'BUILD_ACCEPTANCE_PLAN','RUN_AUDIT','RUN_ACCEPTANCE','STATIC_DELIVERY','VERIFY_DELIVERY']
+CLOSED={'DONE','EXHAUSTED','BLOCKED','CONFLICT','RETIRED'}
+
+
+@dataclass
+class Result:
+    status:str='DONE'
+    facts:int=0
+    evidence:int=0
+    closed:int=0
+    promoted:int=0
+    delivered:int=0
+    details:dict=field(default_factory=dict)
+
+
+def task(kind,entity,dependencies,unit=None,priority=None,refs=()):
+    if kind not in TYPES:raise ValueError('UNKNOWN_TASK')
+    return dict(task_id=digest([kind,entity,unit]),task_type=kind,entity=entity,unit=unit,
+                dependency_fingerprint=digest(dependencies),status='READY',attempts=0,retry_after=0,
+                priority=priority if priority is not None else TYPES.index(kind),evidence_refs=list(refs))
+
+
+def eligible(t,now):
+    return t['status'] in ('READY','RETRY','RUNNING') and t['attempts']<3 and t['retry_after']<=now
+
+
+def rank(items,now):
+    groups={}
+    for t in sorted((v for v in items if eligible(v,now)),
+                    key=lambda t:(t.get('last',0),t['priority'],t['task_id'])):
+        groups.setdefault(t['unit'],[]).append(t)
+    return sorted([ (n,t['priority'],t.get('last',0),t['task_id'],t) for g in groups.values()
+                    for n,t in enumerate(g)],key=lambda row:row[:-1])
+
+
+class Queue:
+    def __init__(self,prior=None,limit=240,seconds=1000):
+        self.tasks={r['task_id']:dict(r)for r in (prior or {}).get('tasks',[])}
+        self.limit=limit
+        self.until=time.monotonic()+seconds
+        self.results=[]
+        self.last_unit=None
+        self.progress=dict(execution_progress=0,evidence_progress=0,data_progress=0,delivery_progress=0)
+
+    def offer(self,t):
+        old=self.tasks.get(t['task_id'])
+        if not old or old['dependency_fingerprint']!=t['dependency_fingerprint']:
+            self.tasks[t['task_id']]=dict(t)
+            return True
+        return False
+
+    def phase(self):
+        if any(eligible(t,time.time()) for t in self.tasks.values()):
+            if len(self.results)>=self.limit or time.monotonic()>=self.until:return 'RESOURCE_CHECKPOINT'
+            return 'CONTINUE'
+        if any(t['status']=='RETRY' for t in self.tasks.values()):return 'WAITING_FOR_RETRY'
+        if any(t['status']in ('BLOCKED','CONFLICT','EXHAUSTED') for t in self.tasks.values()):return 'WAITING_FOR_EVIDENCE'
+        return 'COMPLETE'
+
+    def run(self,discover,handlers,persist):
+        seen=set()
+        while True:
+            for t in discover():self.offer(t)
+            if self.phase()!='CONTINUE':break
+            ready=rank(self.tasks.values(),time.time())
+            t=min((row[-1]for row in ready),key=lambda x:(x['priority'],x['unit']==self.last_unit,x.get('last',0),x['task_id']))
+            key=(t['task_id'],t['dependency_fingerprint'])
+            if key in seen:
+                t.update(status='BLOCKED',reason='DEPENDENCY_CYCLE')
+                continue
+            seen.add(key)
+            self.last_unit=t['unit']
+            t.update(status='RUNNING',last=time.time())
+            persist(self)
+            r=handlers[t['task_type']](t)
+            t['attempts']+=1
+            if r.status=='RETRY':
+                if t['attempts']>=3:r.status='EXHAUSTED'
+                else:t['retry_after']=int(time.time())+3600*2**(t['attempts']-1)
+            if r.status not in CLOSED|{'RETRY'}:raise ValueError('UNKNOWN_TASK_RESULT')
+            t.update(status=r.status,result=asdict(r))
+            self.results.append(dict(id=t['task_id'],type=t['task_type'],unit=t['unit'],**asdict(r)))
+            self.progress['execution_progress']+=int(t['attempts']==1 and r.status=='DONE')
+            self.progress['evidence_progress']+=r.evidence
+            self.progress['data_progress']+=r.facts+r.closed
+            self.progress['delivery_progress']+=r.promoted+r.delivered
+            persist(self)
+        return self.phase()
+
+    def snapshot(self):
+        return dict(tasks=[dict(x) for x in self.tasks.values()],progress=self.progress,phase=self.phase(),
+                    pending=[x['task_id']for x in self.tasks.values()if eligible(x,time.time())],
+                    retry_after=min((x['retry_after'] for x in self.tasks.values() if x['status']=='RETRY'),default=None))

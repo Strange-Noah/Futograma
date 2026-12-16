@@ -1,0 +1,341 @@
+"""Single-writer scheduling over a restored historical candidate."""
+import base64, gzip, hashlib, json, os, signal, sqlite3
+from pathlib import Path
+from contextlib import closing
+from collections import Counter
+from dataclasses import asdict
+
+from squad_pipeline.core import ROOT
+from squad_pipeline.cloud.quality import sha,inspect
+from squad_pipeline.international_store import digest
+from squad_pipeline.source_interface import SourceService,EvidenceStore
+from squad_pipeline.live_parse import ParseError
+from ops.cloud.historical_queue import task,Queue,Result
+from ops.cloud.historical_match_report import Hold, tasks, apply_side, unpack_reports
+from ops.cloud.historical_routes import alternatives,index_bodies,match_side
+from ops.cloud.historical_membership import profile_tasks,fetch_profile,apply_periods
+from ops.cloud.historical_autonomy import load,check,dependents,unit_key,verified_registrations,resolve
+from ops.cloud.historical_batch import unit_window,refresh_matrix,write
+from ops.cloud.foundation_hops import plan
+
+def checkpoint_only(store,root,handoff,parent,matrix,records):
+    marker=load(root/'HANDOFF_READY')
+    marker.update(expected_parent=parent,actions_url=action())
+    body=(json.dumps(matrix,ensure_ascii=False,indent=2)+'\n').encode()
+    handoff['matrix_file']['sha256']=hashlib.sha256(body).hexdigest()
+    return store.publish_foundation_receipt(parent,body,dict(records,**{
+        'historical-handoff.json':handoff,'HANDOFF_READY':marker}))
+
+
+def action():
+    return 'https://github.com/'+os.environ['GITHUB_REPOSITORY']+'/actions/runs/'+os.environ['GITHUB_RUN_ID']
+
+
+def acquire(db,groups,source,work,root,prior):
+    cache={}
+    for ref in [source.get('profiles'),prior.get('profiles')]:
+        if not ref:continue
+        path=(root/ref['path']).resolve()
+        check(path.is_relative_to(root.resolve()) and sha(path)==ref['sha256'],'PROFILE_ARCHIVE_CORRUPT')
+        cache.update(load(path))
+    service=SourceService(EvidenceStore(work/'profiles'),'federation-directory',{'datencenter.dfb.de'},max_calls=6,max_bytes=4000000)
+    for entry in profile_tasks(db,groups):
+        if entry['native'] in cache and cache[entry['native']]['status']!='RETRY':continue
+        if service.client.calls>=5 or prior.get('fault_run')==os.environ['GITHUB_RUN_ID']:break
+        item=fetch_profile(service,entry)
+        cache[entry['native']]=item
+        if item.get('reason') in ('ROBOTS_DISALLOWED','403','429','BYTE_BUDGET'):break
+    return cache,service.client.calls
+
+
+def interrupt(store,handoff,root,parent,matrix,profiles,calls):
+    run=os.environ['GITHUB_RUN_ID']
+    check(store.ref==handoff['data_ref'] and store.ref.startswith('codex/historical-') and
+          os.environ['GITHUB_EVENT_NAME']=='push' and os.environ['GITHUB_RUN_ATTEMPT']=='1','TEST_OUTSIDE_ISOLATION')
+    path='reports/historical/'+run+'/acquired.json'
+    proof=hashlib.sha256((json.dumps(profiles,ensure_ascii=False,indent=2)+'\n').encode()).hexdigest()
+    state=handoff['workstream_checkpoint'].setdefault('autonomous',{})
+    q=Queue(state)
+    q.offer(task('DISCOVER_GAPS','matrix',[handoff['database_sha256'],proof]))
+    state.update(q.snapshot(),fault_run=run,epoch=run,phase='ACQUIRED',calls=calls,
+                 profiles=dict(path=path,sha256=proof),source_sha256=handoff['database_sha256'])
+    published=checkpoint_only(store,root,handoff,parent,matrix,{path:profiles})
+    with open(os.environ['GITHUB_OUTPUT'],'a') as output:
+        print('verified_head='+published+'\nfault_persisted=1',file=output)
+    print('FAULT_AFTER_VERIFIED_CAS',published,proof,flush=True)
+    os.kill(os.getpid(),signal.SIGKILL)
+
+
+def dimensions(db):
+    return tuple(db.execute('SELECT count(*),count(minutes),sum(minutes) FROM player_match_minutes').fetchone())
+
+
+def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=False):
+    from pypdf.errors import PdfReadError
+    from ops.cloud.historical_acceptance import assess
+    from ops.cloud.historical_delivery import retained_store
+    run=os.environ['GITHUB_RUN_ID']
+    candidate=Path(load(checkpoint)['candidate']).resolve()
+    initial=sha(candidate)
+    check(initial==handoff['database_sha256'],'CANDIDATE_CHANGED')
+    track=handoff['workstream_checkpoint']
+    prior=track.get('autonomous',{})
+    audit=track['audit']
+    source=load(root/'historical-source-inputs.json')
+    software=handoff['historical_execution']['code_commit']
+    proof=load(root/audit['registration_source'])
+    freezes={}
+    for fn in (track['foundation_freezes'],audit['recovered_frozen_inputs']):
+        for key,freeze in load(root/fn)['units'].items():
+            check(freezes.setdefault(key,freeze)==freeze,'AMBIGUOUS_FREEZE')
+    freezes.update(track.get('promoted_freezes',{}))
+    registered=proof['unit']
+    rows={unit_key(r):r for r in matrix['units']}
+    with closing(sqlite3.connect(candidate)) as db:
+        db.row_factory=sqlite3.Row
+        roles=verified_registrations(db,freezes[registered],load(ROOT/proof['cohorts']),proof['source'])
+        before,people=dependents(db,matrix['units'],freezes,{registered:roles})
+        groups={pid:item['dates']for pid,item in people.items()}
+        profiles,calls=acquire(db,groups,source,work,root,prior)
+    if fault:interrupt(store,handoff,root,parent,matrix,profiles,calls)
+    write(work/'directory.json',profiles)
+    check(not prior.get('fault_run')==run or not calls,'REPEATED_ACQUISITION')
+    pending=[]
+    q=Queue(prior,limit=320,seconds=920)
+    material={}
+    changes=[]
+    events=[]
+    checks={}
+    plans={}
+    stage={}
+    archive=source.get('retained_match_reports')
+    cache={}
+    routes={}
+    hopstore=EvidenceStore(work/'hops')
+    service=SourceService(hopstore,'foundation-hops',{'www.fotmob.com'},max_calls=12,max_bytes=32000000)
+    ledger=[]
+    def offer(t,data=None):
+        pending.append(t)
+        material[t['task_id']]=data
+    def discover():
+        while pending:yield reopen(pending.pop())
+    def persist(queue):
+        write(work/'queue.json',queue.snapshot())
+    def find(t):
+        wanted=set()
+        for unit,mid,club,p in tasks(db,matrix):
+            if archive:
+                token=p['report_sha256']
+                offer(task('RESTORE_MINUTES',[mid,club,token],[p,archive,stage['parser']],unit,1,[token]),(mid,club,p))
+        for unit,r in rows.items():
+            if r['data_accepted'] or r['source_ready']:continue
+            w=unit_window(r)
+            for mid, in db.execute("""SELECT DISTINCT match_id FROM player_match_minutes JOIN matches USING(match_id)
+                    WHERE club_id=? AND local_date>=? AND local_date<? AND minutes IS NULL""",
+                    (w['club_id'],w['start'],w['end_exclusive'])):
+                for src in alternatives(db,mid,w['club_id']):
+                    wanted.add(src['sha256'])
+                    offer(task('RESTORE_MINUTES',[mid,w['club_id'],src['sha256']],[src,stage['parser']],unit,2,[src['sha256']]),(mid,w['club_id'],src))
+        cache.update(index_bodies(ROOT/'.cloud',wanted))
+        for pid,items in groups.items():
+            evidence=[v for v in profiles.values() if str(v['task']['player'])==pid]
+            offer(task('RESOLVE_MEMBERSHIP',pid,[items,[(v['status'],v.get('sha256')) for v in evidence],stage['membership']],
+                       priority=4 if len({x['unit']for x in items})>1 else 5,refs=[v['sha256']for v in evidence if 'sha256'in v]),(items,evidence))
+        return Result(details=dict(obligations=sum(map(len,groups.values())),entities=len(groups)))
+    def recover(t):
+        mid,club,p=material[t['task_id']]
+        if not db.execute('SELECT 1 FROM player_match_minutes WHERE match_id=? AND club_id=? AND minutes IS NULL',(mid,club)).fetchone():
+            return Result('RETIRED')
+        if 'report_sha256' in p:
+            if 'pdf' not in stage:stage['pdf']=unpack_reports(store,archive,work)
+            path=stage['pdf']/(p['report_sha256']+'.pdf')
+            handler=apply_side
+        else:
+            path=cache.get(p['sha256'])
+            handler=match_side
+        if not path or not path.exists():return Result('BLOCKED',details={'reason':'MISSING_RETAINED_SOURCE'})
+        body=path.read_bytes()
+        delta=handler(db,mid,club,p,body)
+        n=db.total_changes
+        check(not handler(db,mid,club,p,body) and n==db.total_changes,'NON_IDEMPOTENT_MINUTES')
+        item=dict(match=mid,club=club,provider=p.get('provider','UEFA'),via=p.get('via','REPORT'),rows=len(delta),
+                  minutes=sum(x[1]for x in delta),proof=t['evidence_refs'][0])
+        changes.append(item)
+        return Result(facts=len(delta),details=item)
+    def membership(t):
+        items,evidence=material[t['task_id']]
+        if not evidence:return Result('BLOCKED',details=dict(reason='NO_VERIFIED_DIRECTORY_LINK'))
+        additions=[]
+        for v in evidence:
+            if v['status']=='FOUND':additions.extend(apply_periods(db,v,items))
+        events.extend(additions)
+        return Result('DONE' if additions else 'RETRY' if any(v['status']=='RETRY'for v in evidence)else 'EXHAUSTED',
+                      facts=len(additions),details=dict(events=additions,records=[v['status']for v in evidence]))
+    def guarded(fn):
+        def execute(t):
+            db.execute('SAVEPOINT typed_task')
+            try:return fn(t)
+            except (Hold,ParseError,PdfReadError) as e:
+                db.execute('ROLLBACK TO typed_task')
+                return Result('CONFLICT' if 'CONFLICT' in str(e) else 'BLOCKED',details=dict(reason=str(e)[:120]))
+            finally:db.execute('RELEASE typed_task')
+        return execute
+    stage.update(parser=[sha(Path(__file__).with_name('historical_'+s+'.py'))for s in ('bitmap','match_report','routes')],
+                 membership=sha(Path(__file__).with_name('historical_membership.py')))
+    # Reconstruct handlers from current canonical entities even when the inventory is unchanged.
+    dormant=q.tasks
+    q.tasks={}
+    def reopen(t):
+        old=dormant.get(t['task_id'])
+        if old and old['dependency_fingerprint']==t['dependency_fingerprint']:
+            return old
+        return t
+    with closing(sqlite3.connect(candidate)) as db,db:
+        db.row_factory=sqlite3.Row
+        db.execute('PRAGMA foreign_keys=ON')
+        db.execute('BEGIN')
+        first=dimensions(db)
+        inventory=task('DISCOVER_GAPS','matrix',[initial,stage,source.get('profiles')])
+        if inventory['task_id'] in dormant and reopen(inventory)['status']=='DONE':
+            q.offer(reopen(inventory))
+            find(inventory)
+        else:q.offer(inventory)
+        q.run(discover,dict(DISCOVER_GAPS=find,RESTORE_MINUTES=guarded(recover),RESOLVE_MEMBERSHIP=guarded(membership)),persist)
+        after,remaining=dependents(db,matrix['units'],freezes,{registered:roles})
+        last=dimensions(db)
+        check([last[i]-first[i]for i in range(3)]==[0,sum(x['rows']for x in changes),sum(x['minutes']for x in changes)],'INCREMENT_MISMATCH')
+        check(not db.execute('PRAGMA foreign_key_check').fetchone(),'BROKEN_FOREIGN_KEY')
+    inspect(candidate)
+    refresh_matrix(matrix,candidate)
+    current=sha(candidate)
+    receipt('historical-increment',rows=last[1]-first[1],events=len(events),minutes=last[2]-first[2])
+    # A continuation restores the same parent once. Subsequent work reads committed facts.
+    audit.setdefault('verified_intervals',[]).extend(events)
+    for key in after:
+        if before[key]!=after[key] and key in audit['verified_reviews']:
+            audit.setdefault('invalidated_reviews',{})[key]=audit['verified_reviews'].pop(key)
+    policy=load(root/'historical-software.json')['versions'][software].get('acceptance')
+    with closing(sqlite3.connect(candidate)) as db:
+        db.row_factory=sqlite3.Row
+        for key,r in rows.items():
+            if r['data_accepted']:continue
+            if r['source_ready']:
+                record=assess(db,r,freezes[key],after[key],config,software,policy,current)
+                plans[key]=record
+                offer(task('VERIFY_NATIONAL_SCOPE',key,record['dependency'],key,6),record)
+            else:
+                w=unit_window(r)
+                counts=[list(v) for v in db.execute("""SELECT m.competition_id,m.match_id,count(*),sum(s.role='starters'),
+                     sum(p.minutes is null),sum(p.match_id is null) FROM matches m LEFT JOIN squad_observations s
+                     ON s.match_id=m.match_id AND s.club_id=? LEFT JOIN player_match_minutes p
+                     ON p.club_id=s.club_id AND p.match_id=m.match_id AND p.player_id=s.player_id
+                     WHERE ? IN (m.home_id,m.away_id) AND local_date>=? AND local_date<? GROUP BY 1,2 ORDER BY 1,2""",
+                     (r['club_id'],r['club_id'],w['start'],w['end_exclusive']))]
+                proof=source.get('fixture_certificates',{}).get(key)
+                offer(task('VERIFY_FIXTURE_SCOPE',key,[counts,proof,r['unknown_minutes']],key,6),(counts,proof))
+    def fixture(t):
+        from ops.cloud.historical_delivery import verify_foundation
+        lines,binding=material[t['task_id']]
+        key=t['unit']
+        row=rows[key]
+        missing=[]
+        if row['unknown_minutes']:missing.append('UNKNOWN_MINUTES')
+        if not lines or any(x[3]!=11 or x[5] for x in lines):missing.append('INCOMPLETE_SHEET')
+        if not binding:missing.append('INDEPENDENT_COMPETITION_AND_SQUAD_CERTIFICATE')
+        checks[key]=dict(fixtures=len(lines),missing=missing,unknown=row['unknown_minutes'])
+        if missing:return Result('BLOCKED',details=checks[key])
+        target=work/t['task_id']
+        target.mkdir()
+        report,verdict=verify_foundation(store,dict(binding,unit=key),row,candidate,target)
+        freeze=verdict['population']
+        write(target/('freeze-'+freeze['freeze_sha256']+'.json'),freeze)
+        track.setdefault('promoted_freezes',{})[key]=freeze
+        return Result(promoted=int(row['source_ready']),details=checks[key])
+    def national(t):
+        record=material[t['task_id']]
+        offer(task('BUILD_ACCEPTANCE_PLAN',t['unit'],record['dependency'],t['unit'],7),record)
+        return Result('BLOCKED' if record['missing'] else 'DONE',details=dict(missing=record['missing']))
+    def compile_plan(t):
+        from ops.cloud.historical_acceptance import compile_acceptance_plan
+        record=material[t['task_id']]
+        if record['status']!='READY_TO_COMPILE':return Result('BLOCKED',details=dict(reason=record['status']))
+        key=t['unit']
+        planfile=compile_acceptance_plan(record,candidate,freezes[key],work)
+        offer(task('RUN_AUDIT',key,[record['dependency'],current],key,8),planfile)
+        return Result(details=dict(plan=sha(planfile)))
+    def review(t):
+        from ops.cloud.historical_delivery import runtime_report
+        key=t['unit']
+        path=material[t['task_id']]
+        result,out,_=runtime_report(candidate,matrix,key,handoff,config,path.parent/'review.json',{},receipt,1,
+                                      frozen=freezes[key],registrations=roles if key==registered else None)
+        if out!=candidate or not result['audit'].get('stages'):
+            return Result('BLOCKED',details=dict(reason='REVIEW_REQUIRES_NEW_INPUT'))
+        offer(task('RUN_ACCEPTANCE',key,[sha(path),sha(path.parent/'review.json')],key,9),path)
+        return Result()
+    def accept(t):
+        from ops.cloud.historical_acceptance import independent
+        key=t['unit']
+        ok=independent(material[t['task_id']],candidate,rows[key])
+        return Result('DONE' if ok else 'BLOCKED',promoted=int(ok))
+    def search(t):
+        request,targets=material[t['task_id']]
+        if 'retained' not in stage:stage['retained']=retained_store(work)
+        retained=stage['retained']
+        acquired=retained.lookup(request)
+        cached=acquired.outcome=='FOUND'
+        if cached:
+            artifact=hopstore.import_body(request,retained.read(acquired.artifact),acquired.artifact.metadata,acquired.artifact.authority)
+            acquired,obs=service.observe(request,artifact)
+        elif stage.get('paused') or service.client.calls>=11:
+            return Result('RETRY',details=dict(reason='PROVIDER_PAUSED_OR_BUDGET'))
+        else:acquired,obs=service.observe(request)
+        if acquired.outcome in {'ACCESS_RESTRICTED','ROBOTS_DISALLOWED','RATE_LIMITED','BUDGET_EXHAUSTED'}:
+            stage['paused']=True
+        item=dict(request=asdict(request),obligations=targets,outcome=acquired.outcome,reason=acquired.reason,
+                  artifact=asdict(acquired.artifact)if acquired.artifact else None,observation=asdict(obs)if obs else None)
+        ledger.append(item)
+        outcome='DONE' if obs else 'EXHAUSTED' if acquired.outcome in ('NOT_FOUND','ROBOTS_DISALLOWED','ACCESS_RESTRICTED') else 'RETRY'
+        return Result(outcome,evidence=int(bool(obs) and not cached),details=dict(outcome=acquired.outcome,cached=cached))
+    for req,targets in plan(candidate,matrix['units']):
+        offer(task('DISCOVER_SOURCE',req.url,[asdict(req),targets,sha(Path(__file__).with_name('foundation_hops.py'))],
+                   priority=10,refs=[req.url]),(req,targets))
+    q.run(discover,dict(VERIFY_FIXTURE_SCOPE=fixture,VERIFY_NATIONAL_SCOPE=national,BUILD_ACCEPTANCE_PLAN=compile_plan,
+                       RUN_AUDIT=review,RUN_ACCEPTANCE=accept,DISCOVER_SOURCE=search),persist)
+    write(work/'foundation-hop-receipt.json',dict(rows=ledger))
+    write(work/'scope-ledger.json',dict(groups=remaining,units=after,plans=plans,checks=checks))
+    original=sum(map(len,groups.values()))
+    left=sum(len(x['dates'])for x in remaining.values())
+    state=q.snapshot()
+    state.update(epoch=run,source_sha256=current,code=software,group_count=len(remaining),scope_rows=left,
+                 original_rows=original,units=after,plans=plans,checks=checks,profiles=prior.get('profiles'),
+                 recovery=dict(epoch=prior.get('epoch'),parent=parent,from_fault=prior.get('fault_run')==run,
+                               cache=len(profiles),refetches=calls),workflow=sha(root/'.github/workflows/data-platform.yml'))
+    track['autonomous']=state
+    counts=dict(new_matches=0,new_player_match_rows=0,new_national_matches=0,new_national_player_rows=0,
+                minutes_recovered=last[1]-first[1],new_minutes=last[2]-first[2],management_events=len(events),
+                scope_rows_closed=original-left)
+    report=dict(mode='AUTONOMOUS',status='VERIFIED_INCREMENT' if current!=initial else 'CONTROL_ONLY',
+        source_ready=sum(bool(r['source_ready'])for r in rows.values()),accepted=sum(bool(r['data_accepted'])for r in rows.values()),
+        source_requests=calls+service.client.calls+(prior.get('calls',0)if prior.get('fault_run')==run else 0),
+        source_results=dict(Counter(v['outcome']for v in ledger)),profiles=dict(Counter(v['status']for v in profiles.values())),
+        counts=counts,changes=changes,events=events,phase=state['phase'],progress=state['progress'],recovery=state['recovery'],
+        executed=dict(Counter(v['type']for v in q.results)),ordinary_export='PASS',audit_followup=dict(rounds=0),
+        run=action(),input_sha256=initial,output_sha256=current)
+    write(work/'scope.json',report)
+    return report,candidate,matrix
+
+
+def finish_static(handoff,status,report):
+    tracking=handoff['workstream_checkpoint']
+    state=tracking['autonomous']
+    old=set(tracking['static'].get('units',[]))
+    tracking['static']=status
+    delivered=set(status.get('units',[]))
+    state['progress']['delivery_progress']+=len(delivered-old)
+    for key in status.get('pending',{}):
+        if key in delivered:continue
+        item=task('STATIC_DELIVERY',key,handoff['accepted_snapshots'].get(key))
+        item.update(status='RETRY',retry_after=int(__import__('time').time())+3600)
+        state['tasks']=[v for v in state['tasks'] if v['task_id']!=item['task_id']]+[item]
+        if state['phase']!='RESOURCE_CHECKPOINT':state['phase']=report['phase']='WAITING_FOR_RETRY'

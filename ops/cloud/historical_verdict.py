@@ -1,0 +1,39 @@
+"""Isolated read-only verification of a compiler-bound audit. Executed from the private batch directory."""
+import json,sys,sqlite3,shutil
+from pathlib import Path
+
+def verify(source,out,folder):
+    from ops.cloud.historical_frozen_scope import verify_scope
+    from ops.cloud.historical_batch import counts,write,local_path
+    from squad_pipeline.cloud.quality import sha
+    from squad_pipeline.international_store import digest
+    def read(name):return json.loads((folder/name).read_bytes())
+    plan,freeze,report=map(read,['plan.json','freeze.json','review.json'])
+    audit=report['audit']
+    metrics=audit['metrics']
+    if (sha(source)!=plan['source_sha256'] or report['unit']!=plan['unit'] or not report['source_ready']
+        or not audit['stages'] or not audit['retained_calendar_supplied'] or not audit['official_window_count']
+        or not audit['resolution_states'] or set(audit['resolution_states'])!={'RESOLVED'}
+        or any(metrics.get(k)!=0 for k in ('source_work_required','conflicts','unperformed_paths'))
+        or any(metrics.get(k)for k in ('final_gap_count','accepted_challenges','human_pending','pending'))
+        or digest({k:v for k,v in freeze.items()if k!='freeze_sha256'})!=freeze['freeze_sha256']):
+        raise ValueError('OPEN_UNIT_REVIEW')
+    for k in ('membership','calendar','callups','appearances','stable'):
+        ref=plan['national'][k]
+        path=local_path(ref['path'])
+        proof=json.loads(path.read_bytes())
+        if sha(path)!=ref['sha256'] or proof['verified'] is not True or proof['unit']!=plan['unit'] or proof['kind']!=k or proof['sqlite_sha256']!=sha(source) or proof['freeze_sha256']!=freeze['freeze_sha256'] or proof['code']!=plan['code']:
+            raise ValueError('SCOPE_NOT_VERIFIED')
+    with sqlite3.connect(source.resolve().as_uri()+'?mode=ro',uri=True)as db:
+        verify_scope(db,freeze,freeze['unit'])
+    totals=counts(source,freeze['unit'],freeze['player_ids'])
+    if totals['club_unknown_minutes'] or totals['national_unknown_minutes']:raise ValueError('UNKNOWN_MINUTES')
+    out.mkdir()
+    shutil.copyfile(source,out/'candidate.sqlite')
+    write(out/'SUMMARY_PRIVATE.json',dict(totals,data_accepted=True,sqlite_sha256=sha(source),unit=plan['unit'],
+        frozen_union_sha256=freeze['freeze_sha256'],review_sha256=sha(folder/'audit-private.json'),metrics=metrics))
+
+
+if __name__=='__main__':
+    sys.path.insert(0,str(Path.cwd()))
+    verify(Path(sys.argv[1]),Path(sys.argv[2]),Path(__file__).parent)

@@ -1835,9 +1835,6 @@ def reconcile_units(store, handoff, request, matrix, candidate, config, work, re
             verified[key] = dict(path=summary, audit_sha256=result['audit_sha256'],
                                  database_sha256=report['database'], code=report['code'])
     follow = next_review(request, report, prior, eligible, verified)
-    if request.get('matrix_mode')=='AUTONOMOUS':
-        from ops.cloud.historical_autonomy import progress
-        follow=progress(handoff,report,records,folder,config,rows,verified,targets)
     report['next_units'] = follow
     checkpoint['next_review_units'] = follow
     handoff['next_action']['review'] = summary
@@ -1899,7 +1896,7 @@ def run_delivery(request_path, entry_path, base_checkout):
             raise StaleWriter('AUTONOMOUS_PARENT_CHANGED')
         parent=follow_head
         request=dict(request,expected_parent=prev,database_sha256=state['source_sha256'],
-                     continuation_of=prev,probe='matrix-review',retained_audit_units=state['pending'][:3])
+                     continuation_of=prev)
     elif follow_head:
         marker = read(entry_path.parent / 'HANDOFF_READY')
         tasks = handoff['workstream_checkpoint']['audit']['next_review_units']
@@ -1941,9 +1938,9 @@ def run_delivery(request_path, entry_path, base_checkout):
     if automatic:
         if request.get('sources') or request.get('rebuild_from_previous_sha256') or request.get('expected_increment'):
             raise ValueError('AUTONOMOUS_INPUT_CONFLICT')
-        request['unit']=next(unit_key for unit_key in sorted(handoff['workstream_checkpoint']['audit']['ready_units']))
-    key = request['unit']
-    if not re.fullmatch(r'\d+:\d{4}/\d{2}-H[12]', key):
+        if request.get('probe'):raise ValueError('AUTOMATIC_REPLAY_CONFLICT')
+    key = request.get('unit')
+    if not automatic and not re.fullmatch(r'\d+:\d{4}/\d{2}-H[12]', key):
         raise ValueError('INVALID_HISTORICAL_UNIT')
     state_before = read(checkpoint)
     rebuild_sha = request.get('rebuild_from_previous_sha256')
@@ -2088,7 +2085,8 @@ def run_delivery(request_path, entry_path, base_checkout):
         return
     if automatic:
         from ops.cloud.historical_autonomy import apply,exercise_static
-        report,candidate,matrix=apply(store,handoff,work,entry_path.parent,checkpoint,config,matrix,receipt,parent)
+        report,candidate,matrix=apply(store,handoff,work,entry_path.parent,checkpoint,config,matrix,receipt,parent,
+                 fault=request.get('interrupt_after')=='ACQUIRE_SOURCE' and not follow_head)
         if request.get('static_regression'):
             regression=temp/'isolated-replay'
             regression.mkdir()
@@ -2098,10 +2096,6 @@ def run_delivery(request_path, entry_path, base_checkout):
                 report['static_regression']=dict(status='RETRY_STATIC_ONLY',error=str(error)[:180])
                 receipt('regression-hold',reason=type(error).__name__)
 
-        if report['input_sha256']==report['output_sha256']:
-            receipt('scope-no-increment',result=report)
-            receipt.archive(work)
-            return
         reports=[report]
         write(matrix_path,matrix)
     elif request.get('matrix_mode') == 'SERIAL_RETAINED_BENCH':
@@ -2268,7 +2262,7 @@ def run_delivery(request_path, entry_path, base_checkout):
     static_status = dict(handoff.get('workstream_checkpoint', {}).get('static', {}))
     delivered = set(static_status.get('units', []))
     pending_static = set(static_status.get('pending', {}))
-    static_targets = sorted((set(snapshots) - set(handoff['accepted_snapshots']) | pending_static) - delivered)
+    static_targets = sorted((set(snapshots) | pending_static) - delivered)
     if static_targets:
         static_work = temp / 'accepted-static'
         static_work.mkdir()
@@ -2283,6 +2277,18 @@ def run_delivery(request_path, entry_path, base_checkout):
             receipt('automatic-static-deferred', error_type=type(error).__name__)
         static_status = update_static_progress(static_status, projection)
         report['automatic_static'] = projection
+    if automatic:
+        from ops.cloud.historical_controller import checkpoint_only,finish_static
+        finish_static(handoff,static_status,report)
+        write(work/'scope.json',report)
+        if report['input_sha256']==report['output_sha256'] and snapshots==handoff['accepted_snapshots']:
+            receipt('control-checkpoint',phase=report['phase'])
+            receipt.archive(work)
+            published=checkpoint_only(store,entry_path.parent,handoff,parent,matrix,
+                  {'historical-autonomous-receipt.json':report})
+            if report['phase']=='RESOURCE_CHECKPOINT':
+                with open(os.environ['GITHUB_OUTPUT'],'a')as output:print('verified_head='+published,file=output)
+            return
     quality = inspect(candidate)
     export_pointer = dict(pointer, current=dict(pointer['current'], database=quality))
     export(candidate, temp / 'verified-output-export', parent, export_pointer, ROOT / 'web')
@@ -2342,7 +2348,7 @@ def run_delivery(request_path, entry_path, base_checkout):
     head, published = store.publish(candidate, compressed, parent, code,
                                     evidence=evidence, companion=companion)
     if (automatic and handoff['workstream_checkpoint'].get('autonomous',{}).get('epoch')==os.environ['GITHUB_RUN_ID']
-            and handoff['workstream_checkpoint']['autonomous']['pending']):
+            and report['phase']=='RESOURCE_CHECKPOINT' and handoff['workstream_checkpoint']['autonomous']['pending']):
         with open(os.environ['GITHUB_OUTPUT'],'a') as output:
             print('verified_head='+head,file=output)
     print('HISTORICAL_DELIVERY=' + json.dumps(dict(report, data_commit=head,

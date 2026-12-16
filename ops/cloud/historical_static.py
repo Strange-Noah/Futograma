@@ -164,22 +164,32 @@ def publish_static(store, handoff, config, matrix, work, receipt, selected=(), r
                             static_bytes=dest.stat().st_size, counts=counts, facts_sha256=payload['facts_sha256'])
         assets.append((key, dest))
     if assets:
-        tag = ('historical-static-regression-' if regression else 'historical-static-') + os.environ['GITHUB_RUN_ID']
-        release = store.api('POST', store.base + '/releases', dict(
+        tag = ('historical-static-regression-' if regression else 'historical-static-') + (os.environ['GITHUB_RUN_ID'] if regression else digest([(k,sha(p))for k,p in assets])[:32])
+        release = store.api('GET',store.base+'/releases/tags/'+tag,allow404=True)
+        if not release:
+            release=next((r for r in store.api('GET',store.base+'/releases?per_page=100') if r['tag_name']==tag),None)
+        release = release or store.api('POST', store.base + '/releases', dict(
             tag_name=tag, target_commitish=store.ref, prerelease=regression, name='Static equivalence regression' if regression else 'Verified historical static units',
             body='Scoped exports; original independently accepted recovery assets remain authoritative.', draft=True))
+        def ensure(path):
+            for item in release.get('assets',[]):
+                if item['name']==path.name:
+                    if item.get('digest')!='sha256:'+sha(path):raise ValueError('STATIC_ASSET_CONFLICT')
+                    return item
+            if not release['draft']:raise ValueError('INCOMPLETE_PUBLISHED_STATIC')
+            return store.upload(release['id'],path)
         for key, asset in assets:
-            remote = store.upload(release['id'], asset)
+            remote = ensure(asset)
             size, checksum = store.download(remote['id'], None)
             if (size, checksum) != (asset.stat().st_size, sha(asset)):
                 raise ValueError('STATIC_PROJECTION_REMOTE_READBACK_MISMATCH')
             results[key].update(asset_id=remote['id'], asset_sha256=checksum)
         manifest = work / 'static-acceptance.json'
         write(manifest, results)
-        remote = store.upload(release['id'], manifest)
+        remote = ensure(manifest)
         if store.download(remote['id'], None) != (manifest.stat().st_size, sha(manifest)):
             raise ValueError('STATIC_ACCEPTANCE_REMOTE_READBACK_MISMATCH')
-        store.api('PATCH', store.base + '/releases/' + str(release['id']), dict(draft=False))
+        if release['draft']:store.api('PATCH', store.base + '/releases/' + str(release['id']), dict(draft=False))
         receipt('static-equivalence', release=tag, count=len(assets), results=results)
         return dict(release=tag, results=results)
     else:
