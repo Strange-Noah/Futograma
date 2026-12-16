@@ -1,0 +1,126 @@
+"""Bounded exceptional source leads. A reviewed URL alone proves no football fact."""
+from dataclasses import asdict
+from datetime import datetime
+from zoneinfo import ZoneInfo
+from urllib.parse import urlsplit
+import html,json,re,io
+from squad_pipeline.cloud.quality import sha
+from squad_pipeline.source_interface import SourceRequest
+from squad_pipeline.canonical_fixture import score_fields,instant
+from squad_pipeline.live_parse import Tree
+from squad_pipeline.international_store import digest
+
+HOSTS={'www.premierleague.com','www.chelseafc.com','www.southamptonfc.com','www.manutd.com','www.uefa.com'}
+ROUTES={'www.premierleague.com':r'/en/news/\d+(?:/[a-z0-9-]+)?',
+        'www.chelseafc.com':r'/en/(?:news/article|match)/[a-z0-9-]+',
+        'www.southamptonfc.com':r'/en/news/article/[a-z0-9-]+',
+        'www.manutd.com':r'/en/(?:news|matches/mens-team)/[a-z0-9-]+',
+        'www.uefa.com':r'/newsfiles/UNL/\d{4}/\d+_FR\.pdf'}
+
+
+def approved_url(url):
+    u=urlsplit(url)
+    if (u.scheme!='https' or u.netloc not in ROUTES or u.query or u.fragment
+            or not re.fullmatch(ROUTES[u.netloc],u.path)):raise ValueError('REVIEW_SOURCE_URL')
+    return u.netloc
+
+
+def normalized(raw):
+    text=Tree(re.sub(r'(?is)<(script|style)\b[^>]*>.*?</\1>',' ',raw.decode('utf-8'))).root.txt()
+    return ' '.join(html.unescape(text).lower().replace('–','-').replace('‑','-').split())
+
+
+def result_pair(f,refs,body):
+    pages={}
+    for role in ('result','clock'):
+        ref=refs[role]
+        host=approved_url(ref['url'])
+        path=body(ref['sha256'])
+        if not path or sha(path)!=ref['sha256']:raise ValueError('OFFICIAL_REFERENCE_CHANGED')
+        pages[role]=(host,normalized(path.read_bytes()))
+    host,report=pages['result']
+    clock_host,clock=pages['clock']
+    when=datetime.fromisoformat(instant(f['kickoff'])).astimezone(ZoneInfo('Europe/London'))
+    home,away=[f[k]['name'].lower() for k in ('home','away')]
+    scores=score_fields(f['score'])
+    a,b=scores['home_score'],scores['away_score']
+    date=rf"\b0?{when.day}(?:st|nd|rd|th)? {when.strftime('%b').lower()}[a-z]*"
+    if not re.search(date+' '+str(when.year)+r'\b',report) or not re.search(date+r'\b',clock):
+        raise ValueError('OFFICIAL_DATE_UNPROVEN')
+    hours=[when.strftime('%H:%M'),when.strftime('%I:%M%p').lower().lstrip('0'),
+           when.strftime('%I.%M%p').lower().lstrip('0')]
+    if not when.minute:hours.append(when.strftime('%I%p').lower().lstrip('0'))
+    zone='(?:'+when.tzname().lower()+r'|\(uk time\)|uk time)'
+    if not any(re.search(r'(?<!\d)'+re.escape(h)+r'\s*'+zone,clock) for h in hours):
+        raise ValueError('OFFICIAL_CLOCK_UNPROVEN')
+    if not all(n in clock or n in refs['clock']['url'].replace('-',' ') or
+               (n.split()[0] in clock_host and len(n.split()[0])>=5) for n in (home,away)):
+        raise ValueError('CLOCK_TEAM_UNPROVEN')
+    score=rf'\b{a}\s*-\s*{b}\b'
+    if (host=='www.premierleague.com' and str(f['competition_key'])=='47'
+            and clock_host in {'www.chelseafc.com','www.southamptonfc.com'}):
+        if not re.search(r'report: '+re.escape(home)+' '+score+' '+re.escape(away)+r'\b',report):
+            raise ValueError('OFFICIAL_FINAL_SCORE_UNPROVEN')
+    elif host==clock_host=='www.manutd.com' and str(f['competition_key'])=='132':
+        if ('fa cup' not in report or 'fa cup' not in clock or 'post match' not in report
+                or not re.search(re.escape(home)+r'(?: fc)?\s+'+score+r'\s+'+re.escape(away.replace('manchester united','man utd'))+r'\s+ft\b',report)):
+            raise ValueError('OFFICIAL_CUP_RESULT_UNPROVEN')
+    else:raise ValueError('OFFICIAL_COMPETITION_UNPROVEN')
+    return (home,away),instant(f['kickoff']),scores
+
+
+def collect(source,service,root,prior,ledger,work):
+    if not source:return {},dict(by_url={},reports=[])
+    if source.get('role')!='DISCOVERY_ONLY' or source.get('schema')!=1:raise ValueError('UNTRUSTED_LEADS')
+    previous=prior.get('reviewed_sources',{})
+    by_url={}
+    selected={}
+    report=[]
+    def fetch(url):
+        host=approved_url(url)
+        if url in by_url:return by_url[url]
+        old=previous.get(url)
+        if old:
+            if old.get('sha256'):
+                path=next(root.rglob(old['sha256']+'.response'),None)
+                if not path or sha(path)!=old['sha256']:raise ValueError('REVIEW_SOURCE_CHANGED')
+            by_url[url]=old
+            return old
+        if service.client.calls>=service.client.budget-1 or service.bytes>=service.max_bytes:return None
+        req=SourceRequest('UEFA' if host=='www.uefa.com' else 'Official','historical_report',url,
+                          'Reviewed public report',policy='LIVE_ALLOWED')
+        acq=service.acquire(req)
+        ref=dict(url=url,status=acq.outcome)
+        if acq.outcome=='BUDGET_EXHAUSTED':return None
+        if acq.outcome=='FOUND':
+            raw=service.store.read(acq.artifact)
+            ref.update(sha256=acq.artifact.content_sha256,size=len(raw))
+        ledger.append(dict(request=asdict(req),obligations=[],cached=False,reason=acq.reason,
+            outcome=acq.outcome,artifact=asdict(acq.artifact) if acq.artifact else None,observation=None))
+        by_url[url]=ref
+        return ref
+    for item in source.get('fixtures',[]):
+        if item['provider']!='FotMob':raise ValueError('SOURCE_PROVIDER_CONFLICT')
+        refs={role:fetch(item[role]) for role in ('result','clock')}
+        if all(v and v.get('sha256') for v in refs.values()):selected[item['native']]=refs
+    for item in source.get('sheets',[]):
+        ref=fetch(item['url'])
+        if not ref or not ref.get('sha256'):continue
+        try:
+            from pypdf import PdfReader
+            from pypdf.errors import PdfReadError
+        except ImportError:
+            report.append(dict(date=item['day'],status='PDF_ADAPTER_REQUIRED',source=ref))
+            continue
+        path=next(root.rglob(ref['sha256']+'.response'),None)
+        if not path or sha(path)!=ref['sha256']:raise ValueError('NATIONAL_REPORT_CHANGED')
+        try:
+            doc=PdfReader(io.BytesIO(path.read_bytes()),strict=True)
+            page=' '.join(doc.pages[0].extract_text().split())
+            day=datetime.fromisoformat(item['day']).strftime('%d %B %Y')
+            verified='Full Time Report' in page and (day in page or day.lstrip('0') in page)
+            report.append(dict(date=item['day'],status='REPORT_DATE_VERIFIED' if verified else 'REPORT_DATE_UNPROVEN',
+                               pages=len(doc.pages),source=ref,text_fingerprint=digest(page),selection='PENDING'))
+        except (ValueError,PdfReadError,IndexError,KeyError):
+            report.append(dict(status='UNREADABLE_REPORT',source=ref))
+    return selected,dict(by_url=by_url,reports=report)

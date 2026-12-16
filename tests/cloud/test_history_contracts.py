@@ -105,3 +105,26 @@ class HistoricalContracts(unittest.TestCase):
         self.assertEqual(len(snap['tasks']),75)
         self.assertEqual(sum(x['attempts'] for x in snap['tasks']),1)
         self.assertEqual(Queue(snap).phase(),'WAITING_FOR_RETRY')
+
+    def test_separate_official_references(self):
+        from ops.cloud.historical_reviewed_sources import approved_url,result_pair
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from squad_pipeline.cloud.quality import sha
+        for url in ('https://www.uefa.com.example.org/newsfiles/UNL/2025/1_FR.pdf',
+                    'https://www.uefa.com/newsfiles/UNL/2025/1_FRxpdf'):
+            with self.assertRaises(ValueError):approved_url(url)
+        with TemporaryDirectory() as folder:
+            refs={}
+            paths={}
+            for role,url,content in [('result','https://www.premierleague.com/en/news/1','Report: Alpha 2-1 Bravo 1 May 2025'),
+                                     ('clock','https://www.chelseafc.com/en/news/article/test','Alpha v Bravo 1 May 2025 3pm BST')]:
+                path=Path(folder)/role
+                path.write_text('<p>'+content+'</p>')
+                paths[sha(path)]=path
+                refs[role]=dict(sha256=sha(path),url=url)
+            f=dict(home=dict(name='Alpha'),away=dict(name='Bravo'),score='2 - 1',
+                   kickoff='2025-05-01T14:00:00Z',competition_key='47')
+            self.assertEqual(result_pair(f,refs,paths.get)[0],('alpha','bravo'))
+            for bad in (dict(f,score='1 - 1'),dict(f,kickoff='2025-05-01T15:00:00Z'),dict(f,competition_key='42')):
+                with self.assertRaises(ValueError):result_pair(bad,refs,paths.get)

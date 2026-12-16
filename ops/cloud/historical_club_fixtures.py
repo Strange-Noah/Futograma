@@ -106,7 +106,15 @@ def apply_club_fixtures(db, payloads, service, unit, *, verified=None):
         discovered = {item['provider_match_id']: item for item in directory.native['matches']}
     from ops.cloud.historical_official import ADAPTERS,official_rows
     club_scope=scope.get('provider') in ADAPTERS
-    if club_scope:
+    if scope.get('provider')=='OfficialReport':
+        from ops.cloud.historical_reviewed_sources import result_pair
+        if len(payloads['details'])!=1:raise ValueError('ONE_OFFICIAL_RESULT_REQUIRED')
+        detail=artifact(payloads['details'][0])
+        hint=discovered[str(detail.request.expected_ids['match'])]
+        ordered,stamp,scores=result_pair(hint,scope['refs'],lambda token:service.store.root/'bodies'/(token+'.response'))
+        official=[(tuple(map(canon,ordered)),stamp,scores)]
+        club_scope=True
+    elif club_scope:
         rows=official_rows(scope,service.store.root/'bodies'/(scope['sha256']+'.response'),club_id,scope['season'])
         official=[(tuple(map(canon,x['names'])),x['time'],x['score']) for x in rows if x['label']==scope['competition_label']]
     else:official=list(official_scores(scope, service))

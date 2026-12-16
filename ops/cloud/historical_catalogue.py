@@ -76,6 +76,7 @@ def compare(db,row,sources,body=None):
           ('club:'+club,w['start'],w['end_exclusive']))]
     bound,miss,conflicts,hold,used,other=[],[],[],[],[],[]
     bindings=[]
+    diagnostics=[]
     exceptions=[v for n in GLOBAL if (v:=calendar_exception(n,row['unit'][:-3]))]
     for key in dims:
         records=sources.get(key,{})
@@ -96,6 +97,9 @@ def compare(db,row,sources,body=None):
         try:
             meta=describe(key,row['unit'][:-3],fixtures,w)
         except (KeyError,ValueError) as e:
+            diagnostics.append(dict(key=key,issue=str(e)[:100],rows=len(fixtures),proof=proof,
+                dates=sorted({v['kickoff'][:10] for v in fixtures})[:12],
+                competitions=sorted({str(v['competition_key']) for v in fixtures})))
             hold.append([*key,str(e)[:100]])
             continue
         present=[f for f in fixtures if club in (str(f['home']['id']),str(f['away']['id']))]
@@ -119,8 +123,31 @@ def compare(db,row,sources,body=None):
     for r in scope:
         if ids[r['match_id']]!=1:other.append([r['match_id'],r['competition_id'],r['local_date'],ids[r['match_id']]])
     ref=None
-    if body and bound and not (other or miss or conflicts):
+    if body and bound:
         ref=reference(db,w['club_id'],row['unit'][:-3].replace('/','-'),body)
+        diagnostics.append(dict(official=(ref or {}).get('sha256'),sources=sorted({s[0] for v in scope for s in
+            db.execute("SELECT provider FROM canonical_fixture_sources WHERE domain='CLUB' AND match_id=?",(v['match_id'],))})))
+        for gap in conflicts:
+            for r in scope:
+                if r['match_id'] not in gap['candidates']:continue
+                opp='away' if r['home_key']=='club:'+club else 'home'
+                name=db.execute("SELECT name FROM canonical_entities WHERE kind='TEAM' AND entity_id=?",(r[opp+'_key'],)).fetchone()
+                from squad_pipeline.canonical_fixture import resolve_entity
+                diagnostics.append(dict(match=r['match_id'],opponent=r[opp+'_key'],name=name and name[0],
+                    stored=r[opp+'_id'],time=r['kickoff'],result=r['result'],state=r['match_state'],
+                    alias=resolve_entity(db,'TEAM','FotMob',provider_id=gap['fixture'][opp]['id']),
+                    sources=[list(v) for v in db.execute("SELECT provider,provider_match_id FROM canonical_fixture_sources WHERE domain='CLUB' AND match_id=?",(r['match_id'],))]))
+        if ref:
+            from squad_pipeline.live_parse import ParseError,Pending
+            try:
+                raw=official_rows(ref,Path(ref['path']),w['club_id'],ref['season'])
+                diagnostics.append(dict(days=[[v['date'],v['label']] for v in raw],
+                    details=[v['names'] for v in raw if v['date'] in {g['fixture']['kickoff'][:10] for g in conflicts}]))
+            except (ValueError,KeyError,TypeError,ParseError,Pending) as exc:
+                diagnostics.append(dict(official_error=str(exc)[:120]))
+                ref=None
+    if other or miss or conflicts:ref=None
+    if ref:
         if ref:
             try:
                 calendar=verify_calendar(ref,Path(ref['path']),w,[item['fixture'] for item in bound])
@@ -137,7 +164,7 @@ def compare(db,row,sources,body=None):
                 ref=None
                 hold.append(['official',row['unit'],str(exc)[:120]])
     # Require a replayable calendar even after every individual join succeeds.
-    return dict(window=w,league_bound=league,official_calendar=ref,bindings=bindings,exceptions=exceptions,canonical=len(scope),bound=bound,unmatched_canonical=other,
+    return dict(diagnostics=diagnostics,window=w,league_bound=league,official_calendar=ref,bindings=bindings,exceptions=exceptions,canonical=len(scope),bound=bound,unmatched_canonical=other,
                 missing_from_candidate=miss,conflicts=conflicts,unverified=hold,directories=used)
 
 
@@ -362,7 +389,17 @@ def replay_gap(db,row,entry,directories,detail,body,root):
            if native==str(f['competition_key']) and token==entry['source']['sha256']]
     if len(found)!=1:raise ValueError('EDITION_SOURCE_NOT_UNIQUE')
     path,src=found[0]
-    mid,packet=official_packet(db,row,entry,src,body)
+    if entry.get('reviewed'):
+        from ops.cloud.historical_reviewed_sources import result_pair
+        refs=entry['reviewed']
+        result_pair(f,refs,body)
+        meta=edition('FotMob',str(f['competition_key']),row['unit'][:-3],src['request']['context']['season'],f['competition_label'])
+        mid=None
+        packet=dict(official=dict(refs['result'],provider='OfficialReport',refs=refs),
+                    competition=str(meta['native_id']),canonical_competition=str(meta['canonical_id']),
+                    competition_label=f['competition_label'],competition_edition=meta['native_season'],directory=src)
+    else:
+        mid,packet=official_packet(db,row,entry,src,body)
     dest=EvidenceStore(root)
     for home,record in (found[0],detail):
         raw=artifact(record)
@@ -372,6 +409,9 @@ def replay_gap(db,row,entry,directories,detail,body,root):
         raise ValueError('DIFFERENT_DETAIL_ID')
     official=packet['official']['sha256']
     copyfile(body(official),root/'bodies'/(official+'.response'))
+    for ref in packet['official'].get('refs',{}).values():
+        token=ref['sha256']
+        copyfile(body(token),root/'bodies'/(token+'.response'))
     packet.update(details=[detail[1]])
     service=SourceService(dest,'independent-club-replay',set(),max_calls=0)
     unit=dict(unit_window(row),unit=row['unit'])
@@ -379,6 +419,8 @@ def replay_gap(db,row,entry,directories,detail,body,root):
     try:
         verified=[]
         counts,details=apply_club_fixtures(db,packet,service,unit,verified=verified)
+        if mid is None and len(details)==1:
+            mid=details[0]['canonical_match']
         if (len(details)!=1 or details[0]['canonical_match']!=mid or counts['new_matches']!=1
                 or not counts['numeric_rows']):
             raise ValueError('CANONICAL_MATCH_OR_IDENTITIES_UNPROVEN')

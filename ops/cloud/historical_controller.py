@@ -125,7 +125,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     cache={}
     routes={}
     hopstore=EvidenceStore(work/'hops')
-    service=SourceService(hopstore,'foundation-hops',{'www.fotmob.com'},max_calls=12,max_bytes=32000000)
+    from ops.cloud.historical_reviewed_sources import HOSTS,collect
+    service=SourceService(hopstore,'foundation-hops',{'www.fotmob.com'}|HOSTS,max_calls=12,max_bytes=32000000)
     from ops.cloud import historical_catalogue as catalogues, historical_inputs
     prior_sets=prior.get('source_sets',[])
     recovered_sources=historical_inputs.recover(store,[source.get('competition_archive'),*prior_sets],work/'previous-captures')
@@ -255,6 +256,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         return resume(t,dormant)
     # Independent official admission is separate from provider acquisition. Resume from
     # the published responses even when the acquisition task has already terminated.
+    reviewed,exceptional=collect(load(root/'historical-reviewed-reports.json') if (root/'historical-reviewed-reports.json').is_file() else None,
+                                 service,ROOT/'.cloud',prior,ledger,work)
     def consume_details(db,available):
         if not available:return
         for key,row in rows.items():
@@ -264,6 +267,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 detail=available.get(f['url'])
                 if not detail:continue
                 refs=[gap['source']['sha256'],detail[1]['content_sha256']]
+                if f['provider_match_id'] in reviewed:gap=dict(gap,reviewed=reviewed[f['provider_match_id']])
                 fixture_dependencies=[gap,refs,sha(Path(catalogues.__file__)),stage['parser'],
                         sorted(r[0]for r in db.execute('SELECT evidence_json FROM canonical_fixture_sources s '
                             'JOIN canonical_field_values k USING(match_id) WHERE k.field=? AND json_extract(k.value_json,?)=? '
@@ -703,6 +707,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     from ops.cloud.historical_inspection import inspect_scope,review_accepted,reconcile_queue
     with closing(sqlite3.connect(candidate.as_uri()+'?mode=ro',uri=True)) as check_db:
         report['scope_review']=inspect_scope(check_db,comparisons)
+    state['reviewed_sources']=exceptional['by_url']
+    report['reviewed_sources']=exceptional
     report['prior_queue']=reconcile_queue(prior.get('tasks',[]),state['tasks'],ledger)
     old_review=prior.get('exclusion_review',{})
     if (set(old_review)!=set(handoff['accepted_snapshots']) or any(old_review[k].get('revision')!=2 or old_review[k].get('snapshot')!=v['sha256']
