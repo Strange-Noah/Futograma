@@ -2341,7 +2341,8 @@ def run_delivery(request_path, entry_path, base_checkout):
     receipt('publish-start')
     head, published = store.publish(candidate, compressed, parent, code,
                                     evidence=evidence, companion=companion)
-    if automatic and handoff['workstream_checkpoint']['autonomous']['pending']:
+    if (automatic and handoff['workstream_checkpoint'].get('autonomous',{}).get('epoch')==os.environ['GITHUB_RUN_ID']
+            and handoff['workstream_checkpoint']['autonomous']['pending']):
         with open(os.environ['GITHUB_OUTPUT'],'a') as output:
             print('verified_head='+head,file=output)
     print('HISTORICAL_DELIVERY=' + json.dumps(dict(report, data_commit=head,

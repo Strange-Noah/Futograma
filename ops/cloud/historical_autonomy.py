@@ -2,7 +2,6 @@
 import base64
 from collections import Counter, defaultdict
 from contextlib import closing
-from dataclasses import asdict
 import datetime
 import hashlib
 import json
@@ -10,7 +9,6 @@ import os
 from pathlib import Path
 import re
 import sqlite3
-import time
 from urllib.parse import urlsplit
 
 from ops.cloud.historical_batch import discover_gaps, unit_window, write, refresh_matrix
@@ -144,6 +142,29 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent):
     tracking=handoff['workstream_checkpoint']
     audit=tracking['audit']
     source=load(root/'historical-source-inputs.json')
+    if source.get('retained_match_reports'):
+        from ops.cloud.historical_match_report import consume
+        run=os.environ['GITHUB_RUN_ID']
+        asset=source['retained_match_reports']
+        last=tracking['foundations'].get('retained_reports',{})
+        software=handoff['historical_execution']['code_commit']
+        done=(last.get('asset')==asset and last.get('output_sha256')==sha(candidate)
+              and last.get('code')==software)
+        if done:
+            receipt('unchanged-inputs',reason='REPORT_AND_DATABASE_VERIFIED')
+            return dict(input_sha256=sha(candidate),output_sha256=sha(candidate)),candidate,matrix
+        result=consume(store,handoff,asset,candidate,matrix,work,receipt)
+        result.update(code=software,run=run)
+        tracking['foundations']['retained_reports']=result
+        report=dict(mode='AUTONOMOUS',status='VERIFIED_REPORT_INCREMENT' if result['rows'] else 'NO_PROGRESS',
+                    source_ready=handoff['source_ready'],accepted=handoff['accepted'],source_requests=0,
+                    counts=dict(new_matches=0,new_player_match_rows=0,new_national_matches=0,new_national_player_rows=0,
+                                minutes_recovered=result['rows'],new_minutes=result['minutes']),
+                    ordinary_export='PASS',audit_followup=dict(rounds=0),reports=result,
+                    run=f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{run}",
+                    input_sha256=result['input_sha256'],output_sha256=result['output_sha256'])
+        write(work/'scope.json',report)
+        return report,candidate,matrix
     proof=load(root/audit['registration_source'])
     freezes={}
     for fn in (tracking['foundation_freezes'],audit['recovered_frozen_inputs']):
@@ -167,7 +188,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent):
     if not new:
         check(sha(candidate)==handoff['database_sha256'],'UNEXPECTED_DATABASE_CHANGE')
     receipt('dated-scope',events=new,requests=evidence['requests'])
-    tasks,gaps=discover_gaps(candidate,matrix,[])
+    tasks,gaps=discover_gaps(candidate,dict(matrix,units=[r for r in matrix['units'] if not r['source_ready'] and not r['data_accepted']]),[])
     club=sorted({url for url,days,kind in tasks.values() if kind=='club'})
     urls,results=collect_club_audit_evidence(work,[dict(url=url,claims=[]) for url in club[:6]]) if club else (set(),{})
     routes=plan(candidate,matrix['units'])
