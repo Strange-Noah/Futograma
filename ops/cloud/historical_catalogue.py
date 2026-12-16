@@ -67,7 +67,7 @@ def index(roots):
     return result
 
 
-def compare(db,row,sources,body=None):
+def compare(db,row,sources,body=None,extra=()):
     w=unit_window(row)
     club=str(w['club_id'])
     dims,league=season_scope(db,row)
@@ -147,8 +147,25 @@ def compare(db,row,sources,body=None):
                 diagnostics.append(dict(official_error=str(exc)[:120]))
                 ref=None
     if other or miss or conflicts:ref=None
+    supplemental=[]
+    for entry in list(hold):
+        if entry[0]!='74' or not body:continue
+        from ops.cloud.historical_reviewed_sources import final_day
+        year=int(row['unit'][:4])
+        proofs=[v for v in extra if '/SuperCup/'+str(year)+'/' in v['url'] and v.get('sha256')]
+        if len(proofs)!=1:continue
+        verified=proofs[0]
+        try:day=final_day(verified,body,year)
+        except ValueError as e:
+            diagnostics.append(dict(final_error=str(e)[:90]))
+            continue
+        if not w['start']<=day<w['end_exclusive']:
+            exceptions.append(dict(native_id=74,canonical_edition=str(year),date=day,
+                              status='OUTSIDE_WINDOW',source=verified['sha256']))
+            hold.remove(entry)
+            supplemental.append(dict(verified,path=str(body(verified['sha256']))))
     if ref:
-        if ref:
+        if ref['provider'] in ADAPTERS:
             try:
                 calendar=verify_calendar(ref,Path(ref['path']),w,[item['fixture'] for item in bound])
                 # A postponed super cup must be positively found in the same season outside this half.
@@ -164,7 +181,7 @@ def compare(db,row,sources,body=None):
                 ref=None
                 hold.append(['official',row['unit'],str(exc)[:120]])
     # Require a replayable calendar even after every individual join succeeds.
-    return dict(diagnostics=diagnostics,window=w,league_bound=league,official_calendar=ref,bindings=bindings,exceptions=exceptions,canonical=len(scope),bound=bound,unmatched_canonical=other,
+    return dict(supplemental=supplemental,diagnostics=diagnostics,window=w,league_bound=league,official_calendar=ref,bindings=bindings,exceptions=exceptions,canonical=len(scope),bound=bound,unmatched_canonical=other,
                 missing_from_candidate=miss,conflicts=conflicts,unverified=hold,directories=used)
 
 
@@ -181,10 +198,11 @@ def assemble(candidate,row,comparison,sources,work,universe):
     pages=[ref,*ref.get('pages',[])]
     scope=dict(kind='official' if comparison.get('official_calendar') else 'team',
                pages=[{k:v for k,v in p.items() if k not in ('path','pages')} for p in pages],
+               supplemental=[{k:v for k,v in p.items() if k!='path'} for p in comparison.get('supplemental',[])],
                exceptions=comparison['exceptions'])
-    supplied=dict(directories=[],calendar=scope,bindings=comparison['bindings'])
+    supplied=dict(directories=[],rejected_directories=[],calendar=scope,bindings=comparison['bindings'])
     (work/'bodies').mkdir(exist_ok=True)
-    for p in pages:
+    for p in pages+comparison.get('supplemental',[]):
         if sha(Path(p['path']))!=p['sha256']:raise ValueError('SCOPE_CAPTURE_CHANGED')
         copyfile(p['path'],work/'bodies'/(p['sha256']+'.response'))
     for d in comparison['directories']:
@@ -196,6 +214,13 @@ def assemble(candidate,row,comparison,sources,work,universe):
         store.import_body(original.request,body,original.metadata,original.authority)
         if original.locator!='bodies/'+original.content_sha256+'.response':raise ValueError('BAD_CAPTURE_PATH')
         supplied['directories'].append(dict(provider='FotMob',competition=d['identity']['canonical_id'],identity=d['identity'],capture=obj))
+    for d in comparison['diagnostics']:
+        if 'issue' not in d:continue
+        from ops.cloud.historical_unit import artifact
+        folder,obj=sources[tuple(d['key'])][d['proof']['sha256']]
+        a=artifact(obj)
+        store.import_body(a.request,EvidenceStore(folder).read(a),a.metadata,a.authority)
+        supplied['rejected_directories'].append(obj)
     write(work/'foundation-input.json',supplied)
     verdict=certificate(candidate,row,supplied,SourceService(store,'foundation',set(),max_calls=0))
     write(work/'frozen.json',verdict['population'])
@@ -284,7 +309,7 @@ def dependency_view(diff):
     ref=diff.get('club_calendar')
     def stable(r):
         return {k:v for k,v in r.items() if k not in ('path','pages')}|{'pages':[stable(p) for p in r.get('pages',[])]} if r else None
-    return dict(diff,club_calendar=stable(ref),official_calendar=stable(diff.get('official_calendar')))
+    return dict(diff,supplemental=[stable(v) for v in diff.get('supplemental',[])],club_calendar=stable(ref),official_calendar=stable(diff.get('official_calendar')))
 
 
 def gap_routes(differences):
@@ -507,7 +532,7 @@ def replay_calendar(db,unit,supplied,service):
     scope=supplied['calendar']
     root=service.store.root
     refs={}
-    for item in scope['pages']:
+    for item in scope['pages']+scope.get('supplemental',[]):
         token=item['sha256']
         if len(token)!=64 or set(token)-set('0123456789abcdef'):raise ValueError('SCOPE_DIGEST_INVALID')
         path=root/'bodies'/(token+'.response')
@@ -520,8 +545,13 @@ def replay_calendar(db,unit,supplied,service):
         key=(str(meta['native_id']),meta['native_season'])
         if key in sources:raise ValueError('DUPLICATE_SCOPE_DIRECTORY')
         sources[key]={record['content_sha256']:(root,record)}
+    for record in supplied.get('rejected_directories',[]):
+        req=record['request']
+        key=(str(req['expected_ids']['competition']),req['context']['season'])
+        if key in sources:raise ValueError('DUPLICATE_REJECTED_DIRECTORY')
+        sources[key]={record['content_sha256']:(root,record)}
     row=dict(unit=unit.season+'-'+unit.half,club_id=unit.club_id)
-    diff=compare(db,row,sources,refs.get)
+    diff=compare(db,row,sources,refs.get,scope.get('supplemental',[]))
     if (not diff['league_bound'] or not diff['bound'] or any(diff[k] for k in
             ('unverified','unmatched_canonical','missing_from_candidate','conflicts'))
             or diff['bindings']!=supplied['bindings'] or diff['exceptions']!=scope['exceptions']):

@@ -128,3 +128,29 @@ class HistoricalContracts(unittest.TestCase):
             self.assertEqual(result_pair(f,refs,paths.get)[0],('alpha','bravo'))
             for bad in (dict(f,score='1 - 1'),dict(f,kickoff='2025-05-01T15:00:00Z'),dict(f,competition_key='42')):
                 with self.assertRaises(ValueError):result_pair(bad,refs,paths.get)
+
+    def test_transport_receipts_and_changed_dependencies(self):
+        from ops.cloud.historical_queue import transport_count
+        policy=dict(url='https://example.org/robots.txt',purpose='robots')
+        self.assertEqual(transport_count([policy]),0)
+        self.assertEqual(transport_count([policy,dict(url='https://example.org',purpose='player')]),1)
+        item=task('ACQUIRE_SOURCE','url',['v1'])
+        history=[dict(at=10,outcome='TEMPORARILY_FAILED')]
+        old=dict(item,history=history,attempts=1,status='RETRY',retry_after=42)
+        prior={item['task_id']:old}
+        for i in range(2):
+            next_task=resume(task('ACQUIRE_SOURCE','url',['v2']),prior,41)
+            self.assertEqual(next_task['history'],history)
+            self.assertFalse(eligible(next_task,41))
+            self.assertTrue(eligible(next_task,42))
+            self.assertEqual(next_task['attempts'],1)
+        denied=dict(old,status='EXHAUSTED',attempts=3)
+        self.assertFalse(eligible(resume(task('ACQUIRE_SOURCE','url',['v3']),{item['task_id']:denied}),100))
+
+    def test_publication_reserve(self):
+        from ops.cloud.historical_delivery import publication_workspace
+        from pathlib import Path
+        tmp=Path('scratch')
+        self.assertEqual(publication_workspace(tmp,920981504,340578304,4000000000,3000000000),Path('/dev/shm'))
+        self.assertEqual(publication_workspace(tmp,920981504,3000000000,0,0),tmp)
+        with self.assertRaises(ValueError):publication_workspace(tmp,920981504,340578304,0,3000000000)

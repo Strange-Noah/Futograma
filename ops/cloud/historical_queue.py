@@ -31,6 +31,11 @@ def eligible(t,now):
     return t['status'] in ('READY','RETRY','RUNNING') and t['attempts']<3 and t['retry_after']<=now
 
 
+def transport_count(records):
+    """A robots lookup or a locally blocked request is not a target attempt."""
+    return sum(bool(r.get('url')) and r.get('purpose')!='robots' for r in records)
+
+
 def rank(items,now):
     groups={}
     for t in sorted((v for v in items if eligible(v,now)),
@@ -83,7 +88,7 @@ class Queue:
             persist(self)
             r=handlers[t['task_type']](t)
             source=t['task_type'] in ('ACQUIRE_SOURCE','DISCOVER_SOURCE')
-            if source and r.details.get('attempted') is False and r.status in ('RETRY','BLOCKED','EXHAUSTED'):
+            if source and r.details.get('attempted') is False and not r.details.get('cached') and r.status in ('RETRY','BLOCKED','EXHAUSTED'):
                 r.status='DEFERRED'
             if r.status=='DEFERRED':
                 t['deferred_reason']=r.details.get('reason','WINDOW')
@@ -95,7 +100,8 @@ class Queue:
                 t.pop('deferred_reason',None)
                 t['transport']='CACHE' if r.details.get('cached') else 'REQUESTED'
                 if t['transport']=='REQUESTED':
-                    t.setdefault('history',[]).append(dict(at=t['last'],outcome=r.details.get('outcome',r.status)))
+                    t.setdefault('history',[]).append(dict(at=t['last'],outcome=r.details.get('outcome',r.status),
+                                                         requests=r.details.get('target_requests',1)))
             if not source or t['transport']=='REQUESTED':t['attempts']+=1
             if r.status=='RETRY':
                 if t['attempts']>=3:r.status='EXHAUSTED'
@@ -127,9 +133,13 @@ def resume(t, previous, now=None):
     old=previous.get(t['task_id'])
     if not old:return t
     if old['dependency_fingerprint']!=t['dependency_fingerprint']:
-        if old['status']=='RETRY' and t['task_type'] in ('DISCOVER_SOURCE','ACQUIRE_SOURCE'):
-            return dict(t,status='RETRY',attempts=old['attempts'],retry_after=old['retry_after'],
-                        history=old.get('history',[]),result=old.get('result',{}))
+        if t['task_type'] in ('DISCOVER_SOURCE','ACQUIRE_SOURCE'):
+            fields={k:old[k] for k in ('attempts','history','transport','result','deferred_reason') if k in old}
+            if old['status']=='RETRY':
+                fields.update(status='RETRY',retry_after=old['retry_after'])
+            elif old['attempts']>=3:
+                fields.update(status=old['status'] if old['status'] in CLOSED else 'EXHAUSTED')
+            return dict(t,**fields)
         return t
     if old['status']=='DEFERRED':
         return dict(old,status='READY')

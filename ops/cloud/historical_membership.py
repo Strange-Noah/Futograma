@@ -215,14 +215,18 @@ def registered_profiles(db,groups,assets,store,work,service):
         dates=[item['date']for item in groups[str(pid)]]
         req=SourceRequest('FotMob','player_history',url,'Verified senior history',
                 expected_ids=dict(player=n),context=dict(start=min(dates),cutoff=max(dates),include_club=True),policy='LIVE_ALLOWED')
+        before=len(service.client.records)
         got=service.acquire(req)
+        from ops.cloud.historical_queue import transport_count
+        sent=transport_count(service.client.records[before:])
         if got.outcome=='FOUND':
             meta=got.artifact.metadata
             body=service.store.read(got.artifact)
             capture(pid,n,meta.get('returned_resource_url')or url,meta['response_timestamp'],body,'PUBLIC_PROFILE')
+            result[str(pid)]['target_requests']=sent
         else:
             result[str(pid)]=dict(task=dict(player=pid,native=n,provider='FotMob'),status='RETRY' if got.outcome in
-                    ('TEMPORARILY_FAILED','RATE_LIMITED','BUDGET_EXHAUSTED') else 'EXHAUSTED',reason=got.outcome)
+                    ('TEMPORARILY_FAILED','RATE_LIMITED','BUDGET_EXHAUSTED') or not sent else 'EXHAUSTED',reason=got.outcome,target_requests=sent)
             if got.outcome in ('ACCESS_RESTRICTED','ROBOTS_DISALLOWED','RATE_LIMITED','BUDGET_EXHAUSTED'):break
     return result
 
@@ -260,6 +264,7 @@ def profile_batches(db,groups,archives,store,work,service,handoff,release_id):
             saved=json.loads(path.read_bytes())
             if saved['binding']!=binding:raise ValueError('PROFILE_BATCH_CONFLICT')
             result=saved['records']
+            for v in result.values():v['target_requests']=0
         else:
             directory=work/binding
             directory.mkdir()

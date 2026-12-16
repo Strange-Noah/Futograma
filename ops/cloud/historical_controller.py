@@ -71,6 +71,8 @@ def dimensions(db):
 
 
 def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=False,max_jobs=4):
+    import time
+    started=time.monotonic()
     from pypdf.errors import PdfReadError
     from ops.cloud.historical_acceptance import assess
     from ops.cloud.historical_delivery import retained_store
@@ -155,7 +157,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         for pid in list(recovered):
             if recovered[pid].get('reason')=='BUDGET_EXHAUSTED':del recovered[pid]
         for pid,v in recovered.items():
-            v['attempts']=prior_profiles.get(pid,{}).get('attempts',0)+1
+            v['attempts']=prior_profiles.get(pid,{}).get('attempts',0)+int(bool(v.get('target_requests')))
             if v['attempts']>=3 and v['status']=='RETRY':v['status']='EXHAUSTED'
         for record in recovered.values():
             if record.get('reason')in ('ACCESS_RESTRICTED','ROBOTS_DISALLOWED','RATE_LIMITED'):
@@ -312,7 +314,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         db.execute('BEGIN')
         old=dimensions(db)
         prior_count=db.execute('SELECT COUNT(*) FROM matches').fetchone()[0]
-        available=catalogues.retained_details(work/'previous-captures')
+        available=catalogues.retained_details(ROOT/'.cloud')
         consume_details(db,available)
         first=dimensions(db)
         check(db.execute('SELECT COUNT(*) FROM matches').fetchone()[0]-prior_count==len(additions)
@@ -450,6 +452,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         if 'retained' not in stage:stage['retained']=retained_store(work)
         retained=stage['retained']
         acquired=retained.lookup(request)
+        from ops.cloud.historical_queue import transport_count
+        start_record=len(service.client.records)
         cached=acquired.outcome=='FOUND'
         if cached:
             artifact=hopstore.import_body(request,retained.read(acquired.artifact),acquired.artifact.metadata,acquired.artifact.authority)
@@ -460,11 +464,14 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         elif service.client.calls>=11 or service.bytes>=service.max_bytes:
             return Result('DEFERRED',details=dict(reason='REQUEST_BUDGET',attempted=False))
         else:acquired,obs=service.observe(request)
-        if acquired.outcome=='BUDGET_EXHAUSTED':
+        sent=transport_count(service.client.records[start_record:])
+        if acquired.outcome=='BUDGET_EXHAUSTED' and not sent:
             return Result('DEFERRED',details=dict(reason='REQUEST_BUDGET',attempted=False))
         if acquired.outcome in {'ACCESS_RESTRICTED','ROBOTS_DISALLOWED','RATE_LIMITED'}:
             stage['paused']=acquired.outcome
-        item=dict(request=asdict(request),obligations=targets,cached=cached,outcome=acquired.outcome,reason=acquired.reason,
+        if not cached and not sent:
+            return Result('DEFERRED',details=dict(attempted=False,reason=acquired.reason or acquired.outcome))
+        item=dict(request=asdict(request),obligations=targets,cached=cached,target_requests=sent,outcome=acquired.outcome,reason=acquired.reason,
                   artifact=asdict(acquired.artifact)if acquired.artifact else None,observation=asdict(obs)if obs else None)
         ledger.append(item)
         outcome='DONE' if obs else 'EXHAUSTED' if acquired.outcome in ('NOT_FOUND','ROBOTS_DISALLOWED','ACCESS_RESTRICTED') else 'RETRY'
@@ -481,7 +488,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 child.update(inputs=inputs,inputs_sha256=digest(inputs))
                 offer(child,(req,[hint]))
         if t.get('catalogue_gap'):
-            detail=dict(outcome=acquired.outcome,cached=cached,parser=obs.outcome if obs else None)
+            detail=dict(outcome=acquired.outcome,cached=cached,target_requests=sent,parser=obs.outcome if obs else None)
             if acquired.artifact:detail['sha256']=acquired.artifact.content_sha256
             if obs and obs.outcome in ('PARSED','INCOMPLETE') and obs.native.get('sheets'):
                 outcome,assessment=catalogues.gap_result(request,targets,obs.native)
@@ -499,7 +506,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                     child=task('PARSE_EVIDENCE',[hint['match'],club,src['sha256']],[src,stage['parser']],unit,9,[src['sha256']])
                     child.update(capture=asdict(acquired.artifact),source=src)
                     offer(child,(hint['match'],club,src,acquired.artifact))
-        return Result(outcome,evidence=int(parsed and not cached),details=dict(outcome=acquired.outcome,cached=cached,
+        return Result(outcome,evidence=int(parsed and not cached),details=dict(outcome=acquired.outcome,cached=cached,target_requests=sent,
                        parser=obs.outcome if obs else None))
     def live_side(t):
         mid,cid,src,artifact=material[t['task_id']]
@@ -591,7 +598,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 item['dependency_fingerprint']=digest(plans[k]['dependency'])
             key=item['unit']
             if item['task_type']!='VERIFY_FIXTURE_SCOPE' or rows[key]['unknown_minutes']:continue
-            diff=catalogues.compare(fresh,rows[key],catalogues_by_key,capture)
+            diff=catalogues.compare(fresh,rows[key],catalogues_by_key,capture,exceptional['by_url'].values())
             diff['club_calendar']=team_refs.get(str(rows[key]['club_id']))
             comparisons[key]=diff
             item['dependency_fingerprint']=digest([item['dependency_fingerprint'],catalogues.dependency_view(diff),sha(Path(catalogues.__file__))])
@@ -643,7 +650,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                         material[item['task_id']]=(lines,proof)
                         comparisons.pop(key,None)
                         if not r['unknown_minutes']:
-                            diff=catalogues.compare(db,r,catalogues_by_key,capture)
+                            diff=catalogues.compare(db,r,catalogues_by_key,capture,exceptional['by_url'].values())
                             diff['club_calendar']=team_refs.get(str(r['club_id']))
                             comparisons[key]=diff
                         item['dependency_fingerprint']=digest([lines,proof,r['unknown_minutes'],current])
@@ -725,10 +732,33 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     report['fixture_admission']=dict(added=additions,review=reviews,new_explicit=first[1]-old[1])
     report['catalogue_followup']=[dict(url=t['entity'],status=t['status'],attempts=t['attempts'],
         result=t.get('result',{}).get('details',{})) for t in state['tasks'] if t.get('catalogue_gap')]
+    report['directory_diagnostics']={k:v.get('diagnostics',[]) for k,v in comparisons.items()}
     report['catalogues']={k:{name:len(v[name])for name in ('bound','missing_from_candidate','conflicts','unverified','unmatched_canonical')} for k,v in comparisons.items()}
     report['budget']=dict(max_jobs=max_jobs,job=index,network_bytes=service.bytes+transfer_service.bytes,
                           excludes=['registration','github'],agent_decisions=0)
     report['source_material']=dict(restored=sum(recovered_sources.values()),cached=sum(r.get('cached',False) for r in ledger))
+    from ops.cloud.historical_queue import transport_count
+    active=[t for t in state['tasks'] if t['task_type'] in ('DISCOVER_SOURCE','ACQUIRE_SOURCE')]
+    remaining_sources=[t for t in active if t['status'] not in ('DONE','RETIRED')]
+    clock=time.time()
+    data_facts=sum(counts[n] for n in ('new_matches','new_player_match_rows','minutes_recovered','new_national_matches','new_national_player_rows','management_events'))
+    elapsed=time.monotonic()-started
+    calls_total=report['source_requests']
+    def rate(value,den):return round(value/den,6) if den>0 else None
+    bindings={b['fingerprint'] for d in comparisons.values() for b in d.get('bindings',[])}
+    previous_bindings=set(prior.get('binding_inventory',[]))
+    state['binding_inventory']=sorted(previous_bindings|bindings)
+    state['yield_metrics']=report['yield_metrics']=dict(
+        controller_seconds=round(elapsed,3),facts=data_facts,
+        facts_per_request=rate(data_facts,calls_total),closed_per_request=rate(counts['scope_rows_closed'],calls_total),
+        facts_per_minute=rate(60*data_facts,elapsed),new_bindings=len(bindings-previous_bindings) if 'binding_inventory' in prior else None,
+        bindings_observed=len(bindings),new_ready=len(promotions),new_accepted=report['accepted']-handoff['accepted'],
+        source_states=dict(Counter(t['status'] for t in remaining_sources)),
+        never_attempted=sum(not t['attempts'] for t in remaining_sources),
+        not_due=sum(t['status']=='RETRY' and t['retry_after']>clock for t in remaining_sources),
+        target_requests=transport_count(service.client.records),hop_requests=service.client.calls,
+        robots_requests=sum(v.get('purpose')=='robots' for v in service.client.records),
+        hop_bytes=sum(v.get('size',0) for v in service.client.records))
     if current==initial:
         extra=historical_inputs.retain(store,receipt.release_id,work,ledger,hopstore)
         state['source_sets']=prior_sets+([extra] if extra and extra not in prior_sets else [])

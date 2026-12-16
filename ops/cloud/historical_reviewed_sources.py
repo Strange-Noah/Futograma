@@ -15,7 +15,7 @@ ROUTES={'www.premierleague.com':r'/en/news/\d+(?:/[a-z0-9-]+)?',
         'www.chelseafc.com':r'/en/(?:news/article|match)/[a-z0-9-]+',
         'www.southamptonfc.com':r'/en/news/article/[a-z0-9-]+',
         'www.manutd.com':r'/en/(?:news|matches/mens-team)/[a-z0-9-]+',
-        'www.uefa.com':r'/newsfiles/UNL/\d{4}/\d+_FR\.pdf'}
+        'www.uefa.com':r'/newsfiles/(?:UNL|SuperCup|UCL)/\d{4}/\d+_FR\.pdf'}
 
 
 def approved_url(url):
@@ -106,6 +106,7 @@ def collect(source,service,root,prior,ledger,work):
     for item in source.get('sheets',[]):
         ref=fetch(item['url'])
         if not ref or not ref.get('sha256'):continue
+        if '/SuperCup/' in item['url'] or '/UCL/' in item['url']:continue
         try:
             from pypdf import PdfReader
             from pypdf.errors import PdfReadError
@@ -124,3 +125,21 @@ def collect(source,service,root,prior,ledger,work):
         except (ValueError,PdfReadError,IndexError,KeyError):
             report.append(dict(status='UNREADABLE_REPORT',source=ref))
     return selected,dict(by_url=by_url,reports=report)
+
+
+def final_day(ref,body,year):
+    """A single final, date and edition are attested on the competition's own domain."""
+    if approved_url(ref['url'])!='www.uefa.com' or not urlsplit(ref['url']).path.startswith('/newsfiles/SuperCup/'+str(year)+'/'):
+        raise ValueError('UNVERIFIED_FINAL')
+    path=body(ref['sha256'])
+    if not path or sha(path)!=ref['sha256']:raise ValueError('FINAL_PROOF_CHANGED')
+    from pypdf import PdfReader
+    from pypdf.errors import PdfReadError
+    try:
+        text=' '.join(PdfReader(io.BytesIO(path.read_bytes())).pages[0].extract_text().split())
+    except (PdfReadError,IndexError,KeyError) as e:raise ValueError('NO_FINAL_REPORT') from e
+    dates=re.findall(r'Final\s*[-–]\s*(\w+ \d{1,2} \w+ \d{4})',text)
+    if 'Full Time Report' not in text or len(dates)!=1:raise ValueError('UNPROVEN_FINAL_DATE')
+    when=datetime.strptime(dates[0],'%A %d %B %Y')
+    if when.year!=year or when.strftime('%A')!=dates[0].split()[0]:raise ValueError('WRONG_FINAL_EDITION')
+    return when.date().isoformat()

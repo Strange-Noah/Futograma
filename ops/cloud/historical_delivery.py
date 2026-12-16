@@ -1885,6 +1885,31 @@ def publish_foundation(store, handoff, request, matrix, checkpoint, work, receip
             matches=report['matches'], frozen=len(freeze['player_ids']), freeze_sha256=freeze['freeze_sha256'])
 
 
+def publication_workspace(temp, db_bytes, disk_free, ram_free, shm_free):
+    """Reserve for the gzip, its full download, a second SQLite and a bounded delta."""
+    reserve=db_bytes+512*1024**2
+    if disk_free>=reserve:return temp
+    if shm_free>=reserve and ram_free>=reserve+768*1024**2:
+        return Path('/dev/shm')
+    raise ValueError('HISTORICAL_PUBLISH_CAPACITY_INSUFFICIENT')
+
+
+def publication_path(temp,candidate):
+    import tempfile
+    shared=Path('/dev/shm')
+    avail=0
+    if shared.is_dir() and os.access(shared,os.W_OK) and Path('/proc/meminfo').is_file():
+        m=re.search(r'^MemAvailable:\s+(\d+) kB',Path('/proc/meminfo').read_text(),re.M)
+        if m:avail=int(m[1])*1024
+    location=publication_workspace(temp,candidate.stat().st_size,shutil.disk_usage(temp).free,avail,
+                                   shutil.disk_usage(shared).free if avail else 0)
+    if location!=temp:
+        # Only on the existing ephemeral Actions host. Never move or remove a restore asset.
+        if os.environ.get('GITHUB_ACTIONS')!='true':raise ValueError('EPHEMERAL_ACTIONS_REQUIRED')
+        location=Path(tempfile.mkdtemp(prefix='historical-verify-',dir=location))
+    return location/'candidate.sqlite.gz'
+
+
 def run_delivery(request_path, entry_path, base_checkout):
     handoff, request = read(entry_path), read(request_path)
     ref = handoff['data_ref']
@@ -2325,7 +2350,8 @@ def run_delivery(request_path, entry_path, base_checkout):
     export(candidate, temp / 'verified-output-export', parent, export_pointer, ROOT / 'web')
     receipt('bundle-start', batches=len(batches), rounds=rounds)
     receipt.archive(work)
-    compressed = temp / 'candidate.sqlite.gz'
+    compressed = publication_path(temp,candidate)
+    receipt('publish-reserve', db_bytes=candidate.stat().st_size, temporary_bytes=shutil.disk_usage(compressed.parent).free)
     pack(candidate, compressed)
 
     def evidence(retain):
