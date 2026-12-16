@@ -177,6 +177,17 @@ def rehydrate_children(prior,parser,active_units,active_pairs=None):
         yield item,(request,targets)
 
 
+def restore_gap(item,archived):
+    """Reattach a scheduled request only to a freshly discovered, identical source."""
+    if (not archived.get('catalogue_gap') or archived.get('status')!='RETRY'
+            or archived.get('task_type')!='ACQUIRE_SOURCE' or not archived.get('retry_after')
+            or not item.get('catalogue_gap') or archived['task_id']!=item['task_id']
+            or archived['entity']!=item['entity'] or archived.get('unit')!=item['unit']
+            or not item.get('evidence_refs') or sorted(archived['evidence_refs'])!=sorted(item['evidence_refs'])):
+        raise ValueError('CATALOGUE_RECOVERY_SCOPE_CHANGED')
+    return resume(item,{archived['task_id']:archived})
+
+
 def recover_unfinished(prior,current,active):
     """Recover lost deferred children only for the same published candidate and workflow."""
     if not all(current.get(k) and current[k]==prior.get(k) for k in ('source_sha256','workflow','code')):

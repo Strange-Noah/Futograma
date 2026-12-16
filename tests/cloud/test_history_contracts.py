@@ -189,3 +189,16 @@ class HistoricalContracts(unittest.TestCase):
         self.assertEqual(hint_units(dict(match='one',units=['a','b','b'])),('a','b'))
         for bad in (dict(match='one'),dict(direct,units=['other']),dict(match='one',units='invalid')):
             with self.assertRaises(ValueError):hint_units(bad)
+
+    def test_recover_prior_gap_only_against_same_fresh_directory(self):
+        from ops.cloud.historical_queue import restore_gap
+        first=task('ACQUIRE_SOURCE','example',['old'],priority=4,refs=['proof'])
+        first.update(catalogue_gap=True,status='RETRY',attempts=1,retry_after=120)
+        now=dict(task('ACQUIRE_SOURCE','example',['new'],priority=4,refs=['proof']),catalogue_gap=True)
+        restored=restore_gap(now,first)
+        self.assertEqual(restored['attempts'],1)
+        self.assertEqual(restored['dependency_fingerprint'],now['dependency_fingerprint'])
+        self.assertFalse(eligible(restored,119))
+        self.assertTrue(eligible(restored,120))
+        for changed in (dict(now,evidence_refs=['other']),dict(now,entity='other')):
+            with self.assertRaises(ValueError):restore_gap(changed,first)

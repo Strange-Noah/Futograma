@@ -611,7 +611,12 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         item=task('ACQUIRE_SOURCE',req.url,[targets,sha(Path(catalogues.__file__)),stage['parser']],
                   priority=4,refs=sorted({v['source']['sha256'] for v in targets}))
         item['catalogue_gap']=True
-        if item['task_id'] not in q.tasks:offer(item,(req,targets))
+        if item['task_id'] not in q.tasks:
+            archived=prior.get('pending_directory_recovery',{}).get(item['task_id'])
+            if archived and item['task_id'] not in dormant:
+                from ops.cloud.historical_queue import restore_gap
+                item=restore_gap(item,archived)
+            offer(item,(req,targets))
     q.run(discover,dict(ACQUIRE_SOURCE=search),persist)
     # Rejoin the same durable identity queue whenever fresh detail bodies arrive.
     # Do not promote a changed row on its pre-insert counts or old audit inputs.
@@ -686,6 +691,10 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     q.finish_window(index,changed and index+1<max_jobs)
     state=q.snapshot()
     state['directory_units']=sorted(comparisons)
+    # Never erase an unconsumed reservation if the unit drops out of scope.
+    retained={**prior.get('pending_directory_recovery',{}),**{key:t for key,t in dormant.items()
+              if t.get('catalogue_gap') and t['status']=='RETRY'}}
+    state['pending_directory_recovery']={k:v for k,v in retained.items() if k not in q.tasks}
     state.update(epoch=run,source_sha256=current,code=software,group_count=len(remaining),scope_rows=left,
                  original_rows=original,units=after,plans=plans,checks=checks,profiles=prior.get('profiles'),
                  recovery=dict(epoch=prior.get('epoch'),parent=parent,from_fault=prior.get('fault_run')==run,
