@@ -32,6 +32,11 @@ def city_rows(raw,url,club,season):
 ADAPTERS={'PSG':('www.psg.fr',psg_rows),'Mancity':('www.mancity.com',city_rows)}
 
 
+def season_calendar(ref):
+    """Only parsers that verify native season selection and visible coverage."""
+    return provider_for(ref) in {'PSG'}
+
+
 def provider_for(ref):
     u=urlsplit(ref['url'])
     providers=[k for k,(host,_) in ADAPTERS.items() if host==u.netloc and u.scheme=='https']
@@ -101,7 +106,18 @@ def fixture_bridge(db,row,f,proof,extra=(),body=None):
     if not name or not name[0] or not name_key(name[0]):return None
     from squad_pipeline.canonical_fixture import resolve_entity
     existing=resolve_entity(db,'TEAM','FotMob',provider_id=f[s]['id'])
-    if existing not in (None,key):return None
+    registry=None
+    if existing not in (None,key):
+        # A namespaced provider token is distinct from a conflicting canonical club.
+        # Keep both keys and prove their association for this fixture only.
+        if existing!='fotmob-club:'+str(f[s]['id']):return None
+        named=db.execute("SELECT name FROM canonical_entities WHERE kind='TEAM' AND entity_id=?",(existing,)).fetchone()
+        if not named or not named[0] or not equivalent(named[0],f[s]['name']):return None
+        contradictory=db.execute("""SELECT 1 FROM canonical_provider_entities
+            WHERE kind='TEAM' AND provider='FotMob' AND entity_id IN (?,?) AND provider_id<>?""",
+            (key,existing,str(f[s]['id']))).fetchone()
+        if contradictory:return None
+        registry=dict(key=existing,name=named[0])
     sources=[]
     for provider,mid,e in db.execute("""SELECT provider,provider_match_id,evidence_json FROM canonical_fixture_sources
           WHERE domain='CLUB' AND match_id=?""",(row['match_id'],)):
@@ -117,6 +133,7 @@ def fixture_bridge(db,row,f,proof,extra=(),body=None):
     data=dict(provider='FotMob',native=str(f[s]['id']),canonical=key,side=s,kickoff=instant(f['kickoff']),
               competition=row['competition_id'],fixture=f['provider_match_id'],match=row['match_id'],
               directory=proof['sha256'],corroboration=sorted(sources))
+    if registry:data['registry']=registry
     if bulletin:data['report']=bulletin
     return dict(data,fingerprint=digest(data))
 

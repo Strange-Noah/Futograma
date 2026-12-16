@@ -127,6 +127,17 @@ def compare(db,row,sources,body=None,extra=()):
         ref=reference(db,w['club_id'],row['unit'][:-3].replace('/','-'),body)
         diagnostics.append(dict(official=(ref or {}).get('sha256'),sources=sorted({s[0] for v in scope for s in
             db.execute("SELECT provider FROM canonical_fixture_sources WHERE domain='CLUB' AND match_id=?",(v['match_id'],))})))
+        uncovered=[]
+        for r in scope:
+            sources_for_game=[(p,json.loads(e)) for p,e in db.execute(
+                "SELECT provider,evidence_json FROM canonical_fixture_sources WHERE domain='CLUB' AND match_id=?",(r['match_id'],))]
+            inputs=[list(v) for v in db.execute("""SELECT a.sha256,count(*) FROM squad_observations o
+                JOIN raw_artifacts a ON a.artifact_id=o.artifact_id WHERE o.club_id=? AND o.match_id=?
+                GROUP BY a.sha256""",(w['club_id'],r['match_id']))]
+            if not any(e.get('complete_squad') and e.get('sha256') in {x[0] for x in inputs} for _,e in sources_for_game):
+                uncovered.append(dict(match=r['match_id'],providers=[[p,e.get('sha256'),e.get('url')] for p,e in sources_for_game],
+                    artifacts=inputs,available=[t for t,n in inputs if t and body(t)]))
+        diagnostics.append(dict(replay_required=uncovered))
         for gap in conflicts:
             for r in scope:
                 if r['match_id'] not in gap['candidates']:continue
@@ -170,9 +181,21 @@ def compare(db,row,sources,body=None,extra=()):
                 calendar=verify_calendar(ref,Path(ref['path']),w,[item['fixture'] for item in bound])
                 # A postponed super cup must be positively found in the same season outside this half.
                 for entry in list(hold):
+                    from ops.cloud.historical_official import name_key,season_calendar
+                    if entry[0]=='74':
+                        # A season-filtered official calendar can independently establish
+                        # the entire club window even if a league page ignores its year.
+                        inside=[v for v in calendar if w['start']<=v['date']<w['end_exclusive']]
+                        if (season_calendar(ref) and inside and all(v.get('label') for v in inside)
+                                and not any('supercup' in name_key(v['label']) for v in inside)
+                                and not any(str(t['fixture']['competition_key'])=='74' for t in bound)):
+                            exceptions.append(dict(native_id=74,canonical_edition=row['unit'][:4],
+                                status='NO_CLUB_FIXTURE_IN_VERIFIED_WINDOW',superseded=entry,
+                                source=ref['sha256'],covered=len(inside)))
+                            hold.remove(entry)
+                        continue
                     if entry[0]!='207':continue
-                    from squad_pipeline.live_parse import canon
-                    days=[v['date'] for v in calendar if canon(v.get('label') or '') in ('tropheedeschampions','frenchsupercup','supercoupe','tdc')]
+                    days=[v['date'] for v in calendar if name_key(v.get('label') or '') in ('tropheedeschampions','tropheechampions','frenchsupercup','supercoupe','tdc')]
                     if len(days)==1 and not w['start']<=days[0]<w['end_exclusive']:
                         exceptions.append(dict(native_id=207,canonical_edition=row['unit'][:4],date=days[0],
                                       status='OUTSIDE_WINDOW',superseded=entry,source=ref['sha256']))

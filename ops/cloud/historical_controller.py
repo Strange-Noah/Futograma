@@ -260,10 +260,13 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     # the published responses even when the acquisition task has already terminated.
     reviewed,exceptional=collect(load(root/'historical-reviewed-reports.json') if (root/'historical-reviewed-reports.json').is_file() else None,
                                  service,ROOT/'.cloud',prior,ledger,work)
+    # Opening a minutes obligation must not hide the remaining catalogue gaps.
+    tracked=set(prior.get('directory_units',[]))|{k for k,v in prior.get('checks',{}).items() if v.get('unknown')==0}
+    tracked.update(k for k,r in rows.items() if not r['unknown_minutes'])
     def consume_details(db,available):
         if not available:return
         for key,row in rows.items():
-            if row['data_accepted'] or row['source_ready'] or row['unknown_minutes']:continue
+            if row['data_accepted'] or row['source_ready'] or key not in tracked:continue
             for gap in catalogues.compare(db,row,catalogues_by_key)['missing_from_candidate']:
                 f=gap['fixture']
                 detail=available.get(f['url'])
@@ -597,7 +600,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 material[item['task_id']]=plans[k]
                 item['dependency_fingerprint']=digest(plans[k]['dependency'])
             key=item['unit']
-            if item['task_type']!='VERIFY_FIXTURE_SCOPE' or rows[key]['unknown_minutes']:continue
+            if item['task_type']!='VERIFY_FIXTURE_SCOPE' or (rows[key]['unknown_minutes'] and key not in tracked):continue
             diff=catalogues.compare(fresh,rows[key],catalogues_by_key,capture,exceptional['by_url'].values())
             diff['club_calendar']=team_refs.get(str(rows[key]['club_id']))
             comparisons[key]=diff
@@ -649,7 +652,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                         proof=material[item['task_id']][1]
                         material[item['task_id']]=(lines,proof)
                         comparisons.pop(key,None)
-                        if not r['unknown_minutes']:
+                        if key in tracked or not r['unknown_minutes']:
                             diff=catalogues.compare(db,r,catalogues_by_key,capture,exceptional['by_url'].values())
                             diff['club_calendar']=team_refs.get(str(r['club_id']))
                             comparisons[key]=diff
@@ -682,6 +685,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     index=int(os.environ.get('HIST_BATCH','0'))
     q.finish_window(index,changed and index+1<max_jobs)
     state=q.snapshot()
+    state['directory_units']=sorted(comparisons)
     state.update(epoch=run,source_sha256=current,code=software,group_count=len(remaining),scope_rows=left,
                  original_rows=original,units=after,plans=plans,checks=checks,profiles=prior.get('profiles'),
                  recovery=dict(epoch=prior.get('epoch'),parent=parent,from_fault=prior.get('fault_run')==run,
@@ -733,6 +737,11 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     report['catalogue_followup']=[dict(url=t['entity'],status=t['status'],attempts=t['attempts'],
         result=t.get('result',{}).get('details',{})) for t in state['tasks'] if t.get('catalogue_gap')]
     report['bindings']={k:v['bindings'] for k,v in comparisons.items()}
+    report['directory_status']={k:dict(pending=v['unverified'],exceptions=v['exceptions'],
+            calendar=(v.get('official_calendar') or {}).get('sha256'),
+            bound_ids=[x['fixture']['provider_match_id'] for x in v['bound']],
+            missing_ids=[x['fixture']['provider_match_id'] for x in v['missing_from_candidate']])
+            for k,v in comparisons.items()}
     report['directory_diagnostics']={k:v.get('diagnostics',[]) for k,v in comparisons.items()}
     report['catalogues']={k:{name:len(v[name])for name in ('bound','missing_from_candidate','conflicts','unverified','unmatched_canonical')} for k,v in comparisons.items()}
     report['budget']=dict(max_jobs=max_jobs,job=index,network_bytes=service.bytes+transfer_service.bytes,

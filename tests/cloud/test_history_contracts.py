@@ -88,7 +88,12 @@ class HistoricalContracts(unittest.TestCase):
             for bad in (dict(f,away=dict(id='9',name='Other')),dict(f,score='0 - 1'),
                         dict(f,kickoff='2024-10-10T12:30:00Z')):
                 self.assertIsNone(fixture_bridge(db,r,bad,proof))
-            db.execute("INSERT INTO canonical_provider_entities VALUES('TEAM','FotMob','9','different')")
+            db.execute("INSERT INTO canonical_provider_entities VALUES('TEAM','FotMob','9','fotmob-club:9')")
+            db.execute("INSERT INTO canonical_entities VALUES('TEAM','fotmob-club:9','Deportivo Example')")
+            self.assertEqual(fixture_bridge(db,r,f,proof)['registry']['key'],'fotmob-club:9')
+            db.execute("UPDATE canonical_entities SET name='Incompatible' WHERE entity_id='fotmob-club:9'")
+            self.assertIsNone(fixture_bridge(db,r,f,proof))
+            db.execute("UPDATE canonical_provider_entities SET entity_id='different'")
             self.assertIsNone(fixture_bridge(db,r,f,proof))
         with self.assertRaises(ValueError):provider_for(dict(provider='PSG',url='https://www.psg.fr.example.org/'))
 
