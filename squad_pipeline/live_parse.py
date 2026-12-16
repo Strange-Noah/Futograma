@@ -127,6 +127,16 @@ def torly_detail(raw,r):
 
 def uk_datetime(s):
  s=re.sub(r'(\d)(?:st|nd|rd|th)\b',r'\1',s.strip().rstrip('.'));d=datetime.strptime(s,'%I:%M%p, %A %d %B %Y').replace(tzinfo=ZoneInfo('Europe/London'));return d.astimezone(timezone.utc).isoformat()
+def sky_competition(label, catalog=None):
+ """Match a full provider label after the fixture delimiter. Preserve round text."""
+ found={k for k in COMP if re.search(r'\.\s*'+re.escape(k)+r'\b',label)}
+ if not found:return None
+ if len({COMP[k] for k in found})!=1:raise ParseError('MATCH_COMPETITION_ID_MISMATCH')
+ name=max(found,key=len)
+ if catalog and COMP.get(catalog)!=COMP[name]:
+  raise ParseError('MATCH_COMPETITION_ID_MISMATCH')
+ return name
+
 def sky_detail(raw,r):
  root=Tree(raw).root;headers=root.all('sdc-site-match-header')
  if not headers:raise ParseError('SKY_MATCH_HEADER_MISSING')
@@ -134,10 +144,10 @@ def sky_detail(raw,r):
  if h.attrs.get('data-status')!='4':raise Pending('SKY_NOT_FULL_TIME')
  # Never infer FT from hidden status template labels.
  if 'After Extra Time' in h.one('sdc-site-match-header__detail-fixture').txt():raise Pending('EXTRA_TIME_REVIEW')
- label=h.one('sdc-site-match-header__detail-fixture').txt();comp=next((k for k in sorted(COMP,key=len,reverse=True) if re.search(r'\.\s*'+re.escape(k)+r'\b',label)),None)
+ label=h.one('sdc-site-match-header__detail-fixture').txt();comp=sky_competition(label,(r.get('catalog_candidate') or {}).get('catalog_competition'))
  names=h.all('sdc-site-match-header__team-name-block-target');kick=uk_datetime(h.one('sdc-site-match-header__detail-time').txt());scores=[n.txt() for n in h.all('sdc-site-match-header__team-score-block')]
  if len(names)!=2 or len(scores)!=2:raise ParseError('SKY_TEAM_SCORE_MISSING')
- f=fixture(comp,kick,names[0].txt(),names[1].txt(),'-'.join(scores),src(r));return _sky_lineups(root,f,r)
+ f=fixture(comp,kick,names[0].txt(),names[1].txt(),'-'.join(scores),src(r));f['source_evidence'][0].update(detail_label=label,catalog_competition=(r.get('catalog_candidate') or {}).get('catalog_competition'));return _sky_lineups(root,f,r)
 
 def certified_catalog_side(observed,fixture,side,source):
  c=source.get('catalog_candidate') or {};labels=c.get('catalog_team_labels') or {};label=labels.get(side) or {};other=labels.get('away' if side=='home' else 'home') or {};catalog=c.get('catalog_source') or {}

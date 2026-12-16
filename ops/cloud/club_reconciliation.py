@@ -399,12 +399,12 @@ def resolve_directory(client, claim, club, sheets, end, pages, cache):
     raise ValueError('NO_VERIFIED_PRIMARY_SHEET')
 
 
-def apply(db, archive, cfg, client):
+def apply(db, archive, cfg, client, *, retained_cache=None):
     start,end=cfg['start'],cfg['end']
     scope,sheets=discover(archive,db,start,end)
     tasks=list(db.execute("SELECT * FROM match_retry_queue WHERE match_date BETWEEN ? AND ? AND state!='RESOLVED'",(start,end)))
     tasks.extend(shared_tasks(db, archive, sheets, end))
-    cache={}
+    cache=dict(retained_cache or {})
     if cfg.get('extra'):
         prior=ROOT/'.cloud/extra-replay.tar.gz'
         release.store(release.REF).download(cfg['extra']['asset_id'],prior)
