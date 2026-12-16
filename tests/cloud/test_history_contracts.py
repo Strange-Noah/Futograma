@@ -43,3 +43,65 @@ class HistoricalContracts(unittest.TestCase):
         self.assertEqual(applicability(['2025-01-05'],'2024-07-01','2025-01-01',True),'OUTSIDE_WINDOW')
         self.assertEqual(applicability(['2025-01-05'],'2025-01-01','2025-07-01',True),'APPLICABLE')
         self.assertEqual(applicability([], '2025-07-01','2026-07-01',True,not_held=True),'NOT_HELD')
+
+    def test_returned_edition_and_period(self):
+        from ops.cloud.historical_scope import describe,calendar_exception
+        w=dict(start='2024-07-01',end_exclusive='2025-01-01')
+        def report(native,requested,day):
+            return describe((native,requested),'2024/25',[dict(competition_key=native,
+                            competition_label='Test',kickoff=day+'T12:00:00Z')],w)
+        self.assertEqual(report('207','2024-2025','2025-01-05')['status'],'OUTSIDE_WINDOW')
+        self.assertEqual(report('78','2025','2025-06-17')['canonical_edition'],'2025')
+        with self.assertRaises(ValueError):report('78','2025','2026-06-17')
+        with self.assertRaises(ValueError):report('207','2024-2025','2026-01-05')
+        self.assertIsNone(calendar_exception('78','2024/25'))
+        self.assertEqual(calendar_exception('78','2025/26')['status'],'NOT_HELD')
+
+    def test_page_chain_and_layoff(self):
+        from ops.cloud.historical_scope import validate_chain
+        w=dict(start='2024-07-01',end_exclusive='2025-01-01')
+        def row(i,d):return dict(id=i,status=dict(utcTime=d+'T12:00:00Z'))
+        a=dict(hasMore=True,nextCursor='B',fixtures=[row(1,'2024-08-19')],coverage=dict(w,complete=True,endExclusive=w['end_exclusive']))
+        b=dict(cursor='B',hasMore=False,fixtures=[row(2,'2024-12-22')])
+        self.assertEqual(len(validate_chain([a,b],w)),2)
+        for pages in ([],[a],[a,dict(b,cursor='C')],[a,dict(b,fixtures=[])],
+                      [a,dict(b,fixtures=a['fixtures'])],[dict(a,coverage={}),b],[a,b,b]):
+            with self.assertRaises(ValueError):validate_chain(pages,w)
+
+    def test_binding_rejects_wrong_team_time_and_conflicts(self):
+        import sqlite3
+        from contextlib import closing
+        from ops.cloud.historical_official import fixture_bridge,provider_for
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.executescript("""CREATE TABLE canonical_entities(kind,entity_id,name);
+                    CREATE TABLE canonical_fixture_sources(domain,match_id,provider,provider_match_id,evidence_json);
+                    CREATE TABLE canonical_provider_entities(kind,provider,provider_id,entity_id);
+                    CREATE TABLE canonical_entity_aliases(kind,provider,alias,entity_id);
+                    INSERT INTO canonical_entities VALUES('TEAM','other','Club Deportivo Example');
+                    INSERT INTO canonical_fixture_sources VALUES('CLUB','m','UEFA','a','{"verified":true}');""")
+            r=dict(competition_id=42,match_id='m',home_key='club:1',away_key='other',away_id=None,
+                   kickoff='2024-10-10T12:00:00Z',match_state='COMPLETED',result='1 - 0')
+            f=dict(provider_match_id='5',home=dict(id='1'),away=dict(id='9',name='Deportivo Example'),
+                   kickoff=r['kickoff'],score=r['result'])
+            proof=dict(sha256='f'*64)
+            self.assertEqual(fixture_bridge(db,r,f,proof)['canonical'],'other')
+            for bad in (dict(f,away=dict(id='9',name='Other')),dict(f,score='0 - 1'),
+                        dict(f,kickoff='2024-10-10T12:30:00Z')):
+                self.assertIsNone(fixture_bridge(db,r,bad,proof))
+            db.execute("INSERT INTO canonical_provider_entities VALUES('TEAM','FotMob','9','different')")
+            self.assertIsNone(fixture_bridge(db,r,f,proof))
+        with self.assertRaises(ValueError):provider_for(dict(provider='PSG',url='https://www.psg.fr.example.org/'))
+
+    def test_queue_replay_scheduled_or_attempted(self):
+        q=Queue()
+        offered=[task('DISCOVER_SOURCE',str(i),'fp') for i in range(56)]
+        offered.extend(task('ACQUIRE_SOURCE',str(i+56),'fp') for i in range(19))
+        offered[0].update(attempts=1,retry_after=42,status='RETRY')
+        def skip(t):
+            return Result('DEFERRED',details={'attempted':False,'reason':'REQUEST_BUDGET'})
+        q.run(lambda:offered,dict(ACQUIRE_SOURCE=skip,DISCOVER_SOURCE=skip),lambda _:None)
+        q.finish_window(0,False)
+        snap=q.snapshot()
+        self.assertEqual(len(snap['tasks']),75)
+        self.assertEqual(sum(x['attempts'] for x in snap['tasks']),1)
+        self.assertEqual(Queue(snap).phase(),'WAITING_FOR_RETRY')

@@ -27,14 +27,15 @@ def directory(db,team,window,ref):
     if len(ids)!=1:raise ValueError('AMBIGUOUS_TEAM_BINDING')
     native=ids.pop()
     if ref['url']!='https://www.fotmob.com/teams/'+native+'/fixtures':raise ValueError('TEAM_DIRECTORY_URL')
-    data,_=team_payload(path.read_text(),native)
-    page=data['fixtures']['allFixtures']
-    if not isinstance(page,dict) or page.get('hasMore') is not False or not page.get('fixtures'):
-        raise ValueError('TEAM_PERIOD_UNPROVEN')
-    rows=page['fixtures']
-    dates=[r['status']['utcTime'][:10] for r in rows]
-    if min(dates)>window['start'] or max(dates)<window['end_exclusive']:
-        raise ValueError('TEAM_PERIOD_TRUNCATED')
+    from ops.cloud.historical_scope import team_pages
+    for child in ref.get('pages',[]):local_path(child['path'])
+    rows=team_pages(ref,native,window)
+    from zoneinfo import ZoneInfo
+    def madrid(row):
+        stamp=datetime.fromisoformat(row['status']['utcTime'])
+        if stamp.tzinfo is None:raise ValueError('TEAM_TIMEZONE_REQUIRED')
+        return stamp.astimezone(ZoneInfo('Europe/Madrid')).date().isoformat()
+    dates=list(map(madrid,rows))
     result=[]
     for match,day in zip(rows,dates):
         if not window['start']<=day<window['end_exclusive']:continue

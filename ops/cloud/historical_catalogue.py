@@ -11,6 +11,8 @@ from squad_pipeline.canonical_fixture import instant, score_fields
 from squad_pipeline.international_store import digest
 from squad_pipeline.source_interface import EvidenceStore, SourceService, SourceRequest
 from squad_pipeline.cloud.quality import sha
+from ops.cloud.historical_scope import native_season,calendar_exception,describe,team_pages,edition
+from ops.cloud.historical_official import ADAPTERS,fixture_bridge,reference,official_rows,verify_calendar
 
 # Provider directory identifiers are not necessarily internal competition IDs.
 DOMESTIC={47:(132,133,247),53:(134,207),54:(209,),55:(137,),87:(138,139)}
@@ -28,7 +30,7 @@ def season_scope(db,row):
         (w['club_id'],f'{year}-07-01',f'{year+1}-07-01')) if r[0] in DOMESTIC}
     ids=set(GLOBAL)
     for league in leagues:ids.update((league,*DOMESTIC[league]))
-    return sorted((str(n),str(year+1) if n==78 else f'{year}-{year+1}') for n in ids),len(leagues)==1
+    return sorted((str(n),native_season(n,row['unit'][:-3])) for n in ids if not calendar_exception(n,row['unit'][:-3])),len(leagues)==1
 
 
 def requests(db,rows):
@@ -65,7 +67,7 @@ def index(roots):
     return result
 
 
-def compare(db,row,sources):
+def compare(db,row,sources,body=None):
     w=unit_window(row)
     club=str(w['club_id'])
     dims,league=season_scope(db,row)
@@ -73,6 +75,8 @@ def compare(db,row,sources):
           WHERE f.domain='CLUB' AND ? IN (f.home_key,f.away_key) AND local_date>=? AND local_date<? ORDER BY m.match_id""",
           ('club:'+club,w['start'],w['end_exclusive']))]
     bound,miss,conflicts,hold,used,other=[],[],[],[],[],[]
+    bindings=[]
+    exceptions=[v for n in GLOBAL if (v:=calendar_exception(n,row['unit'][:-3]))]
     for key in dims:
         records=sources.get(key,{})
         if not records:
@@ -89,22 +93,24 @@ def compare(db,row,sources):
             hold.append([*key,str(e)[:100]])
             continue
         fixtures=obs.native['matches']
-        if not fixtures or any(str(f['competition_key'])!=key[0] for f in fixtures):
-            hold.append([*key,'EMPTY_OR_CONFLICTING_EDITION'])
+        try:
+            meta=describe(key,row['unit'][:-3],fixtures,w)
+        except (KeyError,ValueError) as e:
+            hold.append([*key,str(e)[:100]])
             continue
         present=[f for f in fixtures if club in (str(f['home']['id']),str(f['away']['id']))]
-        if not any(key[1].split('-')[0] <= f['kickoff'][:4] <= key[1].split('-')[-1] for f in fixtures):
-            hold.append([*key,'WRONG_DATES'])
-            continue
-        used.append(dict(competition=key[0],season=key[1],capture=proof,observed=len(present)))
+        used.append(dict(competition=key[0],season=key[1],capture=proof,observed=len(present),identity=meta))
         for f in present:
             if not w['start']<=f['kickoff'][:10]<w['end_exclusive']:continue
-            canonical=141 if key[0]=='134' and f['competition_label']=='Coupe de France' else int(key[0])
+            canonical=meta['canonical_id']
             by_date=[x for x in scope if x['competition_id']==canonical and x['local_date']==f['kickoff'][:10]]
             exact=[x for x in by_date if all(match_side(db,x,s,f[s]) for s in ('home','away'))
                    and instant(f['kickoff']) in {instant(x[k]) for k in ('kickoff','scheduled_kickoff') if x[k]}
                    and x['match_state']=='COMPLETED' and x['result'] and f['score']
                    and score_fields(x['result'])==score_fields(f['score'])]
+            if not exact and len(by_date)==1 and (bridge:=fixture_bridge(db,by_date[0],f,proof)):
+                bindings.append(bridge)
+                exact=by_date
             target=dict(fixture=f,source=proof)
             if len(exact)==1:bound.append(dict(target,match=exact[0]['match_id']))
             elif by_date:conflicts.append(dict(target,candidates=[x['match_id'] for x in by_date]))
@@ -112,8 +118,26 @@ def compare(db,row,sources):
     ids=Counter(r['match']for r in bound)
     for r in scope:
         if ids[r['match_id']]!=1:other.append([r['match_id'],r['competition_id'],r['local_date'],ids[r['match_id']]])
-    # Discovery is not an assertion that the competition universe is closed.
-    return dict(window=w,league_bound=league,canonical=len(scope),bound=bound,unmatched_canonical=other,
+    ref=None
+    if body and bound and not (other or miss or conflicts):
+        ref=reference(db,w['club_id'],row['unit'][:-3].replace('/','-'),body)
+        if ref:
+            try:
+                calendar=verify_calendar(ref,Path(ref['path']),w,[item['fixture'] for item in bound])
+                # A postponed super cup must be positively found in the same season outside this half.
+                for entry in list(hold):
+                    if entry[0]!='207':continue
+                    from squad_pipeline.live_parse import canon
+                    days=[v['date'] for v in calendar if canon(v.get('label') or '') in ('tropheedeschampions','frenchsupercup','supercoupe','tdc')]
+                    if len(days)==1 and not w['start']<=days[0]<w['end_exclusive']:
+                        exceptions.append(dict(native_id=207,canonical_edition=row['unit'][:4],date=days[0],
+                                      status='OUTSIDE_WINDOW',superseded=entry,source=ref['sha256']))
+                        hold.remove(entry)
+            except (ValueError,KeyError,TypeError) as exc:
+                ref=None
+                hold.append(['official',row['unit'],str(exc)[:120]])
+    # Require a replayable calendar even after every individual join succeeds.
+    return dict(window=w,league_bound=league,official_calendar=ref,bindings=bindings,exceptions=exceptions,canonical=len(scope),bound=bound,unmatched_canonical=other,
                 missing_from_candidate=miss,conflicts=conflicts,unverified=hold,directories=used)
 
 
@@ -125,7 +149,17 @@ def assemble(candidate,row,comparison,sources,work,universe):
         raise ValueError('INDEPENDENT_CLUB_SEASON_SCOPE_REQUIRED')
     work.mkdir(exist_ok=True)
     store=EvidenceStore(work)
-    supplied=dict(directories=[])
+    from shutil import copyfile
+    ref=comparison.get('official_calendar') or comparison['club_calendar']
+    pages=[ref,*ref.get('pages',[])]
+    scope=dict(kind='official' if comparison.get('official_calendar') else 'team',
+               pages=[{k:v for k,v in p.items() if k not in ('path','pages')} for p in pages],
+               exceptions=comparison['exceptions'])
+    supplied=dict(directories=[],calendar=scope,bindings=comparison['bindings'])
+    (work/'bodies').mkdir(exist_ok=True)
+    for p in pages:
+        if sha(Path(p['path']))!=p['sha256']:raise ValueError('SCOPE_CAPTURE_CHANGED')
+        copyfile(p['path'],work/'bodies'/(p['sha256']+'.response'))
     for d in comparison['directories']:
         key=d['competition'],d['season']
         folder,obj=sources[key][d['capture']['sha256']]
@@ -134,7 +168,7 @@ def assemble(candidate,row,comparison,sources,work,universe):
         body=EvidenceStore(folder).read(original)
         store.import_body(original.request,body,original.metadata,original.authority)
         if original.locator!='bodies/'+original.content_sha256+'.response':raise ValueError('BAD_CAPTURE_PATH')
-        supplied['directories'].append(dict(provider='FotMob',competition=int(key[0]),capture=obj))
+        supplied['directories'].append(dict(provider='FotMob',competition=d['identity']['canonical_id'],identity=d['identity'],capture=obj))
     write(work/'foundation-input.json',supplied)
     verdict=certificate(candidate,row,supplied,SourceService(store,'foundation',set(),max_calls=0))
     write(work/'frozen.json',verdict['population'])
@@ -161,18 +195,12 @@ def team_index(roots):
 
 
 def club_scope(ref,comparison):
-    from squad_pipeline.international_discovery import team_payload
     w=comparison['window']
     team=str(w['club_id'])
     if not ref or ref['url']!='https://www.fotmob.com/teams/'+team+'/fixtures':
         raise ValueError('INDEPENDENT_CLUB_SEASON_SCOPE_REQUIRED')
-    path=Path(ref['path'])
-    if sha(path)!=ref['sha256']:raise ValueError('CLUB_SOURCE_MISMATCH')
-    page=team_payload(path.read_text(),team)[0]['fixtures']['allFixtures']
-    if not isinstance(page,dict) or page.get('hasMore') is not False:raise ValueError('PARTIAL_TEAM_CALENDAR')
-    rows=page['fixtures']
-    dates=[r['status']['utcTime'][:10]for r in rows]
-    if not dates or min(dates)>w['start'] or max(dates)<w['end_exclusive']:raise ValueError('CLUB_PERIOD_TRUNCATED')
+    rows=team_pages(ref,team,w)
+    dates=[r['status']['utcTime'][:10] for r in rows]
     observed=[]
     for row,day in zip(rows,dates):
         if not w['start']<=day<w['end_exclusive'] or row['status'].get('cancelled'):continue
@@ -188,7 +216,9 @@ def club_scope(ref,comparison):
 
 def replay_package(candidate,row,comparison,sources,work):
     import tarfile
-    universe=club_scope(comparison.get('club_calendar'),comparison)
+    if comparison.get('official_calendar'):
+        universe=sorted(d['competition'] for d in comparison['directories'])
+    else:universe=club_scope(comparison.get('club_calendar'),comparison)
     folder=work/'inputs'
     first=assemble(candidate,row,comparison,sources,folder,universe)
     bundle=work/'foundation-evidence.tar.gz'
@@ -225,7 +255,9 @@ def team_routes(db,rows,plans):
 def dependency_view(diff):
     # The worker's absolute checkout and extraction paths are not business inputs.
     ref=diff.get('club_calendar')
-    return dict(diff,club_calendar={k:ref[k] for k in ('url','sha256')} if ref else None)
+    def stable(r):
+        return {k:v for k,v in r.items() if k not in ('path','pages')}|{'pages':[stable(p) for p in r.get('pages',[])]} if r else None
+    return dict(diff,club_calendar=stable(ref),official_calendar=stable(diff.get('official_calendar')))
 
 
 def gap_routes(differences):
@@ -276,20 +308,22 @@ def gap_result(request,obligations,native):
 
 def official_packet(db,row,entry,source,body):
     """Bind a provider gap to an existing official fixture before admitting any row."""
-    from squad_pipeline.live_parse import canon,psg_catalogue
+    from squad_pipeline.live_parse import canon
     f=entry['fixture']
     unit=unit_window(row)
     season=row['unit'][:-3].replace('/','-')
     cid=row['club_id']
-    canonical=141 if str(f['competition_key'])=='134' and f['competition_label']=='Coupe de France' else int(f['competition_key'])
-    keys=list(db.execute("""SELECT c.match_id,s.provider_match_id,s.evidence_json
+    native=str(f['competition_key'])
+    canonical=edition('FotMob',native,row['unit'][:-3],native_season(native,row['unit'][:-3]),f.get('competition_label'))['canonical_id']
+    keys=list(db.execute("""SELECT c.match_id,s.provider_match_id,s.evidence_json,s.provider
          FROM canonical_fixtures c JOIN canonical_field_values k USING(match_id)
          JOIN canonical_fixture_sources s USING(match_id)
-         WHERE c.domain='CLUB' AND s.domain='CLUB' AND s.provider='PSG'
+         WHERE c.domain='CLUB' AND s.domain='CLUB'
          AND k.field='kickoff' AND json_extract(k.value_json,'$')=? AND c.competition_key=?
          AND ? IN (c.home_key,c.away_key)""",(instant(f['kickoff']),str(canonical),'club:'+str(cid))))
+    keys=[x for x in keys if x[3] in ADAPTERS]
     if len(keys)!=1:raise ValueError('UNIQUE_SUPPORTED_OFFICIAL_DIRECTORY_REQUIRED')
-    mid,external,stored=keys[0]
+    mid,external,stored,provider=keys[0]
     if db.execute('SELECT 1 FROM matches WHERE match_id=?',(mid,)).fetchone():
         raise ValueError('EXISTING_MATCH_REVIEW_REQUIRED')
     official=json.loads(stored)
@@ -297,24 +331,23 @@ def official_packet(db,row,entry,source,body):
     page=body(token)
     if not page:raise ValueError('OFFICIAL_DIRECTORY_BODY_REQUIRED')
     if sha(page)!=token:raise RuntimeError('OFFICIAL_CAPTURE_CORRUPT')
-    fixtures=psg_catalogue(page.read_text(),official['url'],cid,season)
-    linked=[item for item in fixtures if str(item['provider_match_id'])==str(external)]
+    scope=dict(provider=provider,season=season,sha256=token,url=official['url'])
+    fixtures=official_rows(scope,page,cid,season)
+    linked=[v for v in fixtures if (v['id']==str(external) or v['id'] is None)
+            and v['time']==instant(f['kickoff']) and v['score']==score_fields(f['score'])
+            and unit['start']<=v['date']<unit['end_exclusive']]
     if len(linked)!=1:raise ValueError('OFFICIAL_IDENTIFIER_CONFLICT')
     item=linked[0]
-    if (item['source_status']!='Played' or instant(item['kickoff'])!=instant(f['kickoff'])
-            or not unit['start']<=item['source_match_date']<unit['end_exclusive']
-            or dict(home_score=int(item['home_score']),away_score=int(item['away_score']))!=score_fields(f['score'])):
-        raise ValueError('OFFICIAL_RESULT_CONFLICT')
-    labels=official['directory_team_labels']
     aliases={}
-    for side in ('home','away'):
-        team=item['teams'][side]
-        if (team['Gender']!='Male' or str(team['id'])!=str(labels[side]['provider_team_id'])
-                or canon(labels[side]['full_name'])!=canon(f[side]['name'])):
-            raise ValueError('OFFICIAL_TEAM_IDENTITY_CONFLICT')
-        aliases[f[side]['name']]=team['Name_official']
-    scope=dict(provider='PSG',season=season,sha256=token,url=official['url'],
-               competition_label=item['competition']['competition_short_name'])
+    for i,side in enumerate(('home','away')):
+        expected=item['names'][i]
+        if item.get('sides'):
+            label=official['directory_team_labels'][side]
+            if str(item['sides'][side]['id'])!=str(label['provider_team_id']):raise ValueError('OFFICIAL_TEAM_IDENTITY_CONFLICT')
+            expected=label['full_name']
+        if canon(expected)!=canon(f[side]['name']):raise ValueError('OFFICIAL_TEAM_IDENTITY_CONFLICT')
+        aliases[f[side]['name']]=item['names'][i]
+    scope['competition_label']=item['label']
     return mid,dict(official=scope,official_team_aliases=aliases,competition=str(f['competition_key']),
             canonical_competition=str(canonical),competition_label=f['competition_label'],
             competition_edition=source['request']['context']['season'],directory=source)
@@ -425,3 +458,36 @@ def retained_details(root):
         req['policy']='ARCHIVE_ONLY'
         result[req['url']][token]=(folder,obj)
     return {key:next(iter(v.values())) for key,v in result.items() if len(v)==1}
+
+
+def replay_calendar(db,unit,supplied,service):
+    """Reconstruct coverage, exclusions and joins from the isolated bundle only."""
+    scope=supplied['calendar']
+    root=service.store.root
+    refs={}
+    for item in scope['pages']:
+        token=item['sha256']
+        if len(token)!=64 or set(token)-set('0123456789abcdef'):raise ValueError('SCOPE_DIGEST_INVALID')
+        path=root/'bodies'/(token+'.response')
+        if sha(path)!=token:raise ValueError('SCOPE_CHANGED')
+        refs[token]=path
+    sources={}
+    for d in supplied['directories']:
+        meta=d['identity']
+        record=d['capture']
+        key=(str(meta['native_id']),meta['native_season'])
+        if key in sources:raise ValueError('DUPLICATE_SCOPE_DIRECTORY')
+        sources[key]={record['content_sha256']:(root,record)}
+    row=dict(unit=unit.season+'-'+unit.half,club_id=unit.club_id)
+    diff=compare(db,row,sources,refs.get)
+    if (not diff['league_bound'] or not diff['bound'] or any(diff[k] for k in
+            ('unverified','unmatched_canonical','missing_from_candidate','conflicts'))
+            or diff['bindings']!=supplied['bindings'] or diff['exceptions']!=scope['exceptions']):
+        raise ValueError('SCOPE_REPLAY_CONFLICT')
+    if scope['kind']=='official':
+        if not diff.get('official_calendar') or diff['official_calendar']['sha256']!=scope['pages'][0]['sha256']:
+            raise ValueError('INDEPENDENT_SEASON_REQUIRED')
+    elif scope['kind']=='team':
+        pages=[dict(p,path=str(refs[p['sha256']])) for p in scope['pages']]
+        club_scope(dict(pages[0],pages=pages[1:]),diff)
+    else:raise ValueError('UNKNOWN_CALENDAR_PATH')

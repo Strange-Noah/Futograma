@@ -104,8 +104,12 @@ def apply_club_fixtures(db, payloads, service, unit, *, verified=None):
         fixtures = payload(service.store.read(artifact(payloads['directory'])).decode())['fixtures']['allMatches']
         originals = {str(row['id']): row for row in fixtures}
         discovered = {item['provider_match_id']: item for item in directory.native['matches']}
-    psg_scope = scope.get('provider') == 'PSG'
-    official = list(official_psg_scores(scope, service, club_id) if psg_scope else official_scores(scope, service))
+    from ops.cloud.historical_official import ADAPTERS,official_rows
+    club_scope=scope.get('provider') in ADAPTERS
+    if club_scope:
+        rows=official_rows(scope,service.store.root/'bodies'/(scope['sha256']+'.response'),club_id,scope['season'])
+        official=[(tuple(map(canon,x['names'])),x['time'],x['score']) for x in rows if x['label']==scope['competition_label']]
+    else:official=list(official_scores(scope, service))
     canonical_competition = str(payloads.get('canonical_competition', expected_competition))
     descriptions = payloads.get('official_team_aliases', {})
     counts = Counter(new_matches=0, new_player_match_rows=0, numeric_rows=0)
@@ -147,7 +151,7 @@ def apply_club_fixtures(db, payloads, service, unit, *, verified=None):
                      path=source_capture.locator, official_scope_sha256=scope['sha256'])
         raw = service.store.read(source_capture)
         packet['fixture']['competition_key'] = canonical_competition
-        if psg_scope:
+        if club_scope:
             packet['provider_fixture']['official_mens_fixture'] = dict(scope='EXACT_OFFICIAL_MENS_CLUB_FIXTURE',
                 provider_match_id=native, match_source_sha256=proof['sha256'], official_source_sha256=scope['sha256'])
         detail = parse_completed_club(raw, proof, packet, club_id)

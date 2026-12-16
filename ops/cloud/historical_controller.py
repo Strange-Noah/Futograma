@@ -20,7 +20,7 @@ from ops.cloud.foundation_hops import plan,bind_retained_hints
 
 def checkpoint_only(store,root,handoff,parent,matrix,records):
     marker=load(root/'HANDOFF_READY')
-    marker.update(expected_parent=parent,actions_url=action())
+    marker.update(expected_parent=parent,actions_url=action(),source_ready=handoff['source_ready'],accepted=handoff['accepted'])
     body=(json.dumps(matrix,ensure_ascii=False,indent=2)+'\n').encode()
     handoff['matrix_file']['sha256']=hashlib.sha256(body).hexdigest()
     return store.publish_foundation_receipt(parent,body,dict(records,**{
@@ -255,6 +255,31 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         return resume(t,dormant)
     # Independent official admission is separate from provider acquisition. Resume from
     # the published responses even when the acquisition task has already terminated.
+    def consume_details(db,available):
+        if not available:return
+        for key,row in rows.items():
+            if row['data_accepted'] or row['source_ready'] or row['unknown_minutes']:continue
+            for gap in catalogues.compare(db,row,catalogues_by_key)['missing_from_candidate']:
+                f=gap['fixture']
+                detail=available.get(f['url'])
+                if not detail:continue
+                refs=[gap['source']['sha256'],detail[1]['content_sha256']]
+                fixture_dependencies=[gap,refs,sha(Path(catalogues.__file__)),stage['parser'],
+                        sorted(r[0]for r in db.execute('SELECT evidence_json FROM canonical_fixture_sources s '
+                            'JOIN canonical_field_values k USING(match_id) WHERE k.field=? AND json_extract(k.value_json,?)=? '
+                            'AND s.domain=?',('kickoff','$',catalogues.instant(f['kickoff']),'CLUB')))]
+                offer(task('VERIFY_IDENTITY',f['url'],fixture_dependencies,key,2,refs),(row,gap,detail))
+        q.run(discover,dict(VERIFY_IDENTITY=admit_gap),persist)
+
+    def current_sheets(db,r,w):
+        return [list(v) for v in db.execute("""SELECT m.competition_id,m.match_id,count(*),sum(s.role='starters'),
+                     sum(p.minutes is null),sum(p.match_id is null) FROM matches m LEFT JOIN squad_observations s
+                     ON s.match_id=m.match_id AND s.club_id=? LEFT JOIN player_match_minutes p
+                     ON p.club_id=s.club_id AND p.match_id=m.match_id AND p.player_id=s.player_id
+                     WHERE ? IN (m.home_id,m.away_id) AND local_date>=? AND local_date<? GROUP BY 1,2 ORDER BY 1,2""",
+                     (r['club_id'],r['club_id'],w['start'],w['end_exclusive']))]
+
+    promotions=[]
     additions=[]
     reviews=[]
     lookup={}
@@ -284,19 +309,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         old=dimensions(db)
         prior_count=db.execute('SELECT COUNT(*) FROM matches').fetchone()[0]
         available=catalogues.retained_details(work/'previous-captures')
-        for key,row in rows.items():
-            if row['data_accepted'] or row['source_ready'] or row['unknown_minutes']:continue
-            for gap in catalogues.compare(db,row,catalogues_by_key)['missing_from_candidate']:
-                f=gap['fixture']
-                detail=available.get(f['url'])
-                if not detail:continue
-                refs=[gap['source']['sha256'],detail[1]['content_sha256']]
-                fixture_dependencies=[gap,refs,sha(Path(catalogues.__file__)),stage['parser'],
-                        sorted(r[0]for r in db.execute('SELECT evidence_json FROM canonical_fixture_sources s '
-                            'JOIN canonical_field_values k USING(match_id) WHERE k.field=? AND json_extract(k.value_json,?)=? '
-                            'AND s.domain=?',('kickoff','$',catalogues.instant(f['kickoff']),'CLUB')))]
-                offer(task('VERIFY_IDENTITY',f['url'],fixture_dependencies,key,2,refs),(row,gap,detail))
-        q.run(discover,dict(VERIFY_IDENTITY=admit_gap),persist)
+        consume_details(db,available)
         first=dimensions(db)
         check(db.execute('SELECT COUNT(*) FROM matches').fetchone()[0]-prior_count==len(additions)
               and [first[i]-old[i] for i in range(3)]==[sum(r['new_player_match_rows'] for r in additions),
@@ -339,12 +352,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 offer(task('VERIFY_NATIONAL_SCOPE',key,record['dependency'],key,6),record)
             else:
                 w=unit_window(r)
-                counts=[list(v) for v in db.execute("""SELECT m.competition_id,m.match_id,count(*),sum(s.role='starters'),
-                     sum(p.minutes is null),sum(p.match_id is null) FROM matches m LEFT JOIN squad_observations s
-                     ON s.match_id=m.match_id AND s.club_id=? LEFT JOIN player_match_minutes p
-                     ON p.club_id=s.club_id AND p.match_id=m.match_id AND p.player_id=s.player_id
-                     WHERE ? IN (m.home_id,m.away_id) AND local_date>=? AND local_date<? GROUP BY 1,2 ORDER BY 1,2""",
-                     (r['club_id'],r['club_id'],w['start'],w['end_exclusive']))]
+                counts=current_sheets(db,r,w)
                 proof=source.get('fixture_certificates',{}).get(key)
                 offer(task('VERIFY_FIXTURE_SCOPE',key,[counts,proof,r['unknown_minutes']],key,6),(counts,proof))
     def fixture(t):
@@ -374,8 +382,19 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             except (KeyError,ValueError)as exc:
                 checks[key]['missing'].append(str(exc)[:140])
                 return Result('BLOCKED',details=checks[key])
-            report,verdict=admit_foundation(dict(unit=key,foundation_evidence=dict(
-                sha256=sha(target/'foundation-evidence.tar.gz'))),row,verdict,candidate)
+            bundle=target/'foundation-evidence.tar.gz'
+            token=sha(bundle)
+            path=target/('foundation-'+token+'.tar.gz')
+            bundle.rename(path)
+            if store.head()[0]!=parent:raise ValueError('HISTORICAL_WRITER_CHANGED')
+            assets=store.api('GET',store.base+'/releases/'+str(receipt.release_id)+'/assets?per_page=100')
+            remote=next((a for a in assets if a['name']==path.name),None) or store.upload(receipt.release_id,path)
+            ref=dict(id=remote['id'],name=path.name,size=path.stat().st_size,sha256=token)
+            replay=target/'remote'
+            replay.mkdir()
+            report,verdict=verify_foundation(store,dict(unit=key,foundation_evidence=ref,
+                    expected_freeze_sha256=verdict['population']['freeze_sha256']),row,candidate,replay)
+        promotions.append(report)
         freeze=verdict['population']
         write(target/('freeze-'+freeze['freeze_sha256']+'.json'),freeze)
         track.setdefault('promoted_freezes',{})[key]=freeze
@@ -568,7 +587,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 item['dependency_fingerprint']=digest(plans[k]['dependency'])
             key=item['unit']
             if item['task_type']!='VERIFY_FIXTURE_SCOPE' or rows[key]['unknown_minutes']:continue
-            diff=catalogues.compare(fresh,rows[key],catalogues_by_key)
+            diff=catalogues.compare(fresh,rows[key],catalogues_by_key,capture)
             diff['club_calendar']=team_refs.get(str(rows[key]['club_id']))
             comparisons[key]=diff
             item['dependency_fingerprint']=digest([item['dependency_fingerprint'],catalogues.dependency_view(diff),sha(Path(catalogues.__file__))])
@@ -580,6 +599,51 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         item['catalogue_gap']=True
         if item['task_id'] not in q.tasks:offer(item,(req,targets))
     q.run(discover,dict(ACQUIRE_SOURCE=search),persist)
+    # Rejoin the same durable identity queue whenever fresh detail bodies arrive.
+    # Do not promote a changed row on its pre-insert counts or old audit inputs.
+    fresh_details=catalogues.retained_details(work/'hops')
+    if fresh_details:
+        prior_n=len(additions)
+        with closing(sqlite3.connect(candidate)) as db,db:
+            db.row_factory=sqlite3.Row
+            db.execute('PRAGMA foreign_keys=ON')
+            db.execute('BEGIN')
+            baseline=dimensions(db)
+            size=db.execute('SELECT COUNT(*) FROM matches').fetchone()[0]
+            consume_details(db,{k:v for k,v in fresh_details.items() if k not in available})
+            new=additions[prior_n:]
+            delta=[sum(v['new_player_match_rows'] for v in new),
+                   sum(v['numeric_rows']+v['unused_verified'] for v in new),sum(v['minutes'] for v in new)]
+            last=dimensions(db)
+            check(db.execute('SELECT COUNT(*) FROM matches').fetchone()[0]==size+len(new)
+                  and [last[i]-baseline[i] for i in range(3)]==delta,'IMMEDIATE_ADMISSION_DIFFERENCE')
+            check(not db.execute('PRAGMA foreign_key_check').fetchone(),'ADMISSION_FOREIGN_KEY')
+        if new:
+            first=tuple(first[i]+delta[i] for i in range(3))
+            inspect(candidate)
+            current=sha(candidate)
+            refresh_matrix(matrix,candidate)
+            with closing(sqlite3.connect(candidate)) as db:
+                db.row_factory=sqlite3.Row
+                after,remaining=dependents(db,matrix['units'],freezes,{registered:roles})
+                for item in scope_tasks:
+                    key=item['unit']
+                    if item['task_type']=='VERIFY_NATIONAL_SCOPE':
+                        rec=assess(db,rows[key],freezes[key],after[key],config,software,policy,current)
+                        plans[key]=material[item['task_id']]=rec
+                        item['dependency_fingerprint']=digest(rec['dependency'])
+                    elif item['task_type']=='VERIFY_FIXTURE_SCOPE':
+                        r=rows[key]
+                        lines=current_sheets(db,r,unit_window(r))
+                        proof=material[item['task_id']][1]
+                        material[item['task_id']]=(lines,proof)
+                        comparisons.pop(key,None)
+                        if not r['unknown_minutes']:
+                            diff=catalogues.compare(db,r,catalogues_by_key,capture)
+                            diff['club_calendar']=team_refs.get(str(r['club_id']))
+                            comparisons[key]=diff
+                        item['dependency_fingerprint']=digest([lines,proof,r['unknown_minutes'],current])
+            receipt('immediate-admission',matches=len(new),rows=delta[0],minutes=delta[2])
     write(work/'catalogues.json',comparisons)
 
     # Rebuild transient compiler inputs even if the national check already finished.
@@ -641,10 +705,17 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         report['scope_review']=inspect_scope(check_db,comparisons)
     report['prior_queue']=reconcile_queue(prior.get('tasks',[]),state['tasks'],ledger)
     old_review=prior.get('exclusion_review',{})
-    if (set(old_review)!=set(handoff['accepted_snapshots']) or any(old_review[k].get('snapshot')!=v['sha256']
+    if (set(old_review)!=set(handoff['accepted_snapshots']) or any(old_review[k].get('revision')!=2 or old_review[k].get('snapshot')!=v['sha256']
             for k,v in handoff['accepted_snapshots'].items())):
-        old_review=review_accepted(handoff['accepted_snapshots'],rows)
+        try:
+            old_review=review_accepted(handoff['accepted_snapshots'],rows,store,work,track['static']['releases'])
+        except (KeyError,ValueError,OSError) as exc:
+            report['review_hold']=str(exc)[:160]
     state['exclusion_review']=report['exclusion_review']=old_review
+    report['promotions']=promotions
+    if promotions:
+        report['foundation_acceptance']=promotions[-1]
+        report['status']='VERIFIED_INCREMENT'
     report['fixture_admission']=dict(added=additions,review=reviews,new_explicit=first[1]-old[1])
     report['catalogue_followup']=[dict(url=t['entity'],status=t['status'],attempts=t['attempts'],
         result=t.get('result',{}).get('details',{})) for t in state['tasks'] if t.get('catalogue_gap')]

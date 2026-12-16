@@ -222,13 +222,15 @@ def check_replayed_squad(db, unit, row, players, capture, service):
         provider_fixture = db.execute("""SELECT 1 FROM canonical_fixture_sources
           WHERE domain='CLUB' AND match_id=? AND provider='FotMob' AND provider_match_id=?""",
                                       (row['match_id'], native)).fetchone()
+        from ops.cloud.historical_official import provider_for,ADAPTERS
+        official_provider=provider_for(independent)
         official_fixture = db.execute("""SELECT 1 FROM canonical_fixture_sources
-          WHERE domain='CLUB' AND match_id=? AND provider='PSG' AND json_extract(evidence_json,'$.sha256')=?
+          WHERE domain='CLUB' AND match_id=? AND provider=? AND json_extract(evidence_json,'$.sha256')=?
             AND json_extract(evidence_json,'$.url')=?""",
-                                      (row['match_id'], independent['sha256'], independent['url'])).fetchone()
+                                      (row['match_id'], official_provider, independent['sha256'], independent['url'])).fetchone()
         if request.provider != 'FotMob' or not provider_fixture or not official_fixture:
             raise ValueError('FOUNDATION_SQUAD_OFFICIAL_FIXTURE_BINDING_REQUIRED')
-        retained_directory(independent, service, 'www.psg.fr')
+        retained_directory(independent, service, ADAPTERS[official_provider][0])
         context = request.context
         fixture = dict(provider_match_id=native, home=dict(id=context['home_id']),
                        away=dict(id=context['away_id']), kickoff=context['kickoff'],
@@ -339,6 +341,9 @@ def certify(db, unit, supplied, service):
         """, ('club:' + own, 'club:' + own, unit.start, unit.end_exclusive)).fetchall()
     matches = {row['match_id']: row for row in scope}
     by_competition = {}
+    if 'calendar' in supplied:
+        from ops.cloud.historical_catalogue import replay_calendar
+        replay_calendar(db,unit,supplied,service)
     for directory in supplied['directories']:
         competition = directory.get('competition')
         if competition is not None:
@@ -380,8 +385,16 @@ def certify(db, unit, supplied, service):
         elif directory['provider'] == 'FotMob':
             request, observation, proof = replay(service, directory['capture'])
             if (request.category != 'competition_history'
-                    or str(request.expected_ids['competition']) != str(competition)
-                    or request.context.get('season') != unit.season[:4] + '-' + str(int(unit.season[:4]) + 1)):
+                    or str(request.expected_ids['competition']) != str(directory.get('identity',{}).get('native_id',competition))):
+                raise ValueError('FOUNDATION_COMPETITION_SEASON_MISMATCH')
+            from ops.cloud.historical_scope import describe
+            from ops.cloud.historical_official import fixture_bridge
+            key=(str(request.expected_ids['competition']),request.context.get('season'))
+            if 'identity' in directory:
+                meta=describe(key,unit.season,observation.native['matches'],dict(start=unit.start,end_exclusive=unit.end_exclusive))
+                if meta['canonical_id']!=competition or directory['identity']!=meta:
+                    raise ValueError('DIRECTORY_MAPPING_CONFLICT')
+            elif key[1]!=unit.season[:4]+'-'+str(int(unit.season[:4])+1):
                 raise ValueError('FOUNDATION_COMPETITION_SEASON_MISMATCH')
             for fixture in observation.native['matches']:
                 sides = tuple(str(fixture[side]['id']) for side in ('home', 'away'))
@@ -392,6 +405,10 @@ def certify(db, unit, supplied, service):
                              if all(match_side(db, row, side, fixture[side]) for side in ('home', 'away'))
                              and instant(kickoff) in {instant(row['kickoff']), instant(row['scheduled_kickoff'])}
                              and score_fields(fixture['score']) == score_fields(row['result'])]
+                if not bound and supplied.get('bindings') and 'calendar' in supplied:
+                    same=[r for r in relevant if r['local_date']==kickoff[:10]]
+                    if len(same)==1 and (bridge:=fixture_bridge(db,same[0],fixture,proof)) and bridge in supplied['bindings']:
+                        bound=same
                 if len(bound) != 1:
                     raise ValueError('FOUNDATION_COMPETITION_FIXTURE_NOT_BOUND:' + fixture['provider_match_id'])
                 found.append((bound[0]['match_id'], proof))

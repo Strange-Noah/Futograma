@@ -2296,6 +2296,21 @@ def run_delivery(request_path, entry_path, base_checkout):
             state=handoff['workstream_checkpoint']['autonomous']
             folder='reports/historical/'+os.environ['GITHUB_RUN_ID']+'/control-'+os.environ.get('HIST_BATCH','0')
             records={'historical-autonomous-receipt.json':report}
+            if report.get('promotions'):
+                if report['source_ready']!=handoff['source_ready']+len(report['promotions']):
+                    raise ValueError('FOUNDATION_INCREMENT_MISMATCH')
+                handoff.update(source_ready=report['source_ready'],latest_foundation_acceptance=report['promotions'][-1])
+                streams=handoff['workstream_checkpoint']
+                streams['foundations'].update(source_ready=report['source_ready'],remaining_units=len(matrix['units'])-report['source_ready'],
+                    status=f"SOURCE_READY_{report['source_ready']}_OF_{len(matrix['units'])}")
+                registry=read(entry_path.parent/streams['foundation_freezes'])
+                for promotion in report['promotions']:
+                    unit=promotion['unit']
+                    if unit in registry['units']:raise ValueError('DUPLICATE_FREEZE')
+                    registry['units'][unit]=streams['promoted_freezes'][unit]
+                    records[folder+'/foundation-'+promotion['freeze_sha256']+'.json']=promotion
+                records[streams['foundation_freezes']]=registry
+                records['historical-foundation-acceptance.json']=report['promotions'][-1]
             for name,checksum in state.get('sidecars',{}).items():
                 if name not in ('directory.json','senior-directory.json','foundation-hop-receipt.json','scope-ledger.json','catalogues.json','coverage-obligations.json') or sha(work/name)!=checksum:
                     raise ValueError('CONTROL_RESPONSE_CHANGED')

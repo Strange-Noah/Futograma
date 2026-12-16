@@ -125,7 +125,11 @@ class Queue:
 
 def resume(t, previous, now=None):
     old=previous.get(t['task_id'])
-    if not old or old['dependency_fingerprint']!=t['dependency_fingerprint']:
+    if not old:return t
+    if old['dependency_fingerprint']!=t['dependency_fingerprint']:
+        if old['status']=='RETRY' and t['task_type'] in ('DISCOVER_SOURCE','ACQUIRE_SOURCE'):
+            return dict(t,status='RETRY',attempts=old['attempts'],retry_after=old['retry_after'],
+                        history=old.get('history',[]),result=old.get('result',{}))
         return t
     if old['status']=='DEFERRED':
         return dict(old,status='READY')
