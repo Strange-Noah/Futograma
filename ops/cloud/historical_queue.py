@@ -99,6 +99,13 @@ class Queue:
             persist(self)
         return self.phase()
 
+    def finish_window(self,index,progress):
+        if index<0 or index>3:raise ValueError('UNBOUND_JOB')
+        if index<3 and progress:return
+        for item in self.tasks.values():
+            if item['status']=='DEFERRED' or eligible(item,time.time()):
+                item.update(status='RETRY',retry_after=int(time.time())+3600)
+
     def snapshot(self):
         return dict(tasks=[dict(x) for x in self.tasks.values()],progress=self.progress,phase=self.phase(),
                     pending=[x['task_id']for x in self.tasks.values()if eligible(x,time.time()) or x['status']=='DEFERRED'],

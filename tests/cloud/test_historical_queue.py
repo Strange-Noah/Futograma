@@ -80,3 +80,13 @@ class Scheduler(unittest.TestCase):
     def test_template_untrusted(self):
         with self.assertRaises(ValueError):compile_acceptance_plan(dict(approval={}),None,None,None)
         self.assertEqual(len(policy()['scripts']),5)
+
+    def test_deferred_attempts_and_last_job(self):
+        for index,progress,phase in [(0,True,'RESOURCE_CHECKPOINT'),(1,False,'WAITING_FOR_RETRY'),(3,True,'WAITING_FOR_RETRY')]:
+            q=Queue()
+            q.run(lambda:[task('DISCOVER_SOURCE','future',1)],dict(DISCOVER_SOURCE=lambda t:Result('DEFERRED')),lambda _:None)
+            q.finish_window(index,progress)
+            state=q.snapshot()
+            self.assertEqual(state['phase'],phase)
+            self.assertEqual(state['tasks'][0]['attempts'],0)
+            self.assertEqual(bool(state['pending']),phase=='RESOURCE_CHECKPOINT')

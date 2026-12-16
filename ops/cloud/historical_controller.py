@@ -434,21 +434,14 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     write(work/'scope-ledger.json',dict(groups=remaining,units=after,plans=plans,checks=checks))
     original=sum(map(len,groups.values()))
     left=sum(len(x['dates'])for x in remaining.values())
+    # Four existing bounded jobs at most. A deferred URL has not made an attempt.
+    changed=bool(last[1]-first[1] or events or q.progress['evidence_progress'] or q.progress['delivery_progress'])
+    q.finish_window(int(os.environ.get('HIST_BATCH','0')),changed)
     state=q.snapshot()
-    # A new runner is not a new network allowance. Request-only holds wait for renewal.
-    deferred=[t for t in state['tasks'] if t['status']=='DEFERRED']
-    if deferred:
-        retry=int(__import__('time').time())+3600
-        for item in deferred:
-            item.update(status='RETRY',retry_after=retry)
-        state=q.snapshot()
     state.update(epoch=run,source_sha256=current,code=software,group_count=len(remaining),scope_rows=left,
                  original_rows=original,units=after,plans=plans,checks=checks,profiles=prior.get('profiles'),
                  recovery=dict(epoch=prior.get('epoch'),parent=parent,from_fault=prior.get('fault_run')==run,
                                cache=len(profiles),refetches=calls),workflow=sha(root/'.github/workflows/data-platform.yml'))
-    if state['phase']=='RESOURCE_CHECKPOINT' and not any([last[1]-first[1],events,q.progress['evidence_progress'],q.progress['delivery_progress']]):
-        state['phase']='WAITING_FOR_RETRY'
-        state['retry_after']=int(__import__('time').time())+3600
     if stage.get('paused') in ('ACCESS_RESTRICTED','ROBOTS_DISALLOWED'):
         state['provider_hold']=dict(policy=sha(ROOT/'squad_pipeline/source_interface.py'),reason=stage['paused'])
     # Partial summaries are not independent acceptance evidence.
