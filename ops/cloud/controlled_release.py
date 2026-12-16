@@ -170,3 +170,44 @@ def pages_pin(raw, signature, trust, digest, *, activation, pointer_head, pointe
     check(is_ancestor(head, pointer_head), "detached activation")
     verify_frontend(manifest, pointer, pointer_head, req["pages_code"], browser)
     return req["pages_code"]
+
+
+def read_control_objects(repo: Path, payload, *, event_name, attempt, runner_sha, live_control):
+    """Inspect objects in an isolated bare fetch, without checkout or filters.
+
+    The protected receiver supplies the original push payload plus runner context
+    and independently refreshes the remote head. Never use a submitted diff.
+    """
+    before, after = payload["before"], payload["after"]
+    check(hex_id(before) and hex_id(after) and after == runner_sha == live_control, "control tip")
+
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "--no-replace-objects", "-C", str(repo), *args], timeout=20)
+
+    def tree(sha):
+        rows = {}
+        for line in git("ls-tree", "-rz", "--full-tree", sha).split(b"\0"):
+            if not line:
+                continue
+            meta, path = line.split(b"\t", 1)
+            name = path.decode("utf-8")
+            check(name not in rows, "duplicate path")
+            rows[name] = tuple(meta.decode("ascii").split())
+        return rows
+
+    def read_input(path):
+        mode, kind, oid = new[path]
+        check((mode, kind) == ("100644", "blob") and hex_id(oid), "regular file required")
+        check(0 < int(git("cat-file", "-s", oid)) <= 4096, "object size")
+        return git("cat-file", "blob", oid)
+
+    parents = tuple(line[7:].decode("ascii") for line in
+                    git("cat-file", "commit", after).split(b"\n\n", 1)[0].splitlines()
+                    if line.startswith(b"parent "))
+    event = Push(payload["repository"]["full_name"], payload["ref"], event_name, attempt,
+                 before, after, live_control, parents, payload["forced"], payload["created"], payload["deleted"])
+    old, new = tree(before), tree(after)
+    raw, sig = read_input(REQUEST), read_input(SIGNATURE)
+    check_push(event, old, new, raw, sig)
+    return raw, sig, dict(event=event, before_tree=old, after_tree=new)

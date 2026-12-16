@@ -138,3 +138,33 @@ class ReleaseTest(unittest.TestCase):
                      dict(pointer=dict(current=dict(current, code_commit="f"*40)))]:
             with self.assertRaises(ValueError):
                 pin(**edit)
+
+    def test_control_commit_from_git_objects(self):
+        with TemporaryDirectory() as root:
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-C", root, "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid",
+                     "-c", "commit.gpgsign=false", *args], text=True).strip()
+            git("init", "-q")
+            git("commit", "-q", "--allow-empty", "-m", "trusted fixture")
+            before = git("rev-parse", "HEAD")
+            data = gate.canonical(dict(self.req, before=before))
+            (Path(root) / "release").mkdir()
+            (Path(root) / gate.REQUEST).write_bytes(data)
+            (Path(root) / gate.SIGNATURE).write_bytes(self.sign(data))
+            git("add", "release")
+            git("commit", "-qm", "review")
+            event = dict(repository=dict(full_name=gate.REPO), ref=gate.CONTROL, before=before,
+                         created=False, deleted=False, forced=False)
+
+            def read():
+                head = git("rev-parse", "HEAD")
+                return gate.read_control_objects(Path(root), dict(event, after=head),
+                                                 event_name="push", attempt=1, runner_sha=head, live_control=head)
+            raw, sig, facts = read()
+            self.assertEqual(self.run_plan(raw, sig, **facts)[4], "promote")
+            (Path(root) / "unexpected").write_text("extra file")
+            git("add", "unexpected")
+            git("commit", "--amend", "-qm", "different tree")
+            with self.assertRaisesRegex(ValueError, "request-only"):
+                read()
