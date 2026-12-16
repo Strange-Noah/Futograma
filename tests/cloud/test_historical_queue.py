@@ -107,3 +107,13 @@ class Scheduler(unittest.TestCase):
         self.assertFalse(list(rehydrate_children(prior,1,set())))
         child['inputs'][0]['resource']='wrong'
         with self.assertRaises(ValueError):list(rehydrate_children(prior,1,{'u'}))
+
+class ControllerBindings(unittest.TestCase):
+    def test_recovery_adapter_survives_processing_fixture_dependencies(self):
+        import ast,inspect
+        from ops.cloud.historical_controller import apply
+        code=ast.parse(inspect.getsource(apply))
+        adapter=next(n.asname or n.name for n in ast.walk(code)
+                     if isinstance(n,ast.alias) and n.name=='historical_inputs')
+        self.assertFalse(any(isinstance(n,ast.Name) and n.id==adapter and isinstance(n.ctx,ast.Store)
+                             for n in ast.walk(code)))

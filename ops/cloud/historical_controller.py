@@ -126,9 +126,9 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     routes={}
     hopstore=EvidenceStore(work/'hops')
     service=SourceService(hopstore,'foundation-hops',{'www.fotmob.com'},max_calls=12,max_bytes=32000000)
-    from ops.cloud import historical_catalogue as catalogues, historical_inputs as inputs
+    from ops.cloud import historical_catalogue as catalogues, historical_inputs
     prior_sets=prior.get('source_sets',[])
-    recovered_sources=inputs.recover(store,[source.get('competition_archive'),*prior_sets],work/'previous-captures')
+    recovered_sources=historical_inputs.recover(store,[source.get('competition_archive'),*prior_sets],work/'previous-captures')
     catalogues_by_key=catalogues.index([ROOT/'.cloud'])
     team_refs=catalogues.team_index([ROOT/'.cloud'])
     comparisons={}
@@ -291,11 +291,11 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 detail=available.get(f['url'])
                 if not detail:continue
                 refs=[gap['source']['sha256'],detail[1]['content_sha256']]
-                inputs=[gap,refs,sha(Path(catalogues.__file__)),stage['parser'],
+                fixture_dependencies=[gap,refs,sha(Path(catalogues.__file__)),stage['parser'],
                         sorted(r[0]for r in db.execute('SELECT evidence_json FROM canonical_fixture_sources s '
                             'JOIN canonical_field_values k USING(match_id) WHERE k.field=? AND json_extract(k.value_json,?)=? '
                             'AND s.domain=?',('kickoff','$',catalogues.instant(f['kickoff']),'CLUB')))]
-                offer(task('VERIFY_IDENTITY',f['url'],inputs,key,2,refs),(row,gap,detail))
+                offer(task('VERIFY_IDENTITY',f['url'],fixture_dependencies,key,2,refs),(row,gap,detail))
         q.run(discover,dict(VERIFY_IDENTITY=admit_gap),persist)
         first=dimensions(db)
         check(db.execute('SELECT COUNT(*) FROM matches').fetchone()[0]-prior_count==len(additions)
@@ -322,7 +322,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     inspect(candidate)
     refresh_matrix(matrix,candidate)
     current=sha(candidate)
-    receipt('historical-increment',rows=last[1]-first[1],events=len(events),minutes=last[2]-first[2])
+    receipt('historical-increment',rows=last[1]-old[1],matches=len(additions),events=len(events),minutes=last[2]-old[2])
     # A continuation restores the same parent once. Subsequent work reads committed facts.
     audit.setdefault('verified_intervals',[]).extend(events)
     for key in after:
@@ -515,7 +515,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     pending.clear()
     for item in scope_tasks:
         if item['task_type']=='DISCOVER_SOURCE':pending.append(item)
-    for child,data in inputs.previous_parses(dormant,ROOT/'.cloud',stage['parser'],{k for k,r in rows.items()if r['unknown_minutes']}):
+    for child,data in historical_inputs.previous_parses(dormant,ROOT/'.cloud',stage['parser'],{k for k,r in rows.items()if r['unknown_minutes']}):
         offer(child,data)
     for child,data in rehydrate_children(dormant,stage['parser'],{k for k,v in rows.items() if v['unknown_minutes']}):
         offer(child,data)
@@ -625,7 +625,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                           excludes=['registration','github'],agent_decisions=0)
     report['source_material']=dict(restored=sum(recovered_sources.values()),cached=sum(r.get('cached',False) for r in ledger))
     if current==initial:
-        extra=inputs.retain(store,receipt.release_id,work,ledger,hopstore)
+        extra=historical_inputs.retain(store,receipt.release_id,work,ledger,hopstore)
         state['source_sets']=prior_sets+([extra] if extra and extra not in prior_sets else [])
         # Persist actual responses even when there is no new SQLite image.
         extras={}
