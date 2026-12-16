@@ -70,7 +70,8 @@ class Queue:
         while True:
             for t in discover():self.offer(t)
             if self.phase()!='CONTINUE':break
-            ready=rank(self.tasks.values(),time.time())
+            ready=rank((x for x in self.tasks.values() if x['task_type'] in handlers),time.time())
+            if not ready:break
             t=min(ready,key=lambda row:(row[0],row[1],row[-1]['unit']==self.last_unit,row[2],row[3]))[-1]
             key=(t['task_id'],t['dependency_fingerprint'])
             if key in seen:
@@ -110,3 +111,31 @@ class Queue:
         return dict(tasks=[dict(x) for x in self.tasks.values()],progress=self.progress,phase=self.phase(),
                     pending=[x['task_id']for x in self.tasks.values()if eligible(x,time.time()) or x['status']=='DEFERRED'],
                     retry_after=min((x['retry_after'] for x in self.tasks.values() if x['status']=='RETRY'),default=None))
+
+
+def resume(t, previous, now=None):
+    old=previous.get(t['task_id'])
+    if not old or old['dependency_fingerprint']!=t['dependency_fingerprint']:
+        return t
+    if old['status']=='DEFERRED':
+        return dict(old,status='READY')
+    # An unattempted budget deferral may have a scheduled wake. Never skip its deadline.
+    if old['status']=='RETRY' and old['retry_after']<=(time.time() if now is None else now):
+        if old.get('result',{}).get('details',{}).get('reason')=='PROVIDER_PAUSED_OR_BUDGET':
+            return dict(t)
+    return dict(old)
+
+
+def rehydrate_children(prior,parser,active_units):
+    from squad_pipeline.source_interface import SourceRequest
+    for old in prior.values():
+        if old['task_type']!='ACQUIRE_SOURCE' or 'inputs' not in old:continue
+        req,targets=old['inputs']
+        if not any(active_units.intersection(h['units']) for h in targets):continue
+        if digest(old['inputs'])!=old['inputs_sha256']:raise ValueError('CHILD_INPUT_MISMATCH')
+        request=SourceRequest(**req)
+        if request.url!=old['entity'] or request.provider!='FotMob' or request.category!='match':
+            raise ValueError('CHILD_SOURCE_MISMATCH')
+        item=task('ACQUIRE_SOURCE',request.url,[targets,parser],priority=9,refs=old['evidence_refs'])
+        item.update(inputs=old['inputs'],inputs_sha256=old['inputs_sha256'])
+        yield item,(request,targets)

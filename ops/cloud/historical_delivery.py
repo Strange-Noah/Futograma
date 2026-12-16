@@ -229,6 +229,7 @@ def overlay_retained_batch(store, handoff, staging, temp):
 def stage(store, handoff, source, temp):
     directory = temp / 'restore'
     verified = verify(store, handoff, directory, source)
+    shutil.copyfile(directory / 'manifest.json', temp / 'verified-parent.json')
     if (verified['source_ready'] != handoff['source_ready'] or
             (handoff.get('matrix_file') and sha(directory / relative_path(handoff['matrix'])) != handoff['matrix_file']['sha256'])):
         matrix_path = directory / relative_path(handoff['matrix'])
@@ -832,6 +833,8 @@ class EvidenceArchiveWriter:
         self.retain = retain
         self.parts = []
         self.records = []
+        self.bound_parts = []
+        self.offset = 0
         self.stream = None
         self.part_size = 0
         self.size = 0
@@ -845,7 +848,7 @@ class EvidenceArchiveWriter:
         while data:
             if self.stream is None or self.part_size == self.limit:
                 self.close()
-                path = self.output / f'historical-evidence-part-{len(self.parts)+1:04d}.gz'
+                path = self.output / f'historical-evidence-part-{self.offset+len(self.parts)+1:04d}.gz'
                 self.parts.append(path)
                 self.stream = path.open('xb')
                 self.part_size = 0
@@ -862,27 +865,22 @@ class EvidenceArchiveWriter:
             if self.retain is not None:
                 path = self.parts[-1]
                 record = self.retain(path)
+                self.bound_parts.append(record)
                 self.records.append({key: record[key] for key in ('name', 'size', 'sha256')})
                 path.unlink()
 
 
-def build_bundle(candidate, progress, matrix, output, retain):
-    files = []
-    archive = EvidenceArchiveWriter(output, retain=retain)
-    with closing(archive), tarfile.open(fileobj=archive, mode='w|gz', compresslevel=4) as package:
-        for path in sorted((ROOT / '.cloud').rglob('*')):
-            if path.is_symlink():
-                raise ValueError('HISTORICAL_SYMLINK_FORBIDDEN')
-            if not path.is_file() or path == candidate or path.name.endswith(('.lock', '.download.gz')):
-                continue
-            rel = str(path.relative_to(ROOT))
-            files.append(dict(path=rel, size=path.stat().st_size, sha256=sha(path)))
-            package.add(path, arcname=rel, recursive=False)
+def build_bundle(candidate, progress, matrix, output, retain, handoff):
+    from ops.cloud.historical_layers import bundle
+    parent = output / 'verified-parent.json'
+    if sha(parent) != handoff['manifest_asset']['sha256']:
+        raise ValueError('PARENT_MANIFEST_CHANGED')
+    files, archive = bundle(ROOT, candidate, read(parent), handoff['evidence_assets'],
+                            EvidenceArchiveWriter(output, retain=retain))
     manifest = output / 'historical-manifest.json'
     write(manifest, dict(files=files, original_workspace=str(ROOT),
              candidate=str(candidate.relative_to(ROOT)), candidate_sha256=sha(candidate),
-             evidence_archive=dict(size=archive.size, sha256=archive.digest.hexdigest(),
-                                   parts=archive.records),
+             evidence_archive=archive,
              units=len(matrix['units']), accepted=progress['accepted'], source_ready=progress['source_ready']))
     retain(manifest)
     return manifest
@@ -2087,7 +2085,7 @@ def run_delivery(request_path, entry_path, base_checkout):
         from ops.cloud.historical_autonomy import apply,exercise_static
         report,candidate,matrix=apply(store,handoff,work,entry_path.parent,checkpoint,config,matrix,receipt,parent,
                  fault=request.get('interrupt_after')=='ACQUIRE_SOURCE' and not follow_head)
-        if request.get('static_regression'):
+        if request.get('static_regression') and not follow_head:
             regression=temp/'isolated-replay'
             regression.mkdir()
             try:
@@ -2308,9 +2306,9 @@ def run_delivery(request_path, entry_path, base_checkout):
     pack(candidate, compressed)
 
     def evidence(retain):
-        manifest = build_bundle(candidate, report, matrix, temp, retain)
+        manifest = build_bundle(candidate, report, matrix, temp, retain, handoff)
         archive_record = read(manifest)['evidence_archive']
-        receipt('bundle-done', archive_bytes=archive_record['size'], parts=len(archive_record['parts']))
+        receipt('bundle-done', added_bytes=archive_record['added_bytes'], archive_bytes=archive_record['size'], parts=len(archive_record['parts']))
 
     def companion(new, assets):
         manifest = temp / 'historical-manifest.json'
@@ -2321,7 +2319,7 @@ def run_delivery(request_path, entry_path, base_checkout):
                      database_asset=assets[compressed.name], manifest_asset=assets[manifest.name],
                      evidence_asset=dict(name='historical-evidence.tar.gz', size=archive_record['size'],
                                          sha256=archive_record['sha256']),
-                     evidence_assets=[assets[part['name']] for part in archive_record['parts']], accepted=report['accepted'],
+                     evidence_assets=archive_record['parts'], accepted=report['accepted'],
                      source_ready=report['source_ready'], accepted_snapshots=snapshots,
                      latest_delivery=report,
                      cloud_acceptance=dict(status='ASSETS_AND_DATABASE_READBACK_PASS',

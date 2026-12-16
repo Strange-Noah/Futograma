@@ -90,3 +90,20 @@ class Scheduler(unittest.TestCase):
             self.assertEqual(state['phase'],phase)
             self.assertEqual(state['tasks'][0]['attempts'],0)
             self.assertEqual(bool(state['pending']),phase=='RESOURCE_CHECKPOINT')
+
+    def test_child_with_completed_parent_and_expiring_budget(self):
+        from ops.cloud.historical_queue import resume,rehydrate_children
+        from squad_pipeline.international_store import digest
+        req=dict(provider='FotMob',url='https://www.fotmob.com/x',category='match',resource='test')
+        targets=[dict(units=['u'])]
+        child=task('ACQUIRE_SOURCE',req['url'],[targets,1])
+        child.update(inputs=[req,targets],inputs_sha256=digest([req,targets]),status='RETRY',retry_after=101,
+                     result=dict(details=dict(reason='PROVIDER_PAUSED_OR_BUDGET')))
+        prior={child['task_id']:child}
+        item,material=next(rehydrate_children(prior,1,{'u'}))
+        self.assertEqual(material[1],targets)
+        self.assertEqual(resume(item,prior,100)['status'],'RETRY')
+        self.assertEqual(resume(item,prior,101)['status'],'READY')
+        self.assertFalse(list(rehydrate_children(prior,1,set())))
+        child['inputs'][0]['resource']='wrong'
+        with self.assertRaises(ValueError):list(rehydrate_children(prior,1,{'u'}))

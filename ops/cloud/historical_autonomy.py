@@ -163,9 +163,28 @@ def exercise_static(store,handoff,config,matrix,work,receipt):
             freeze=prior['frozen_roster']
             check(digest(prior['facts'])==prior['facts_sha256'],'PRIOR_DELIVERY_CORRUPT')
             check(sha(ROOT/accepted[unit]['database'])==accepted[unit]['sha256'],'SNAPSHOT_DRIFT')
-            result=publish_static(store,handoff,config,matrix,work,receipt,[unit],{unit:freeze},regression=True)
+            # Exercise the actual retry scheduler on a copy, never edit the accepted queue.
+            from ops.cloud.historical_controller import static_queue
+            isolated=dict(workstream_checkpoint=dict(autonomous=dict(progress=dict(delivery_progress=0),phase='COMPLETE')))
+            only={unit:accepted[unit]}
+            log={}
+            failed=static_queue(isolated,{},only,log,lambda keys:dict(release=None,results={
+                unit:dict(status='STATIC_DELIVERY_RETRY_REQUIRED',reason='INJECTED_BEFORE_UPLOAD')}))
+            saved=json.dumps(isolated)
+            check(unit in failed['pending'] and unit not in failed['units'],'FAILED_RETRY_LOST')
+            isolated=json.loads(saved)
+            state=isolated['workstream_checkpoint']['autonomous']
+            due=state['static_queue']['retry_after']
+            check(due is not None,'RETRY_NOT_SCHEDULED')
+            # Move the isolated task's clock to its due state without changing process time.
+            state['static_queue']['tasks'][0]['retry_after']=0
+            def replay(selected):
+                return publish_static(store,handoff,config,matrix,work,receipt,selected,{unit:freeze},regression=True)
+            recovered=static_queue(isolated,failed,only,log,replay)
+            check(recovered['units']==[unit] and not recovered['pending'],'RECOVERY_FAILED')
+            result=log['automatic_static'][0]
             actual=result['results'][unit]
             check(actual['status']=='STATIC_EQUIVALENT' and actual['facts_sha256']==prior['facts_sha256'],
                   'REGRESSION_FACTS_CHANGED')
-            return dict(result,regression_only=True,prior=tag)
+            return dict(result,regression_only=True,prior=tag,retry_recovered=True,retry_due=due)
     raise ValueError('NO_VERIFIED_STATIC_FREEZE')

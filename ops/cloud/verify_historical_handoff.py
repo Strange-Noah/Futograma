@@ -121,7 +121,10 @@ def verify(store, handoff, root, code):
         raise ValueError('HANDOFF_MANIFEST_HASH_MISMATCH')
     manifest = json.loads(manifest_file.read_text())
     archive = manifest['evidence_archive']
-    if 'evidence_assets' in handoff:
+    if 'layers' in archive:
+        from ops.cloud.historical_layers import restore
+        evidence_sha, evidence_size = restore(store, root, manifest, handoff['evidence_assets'])
+    elif 'evidence_assets' in handoff:
         parts = handoff['evidence_assets']
         description = [{key: r[key] for key in ('name', 'size', 'sha256')} for r in parts]
         if not description or description != archive.get('parts') or sum(p['size'] for p in parts) != archive['size']:

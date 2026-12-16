@@ -1,0 +1,83 @@
+"""Flat immutable evidence sets. No parent manifest is required to restore."""
+from contextlib import closing
+import shutil
+import tarfile
+from squad_pipeline.cloud.quality import sha
+from squad_pipeline.international_store import digest
+
+
+def bundle(root, candidate, parent, assets, writer):
+    old = parent['evidence_archive']
+    layers = list(old.get('layers', [dict(size=old['size'], sha256=old['sha256'], parts=assets)]))
+    if [p for layer in layers for p in layer['parts']] != assets:
+        raise ValueError('PARENT_PARTS_CHANGED')
+    objects = {}
+    for item in parent['files']:
+        objects.setdefault(item['sha256'], (item.get('layer', 0), item.get('member', item['path'])))
+    files, additions = [], []
+    for path in sorted((root / '.cloud').rglob('*')):
+        if path.is_symlink():
+            raise ValueError('HISTORICAL_SYMLINK_FORBIDDEN')
+        if not path.is_file() or path == candidate or path.name.endswith(('.lock', '.download.gz')):
+            continue
+        rel, key = str(path.relative_to(root)), sha(path)
+        if key not in objects:
+            objects[key] = (len(layers), rel)
+            additions.append((path, rel))
+        group, member = objects[key]
+        files.append(dict(path=rel, size=path.stat().st_size, sha256=key, layer=group, member=member))
+    if additions:
+        writer.offset = max(int(p['name'][-7:-3]) for p in assets)
+        with closing(writer), tarfile.open(fileobj=writer, mode='w|gz', compresslevel=4) as package:
+            for path, rel in additions:
+                package.add(path, arcname=rel, recursive=False)
+        layers.append(dict(size=writer.size, sha256=writer.digest.hexdigest(), parts=writer.bound_parts))
+    # Omit layers with no surviving objects from this manifest only.
+    live = sorted({entry['layer'] for entry in files})
+    layers = [layers[i] for i in live]
+    for entry in files:
+        entry['layer'] = live.index(entry['layer'])
+    parts = [p for group in layers for p in group['parts']]
+    return files, dict(format='flat-v1', layers=layers, sha256=digest(layers), size=sum(g['size'] for g in layers),
+                       parts=parts, added_bytes=writer.size, new_objects=len(additions))
+
+
+def restore(store, root, manifest, assets):
+    from ops.cloud.verify_historical_handoff import EvidenceArchiveReader, relative_path
+    spec = manifest['evidence_archive']
+    layers = spec['layers']
+    parts = [p for layer in layers for p in layer['parts']]
+    if (not parts or spec['format'] != 'flat-v1' or parts != assets or parts != spec['parts']
+            or digest(layers) != spec['sha256'] or sum(p['size'] for p in parts) != spec['size']
+            or len({p['id'] for p in parts}) != len(parts)):
+        raise ValueError('EVIDENCE_PART_MANIFEST_MISMATCH')
+    pending = {}
+    for f in manifest['files']:
+        relative_path(f['member'])
+        pending.setdefault((f['layer'], f['member']), []).append(f)
+    for index, group in enumerate(layers):
+        with closing(EvidenceArchiveReader(store, group['parts'], root)) as stream:
+            with tarfile.open(fileobj=stream, mode='r|gz') as tar:
+                for member in tar:
+                    relative_path(member.name)
+                    if not member.isfile():
+                        raise ValueError('INVALID_EVIDENCE_MEMBER')
+                    source = None
+                    for dest in pending.pop((index, member.name), []):
+                        path = root / relative_path(dest['path'])
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        if dest['size'] != member.size:
+                            raise ValueError('INVALID_EVIDENCE_SIZE')
+                        with path.open('xb') as output:
+                            with (source.open('rb') if source else tar.extractfile(member)) as inp:
+                                shutil.copyfileobj(inp, output)
+                        if sha(path) != dest['sha256']:
+                            raise ValueError('EVIDENCE_MEMBER_HASH_MISMATCH')
+                        source = path
+            while stream.read(1024**2):
+                pass
+            if stream.digest.hexdigest() != group['sha256'] or stream.size != group['size']:
+                raise ValueError('EVIDENCE_LAYER_MISMATCH')
+    if pending:
+        raise ValueError('EVIDENCE_MEMBERS_MISSING')
+    return digest(layers), sum(g['size'] for g in layers)

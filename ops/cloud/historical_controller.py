@@ -10,7 +10,7 @@ from squad_pipeline.cloud.quality import sha,inspect
 from squad_pipeline.international_store import digest
 from squad_pipeline.source_interface import SourceService,EvidenceStore
 from squad_pipeline.live_parse import ParseError
-from ops.cloud.historical_queue import task,Queue,Result
+from ops.cloud.historical_queue import task,Queue,Result,resume,rehydrate_children
 from ops.cloud.historical_match_report import Hold, tasks, apply_side, unpack_reports
 from ops.cloud.historical_routes import alternatives,index_bodies,match_side
 from ops.cloud.historical_membership import profile_tasks,fetch_profile,apply_periods
@@ -142,6 +142,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         with closing(sqlite3.connect(candidate))as conn:
             recovered,batches=profile_batches(conn,remaining_profiles,source.get('directory_archives',{}),
                          store,work,service,handoff,receipt.release_id)
+        for pid in list(recovered):
+            if recovered[pid].get('reason')=='BUDGET_EXHAUSTED':del recovered[pid]
         for pid,v in recovered.items():
             v['attempts']=prior_profiles.get(pid,{}).get('attempts',0)+1
             if v['attempts']>=3 and v['status']=='RETRY':v['status']='EXHAUSTED'
@@ -241,12 +243,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     dormant=q.tasks
     q.tasks={}
     def reopen(t):
-        old=dormant.get(t['task_id'])
-        if old and old['dependency_fingerprint']==t['dependency_fingerprint']:
-            if old['status']=='RETRY' and old.get('result',{}).get('details',{}).get('reason')=='PROVIDER_PAUSED_OR_BUDGET':
-                return dict(t)
-            return dict(old,status='READY') if old['status']=='DEFERRED' else old
-        return t
+        return resume(t,dormant)
     with closing(sqlite3.connect(candidate)) as db,db:
         db.row_factory=sqlite3.Row
         db.execute('PRAGMA foreign_keys=ON')
@@ -322,7 +319,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         return Result(promoted=1,details=checks[key])
     def national(t):
         record=material[t['task_id']]
-        offer(task('BUILD_ACCEPTANCE_PLAN',t['unit'],record['dependency'],t['unit'],7),record)
+        if t['unit'] not in planned:
+            plan_tasks(t['unit'],record)
         return Result('BLOCKED' if record['missing'] else 'DONE',details=dict(missing=record['missing']))
     def compile_plan(t):
         from ops.cloud.historical_acceptance import compile_acceptance_plan
@@ -362,7 +360,9 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         elif service.client.calls>=11 or service.bytes>=service.max_bytes:
             return Result('DEFERRED',details=dict(reason='REQUEST_BUDGET',attempted=False))
         else:acquired,obs=service.observe(request)
-        if acquired.outcome in {'ACCESS_RESTRICTED','ROBOTS_DISALLOWED','RATE_LIMITED','BUDGET_EXHAUSTED'}:
+        if acquired.outcome=='BUDGET_EXHAUSTED':
+            return Result('DEFERRED',details=dict(reason='REQUEST_BUDGET',attempted=False))
+        if acquired.outcome in {'ACCESS_RESTRICTED','ROBOTS_DISALLOWED','RATE_LIMITED'}:
             stage['paused']=acquired.outcome
         item=dict(request=asdict(request),obligations=targets,outcome=acquired.outcome,reason=acquired.reason,
                   artifact=asdict(acquired.artifact)if acquired.artifact else None,observation=asdict(obs)if obs else None)
@@ -376,7 +376,10 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             for hint in links:
                 req=SourceRequest('FotMob','match',hint['url'],'Exact historical fixture from retained player history',
                     expected_ids={'match':hint['provider_match_id']},context=hint['context'],policy='LIVE_ALLOWED')
-                offer(task('ACQUIRE_SOURCE',req.url,[hint,stage['parser']],priority=9,refs=[request.url]),(req,[hint]))
+                inputs=[asdict(req),[hint]]
+                child=task('ACQUIRE_SOURCE',req.url,[[hint],stage['parser']],priority=9,refs=[request.url])
+                child.update(inputs=inputs,inputs_sha256=digest(inputs))
+                offer(child,(req,[hint]))
         if parsed and request.category=='match':
             for hint in targets:
                 for unit in hint['units']:
@@ -410,6 +413,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     pending.clear()
     for item in scope_tasks:
         if item['task_type']=='DISCOVER_SOURCE':pending.append(item)
+    for child,data in rehydrate_children(dormant,stage['parser'],{k for k,v in rows.items() if v['unknown_minutes']}):
+        offer(child,data)
     q.run(discover,dict(DISCOVER_SOURCE=search,ACQUIRE_SOURCE=search,PARSE_EVIDENCE=live_side),persist)
     if any(item['via']=='DIRECTORY' for item in changes):
         inspect(candidate)
@@ -427,6 +432,17 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                     item['dependency_fingerprint']=digest(plans[k]['dependency'])
                 elif item['task_type']=='VERIFY_FIXTURE_SCOPE':
                     item['dependency_fingerprint']=digest([item['dependency_fingerprint'],rows[k]['unknown_minutes']])
+    # Rebuild transient compiler inputs even if the national check already finished.
+    planned=set()
+    def plan_tasks(k,record):
+        planned.add(k)
+        item=task('BUILD_ACCEPTANCE_PLAN',k,[record['dependency'],record['status'],record['missing']],k,7)
+        if record['status']=='READY_TO_COMPILE':
+            # A plan and its private audit live in this disposable job. Rebuild unfinished children.
+            for kind in ('BUILD_ACCEPTANCE_PLAN','RUN_AUDIT','RUN_ACCEPTANCE'):
+                dormant.pop(task(kind,k,None,k)['task_id'],None)
+        offer(item,record)
+    for k,record in plans.items():plan_tasks(k,record)
     pending.extend(t for t in scope_tasks if t['task_type']!='DISCOVER_SOURCE')
     q.run(discover,dict(VERIFY_FIXTURE_SCOPE=fixture,VERIFY_NATIONAL_SCOPE=national,BUILD_ACCEPTANCE_PLAN=compile_plan,
                        RUN_AUDIT=review,RUN_ACCEPTANCE=accept),persist)
@@ -435,7 +451,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     original=sum(map(len,groups.values()))
     left=sum(len(x['dates'])for x in remaining.values())
     # Four existing bounded jobs at most. A deferred URL has not made an attempt.
-    changed=bool(last[1]-first[1] or events or q.progress['evidence_progress'] or q.progress['delivery_progress'])
+    changed=bool(last[1]-first[1] or events or any(b['verified_responses'] and b['requests'] for b in batches) or q.progress['evidence_progress'] or q.progress['delivery_progress'])
     q.finish_window(int(os.environ.get('HIST_BATCH','0')),changed)
     state=q.snapshot()
     state.update(epoch=run,source_sha256=current,code=software,group_count=len(remaining),scope_rows=left,
