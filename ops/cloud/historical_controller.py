@@ -124,14 +124,27 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     hopstore=EvidenceStore(work/'hops')
     service=SourceService(hopstore,'foundation-hops',{'www.fotmob.com'},max_calls=12,max_bytes=32000000)
     ledger=[]
-    from ops.cloud.historical_membership import registered_profiles
+    from ops.cloud.historical_membership import profile_batches
+    batches=[]
     prior_profiles={}
     for path in sorted((ROOT/'.cloud').glob('**/senior-directory.json')):
         prior_profiles.update(load(path))
-    remaining_profiles={pid:items for pid,items in groups.items() if pid not in prior_profiles}
+    if prior.get('control_folder'):
+        path=(root/prior['control_folder']/'senior-directory.json').resolve()
+        if not path.is_relative_to(root.resolve()) or sha(path)!=prior['sidecars']['senior-directory.json']:
+            raise ValueError('PRIOR_DIRECTORY_DIGEST')
+        prior_profiles.update(load(path))
+    import time
+    remaining_profiles={pid:items for pid,items in groups.items() if pid not in prior_profiles or
+                        (prior_profiles[pid].get('status')=='RETRY' and prior_profiles[pid].get('retry_after',0)<=time.time()
+                         and prior_profiles[pid].get('attempts',0)<3)}
     if remaining_profiles and not stage.get('paused'):
         with closing(sqlite3.connect(candidate))as conn:
-            recovered=registered_profiles(conn,remaining_profiles,source.get('directory_archives',{}),store,work,service)
+            recovered,batches=profile_batches(conn,remaining_profiles,source.get('directory_archives',{}),
+                         store,work,service,handoff,receipt.release_id)
+        for pid,v in recovered.items():
+            v['attempts']=prior_profiles.get(pid,{}).get('attempts',0)+1
+            if v['attempts']>=3 and v['status']=='RETRY':v['status']='EXHAUSTED'
         for record in recovered.values():
             if record.get('reason')in ('ACCESS_RESTRICTED','ROBOTS_DISALLOWED','RATE_LIMITED'):
                 stage['paused']=record['reason']
@@ -438,7 +451,15 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         state['retry_after']=int(__import__('time').time())+3600
     if stage.get('paused') in ('ACCESS_RESTRICTED','ROBOTS_DISALLOWED'):
         state['provider_hold']=dict(policy=sha(ROOT/'squad_pipeline/source_interface.py'),reason=stage['paused'])
+    # Partial summaries are not independent acceptance evidence.
     state['static_queue']=prior.get('static_queue',{})
+    for key in list(audit.get('verified_reviews',{})):
+        if key in plans and prior.get('plans',{}).get(key,{}).get('dependency')!=plans[key]['dependency']:
+            audit.setdefault('invalidated_reviews',{})[key]=audit['verified_reviews'].pop(key)
+    audit['ready_units']=sorted(k for k,r in rows.items() if r['source_ready'] and not r['data_accepted'])
+    for batch in batches:
+        batch['events']=sum(str(e['proof']['player_id'])in batch['players'] and e['proof']['source'].startswith('https://www.fotmob.com/')for e in events)
+    state['batches']=batches
     state['senior_history']=dict(archive=sum(type(x.get('origin'))==str and x['origin']!='PUBLIC_PROFILE'for x in prior_profiles.values()),
                                  online=sum(x.get('origin')=='PUBLIC_PROFILE' for x in prior_profiles.values()),
                                  pending=len(set(groups)-set(prior_profiles)))
@@ -449,10 +470,18 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     report=dict(mode='AUTONOMOUS',status='VERIFIED_INCREMENT' if current!=initial else 'CONTROL_ONLY',
         source_ready=sum(bool(r['source_ready'])for r in rows.values()),accepted=sum(bool(r['data_accepted'])for r in rows.values()),
         source_requests=calls+transfer_service.client.calls+service.client.calls+(prior.get('calls',0)if prior.get('fault_run')==run else 0),
-        source_results=dict(Counter(v['outcome']for v in ledger)),profiles=dict(Counter(v['status']for v in profiles.values())),
+        batches=batches,source_results=dict(Counter(v['outcome']for v in ledger)),profiles=dict(Counter(v['status']for v in profiles.values())),
         counts=counts,changes=changes,events=events,phase=state['phase'],progress=state['progress'],recovery=state['recovery'],
         executed=dict(Counter(v['type']for v in q.results)),ordinary_export='PASS',audit_followup=dict(rounds=0),
         run=action(),input_sha256=initial,output_sha256=current)
+    if current==initial:
+        # Persist actual responses even when there is no new SQLite image.
+        extras={}
+        for name in ('directory.json','senior-directory.json','foundation-hop-receipt.json','scope-ledger.json'):
+            path=work/name
+            if not path.is_file():continue
+            extras[name]=sha(path)
+        state['sidecars']=extras
     if report['accepted']!=handoff['accepted']:
         write(checkpoint,dict(load(checkpoint),accepted=report['accepted']))
     write(work/'scope.json',report)

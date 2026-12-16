@@ -2287,8 +2287,15 @@ def run_delivery(request_path, entry_path, base_checkout):
         if report['input_sha256']==report['output_sha256'] and snapshots==handoff['accepted_snapshots']:
             receipt('control-checkpoint',phase=report['phase'])
             receipt.archive(work)
-            published=checkpoint_only(store,entry_path.parent,handoff,parent,matrix,
-                  {'historical-autonomous-receipt.json':report})
+            state=handoff['workstream_checkpoint']['autonomous']
+            folder='reports/historical/'+os.environ['GITHUB_RUN_ID']+'/control-'+os.environ.get('HIST_BATCH','0')
+            records={'historical-autonomous-receipt.json':report}
+            for name,checksum in state.get('sidecars',{}).items():
+                if name not in ('directory.json','senior-directory.json','foundation-hop-receipt.json','scope-ledger.json') or sha(work/name)!=checksum:
+                    raise ValueError('CONTROL_RESPONSE_CHANGED')
+                records[folder+'/'+name]=read(work/name)
+            state['control_folder']=folder
+            published=checkpoint_only(store,entry_path.parent,handoff,parent,matrix,records)
             if report['phase']=='RESOURCE_CHECKPOINT':
                 with open(os.environ['GITHUB_OUTPUT'],'a')as output:print('verified_head='+published,file=output)
             return

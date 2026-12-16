@@ -225,3 +225,59 @@ def registered_profiles(db,groups,assets,store,work,service):
                     ('TEMPORARILY_FAILED','RATE_LIMITED','BUDGET_EXHAUSTED') else 'EXHAUSTED',reason=got.outcome)
             if got.outcome in ('ACCESS_RESTRICTED','ROBOTS_DISALLOWED','RATE_LIMITED','BUDGET_EXHAUSTED'):break
     return result
+
+
+def profile_batches(db,groups,archives,store,work,service,handoff,release_id):
+    """Acquire small reusable batches. No candidate writes before origin and body readback."""
+    from ops.cloud.historical_delivery import download
+    from ops.cloud.historical_batch import write
+    from squad_pipeline.cloud.quality import sha
+    import time
+    entries=sorted(groups,key=lambda p:(-len({x['unit'] for x in groups[p]}),-len(groups[p]),p))
+    remaining=dict(groups)
+    output={}
+    receipts=[]
+    version=sha(Path(__file__))
+    assets={}
+    for page in range(1,11):
+        rows=store.api('GET',store.base+'/releases/'+str(release_id)+'/assets?per_page=100&page='+str(page))
+        assets.update({a['name']:a for a in rows})
+        if len(rows)<100:break
+    else:raise ValueError('CHECKPOINT_LIST_TRUNCATED')
+    while remaining and service.client.calls<10 and service.bytes<service.max_bytes:
+        requested={}
+        for pid in entries:
+            if pid in remaining:requested[pid]=remaining[pid]
+            if len(requested)==2:break
+        binding=digest([handoff['database_sha256'],version,requested,archives])
+        path=work/('senior-'+binding+'.json')
+        before=service.client.calls
+        item=assets.get(path.name)
+        if item:
+            if not item.get('digest','').startswith('sha256:') or item['size']>16000000:
+                raise ValueError('INVALID_PROFILE_BATCH')
+            download(store,dict(item,sha256=item['digest'][7:]),path)
+            saved=json.loads(path.read_bytes())
+            if saved['binding']!=binding:raise ValueError('PROFILE_BATCH_CONFLICT')
+            result=saved['records']
+        else:
+            directory=work/binding
+            directory.mkdir()
+            result=registered_profiles(db,requested,archives,store,directory,service)
+            if not result:break
+            if any(v['status']=='FOUND'for v in result.values()):
+                write(path,dict(binding=binding,records=result))
+                item=store.upload(release_id,path)
+                if store.download(item['id'],None)!=(path.stat().st_size,sha(path)):
+                    raise ValueError('PROFILE_BATCH_READBACK')
+        if not result or not set(result)<=set(requested):raise ValueError('PROFILE_BATCH_SCOPE')
+        for pid,v in result.items():
+            if str(v['task']['player'])!=pid:raise ValueError('PROFILE_BATCH_IDENTITY')
+            if v['status']=='RETRY':v['retry_after']=int(time.time())+3600
+            remaining.pop(pid)
+        output.update(result)
+        receipts.append(dict(binding=binding,asset=item['id']if item else None,sha256=sha(path)if item else None,
+                       requests=service.client.calls-before,players=sorted(result),
+                       verified_responses=sum(v['status']=='FOUND' for v in result.values())))
+        if any(v.get('reason')in ('ACCESS_RESTRICTED','ROBOTS_DISALLOWED','RATE_LIMITED','BUDGET_EXHAUSTED')for v in result.values()):break
+    return output,receipts

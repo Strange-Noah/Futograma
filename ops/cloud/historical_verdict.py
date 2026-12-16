@@ -11,8 +11,13 @@ def verify(source,out,folder):
     plan,freeze,report=map(read,['plan.json','freeze.json','review.json'])
     audit=report['audit']
     metrics=audit['metrics']
+    original=read('audit-private.json')
+    from collections import Counter
+    if (original['metrics']!=metrics or original['stages']!=audit['stages'] or
+            dict(Counter(item['state']for item in original['resolutions']))!=audit['resolution_states']):
+        raise ValueError('REVIEW_RECEIPT_CONFLICT')
     if (sha(source)!=plan['source_sha256'] or report['unit']!=plan['unit'] or not report['source_ready']
-        or not audit['stages'] or not audit['retained_calendar_supplied'] or not audit['official_window_count']
+        or audit['stages']!=['R1','R2','R5','R3_R4','R6'] or not audit['retained_calendar_supplied'] or not audit['official_window_count']
         or not audit['resolution_states'] or set(audit['resolution_states'])!={'RESOLVED'}
         or any(metrics.get(k)!=0 for k in ('source_work_required','conflicts','unperformed_paths'))
         or any(metrics.get(k)for k in ('final_gap_count','accepted_challenges','human_pending','pending'))
@@ -24,7 +29,8 @@ def verify(source,out,folder):
         proof=json.loads(path.read_bytes())
         if sha(path)!=ref['sha256'] or proof['verified'] is not True or proof['unit']!=plan['unit'] or proof['kind']!=k or proof['sqlite_sha256']!=sha(source) or proof['freeze_sha256']!=freeze['freeze_sha256'] or proof['code']!=plan['code']:
             raise ValueError('SCOPE_NOT_VERIFIED')
-    with sqlite3.connect(source.resolve().as_uri()+'?mode=ro',uri=True)as db:
+    from contextlib import closing
+    with closing(sqlite3.connect(source.resolve().as_uri()+'?mode=ro',uri=True))as db:
         verify_scope(db,freeze,freeze['unit'])
     totals=counts(source,freeze['unit'],freeze['player_ids'])
     if totals['club_unknown_minutes'] or totals['national_unknown_minutes']:raise ValueError('UNKNOWN_MINUTES')

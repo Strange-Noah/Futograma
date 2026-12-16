@@ -11,7 +11,7 @@ RULES=('UNIQUE_FREEZE','DATED_MEMBERSHIP','NATIONAL_CALENDAR_CALLUPS_FACTS','R5_
 
 
 def policy():
-    return dict(version='whole-unit-v1',rules=digest(RULES),scripts={name:sha(Path(__file__).with_name(name+'.py'))
+    return dict(version='whole-unit-v1',rules=digest(RULES),engine=sha(ROOT/'squad_pipeline/reconstruction/engine.py'),scripts={name:sha(Path(__file__).with_name(name+'.py'))
         for name in ('historical_acceptance','historical_batch','historical_frozen_scope','historical_delivery','historical_verdict')})
 
 
@@ -73,6 +73,10 @@ def compile_acceptance_plan(record,candidate,freeze,work):
         record['source_sha256']!=sha(candidate) or not record['national'] or record['freeze']!=freeze['freeze_sha256']
         or digest({k:v for k,v in freeze.items()if k!='freeze_sha256'})!=record['freeze']):
         raise ValueError('INVALID_ACCEPTANCE_INPUT')
+    if set(record['national'])!={'membership','calendar','callups','appearances','stable'}:
+        raise ValueError('MISSING_INDEPENDENT_EVIDENCE')
+    if len(set(entry['sha256'] for entry in record['national'].values()))!=5:
+        raise ValueError('DUPLICATE_INDEPENDENT_PROOF')
     folder=work/record['dependency']
     folder.mkdir(exist_ok=True)
     script=folder/'verdict.py'

@@ -171,3 +171,87 @@ class Senior(unittest.TestCase):
         row['endDate']=None
         self.assertFalse(list(senior_periods(db,evidence(),cid)))
         with self.assertRaises(ValueError):list(senior_periods(db,dict(evidence(),sha256='invalid'),cid))
+
+class Publication(unittest.TestCase):
+    def test_verified_release_before_and_after_ref_update(self):
+        from ops.cloud.historical_delivery import HistoricalStore,StaleWriter
+        from unittest.mock import Mock
+        store=HistoricalStore('owner/test','synthetic','codex/historical-test')
+        pointer=dict(current={'version':'unchanged'})
+        live=['old']
+        calls=[]
+        seen={}
+        def endpoint(method,url,data=None):
+            if '/git/commits/'in url:return dict(tree=dict(sha='tree'))
+            if url.endswith('blobs'):
+                seen['body']=data
+                return dict(sha='blob')
+            if url.endswith('trees'):return dict(sha='newtree')
+            if url.endswith('commits'):return dict(sha='new')
+            if method=='PATCH':
+                self.assertFalse(data['force'])
+                live[0]=data['sha']
+                calls.append(live[0])
+                raise Crash()
+            raise AssertionError(url)
+        store.head=Mock(side_effect=lambda:(live[0],pointer))
+        store.api=Mock(side_effect=endpoint)
+        remote=Remote()
+        remote.fail=False
+        with tempfile.TemporaryDirectory()as t:
+            asset=Path(t)/'payload'
+            asset.write_bytes(b'verified')
+            release=remote.api('POST','/releases',dict(tag_name='isolated'))
+            item=remote.upload(release['id'],asset)
+            remote.api('PATCH','/releases/1',dict(draft=False))
+            for stage in ('before','after'):
+                with self.assertRaises(Crash):
+                    self.assertEqual(remote.download(item['id'],None),(8,hashlib.sha256(b'verified').hexdigest()))
+                    self.assertEqual(store.head(),('old',pointer))
+                    if stage=='before':raise Crash()
+                    store.publish_foundation_receipt('old',b'{}',{'receipt.json':{'asset_id':item['id']}})
+            self.assertEqual(store.head(),('new',pointer))
+            with self.assertRaises(StaleWriter):
+                store.publish_foundation_receipt('old',b'{}',{})
+            self.assertEqual(calls,['new'])
+            self.assertEqual(len(remote.files),1)
+
+class Batches(unittest.TestCase):
+    def test_three_batches_interruption_and_reuse(self):
+        from ops.cloud import historical_membership as m
+        from types import SimpleNamespace
+        import shutil
+        calls=[]
+        class Service:
+            client=SimpleNamespace(calls=0)
+            bytes=0
+            max_bytes=32000000
+        svc=Service()
+        def fetch(db,g,*args):
+            svc.client.calls+=2
+            calls.append(sorted(g))
+            return {p:dict(task=dict(player=int(p)),status='FOUND')for p in g}
+        class Storage:
+            base='isolated'
+            files={}
+            def api(self,*a):
+                return [dict(id=n,name=n,digest='sha256:'+hashlib.sha256(v).hexdigest(),size=len(v))for n,v in self.files.items()]
+            def upload(self,r,path):
+                if path.name in self.files:raise AssertionError('DUPLICATE')
+                self.files[path.name]=path.read_bytes()
+                return dict(id=path.name)
+            def download(self,n,dest):
+                v=self.files[n]
+                if dest:dest.write_bytes(v)
+                elif len(self.files)==2:raise Crash()
+                return len(v),hashlib.sha256(v).hexdigest()
+        store=Storage()
+        items={str(k):[dict(unit=str(k%3))]for k in range(6)}
+        def run():
+            with tempfile.TemporaryDirectory()as tmp,patch.object(m,'registered_profiles',side_effect=fetch):
+                return m.profile_batches(None,items,{},store,Path(tmp),svc,dict(database_sha256='a'*64),1)
+        with self.assertRaises(Crash):run()
+        result,receipts=run()
+        self.assertEqual(len(calls),3)
+        self.assertEqual(set(items),set(result))
+        self.assertEqual([r['requests']for r in receipts],[0,0,2])
