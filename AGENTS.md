@@ -8,6 +8,8 @@ GitHub is authoritative. Public **Futograma** owns code, tests, workflow sources
 
 ## 2. Authority and isolation
 
+- Prefer the GitHub connector and existing Actions. Next use only legitimately authenticated CLI or API access with permitted networking. GitHub browser operations require separate explicit authorization. Do not depend on web login, request credentials or bypass permission limits.
+
 - Chat has read-only GitHub access. Work may write only to explicitly authorized personal branches, candidates and reporting scopes. Verify workspace binding, real paths, symlinks, permissions, network, approval policy, repository, remote, ref and worktree before dependent operations. Preserve existing changes and conflicts.
 - The sole local project root is `/Users/strangenoah/Desktop/Futbol` for historical recovery and exceptional copies. No unrelated paths. Document unavoidable tool temporary storage and lifetime. Never bypass access limits or expose private facts, raw evidence, credentials or sensitive configuration publicly.
 - Public main is the stable software line. Private main owns production. Keep production-reports, site and historical branches separate. Use isolated personal branches. Preserve commit ancestry and review changes before merge. Never force-push or remove recovery refs. Preserve teammates’ refs. No production data or pins, protected merges, schedules, deployment changes, settings, other Work sessions, new compute or fees without explicit authority. Check live pointers before proposing changes. Stop only affected operations if a boundary is unclear.
