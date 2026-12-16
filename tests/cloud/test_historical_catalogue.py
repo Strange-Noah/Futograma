@@ -40,3 +40,28 @@ class DirectoryTests(unittest.TestCase):
     def test_stability_requires_closed_audit(self):
         with self.assertRaises(ValueError):
             stable_receipt(dict(stages=['R1','R2','R5','R3_R4','R6'],resolutions=[dict(state='PENDING')]),'dep','freeze')
+
+    def test_missing_sides_share_one_detail_without_promoting_provider_rows(self):
+        from ops.cloud.historical_catalogue import gap_routes,gap_result,dependency_view
+        f=dict(provider_match_id='900',domain='CLUB',url='https://www.fotmob.com/match/900',
+               home=dict(id=1),away=dict(id=2),competition_key='42',kickoff='2001-01-05T18:00:00Z',score='1 - 0')
+        diff={str(i):dict(window=dict(club_id=i,start='2001-01-01',end_exclusive='2001-07-01'),
+                   missing_from_candidate=[dict(fixture=f,source=dict(sha256='a'*64))]) for i in (1,2)}
+        (req,targets),=gap_routes(diff)
+        self.assertEqual(req.context['home_id'],'1')
+        self.assertEqual(len(targets),2)
+        detail=dict(provider_match_id='900',competition_key=42,kickoff_utc=f['kickoff'],score=f['score'],
+                 sheets=[dict(side=k,provider_team_id=i,complete_squad=True,players=[
+                    dict(role='starters' if j<11 else 'bench',minutes=90 if j<11 else 0,
+                    participation_status='STARTER' if j<11 else 'UNUSED_SUBSTITUTE') for j in range(12)])
+                    for i,k in enumerate(('home','away'),1)])
+        self.assertEqual(gap_result(req,targets,detail)[1]['reason'],'OFFICIAL_RESULT_AND_CANONICAL_ROSTER_REQUIRED')
+        self.assertEqual(gap_result(req,targets,dict(detail,score='2 - 0'))[0],'CONFLICT')
+        detail['sheets'][0]['players'][-1]['minutes']=None
+        self.assertEqual(gap_result(req,targets,detail)[1]['reason'],'OPEN_LINEUP_IDENTITY_OR_MINUTES')
+        f['url']='https://invalid.example/match/900'
+        self.assertFalse(list(gap_routes(diff)))
+        def view(path,token):
+            return dependency_view(dict(club_calendar=dict(url='u',path=path,sha256=token)))
+        self.assertEqual(view('a','1'),view('b','1'))
+        self.assertNotEqual(view('a','1'),view('a','2'))

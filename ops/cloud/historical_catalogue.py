@@ -220,3 +220,55 @@ def team_routes(db,rows,plans):
                 targets[token,'NATIONAL'].add(key)
                 linked[team]=token
     return targets,linked
+
+
+def dependency_view(diff):
+    # The worker's absolute checkout and extraction paths are not business inputs.
+    ref=diff.get('club_calendar')
+    return dict(diff,club_calendar={k:ref[k] for k in ('url','sha256')} if ref else None)
+
+
+def gap_routes(differences):
+    """Follow actual edition links once across tracked sides. Never invent an opponent ID."""
+    grouped=defaultdict(list)
+    for key,diff in sorted(differences.items()):
+        for item in diff['missing_from_candidate']:
+            f=item['fixture']
+            native=str(f['provider_match_id'])
+            if (not native.isascii() or not native.isdigit() or f.get('domain')!='CLUB'
+                    or f.get('url')!='https://www.fotmob.com/match/'+native
+                    or str(diff['window']['club_id']) not in [str(f[s]['id']) for s in ('home','away')]
+                    or not diff['window']['start']<=f['kickoff'][:10]<diff['window']['end_exclusive']):
+                continue
+            grouped[native].append(dict(unit=key,fixture=f,source=item['source']))
+    for native,obligations in sorted(grouped.items()):
+        f=obligations[0]['fixture']
+        context=dict(domain='CLUB',home_id=str(f['home']['id']),away_id=str(f['away']['id']),
+                     competition_id=str(f['competition_key']),kickoff=f['kickoff'])
+        yield SourceRequest('FotMob','match',f['url'],'Unmatched official competition fixture',
+                            expected_ids={'match':native},context=context,policy='LIVE_ALLOWED'),obligations
+
+
+def gap_result(request,obligations,native):
+    """A provider lineup cannot substitute for official admission or canonical player binding."""
+    out=dict(match=request.expected_ids['match'],units=sorted({o['unit'] for o in obligations}),
+             directories=sorted({o['source']['sha256'] for o in obligations}))
+    sides={r['side']:r for r in native.get('sheets',())}
+    if len(sides)!=2 or set(sides)!={'home','away'} or len(native['sheets'])!=2:
+        return 'BLOCKED',dict(out,reason='MISSING_TEAM_SHEET')
+    for entry in obligations:
+        f=entry['fixture']
+        if (str(native['provider_match_id'])!=str(f['provider_match_id'])
+                or str(native['competition_key'])!=str(f['competition_key'])
+                or any(str(sides[k]['provider_team_id'])!=str(f[k]['id']) for k in sides)
+                or instant(native['kickoff_utc'])!=instant(f['kickoff'])
+                or not f['score'] or not native.get('score')
+                or score_fields(native['score'])!=score_fields(f['score'])):
+            return 'CONFLICT',dict(out,reason='DIRECTORY_DETAIL_CONFLICT')
+    out['sheets']={k:dict(players=len(s['players']),starters=sum(p['role']=='starters' for p in s['players']),
+                   unknown=sum(p['minutes'] is None or p['participation_status']=='BENCH_PARTICIPATION_UNKNOWN'
+                               for p in s['players'])) for k,s in sides.items()}
+    if (native.get('identity_issues') or any(not s['complete_squad'] for s in sides.values())
+            or any(s['starters']!=11 or s['players']<=11 or s['unknown'] for s in out['sheets'].values())):
+        return 'BLOCKED',dict(out,reason='OPEN_LINEUP_IDENTITY_OR_MINUTES')
+    return 'BLOCKED',dict(out,reason='OFFICIAL_RESULT_AND_CANONICAL_ROSTER_REQUIRED')

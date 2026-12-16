@@ -409,6 +409,15 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 child=task('ACQUIRE_SOURCE',req.url,[[hint],stage['parser']],priority=9,refs=[request.url])
                 child.update(inputs=inputs,inputs_sha256=digest(inputs))
                 offer(child,(req,[hint]))
+        if t.get('catalogue_gap'):
+            detail=dict(outcome=acquired.outcome,cached=cached,parser=obs.outcome if obs else None)
+            if acquired.artifact:detail['sha256']=acquired.artifact.content_sha256
+            if obs and obs.outcome in ('PARSED','INCOMPLETE') and obs.native.get('sheets'):
+                outcome,assessment=catalogues.gap_result(request,targets,obs.native)
+                detail.update(assessment)
+            elif obs:
+                detail['reason']=obs.outcome
+            return Result(outcome,evidence=int(parsed and not cached and outcome!='CONFLICT'),details=detail)
         if parsed and request.category=='match':
             for hint in targets:
                 for unit in hint['units']:
@@ -495,7 +504,15 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             diff=catalogues.compare(fresh,rows[key],catalogues_by_key)
             diff['club_calendar']=team_refs.get(str(rows[key]['club_id']))
             comparisons[key]=diff
-            item['dependency_fingerprint']=digest([item['dependency_fingerprint'],diff,sha(Path(catalogues.__file__))])
+            item['dependency_fingerprint']=digest([item['dependency_fingerprint'],catalogues.dependency_view(diff),sha(Path(catalogues.__file__))])
+    # Parent directory tasks can be DONE while a detail is still deferred or missing.
+    # Discover again from the restored evidence. Share the same capped source service.
+    for req,targets in catalogues.gap_routes(comparisons):
+        item=task('ACQUIRE_SOURCE',req.url,[targets,sha(Path(catalogues.__file__)),stage['parser']],
+                  priority=4,refs=sorted({v['source']['sha256'] for v in targets}))
+        item['catalogue_gap']=True
+        if item['task_id'] not in q.tasks:offer(item,(req,targets))
+    q.run(discover,dict(ACQUIRE_SOURCE=search),persist)
     write(work/'catalogues.json',comparisons)
 
     # Rebuild transient compiler inputs even if the national check already finished.
@@ -552,6 +569,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         counts=counts,changes=changes,events=events,phase=state['phase'],progress=state['progress'],recovery=state['recovery'],
         executed=dict(Counter(v['type']for v in q.results)),ordinary_export='PASS',audit_followup=dict(rounds=0),
         run=action(),input_sha256=initial,output_sha256=current)
+    report['catalogue_followup']=[dict(url=t['entity'],status=t['status'],attempts=t['attempts'],
+        result=t.get('result',{}).get('details',{})) for t in state['tasks'] if t.get('catalogue_gap')]
     report['catalogues']={k:{name:len(v[name])for name in ('bound','missing_from_candidate','conflicts','unverified','unmatched_canonical')} for k,v in comparisons.items()}
     report['budget']=dict(max_jobs=max_jobs,job=index,network_bytes=service.bytes+transfer_service.bytes,
                           excludes=['registration','github'],agent_decisions=0)
