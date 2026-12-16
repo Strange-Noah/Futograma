@@ -341,9 +341,10 @@ def certify(db, unit, supplied, service):
         """, ('club:' + own, 'club:' + own, unit.start, unit.end_exclusive)).fetchall()
     matches = {row['match_id']: row for row in scope}
     by_competition = {}
+    replayed_bindings={}
     if 'calendar' in supplied:
         from ops.cloud.historical_catalogue import replay_calendar
-        replay_calendar(db,unit,supplied,service)
+        replayed_bindings=replay_calendar(db,unit,supplied,service)
     for directory in supplied['directories']:
         competition = directory.get('competition')
         if competition is not None:
@@ -388,7 +389,6 @@ def certify(db, unit, supplied, service):
                     or str(request.expected_ids['competition']) != str(directory.get('identity',{}).get('native_id',competition))):
                 raise ValueError('FOUNDATION_COMPETITION_SEASON_MISMATCH')
             from ops.cloud.historical_scope import describe
-            from ops.cloud.historical_official import fixture_bridge
             key=(str(request.expected_ids['competition']),request.context.get('season'))
             if 'identity' in directory:
                 meta=describe(key,unit.season,observation.native['matches'],dict(start=unit.start,end_exclusive=unit.end_exclusive))
@@ -407,7 +407,7 @@ def certify(db, unit, supplied, service):
                              and score_fields(fixture['score']) == score_fields(row['result'])]
                 if not bound and supplied.get('bindings') and 'calendar' in supplied:
                     same=[r for r in relevant if r['local_date']==kickoff[:10]]
-                    if len(same)==1 and (bridge:=fixture_bridge(db,same[0],fixture,proof)) and bridge in supplied['bindings']:
+                    if len(same)==1 and replayed_bindings.get(fixture['provider_match_id'])==same[0]['match_id']:
                         bound=same
                 if len(bound) != 1:
                     raise ValueError('FOUNDATION_COMPETITION_FIXTURE_NOT_BOUND:' + fixture['provider_match_id'])

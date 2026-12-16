@@ -154,3 +154,33 @@ class HistoricalContracts(unittest.TestCase):
         self.assertEqual(publication_workspace(tmp,920981504,340578304,4000000000,3000000000),Path('/dev/shm'))
         self.assertEqual(publication_workspace(tmp,920981504,3000000000,0,0),tmp)
         with self.assertRaises(ValueError):publication_workspace(tmp,920981504,340578304,0,3000000000)
+
+    def test_report_alias_must_match_retained_header_and_order(self):
+        from unittest.mock import patch
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from ops.cloud.historical_official import report_binding
+        from squad_pipeline.cloud.quality import sha
+        with TemporaryDirectory() as folder:
+            p=Path(folder)/'report'
+            p.write_bytes(b'header-fixture')
+            f=dict(competition_key='42',kickoff='2025-03-04T18:00:00Z',
+                   home=dict(name='Example City'),away=dict(name='Central'))
+            refs=[dict(url='https://www.uefa.com/newsfiles/UCL/2025/456_FR.pdf',sha256=sha(p))]
+            def bind(name='Example',provider='UEFA'):
+                return report_binding({},f,'home',name,[(provider,'456','abc')],refs,lambda token:p)
+            cells=[(90,183,'Example City FC'),(400,184,'Central FC')]
+            with patch('ops.cloud.historical_official.report_sides',return_value=cells):
+                self.assertIsNotNone(bind())
+                self.assertIsNone(bind('Different'))
+                self.assertIsNone(bind(provider='Sky'))
+            with patch('ops.cloud.historical_official.report_sides',return_value=[(90,180,'Central FC'),(400,180,'Example City FC')]):
+                self.assertIsNone(bind())
+
+    def test_direct_and_discovered_routes(self):
+        from ops.cloud.historical_queue import hint_units
+        direct=dict(unit='1:2024/25-H2',match='one',date='2025-03-16')
+        self.assertEqual(hint_units(direct),(direct['unit'],))
+        self.assertEqual(hint_units(dict(match='one',units=['a','b','b'])),('a','b'))
+        for bad in (dict(match='one'),dict(direct,units=['other']),dict(match='one',units='invalid')):
+            with self.assertRaises(ValueError):hint_units(bad)

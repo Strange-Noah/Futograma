@@ -112,7 +112,7 @@ def compare(db,row,sources,body=None,extra=()):
                    and instant(f['kickoff']) in {instant(x[k]) for k in ('kickoff','scheduled_kickoff') if x[k]}
                    and x['match_state']=='COMPLETED' and x['result'] and f['score']
                    and score_fields(x['result'])==score_fields(f['score'])]
-            if not exact and len(by_date)==1 and (bridge:=fixture_bridge(db,by_date[0],f,proof)):
+            if not exact and len(by_date)==1 and (bridge:=fixture_bridge(db,by_date[0],f,proof,extra,body)):
                 bindings.append(bridge)
                 exact=by_date
             target=dict(fixture=f,source=proof)
@@ -147,7 +147,7 @@ def compare(db,row,sources,body=None,extra=()):
                 diagnostics.append(dict(official_error=str(exc)[:120]))
                 ref=None
     if other or miss or conflicts:ref=None
-    supplemental=[]
+    supplemental=[dict(b['report'],path=str(body(b['report']['sha256']))) for b in bindings if b.get('report')]
     for entry in list(hold):
         if entry[0]!='74' or not body:continue
         from ops.cloud.historical_reviewed_sources import final_day
@@ -563,3 +563,4 @@ def replay_calendar(db,unit,supplied,service):
         pages=[dict(p,path=str(refs[p['sha256']])) for p in scope['pages']]
         club_scope(dict(pages[0],pages=pages[1:]),diff)
     else:raise ValueError('UNKNOWN_CALENDAR_PATH')
+    return {b['fixture']:b['match'] for b in diff['bindings']}

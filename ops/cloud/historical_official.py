@@ -88,7 +88,7 @@ def equivalent(a,b):
     return bool((forms(a)&forms(b))-{''})
 
 
-def fixture_bridge(db,row,f,proof):
+def fixture_bridge(db,row,f,proof,extra=(),body=None):
     """No same-day inference. Require the managed side, full UTC, result and a second retained provider."""
     if not row['result'] or not f['score'] or row['match_state']!='COMPLETED':return None
     if instant(row['kickoff'])!=instant(f['kickoff']) or score_fields(row['result'])!=score_fields(f['score']):return None
@@ -98,7 +98,7 @@ def fixture_bridge(db,row,f,proof):
     key=row[s+'_key']
     if key.startswith('club:') or (row[s+'_id'] is not None and str(row[s+'_id'])!=str(f[s]['id'])):return None
     name=db.execute("SELECT name FROM canonical_entities WHERE kind='TEAM' AND entity_id=?",(key,)).fetchone()
-    if not name or not name[0] or not name_key(name[0]) or not equivalent(name[0],f[s]['name']):return None
+    if not name or not name[0] or not name_key(name[0]):return None
     from squad_pipeline.canonical_fixture import resolve_entity
     existing=resolve_entity(db,'TEAM','FotMob',provider_id=f[s]['id'])
     if existing not in (None,key):return None
@@ -110,7 +110,61 @@ def fixture_bridge(db,row,f,proof):
         if provider in {'UEFA','Sky','PSG','LALIGA','Mancity','DFB','BUNDESLIGA'} and mid and item:
             sources.append([provider,str(mid),digest(item)])
     if not sources:return None
+    bulletin=None
+    if not equivalent(name[0],f[s]['name']):
+        bulletin=report_binding(row,f,s,name[0],sources,extra,body)
+        if not bulletin:return None
     data=dict(provider='FotMob',native=str(f[s]['id']),canonical=key,side=s,kickoff=instant(f['kickoff']),
               competition=row['competition_id'],fixture=f['provider_match_id'],match=row['match_id'],
               directory=proof['sha256'],corroboration=sorted(sources))
+    if bulletin:data['report']=bulletin
     return dict(data,fingerprint=digest(data))
+
+
+def report_sides(raw,day):
+    """Only header cells of the verified full-time report can supply the long forms."""
+    from pypdf import PdfReader
+    from pypdf.errors import PdfReadError
+    from io import BytesIO
+    from datetime import date
+    try:
+        page=PdfReader(BytesIO(raw),strict=True).pages[0]
+        if page.rotation or round(page.mediabox.width) not in (595,596):return
+        cells=[]
+        def visitor(value,cm,tm,font,size):
+            if value.strip():
+                cells.append((round(tm[4]*cm[0]+cm[4]),round(float(page.mediabox.height)-tm[5]*cm[3]-cm[5]),
+                              ' '.join(value.split())))
+        page.extract_text(visitor_text=visitor)
+    except (PdfReadError,ValueError,KeyError,IndexError):return
+    label=date.fromisoformat(day).strftime('%d %B %Y')
+    if not any(v=='Full Time Report' and y<135 for x,y,v in cells):return
+    if not any((label in v or ' '+label.lstrip('0') in v) and y<160 for x,y,v in cells):return
+    return [(x,y,v) for x,y,v in cells if 70<y<235 and name_key(v)]
+
+
+def report_binding(row,f,side,keyname,sources,extra,body):
+    if not body or str(f['competition_key'])!='42':return
+    mids={m for p,m,_ in sources if p=='UEFA'}
+    if len(mids)!=1:return
+    mid=next(iter(mids))
+    if not mid.isdigit():return
+    day=f['kickoff'][:10]
+    year=int(day[:4])+int(int(day[5:7])>=7)
+    url=f'https://www.uefa.com/newsfiles/UCL/{year}/{mid}_FR.pdf'
+    refs=[r for r in extra if r['url']==url and r.get('sha256')]
+    if len(refs)!=1:return
+    ref=refs[0]
+    path=body(ref['sha256'])
+    if not path or sha(path)!=ref['sha256']:raise ValueError('REPORT_REPLAY_DIGEST')
+    cells=report_sides(path.read_bytes(),day) or []
+    def terms(v):
+        return [name_key(w)for w in v.split() if name_key(w) and not w.isdigit()]
+    def check(club,label):
+        return equivalent(club,label) or terms(club)==terms(label) and bool(terms(club))
+    pairs=[(home,away) for x,y,home in cells if x<265 and check(f['home']['name'],home)
+           for u,v,away in cells if u>300 and abs(y-v)<=5 and check(f['away']['name'],away)]
+    if len(pairs)!=1:return
+    label=pairs[0][int(side=='away')]
+    if not (equivalent(keyname,label) or name_key(keyname) in terms(label)):return
+    return dict(url=url,sha256=ref['sha256'],teams=list(pairs[0]),match=mid)

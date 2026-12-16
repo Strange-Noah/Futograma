@@ -150,13 +150,24 @@ def resume(t, previous, now=None):
     return dict(old)
 
 
+def hint_units(hint):
+    """Direct matches carry one unit. Linked discoveries carry a group."""
+    group=hint.get('units')
+    if group is None and hint.get('unit'):group=[hint['unit']]
+    if (not isinstance(group,(list,tuple)) or not group or not hint.get('match')
+            or any(not isinstance(u,str) or not u for u in group)
+            or ('unit' in hint and set(group)!={hint['unit']})):
+        raise ValueError('UNBOUND_FIXTURE_TARGET')
+    return tuple(dict.fromkeys(group))
+
+
 def rehydrate_children(prior,parser,active_units,active_pairs=None):
     from squad_pipeline.source_interface import SourceRequest
     for old in prior.values():
         if old['task_type']!='ACQUIRE_SOURCE' or 'inputs' not in old:continue
         req,targets=old['inputs']
         if not any(u in active_units and (active_pairs is None or (h['match'],u) in active_pairs)
-                   for h in targets for u in h['units']):continue
+                   for h in targets for u in hint_units(h)):continue
         if digest(old['inputs'])!=old['inputs_sha256']:raise ValueError('CHILD_INPUT_MISMATCH')
         request=SourceRequest(**req)
         if request.url!=old['entity'] or request.provider!='FotMob' or request.category!='match':
@@ -175,7 +186,7 @@ def recover_unfinished(prior,current,active):
         if (old['task_type']!='ACQUIRE_SOURCE' or old['task_id'] in present
                 or old['status']!='RETRY' or old['attempts'] or not old.get('inputs')):continue
         request,targets=old['inputs']
-        if not any((h['match'],u) in active for h in targets for u in h['units']):continue
+        if not any((h['match'],u) in active for h in targets for u in hint_units(h)):continue
         if (digest(old['inputs'])!=old['inputs_sha256'] or request['url']!=old['entity']
                 or request['provider']!='FotMob' or request['category']!='match'
                 or old['task_id']!=task('ACQUIRE_SOURCE',request['url'],None)['task_id']

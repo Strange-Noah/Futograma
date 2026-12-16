@@ -10,7 +10,7 @@ from squad_pipeline.cloud.quality import sha,inspect
 from squad_pipeline.international_store import digest
 from squad_pipeline.source_interface import SourceService,EvidenceStore
 from squad_pipeline.live_parse import ParseError
-from ops.cloud.historical_queue import task,Queue,Result,resume,rehydrate_children
+from ops.cloud.historical_queue import task,Queue,Result,resume,rehydrate_children,hint_units
 from ops.cloud.historical_match_report import Hold, tasks, apply_side, unpack_reports
 from ops.cloud.historical_routes import alternatives,index_bodies,match_side
 from ops.cloud.historical_membership import profile_tasks,fetch_profile,apply_periods
@@ -498,7 +498,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             return Result(outcome,evidence=int(parsed and not cached and outcome!='CONFLICT'),details=detail)
         if request.category=='match' and obs and obs.outcome in ('PARSED','INCOMPLETE') and obs.native.get('sheets'):
             for hint in targets:
-                for unit in hint['units']:
+                for unit in hint_units(hint):
                     if (hint['match'],unit) not in active_pairs:continue
                     club=int(unit.split(':')[0])
                     src=dict(provider=request.provider,url=request.url,sha256=acquired.artifact.content_sha256,
@@ -732,6 +732,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     report['fixture_admission']=dict(added=additions,review=reviews,new_explicit=first[1]-old[1])
     report['catalogue_followup']=[dict(url=t['entity'],status=t['status'],attempts=t['attempts'],
         result=t.get('result',{}).get('details',{})) for t in state['tasks'] if t.get('catalogue_gap')]
+    report['bindings']={k:v['bindings'] for k,v in comparisons.items()}
     report['directory_diagnostics']={k:v.get('diagnostics',[]) for k,v in comparisons.items()}
     report['catalogues']={k:{name:len(v[name])for name in ('bound','missing_from_candidate','conflicts','unverified','unmatched_canonical')} for k,v in comparisons.items()}
     report['budget']=dict(max_jobs=max_jobs,job=index,network_bytes=service.bytes+transfer_service.bytes,
@@ -759,6 +760,9 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         target_requests=transport_count(service.client.records),hop_requests=service.client.calls,
         robots_requests=sum(v.get('purpose')=='robots' for v in service.client.records),
         hop_bytes=sum(v.get('size',0) for v in service.client.records))
+    if current!=initial:
+        # All bodies now accompany the candidate. Retain earlier independently addressable source sets as well.
+        state['source_sets']=prior_sets
     if current==initial:
         extra=historical_inputs.retain(store,receipt.release_id,work,ledger,hopstore)
         state['source_sets']=prior_sets+([extra] if extra and extra not in prior_sets else [])
