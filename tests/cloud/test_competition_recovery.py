@@ -13,7 +13,7 @@ class CompetitionRecovery(unittest.TestCase):
         label = "Spanish Copa del Rey"
         self.assertEqual(COMP[sky_competition("A vs B. "+label+" Round of 32.", label)], 138)
         self.assertEqual(COMP[sky_competition("A vs B. Copa del Rey.", label)], 138)
-        for other in ("Other Copa del Rey", "Spanish Copa del ReyX", "Unknown"):
+        for other in ("Other Copa del Rey", "Spanish Copa del ReyX", "Spanish Copa del Rey Women", "Unknown"):
             self.assertIsNone(sky_competition("A vs B. "+other+"."))
         with self.assertRaises(ParseError):
             sky_competition("A vs B. "+label+".", "La Liga")
