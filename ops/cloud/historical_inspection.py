@@ -96,7 +96,26 @@ def inspect_scope(db,diffs):
                  (w['club_id'],w['start'],w['end_exclusive'])):
             v=json.loads(e)
             if v.get('sha256') and v.get('url'):pages[provider,v['url'],v['sha256']]+=1
-        result[key]=dict(unmatched=rows,shared_sources=[[*p,n] for p,n in pages.items() if n>1])
+        duplicates=[]
+        for issue in d['conflicts']:
+            if len(issue['candidates'])<2:continue
+            summaries=[]
+            for match in issue['candidates']:
+                lines=[]
+                for pid,role,status,minutes,token in db.execute("""SELECT o.player_id,o.role,
+                       p.participation_status,p.minutes,a.sha256 FROM squad_observations o
+                       LEFT JOIN player_match_minutes p USING(club_id,match_id,player_id)
+                       LEFT JOIN raw_artifacts a ON a.artifact_id=o.artifact_id
+                       WHERE o.club_id=? AND o.match_id=? ORDER BY o.player_id""",(w['club_id'],match)):
+                    links=[list(x) for x in db.execute("""SELECT provider,provider_player_id FROM verified_identity_links
+                          WHERE player_id=? AND provider_player_id IS NOT NULL ORDER BY 1,2""",(pid,))]
+                    lines.append([str(pid),role,status,minutes,links,token])
+                summaries.append(dict(match=match,players=lines))
+            baseline=Counter(digest(row[:5]) for row in summaries[0]['players'])
+            duplicates.append(dict(fixture=issue['fixture']['provider_match_id'],observations=summaries,
+               equal_nonempty=bool(baseline) and all(Counter(digest(r[:5]) for r in s['players'])==baseline
+                                                      for s in summaries[1:]),decision='HOLD_BOTH_SOURCES'))
+        result[key]=dict(unmatched=rows,duplicates=duplicates,shared_sources=[[*p,n] for p,n in pages.items() if n>1])
     return result
 
 

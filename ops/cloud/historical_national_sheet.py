@@ -176,13 +176,25 @@ def confirm_date(db,pid,team,day,checked):
     require(len(associated)==1,'OFFICIAL_MATCH_BINDING')
     report,side=associated[0]
     roster=report['selection']['sides'][side]
-    shirt=dated_player(roster,name,status,minutes)
+    label=name
+    full=name.split()
+    if len(full)>2 and not any(normalized(p['name'])==normalized(name) for p in roster.values()):
+        from ops.cloud.historical_membership import profile_label
+        label=full[0]+' '+full[-1]
+        require(profile_label(db,pid,str(links[0][0]),label,name),'UNPROVEN_SHORT_NAME')
+        require(db.execute("""SELECT 1 FROM international_fact_evidence e
+            JOIN persistent_source_evidence p USING(evidence_id)
+            WHERE e.match_id=? AND e.player_id=? AND p.body_sha256 IS NOT NULL
+            AND p.body_sha256<>? AND p.source_url LIKE 'https://%'""",
+            (mid,pid,report['source']['sha256'])).fetchone(),'NO_DISTINCT_APPEARANCE_PROOF')
+    shirt=dated_player(roster,label,status,minutes)
+    target=normalized(label)
     peers=set()
     for other,label,role,mins in db.execute("""SELECT a.player_id,p.display_name,a.participation_status,a.minutes
         FROM international_appearances a JOIN players p USING(player_id)
         WHERE a.match_id=? AND a.represented_team_key=? AND a.player_id<>?""",(mid,team,pid)):
         if not label:continue
-        require(normalized(label)!=normalized(name),'DUPLICATE_TEAMMATE')
+        require(normalized(label) not in {normalized(name),target},'DUPLICATE_TEAMMATE')
         hits=[p for p in roster.values() if normalized(p['name'])==normalized(label)]
         if not hits:continue
         require(len(hits)==1 and hits[0]['status']==role and mins is not None

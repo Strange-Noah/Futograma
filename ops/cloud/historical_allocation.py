@@ -31,7 +31,11 @@ def reconcile(cohort, tasks, past):
         elif t['status']=='DONE':state='SUPERSEDED' if t.get('transport')=='CACHE' else 'CLOSED'
         elif t.get('deferred_reason')=='REQUEST_BUDGET':state='BUDGET'
         elif t['status']=='RETRY' and t.get('attempts'):state='WAIT_SOURCE'
-        elif t.get('transport')=='REQUESTED' and t['status'] in ('BLOCKED','EXHAUSTED','CONFLICT'):state='FAILED'
+        elif t['status'] in ('BLOCKED','EXHAUSTED','CONFLICT') and (
+                t.get('transport')=='REQUESTED' or
+                t.get('transport')=='CACHE' and t.get('attempts') and
+                t.get('result',{}).get('details',{}).get('parser') in ('MALFORMED','IDENTITY_MISMATCH')):
+            state='FAILED'
         elif t.get('deferred_reason') or t['status']=='BLOCKED':state='WAIT_SOURCE'
         else:state='PENDING'
         states[key]=state

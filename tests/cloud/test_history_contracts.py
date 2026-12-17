@@ -307,3 +307,18 @@ class HistoricalReplays(unittest.TestCase):
               ({7:one,10:one},'Alpha Bravo','SUBSTITUTE_USED',31),
               ({7:one},'Alpha Bravo','STARTER',31),({7:one},'Alpha Bravo','SUBSTITUTE_USED',32)]:
             with self.assertRaises(ValueError):dated_player(rows,name,role,minutes)
+
+    def test_mixed_shirt_geometry(self):
+        from ops.cloud.historical_uefa_sheet import sheet
+        data=[(458,240+i*10,str(i+1)+' Full Name') for i in range(18)]
+        data.extend([(454,490,'23'),(480,489,'Test Player'),(450,510,'Coach: Example')])
+        self.assertEqual(sheet(data,False)['23']['name'],'Test Player')
+        with self.assertRaises(ValueError):sheet(data+[(454,480,'23 Other')],False)
+        with self.assertRaises(ValueError):sheet(data[:-1],False)
+
+    def test_failed_parse_remains_on_cached_replay(self):
+        from ops.cloud.historical_allocation import reconcile
+        item=task('ACQUIRE_SOURCE','example',[])
+        item.update(status='BLOCKED',attempts=1,transport='CACHE',result=dict(details=dict(parser='MALFORMED')))
+        ledger=dict(ref='original',tasks=[dict(id=item['task_id'],url=item['entity'])])
+        self.assertEqual(reconcile(ledger,[item],{})['counts'],{'FAILED':1})

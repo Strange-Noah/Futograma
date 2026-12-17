@@ -590,6 +590,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 detail.update(assessment)
             elif obs:
                 detail['reason']=obs.outcome
+                detail['issues']=list(getattr(obs,'issues',None) or [])[:4]
             return Result(outcome,evidence=int(parsed and not cached and outcome!='CONFLICT'),details=detail)
         if request.category=='match' and obs and obs.outcome in ('PARSED','INCOMPLETE') and obs.native.get('sheets'):
             for hint in targets:
@@ -854,6 +855,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         report['scope_review']=inspect_scope(check_db,comparisons)
     state['reviewed_sources']=exceptional['by_url']
     report['dated_selections']=dated_audit
+    track['foundations']['status']=f"SOURCE_READY_{report['source_ready']}_OF_{len(rows)}"
     report['allocation']=slots
     report['membership_review']={t['entity']:t.get('result') for t in state['tasks']
         if t['task_type']=='RESOLVE_MEMBERSHIP' and str(t['entity']) in groups and t['status']!='DONE'}

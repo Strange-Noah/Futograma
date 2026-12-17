@@ -21,16 +21,20 @@ def panels(doc):
 
 def sheet(cells,home):
     rows=defaultdict(list)
-    numbers=[(y,s) for x,y,s in cells if 225<=y<490 and (30<=x<=47 if home else 438<=x<=457) and s.isdigit()]
-    require(any(s=='Coach:' and 480<=y<=510 and (x<50 if home else x>420) for x,y,s in cells),'TEAM_SHEET_END')
+    numbers=[(y,s.split()[0]) for x,y,s in cells if 230<=y<500 and (30<=x<=47 if home else 438<=x<=460) and re.match(r'^\d{1,2}(?:\s|$)',s)]
+    require(any(re.match(r'^Coach:(?:\s|$)',s) and 480<=y<=510 and (x<50 if home else x>420) for x,y,s in cells),'TEAM_SHEET_END')
+    require(len({y for y,_ in numbers})==len(numbers),'AMBIGUOUS_SHIRT_ROWS')
     for x,y,s in cells:
-        if 225<=y<=505 and (20<=x<180 if home else 425<=x<586):
-            rows[y].append((x,s))
+        if 229<=y<501 and (20<=x<180 if home else 425<=x<586):
+            anchors=[z for z,_ in numbers if abs(z-y)<=1]
+            if re.match(r'^\d{1,2}(?:\s|$)',s) and (30<=x<=49 if home else 435<=x<=463):
+                require(len(anchors)==1,'UNPARSED_SHIRT')
+            if len(anchors)==1:rows[anchors[0]].append((x,s))
     players={}
     for y,parts in sorted(rows.items()):
         line=' '.join(s for x,s in sorted(parts,key=lambda v:v[0]))
         m=re.fullmatch(r'(\d{1,2})\s+([^\d]+)',line)
-        if not m or not (30<=min(parts)[0]<=47 if home else 438<=min(parts)[0]<=457):continue
+        if not m or not (30<=min(parts)[0]<=47 if home else 438<=min(parts)[0]<=460):continue
         if m[1] in players:raise ValueError('DUPLICATE_SHIRT')
         players[m[1]]=dict(name=m[2],role='starters' if len(players)<11 else 'bench')
     require([v for y,v in sorted(numbers)]==list(players),'UNPARSED_SHIRT')
@@ -117,6 +121,14 @@ def substitutions(pages,home,roster):
             if (x<300)!=home:continue
             clocks=[(b,s) for a,b,s in cells if abs(b-(y-3))<3 and
                     (274<=a<=291 if home else 298<=a<=315) and "'" in s]
+            # Only a substitution symbol inside the explicitly bounded
+            # second-half stoppage column gets the nominal end minute.
+            if not clocks and len(pages)==1:
+                ends=[b for a,b,s in cells if 285<=a<=293 and s=="90'"]
+                added=[b for a,b,s in cells if 285<=a<=293 and re.fullmatch(r"[1-9]\d*'\d\d''",s)
+                       and len(ends)==1 and 10<=b-ends[0]<=20]
+                if len(added)==1 and ends[0]<y-3<added[0]:
+                    clocks=[(y-3,"90'")]
             require(len(clocks)==1,'SWAP_CLOCK')
             base,value=clocks[0]
             m=re.fullmatch(r"(\d{1,3})'",value)
