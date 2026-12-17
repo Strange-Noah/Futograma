@@ -40,7 +40,7 @@ class ReleaseTest(unittest.TestCase):
         self.run = dict(head_sha="e"*40, path=".github/workflows/ci.yml",
                         head_repository=dict(full_name="Strange-Noah/Futograma"),
                         status="completed", conclusion="success", id=123, run_number=1)
-        self.context = dict(event=self.event, before_tree={}, now=101, production=("c"*40, self.base),
+        self.context = dict(consumed=set(), event=self.event, before_tree={}, now=101, production=("c"*40, self.base),
                             source=("d"*40, self.pub), site_head="4"*40, active_head="5"*40,
                             software="e"*40, tree="f"*40, ci_response=dict(workflow_runs=[self.run], total_count=1))
         self.raw = gate.canonical(self.req)
@@ -168,3 +168,101 @@ class ReleaseTest(unittest.TestCase):
             git("commit", "--amend", "-qm", "different tree")
             with self.assertRaisesRegex(ValueError, "request-only"):
                 read()
+
+    def test_offline_publication_roundtrip(self):
+        """Same release CLI and storage checks. No real approval, token or remote."""
+        import os
+        import shutil
+        import sqlite3
+        import sys
+        from unittest.mock import patch
+        from fixtures import database
+        from ops.cloud import release_ops
+        from squad_pipeline.cloud.storage import LocalStore, StaleWriter
+        from squad_pipeline.cloud.quality import sha, pack
+        from squad_pipeline.cloud.hosted_guard import require_hosted
+
+        class FixtureStore(LocalStore):
+            def head(self):
+                digest, obj = super().head()
+                # Fixture IDs use git blob syntax in place of remote commit IDs.
+                return (blob((self.root / "current.json").read_bytes())[2] if digest else None, obj)
+
+        try:
+            workspace = require_hosted()
+        except RuntimeError as e:
+            self.skipTest(str(e))
+        (workspace / ".cloud").mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=workspace / ".cloud") as temp:
+            root = Path(temp)
+            prod = FixtureStore(root / "production")
+            code, tree = subprocess.check_output(["git", "rev-parse", "HEAD", "HEAD^{tree}"], text=True).split()
+            first, second = root / "v1.sqlite", root / "v2.sqlite"
+            database(first)
+            pack(first, root / "v1.gz")
+            original = prod.publish(first, root / "v1.gz", None, code)
+            shutil.copytree(prod.root, root / "source")
+            source = FixtureStore(root / "source")
+            shutil.copyfile(first, second)
+            with sqlite3.connect(second) as db:
+                db.execute("CREATE TABLE rehearsal_marker(id INTEGER PRIMARY KEY)")
+            pack(second, root / "v2.gz")
+            selected = source.publish(second, root / "v2.gz", original[0], code)
+            self.run["head_sha"] = code
+
+            def perform(action, base, target, version, before, after):
+                self.run["head_sha"] = version
+                request = dict(self.req, operation=action, before=before, production=base[0],
+                               base_sqlite=base[1]["current"]["database"]["sha256"],
+                               source="main" if action == "rollback" else self.req["source"],
+                               source_head=target[0], sqlite=sha(first if action == "rollback" else second),
+                               software=version, pages_code=version, tree=tree)
+                raw = gate.canonical(request)
+                sig = self.sign(raw)
+                event = replace(self.event, before=before, after=after, live_control=after, parents=(before,))
+                args = self.run_plan(raw, sig, event=event, production=base, source=target,
+                                     software=version, tree=tree)
+                with self.assertRaisesRegex(ValueError, "already claimed"):
+                    self.run_plan(raw, sig, event=event, production=base, source=target,
+                                  software=version, tree=tree, consumed={sha256(raw).hexdigest()})
+                stores = {"main": prod, self.req["source"]: source}
+                env = dict(GITHUB_TOKEN="offline-test-only", GITHUB_RUN_ID=action,
+                           FUTOGRAMA_APPROVED_CODE_SHA=code, FUTOGRAMA_RELEASE_APPROVAL=action.upper()+"_REVIEWED_PHASE3")
+                with patch.object(release_ops, "GitHubStore", side_effect=lambda repo, token, ref: stores[ref]), \
+                     patch.object(release_ops, "ROOT", root), patch.dict(os.environ, env), \
+                     patch.object(sys, "argv", ["release_ops", *args[3:]]):
+                    release_ops.main()
+                result = prod.head()
+                gate.verify_transition(request, base[1], result, (base[0],))
+                return result, raw, sig
+
+            published, raw, sig = perform("promote", original, selected, code, "a"*40, "b"*40)
+            pin = dict(version=published[1]["current"]["version"], head=published[0])
+            version = dict(code_commit=code, data_commit=pin["head"], data_version=pin["version"],
+                           sqlite_sha256=sha(second))
+            browser = gate.canonical(dict(version=version, schema_version=3))
+            manifest = dict(version=version, schema_version=3, browser_sha256=sha256(browser).hexdigest())
+            activation = (*published, (original[0],), original[1])
+            values = dict(pointer_head=pin["head"], pointer=published[1], manifest=manifest, browser=browser,
+                          activation=activation, is_ancestor=lambda x,y: x == y)
+            self.assertEqual(gate.pages_pin(raw, sig, self.trust, self.digest, **values), code)
+            import json
+            bundle = dict(request=json.loads(raw), signature=sig.decode("ascii"), activated=published[0])
+            history = {published[0]: (published[1], (original[0],)), original[0]: (original[1], ())}
+            def resolve(record, transport=None):
+                return gate.read_active(gate.canonical(record), self.trust, self.digest, pointer_head=published[0],
+                                        pointer=published[1], load_snapshot=history.__getitem__,
+                                        is_ancestor=lambda x,y: x == y, transport=transport)
+            self.assertEqual(resolve(bundle), code)
+            self.assertEqual(resolve(bundle, (manifest, browser)), code)
+            with self.assertRaises(ValueError):
+                resolve(dict(bundle, activated=original[0]))
+            with self.assertRaises(ValueError):
+                resolve(bundle, (manifest, b"{}"))
+            with self.assertRaises(StaleWriter):
+                prod.publish(second, root / "v2.gz", original[0], code)
+            self.assertEqual(prod.head(), published)
+            restored, _, _ = perform("rollback", published, published, code, "b"*40, "c"*40)
+            prod.restore(root / "readback")
+            self.assertEqual(sha(root / "readback"), sha(first))
+            self.assertEqual(restored[1]["previous"], published[1]["current"])

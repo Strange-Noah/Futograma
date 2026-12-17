@@ -112,11 +112,12 @@ def check_push(event, before_tree, after_tree, raw, signature):
 
 
 def plan(raw, signature, trust, digest, *, event, before_tree, after_tree, now,
-         production, source, site_head, active_head, software, tree, ci_response):
+         production, source, site_head, active_head, software, tree, ci_response, consumed):
     """Evaluate a new request under the data lock. Return arguments only."""
     req = verify_signed(raw, signature, trust, digest)
     check_push(event, before_tree, after_tree, raw, signature)
     check(type(now) is int and req["before"] == event.before and req["issued"] <= now < req["expires"], "replayed or expired")
+    check(hashlib.sha256(raw).hexdigest() not in consumed, "request already claimed")
     base_head, base = production
     source_head, candidate = source
     check(base_head == req["production"] and base["current"]["database"]["sha256"] == req["base_sqlite"]
@@ -164,12 +165,19 @@ def pages_pin(raw, signature, trust, digest, *, activation, pointer_head, pointe
     fetches these from verified main history, never from request-controlled files.
     """
     req = verify_signed(raw, signature, trust, digest)
+    return _resolve_pin(req, activation, pointer_head, pointer, is_ancestor, (manifest, browser))
+
+
+def _resolve_pin(req, activation, pointer_head, pointer, is_ancestor, transport):
     head, published, parents, prior = activation
     check(prior["current"]["database"]["sha256"] == req["base_sqlite"], "activation base")
     verify_transition(req, prior, (head, published), parents)
     check(is_ancestor(head, pointer_head), "detached activation")
-    verify_frontend(manifest, pointer, pointer_head, req["pages_code"], browser)
-    return req["pages_code"]
+    check(pointer["current"]["code_commit"] == req["software"], "active software")
+    if transport is not None:
+        manifest, browser = transport
+        verify_frontend(manifest, pointer, pointer_head, req["pages_code"], browser)
+    return req["software"]
 
 
 def read_control_objects(repo: Path, payload, *, event_name, attempt, runner_sha, live_control):
@@ -211,3 +219,23 @@ def read_control_objects(repo: Path, payload, *, event_name, attempt, runner_sha
     raw, sig = read_input(REQUEST), read_input(SIGNATURE)
     check_push(event, old, new, raw, sig)
     return raw, sig, dict(event=event, before_tree=old, after_tree=new)
+
+
+def read_active(record, trusted_signers, digest, *, pointer_head, pointer,
+                load_snapshot, is_ancestor, transport=None):
+    """Resolve the active pin using trusted data history and optional Pages bytes.
+
+    Fetch record by the protected active ref, never from the incoming request.
+    load_snapshot(commit) returns (pointer, parent SHAs) from production history.
+    """
+    check(type(record) is bytes and 0 < len(record) <= 16384, "active record size")
+    bundle = json.loads(record)
+    check(type(bundle) is dict and set(bundle) == {"request", "signature", "activated"}
+          and canonical(bundle) == record and hex_id(bundle["activated"])
+          and type(bundle["signature"]) is str and hex_id(pointer_head), "active record")
+    raw, sig = canonical(bundle["request"]), bundle["signature"].encode("ascii")
+    req = verify_signed(raw, sig, trusted_signers, digest)
+    head = bundle["activated"]
+    published, parents = load_snapshot(head)
+    prior, _ = load_snapshot(req["production"])
+    return _resolve_pin(req, (head, published, parents, prior), pointer_head, pointer, is_ancestor, transport)
