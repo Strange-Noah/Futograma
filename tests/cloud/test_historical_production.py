@@ -135,6 +135,12 @@ class Production(unittest.TestCase):
         with self.assertRaises(ValueError):n.playing_time('A',False,[])
         with self.assertRaises(ValueError):n.playing_time('A',False,[('A','B',85),('C','A',38)])
 
+    def test_case_preserving_inventory(self):
+        self.assertEqual(n.match_tuple('2025-04-01','North','WEST','2 - 0'),
+                         n.match_tuple('2025-04-01','north','West','2-0'))
+        self.assertNotEqual(n.match_tuple('2025-04-01','North','West','2-0'),
+                            n.match_tuple('2025-04-01','West','North','2-0'))
+
     def test_profile_writer_and_replay(self):
         from squad_pipeline import canonical_fixture as registry,international_store as data
         from unittest.mock import patch

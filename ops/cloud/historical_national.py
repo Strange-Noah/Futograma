@@ -49,6 +49,10 @@ def identity(label,players,bound_id):
     return ids.pop()
 
 
+def match_tuple(day,home,away,score):
+    return (day,home.casefold(),away.casefold(),(score or '').replace(' ','').replace(':','-'))
+
+
 def compare(want,got):
     from collections import Counter
     return dict(missing=sorted((Counter(want)-Counter(got)).elements()),
@@ -133,8 +137,9 @@ def check_frozen(db,groups,reports):
                     if f['teams']!=[c.get('home'),c.get('away')] or datetime.fromisoformat(f['kickoff'])!=datetime.fromisoformat(c['kickoff']):continue
                     if f['score']!=(c.get('score') or '').replace(' ',''):continue
                     side=db.execute("SELECT display_name FROM football_teams WHERE team_key=? AND level='SENIOR'",(claim['team'],)).fetchone()
-                    if not side or side[0] not in f['teams']:continue
-                    panel=r['selection']['sides'][('home','away')[f['teams'].index(side[0])]]
+                    labels=list(map(normalized,f['teams']))
+                    if not side or normalized(side[0]) not in labels:continue
+                    panel=r['selection']['sides'][('home','away')[labels.index(normalized(side[0]))]]
                     out['sheets'].append(dict(source=r['source'],assessment=exclusion_check(name[0],panel.values())))
     return rows
 
@@ -251,10 +256,10 @@ def historical_name(db,players,checked,f,label,side):
           FROM international_appearances a JOIN international_matches m USING(match_id) JOIN players p USING(player_id)
           JOIN football_teams t ON t.team_key=a.represented_team_key
           JOIN football_teams h ON h.team_key=m.home_team_key JOIN football_teams v ON v.team_key=m.away_team_key
-          WHERE t.level='SENIOR' AND h.display_name=? AND v.display_name=? AND m.madrid_date=? AND m.competition_key=?
+          WHERE t.level='SENIOR' AND h.display_name=? COLLATE NOCASE AND v.display_name=? COLLATE NOCASE AND m.madrid_date=? AND m.competition_key=?
           AND EXISTS (SELECT 1 FROM international_fact_evidence z WHERE z.match_id=a.match_id
                       AND z.player_id=a.player_id AND z.accepted=1)""",(*event['teams'],event['day'],event['competition']))
-          if team==country and normalized(name or '')==normalized(label) and score and
+          if normalized(team)==normalized(country) and normalized(name or '')==normalized(label) and score and
           score.replace(' ','').replace(':','-')==event['score'] and datetime.fromisoformat(utc)==datetime.fromisoformat(event['kickoff'])]
         if rows:
             pid=single_name(label,players,rows,selected[0]['status'],selected[0]['minutes'])
@@ -572,9 +577,9 @@ def season_rows(raw,label,year,lo,hi):
 
 def annual_binding(db,team,window,ref,raw):
     label,level=db.execute('SELECT display_name,level FROM football_teams WHERE team_key=?',(team,)).fetchone()
-    require(level=='SENIOR' and ref['url'] in routes(label,ref['year']),'SEASON_TEAM')
+    require(level=='SENIOR' and label.casefold()==ref['label'].casefold() and ref['url'] in routes(ref['label'],ref['year']),'SEASON_TEAM')
     lo,hi=window['start'],window['end_exclusive']
-    events=season_rows(raw,label,ref['year'],lo,hi)
+    events=season_rows(raw,ref['label'],ref['year'],lo,hi)
     rows=db.execute("""SELECT m.match_id,m.madrid_date,h.display_name,a.display_name,m.score,m.kickoff_utc,m.match_state
              FROM international_matches m JOIN football_teams h ON h.team_key=m.home_team_key
              JOIN football_teams a ON a.team_key=m.away_team_key WHERE ? IN (m.home_team_key,m.away_team_key)
@@ -582,10 +587,10 @@ def annual_binding(db,team,window,ref,raw):
     mapped={}
     for mid,day,home,away,score,utc,status in rows:
         require(status in ('FINISHED','COMPLETED') and madrid(utc)==day,'UNVERIFIED_LOCAL_DATE')
-        key=encoded([day,home,away,(score or '').replace(' ','').replace(':','-')])
+        key=match_tuple(day,home,away,score)
         require(key not in mapped,'AMBIGUOUS_ANNUAL_BINDING')
         mapped[key]=mid
-    delta=compare([encoded(x) for x in events],mapped.keys())
+    delta=compare([match_tuple(*x) for x in events],mapped.keys())
     require(not any(delta.values()),'UNBOUND_ANNUAL_FIXTURES:'+str(delta))
     return sorted(mapped.values())
 
@@ -595,12 +600,12 @@ def annual_refs(db,requests,by_url,capture):
     for url,item in requests.items():
         ref=by_url.get(url)
         if item['kind']!='annual' or not ref or not ref.get('sha256'):continue
-        teams=list(db.execute("SELECT team_key FROM football_teams WHERE display_name=? AND level='SENIOR' "
+        teams=list(db.execute("SELECT team_key FROM football_teams WHERE display_name=? COLLATE NOCASE AND level='SENIOR' "
                       "AND team_type='NATIONAL'",(item['label'],)))
         if len(teams)!=1:continue
         key=teams[0][0]
         refs.setdefault(key,[]).append(dict(ref,path=str(capture(ref['sha256'])),year=item['year'],
-                      start=item['start'],end_exclusive=item['end_exclusive'],provider='11v11'))
+                      start=item['start'],end_exclusive=item['end_exclusive'],provider='11v11',label=item['label']))
     return refs
 
 
@@ -701,9 +706,9 @@ def inspect_routes(requests,by_url,capture,db):
             existing=[list(x) for x in db.execute("""SELECT m.madrid_date,h.display_name,a.display_name,m.score
                 FROM international_matches m JOIN football_teams h ON h.team_key=m.home_team_key
                 JOIN football_teams a ON a.team_key=m.away_team_key WHERE h.level='SENIOR' AND a.level='SENIOR'
-                AND ? IN (h.display_name,a.display_name) AND m.madrid_date>=? AND m.madrid_date<?""",(item['label'],lo,hi))]
+                AND ? COLLATE NOCASE IN (h.display_name,a.display_name) AND m.madrid_date>=? AND m.madrid_date<?""",(item['label'],lo,hi))]
             report.update(status='LOCAL_DATE_DISCOVERY_ONLY',difference=compare(
-                [encoded(x) for x in events],[encoded(x) for x in existing]))
+                [match_tuple(*x) for x in events],[match_tuple(*x) for x in existing]))
         except (ValueError,UnicodeError) as exc:report.update(status=str(exc)[:120])
     return profiles,reports
 
