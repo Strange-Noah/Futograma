@@ -124,7 +124,7 @@ class Queue:
         for item in self.tasks.values():
             if item['status']=='DEFERRED' or eligible(item,time.time()):
                 budget=item.get('deferred_reason')=='REQUEST_BUDGET'
-                item.update(status='RETRY',retry_after=int(time.time())+(0 if budget else 3600))
+                item.update(status='RETRY',retry_after=0 if budget else int(time.time())+3600)
 
     def snapshot(self):
         return dict(tasks=[dict(x) for x in self.tasks.values()],progress=self.progress,phase=self.phase(),
