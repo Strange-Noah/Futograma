@@ -36,7 +36,8 @@
   },
   "concurrency": {
     "group": "futograma-data-authority-and-recovery",
-    "cancel-in-progress": false
+    "cancel-in-progress": false,
+    "queue": "max"
   },
   "jobs": {
     "operate": {

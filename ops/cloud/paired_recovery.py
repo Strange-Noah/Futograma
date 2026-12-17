@@ -70,7 +70,9 @@ def pair(db, archive, cfg, *, prepared=None):
     print('SCOPE',len(labels),sorted(set(sum(labels.values(),[]))-set(COMP)),len(rows),flush=True)
     f,ss=sky_detail(raw,dict(rec,catalog_candidate=c))
     [own]=[s for s in ss if s['club_id']==club]
-    require(context['confirmed_full_time'] and not context['identity_conflict'] and context['fixture_identity_agrees'] and f['match_date']==day and
+    # sky_detail already requires exact team names or certified directory short labels
+    # tied to both native team IDs. sky_context compares raw names for diagnostics only.
+    require(context['confirmed_full_time'] and context['fixture_identity_agrees'] and f['match_date']==day and
             all(canon(claim[k]['name'])==f[k+'_team'] for k in ('home','away')), 'ORDERED_TEAM_MISMATCH')
     require(x['url'] in cache,'SECONDARY_CAPTURE_MISSING')
     src,b=cache[x['url']]
@@ -93,7 +95,7 @@ def pair(db, archive, cfg, *, prepared=None):
     require(prior==0,'EXISTING_SIDE_REVIEW_REQUIRED')
     proof=dict(keys={k:v['match_key'] for k,v in selected.items()}, tag=tag,digest=digest,
                club=club,date=day,label=c['catalog_competition'],competition=str(f['competition_id']),
-               detail=context['detail_label'],directory=c['catalog_source']['sha256'],
+               raw_label_difference=context['identity_conflict'],detail=context['detail_label'],directory=c['catalog_source']['sha256'],
                primary=rec['sha256'],secondary=src['sha256'],claims=len(claims),labels=labels,
                home=f['home_team'],away=f['away_team'],score=f['score'],kickoff=f['kickoff'],
                squad=dict(counts),events=[e['clock'] for e in own['events'] if e['type']=='sub-on'])

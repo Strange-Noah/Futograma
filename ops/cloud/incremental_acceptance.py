@@ -142,7 +142,7 @@ def exercise(root, base, primary, at):
                      JOIN original.match_retry_queue o USING(match_key) WHERE q.match_key=?""",(key,)).fetchone()
                 check(row[0]=='RESOLVED' and row[1]==proof['match'] and row[3], 'PAIR_CLOSURE')
                 report('SOURCE',provider=provider,status=row[0],match=row[1],native=row[2])
-            report("ACCEPTED",**{k:proof[k] for k in ('match','label','competition','home','away','date',
+            report("ACCEPTED",**{k:proof[k] for k in ('match','raw_label_difference','label','competition','home','away','date',
                   'score','kickoff','claims','bindings','statuses','rows','minutes','rolling_checks','queues')})
     audit(path,proof,asof)
     check(not run(path,at,'REPEAT'),'DUPLICATE_REPLAY')
