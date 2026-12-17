@@ -1,6 +1,34 @@
-# 受控生产晋升方案 v1（待审批，未安装）
+# 受控生产晋升方案 v2（开发方向已批，生产安装暂缓）
 
-本分支只实现离线校验、发布参数生成和测试。没有注册监听器、生产签名者或写入路径。现有国王杯晋升批准继续有效。正式入口、信任配置、活动版本读取方式及保护规则需要独立审批。
+本分支包含离线审批校验、非生产接线、只读快照演练、普通增量对照及公开站点读回。没有安装生产监听器或生产签名者。当前保留既有生产路径。下述生产接线均为条件式设计。
+
+## 决策摘要
+
+- 最低维护方案复用两仓、已有 Actions、原发布程序和少量签名数据。单次 Work 确认要成为可执行授权，必须由独立于提交者的渠道向受保护验证器证明批准人、申请摘要、时限和唯一编号。当前没有可用的这类 Work 证明。Git 提交者、工作流 actor、提交说明、普通 CI、应用自填的批准字段均不得充当此证明。
+- 保留 OpenSSH 接口以备已有签名渠道可用时接入。当前未接通独立签名者。每次至少一次外部审核及签名，现有连接器不能代替。GitHub 原生环境审批需要独立审核身份、禁止自审和可用的部署保护。对私仓的适用性受套餐限制。另建服务或把签名私钥放入发布工作流不在范围内。
+- 保护能力和审批能力须同时满足。仅获得外部签名仍无法阻止有等价写权限的其他工作流。现阶段仅使用只读演练与候选，正式写入入口保持关闭。私有权限证据留在专用交接记录。
+- [官方规则集说明](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets) · [部署审核限制](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/review-deployments) · [并发队列](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)。
+
+## 共享写锁与生效记录
+
+所有正式写入入口必须一起采用同一并发组及以下配置。仅关闭运行中取消仍会替换旧的等待项。不得混用默认单等待项模式。安装前清空在途旧配置，保留每日与 Pages 原有 cron。以下片段仅作审阅。
+
+```yaml
+concurrency:
+  group: futograma-data-authority-and-recovery
+  cancel-in-progress: false
+  queue: max
+```
+
+按实际进入等待的顺序处理，最多 100 项等待。禁止批量提交。队列接近容量、状态不可见或存在其他发布时拒绝新申请。只读预检不占正式写锁。进入锁后重新读全部前置条件及受保护的已认领摘要集合 consumed。通过 plan 后以条件写入抢占唯一摘要，确认读回才允许第一步写入，未知状态转人工核对。审批过期或已认领的请求禁止重跑。一次发布只占一次锁。独立 Pages 继续使用自己的并发组。排队测试在不同于生产的临时并发组中完成。
+
+生效记录为规范 JSON，含 request、signature 和 activated。读者从固定生效分支取记录，从真实正式提交读取指针和父级，调用 read_active。采集校验生效祖先和软件，Pages 另传 manifest 和 browser 原文，两个读者均不执行申请内的代码。部分失败时维持旧站，停止不匹配的写入。
+
+## 非生产边界
+
+- [只读演练](../ops/cloud/release_rehearsal.py) 在独立 runner 核验确切软件、CI、正式与验收资产、候选网站及读回。按需使用留存响应驱动正常增量，跳过真实名单与国家队网络刷新，禁止提供配对重验参数。
+- [回归](../tests/cloud/test_controlled_release.py) 用合成数据库、一次性测试签名与 LocalStore 运行 release_ops 晋升、陈旧写入拒绝和 previous 回滚。真实远端原子切换、撤销渠道和正式签名仍需安装前验证。
+- [公开读回](../ops/cloud/public_readback.py) 仅 GET 固定公开资源，检查 manifest、browser、六队数据引用和前端文件。应独立对照私仓指针，页面交互需另行验收。
 
 ## 当前路径及缺口
 

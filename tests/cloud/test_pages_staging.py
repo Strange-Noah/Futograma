@@ -38,3 +38,24 @@ class StagingTest(unittest.TestCase):
             self.assertEqual((out / 'data/browser.json').read_bytes(), browser)
             self.assertEqual((out / 'data/manifest.json').read_bytes(), manifest)
             self.assertEqual((out / 'data/extra.json').read_bytes(), b'{}')
+
+    def test_readback_checks_all_club_links(self):
+        from ops.cloud.public_readback import check_site
+        version = dict(code_commit="code", data_commit="head", data_version="v", sqlite_sha256="db")
+        data = dict(version=version, schema_version=3,
+                    clubs=[dict(club_id=i, players=[dict(player_id=i)]) for i in range(6)],
+                    players={str(i): {} for i in range(6)})
+
+        def verify():
+            body = json.dumps(data).encode()
+            manifest = dict(version=version, schema_version=3, acceptance_dataset=False,
+                            browser_sha256=hashlib.sha256(body).hexdigest())
+            return check_site(json.dumps(manifest).encode(), body)
+
+        self.assertEqual(verify()["clubs"], 6)
+        del data["players"]["2"]
+        with self.assertRaisesRegex(ValueError, "TEAM_REFERENCES"):
+            verify()
+        data["clubs"].pop()
+        with self.assertRaisesRegex(ValueError, "PUBLIC_SCOPE"):
+            verify()
