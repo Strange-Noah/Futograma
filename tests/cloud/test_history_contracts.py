@@ -225,7 +225,8 @@ class HistoricalReplays(unittest.TestCase):
 
     def test_report_cohort(self):
         from ops.cloud.historical_uefa_sheet import sheet
-        left=[(35,210+10*i,str(i+1)) for i in range(20)]+[(58,210+10*i,'Player')for i in range(20)]
+        left=[(35,235+10*i,str(i+1)) for i in range(20)]+[(58,235+10*i,'Player')for i in range(20)]
+        left.append((30,490,'Coach:'))
         self.assertEqual(sheet(left,True)['11']['role'],'starters')
         self.assertEqual(sheet(left,True)['12']['role'],'bench')
         with self.assertRaises(ValueError):sheet(left,False)
@@ -237,3 +238,15 @@ class HistoricalReplays(unittest.TestCase):
         defs={n.name for n in tree.body[0].body if isinstance(n,ast.FunctionDef)}
         assigned={n.id for n in ast.walk(tree) if isinstance(n,ast.Name) and isinstance(n.ctx,ast.Store)}
         self.assertTrue(defs.isdisjoint(assigned),defs & assigned)
+
+    def test_extra_time_and_shootout(self):
+        from ops.cloud.historical_uefa_sheet import timeline
+        roster={str(i):dict(role='starters' if i<=11 else 'bench') for i in range(1,15)}
+        swaps=[{'in':'12','out':'5','minute':67},{'in':'13','out':'12','minute':105}]
+        rows=timeline(roster,swaps,120)
+        self.assertEqual(rows['12']['minutes'],38)
+        self.assertEqual(rows['13']['minutes'],15)
+        self.assertEqual(rows['14']['status'],'UNUSED_SUBSTITUTE')
+        self.assertEqual(sum(p['minutes'] for p in rows.values()),1320)
+        with self.assertRaises(ValueError):timeline(roster,swaps,90)
+        with self.assertRaises(ValueError):timeline(roster,swaps*2,120)

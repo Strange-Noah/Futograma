@@ -96,10 +96,28 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     config=dict(config,scope_work=str(work),dated_registrations={registered:
         dict(cohort=load(ROOT/proof['cohorts']),proof=proof['source'])})
     rows={unit_key(r):r for r in matrix['units']}
+    def all_dependencies(conn):
+        from ops.cloud.historical_coverage import proof_rows
+        summary,targets=dependents(conn,matrix['units'],freezes,{registered:roles})
+        seen={(pid,x['unit'],x['date']) for pid,group in targets.items() for x in group['dates']}
+        for unit in sorted(summary):
+            reg=config['dated_registrations'].get(unit)
+            sheet=proof_rows(conn,freezes[unit],registration=reg)
+            for issue in sheet['missing']:
+                if issue[0]!='MANAGEMENT_INTERVAL':continue
+                pid,team,mid,day=issue[1]
+                key=str(pid),unit,day
+                if key in seen:continue
+                seen.add(key)
+                group=targets.setdefault(str(pid),dict(dates=[]))
+                group['dates'].append(dict(player=pid,unit=unit,date=day,team=team,match=mid,
+                                           obligation='MANAGEMENT_INTERVAL'))
+                group['dependency']=digest(group['dates'])
+        return summary,targets
     with closing(sqlite3.connect(candidate)) as db:
         db.row_factory=sqlite3.Row
         roles=verified_registrations(db,freezes[registered],load(ROOT/proof['cohorts']),proof['source'])
-        before,people=dependents(db,matrix['units'],freezes,{registered:roles})
+        before,people=all_dependencies(db)
         groups={pid:item['dates']for pid,item in people.items()}
         profiles,calls=acquire(db,groups,source,work,root,prior)
         # Never reserve a second budget for a transfer adapter.
@@ -152,7 +170,11 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                          and prior_profiles[pid].get('attempts',0)<3)}
     if remaining_profiles and not stage.get('paused'):
         with closing(sqlite3.connect(candidate))as conn:
-            recovered,batches=profile_batches(conn,remaining_profiles,source.get('directory_archives',{}),
+            # One pair of high-reuse profile targets per shared source window.
+            ordered_profiles=sorted(remaining_profiles,key=lambda pid:(-len({t['unit'] for t in remaining_profiles[pid]}),
+                -len(remaining_profiles[pid]),pid))
+            limited={pid:remaining_profiles[pid] for pid in ordered_profiles[:2]}
+            recovered,batches=profile_batches(conn,limited,source.get('directory_archives',{}),
                          store,work,service,handoff,receipt.release_id)
         for pid in list(recovered):
             if recovered[pid].get('reason')=='BUDGET_EXHAUSTED':del recovered[pid]
@@ -285,7 +307,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     needed=any(not d.get('verified') and d['located']<d['rows'] for s in replay_stats.values() for d in s['details'])
     if needed:
         for url in spec.get('leads',[]):
-            if not any(url in d['sources'] and not d.get('verified') for s in replay_stats.values() for d in s['details']):continue
+            if not any(url in d['sources'] and not d.get('verified') and not d['errors'] for s in replay_stats.values() for d in s['details']):continue
             if url in leads or service.client.calls>=ceiling:continue
             req=squads.sky_request(url,True)
             acquired=service.acquire(req)
@@ -357,6 +379,17 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         db.execute('PRAGMA foreign_keys=ON')
         db.execute('BEGIN')
         old=dimensions(db)
+        from ops.cloud.historical_national_sheet import recover as national_replay
+        from ops.cloud.historical_coverage import proof_rows
+        prior_national=db.execute('SELECT count(*) FROM international_appearances').fetchone()[0]
+        requested={}
+        for key,row in rows.items():
+            if not row['source_ready'] or row['data_accepted']:continue
+            for group,pids in proof_rows(db,freezes[key])['sheet_requests']:
+                requested.setdefault(tuple(group),set()).update(pids)
+        recovered_national,held_national=national_replay(db,sorted(requested.items()),exceptional['reports'],capture)
+        national_delta=db.execute('SELECT count(*) FROM international_appearances').fetchone()[0]-prior_national
+        check(national_delta==len(recovered_national),'NATIONAL_ROW_DIFFERENCE')
         prior_count=db.execute('SELECT COUNT(*) FROM matches').fetchone()[0]
         available=catalogues.retained_details(ROOT/'.cloud')
         consume_details(db,available)
@@ -378,7 +411,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             if all(hold.get(k) for k in ('player_id','club_id','obligation_type','applicable_interval','evidence_binding')):
                 offer(task('VERIFY_IDENTITY',digest(hold),[hold,source['candidates'],stage['membership']],priority=3),hold)
         q.run(discover,dict(DISCOVER_GAPS=find,VERIFY_IDENTITY=lambda t:admit_gap(t) if t['unit'] else guarded(transfer)(t),RESTORE_MINUTES=guarded(recover),RESOLVE_MEMBERSHIP=guarded(membership)),persist)
-        after,remaining=dependents(db,matrix['units'],freezes,{registered:roles})
+        after,remaining=all_dependencies(db)
         last=dimensions(db)
         check([last[i]-first[i]for i in range(3)]==[0,sum(x['rows']for x in changes),sum(x['minutes']for x in changes)],'INCREMENT_MISMATCH')
         check(not db.execute('PRAGMA foreign_key_check').fetchone(),'BROKEN_FOREIGN_KEY')
@@ -703,7 +736,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             refresh_matrix(matrix,candidate)
             with closing(sqlite3.connect(candidate)) as db:
                 db.row_factory=sqlite3.Row
-                after,remaining=dependents(db,matrix['units'],freezes,{registered:roles})
+                after,remaining=all_dependencies(db)
                 for item in scope_tasks:
                     key=item['unit']
                     if item['task_type']=='VERIFY_NATIONAL_SCOPE':
@@ -755,7 +788,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     original=sum(map(len,groups.values()))
     left=sum(len(x['dates'])for x in remaining.values())
     # Four existing bounded jobs at most. A deferred URL has not made an attempt.
-    changed=bool(additions or last[1]-first[1] or events or any(b['verified_responses'] and b['requests'] for b in batches) or q.progress['evidence_progress'] or q.progress['delivery_progress'])
+    changed=bool(national_delta or additions or last[1]-first[1] or events or any(b['verified_responses'] and b['requests'] for b in batches) or q.progress['evidence_progress'] or q.progress['delivery_progress'])
     index=int(os.environ.get('HIST_BATCH','0'))
     q.finish_window(index,changed and index+1<max_jobs)
     state=q.snapshot()
@@ -784,7 +817,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                                  online=sum(x.get('origin')=='PUBLIC_PROFILE' for x in prior_profiles.values()),
                                  pending=len(set(groups)-set(prior_profiles)))
     track['autonomous']=state
-    counts=dict(new_matches=len(additions),new_player_match_rows=first[0]-old[0],new_national_matches=0,new_national_player_rows=0,
+    counts=dict(new_matches=len(additions),new_player_match_rows=first[0]-old[0],new_national_matches=0,new_national_player_rows=national_delta,
                 minutes_recovered=last[1]-first[1],new_minutes=last[2]-old[2],management_events=len(events),
                 scope_rows_closed=original-left)
     report=dict(mode='AUTONOMOUS',status='VERIFIED_INCREMENT' if current!=initial else 'CONTROL_ONLY',
@@ -798,6 +831,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     with closing(sqlite3.connect(candidate.as_uri()+'?mode=ro',uri=True)) as check_db:
         report['scope_review']=inspect_scope(check_db,comparisons)
     state['reviewed_sources']=exceptional['by_url']
+    report['national_replay']=dict(recovered=recovered_national,held=held_national)
     report['squad_replay']=replay_stats
     from collections import defaultdict
     review_sets={}

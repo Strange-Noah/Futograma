@@ -127,7 +127,7 @@ def discover(db, row, archive, service, leads=(), directory=None):
                 if sha(bodies[token])!=token:
                     raise ValueError('SQUAD_CAPTURE_CHANGED')
                 obj=service.store.import_body(request,bodies[token].read_bytes(),(raw or {}).get('metadata',{}))
-                capture=dict(artifact=asdict(obj),exact_workload=True)
+                capture=dict(artifact=asdict(obj),exact_workload=True,reuse_unit_shirt_bindings=True)
                 if official:
                     from ops.cloud.historical_scope import edition,native_season
                     identity=edition('FotMob',str(f['competition_key']),row['unit'][:-3],
@@ -145,3 +145,32 @@ def discover(db, row, archive, service, leads=(), directory=None):
                 break
     return captures,dict(rows=total,required=len(data),passed=len(captures),observations=sum(x['rows'] for x in data),
                          located=sum(x['located'] for x in data),details=data)
+
+
+def peer_identity(db,unit,mid,player,players):
+    """An unambiguous repeated full name and number, scoped to this club and half."""
+    number=str(player.get('shirt') or '')
+    if not number.isdigit():raise ValueError('SQUAD_NUMBER_REQUIRED')
+    other=list(db.execute("""SELECT o.match_id,o.player_id,o.source_name,a.sha256 FROM squad_observations o
+        JOIN matches m USING(match_id) JOIN raw_artifacts a ON a.artifact_id=o.artifact_id
+        WHERE o.club_id=? AND o.match_id<>? AND m.local_date>=? AND m.local_date<?
+        AND cast(o.shirt_number AS TEXT)=? ORDER BY o.match_id""",(unit.club_id,mid,unit.start,unit.end_exclusive,number)))
+    proven=[x for x in other if x[3] and canon(x[2])==canon(player['name'])]
+    if len({x[1] for x in other})==1 and len({x[3] for x in proven})<2:
+        # Compound surnames and transliterated given names need a second independent
+        # identifier, not a fuzzy edit-distance threshold.
+        from ops.cloud.historical_uefa_sheet import normalized
+        parts={normalized(v) for v in player['name'].split() if len(normalized(v))>=4}
+        def tokens(name):return {normalized(v) for v in name.split()}
+        names=[p for p in players if parts & tokens(p['source_name'])]
+        if (len(names)==1 and names[0]['player_id']==other[0][1] and
+            str(names[0]['shirt_number'])==number and player['status']==names[0]['participation_status']
+            and player['derived_minutes']==names[0]['minutes']):
+            proven=[x for x in other if x[3] and parts & tokens(x[2])]
+    if len({x[1] for x in other})!=1 or len({x[3] for x in proven})<2:
+        raise ValueError('SQUAD_PEER_BINDING_REQUIRED:'+player['name'])
+    pid=proven[0][1]
+    own=[x for x in players if x['player_id']==pid and x['role']==player['role']
+         and str(x['shirt_number'] or number)==number]
+    if len(own)!=1:raise ValueError('SQUAD_PEER_ROLE_CONFLICT:'+player['name'])
+    return pid,dict(player=pid,shirt=number,observed=player['name'],matches=[[x[0],x[3]] for x in proven[:3]])

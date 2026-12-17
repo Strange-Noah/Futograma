@@ -314,7 +314,12 @@ def check_replayed_squad(db, unit, row, players, capture, service):
                 if capture.get('exact_workload'):
                     by_id = [r for r in players if r['player_id']==person]
                     if len(by_id)!=1 or (not attached and canon(p['name'])!=canon(by_id[0]['source_name'])):
-                        raise ValueError('UNBOUND_SQUAD_IDENTITY:'+p['name'])
+                        from ops.cloud.historical_squad_material import peer_identity
+                        linked,proof=peer_identity(db,unit,row['match_id'],p,players)
+                        if person is not None and person!=linked:raise ValueError('CONFLICTING_PEER_IDENTITY')
+                        person=linked
+                        by_id=[r for r in players if r['player_id']==person]
+                        retained.setdefault('peer_identity',[]).append(proof)
                     from squad_pipeline.minute_policy import select
                     prior=by_id[0]
                     decision=select([dict(status=p.get('status'),minutes=p.get('derived_minutes'),provider=provider),
