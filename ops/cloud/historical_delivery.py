@@ -80,6 +80,12 @@ class HistoricalStore(GitHubStore):
 
     def api(self, method, path, data=None, allow404=False):
         response = super().api(method, path, data, allow404)
+        if (method == 'GET' and path.startswith(self.base + '/contents/') and
+                response and response.get('encoding') == 'none'):
+            raw = self.read_content(response)
+            if len(raw) != response['size']:
+                raise ValueError('HISTORICAL_CONTENT_SIZE_MISMATCH')
+            response = dict(response, encoding='base64', content=base64.b64encode(raw).decode())
         if method == 'PATCH' and path == self.base + '/git/refs/heads/' + quote(self.ref, safe='/'):
             if response['object']['sha'] != data['sha'] or data['force'] is not False:
                 raise StaleWriter('HISTORICAL_REF_CONFIRMATION_MISMATCH')

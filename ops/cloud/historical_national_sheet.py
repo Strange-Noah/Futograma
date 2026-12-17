@@ -28,7 +28,24 @@ def verify_match(db,team,mid,day,selection):
     return side
 
 
-def bind(db,team,mid,pid,roster):
+def separate_names(name,other,number,side_name,day,reports):
+    """Both full names must co-occur on a separate dated list for the same side."""
+    for record in reports:
+        days=abs((datetime.fromisoformat(record['date'])-datetime.fromisoformat(day)).days)
+        if not 0<days<=100:continue
+        panel=record['selection']
+        for team,side in zip(panel['teams'],('home','away')):
+            if normalized(team)!=normalized(side_name):continue
+            peers={str(n):normalized(p['name']) for n,p in panel['sides'][side].items()}
+            if (peers.get(str(number))==normalized(other) and normalized(name)!=normalized(other)
+                and list(peers.values()).count(normalized(name))==1
+                and list(peers.values()).count(normalized(other))==1):
+                return dict(date=record['date'],source=record['source'],team=team,
+                            names=[name,other],other_shirt=str(number))
+    return None
+
+
+def bind(db,team,mid,pid,roster,side_name,day,reports):
     labels={normalized(p['name']):p for p in roster.values()}
     require(len(labels)==len(roster),'DUPLICATE_PLAYER_NAME')
     links=list(db.execute("""SELECT DISTINCT i.provider_player_id,p.display_name
@@ -53,13 +70,18 @@ def bind(db,team,mid,pid,roster):
                 'TEAMMATE_CONTRADICTION')
         corroborated.add(normalized(label))
     require(len(corroborated)>=2,'UNCONFIRMED_TEAMMATES')
-    for player in roster.values():
+    distinctions=[]
+    for number,player in roster.items():
         parts=player['name'].split()
         if normalized(words[-1]) in normalized(player['name']):
             require(len(parts)>=2 and normalized(parts[-1])==normalized(words[-1])
                     and normalized(parts[0])[0]!=normalized(words[0])[0]
-                    and len(parts[0])>2 and normalized(player['name']) in corroborated,'POSSIBLE_SHEET_PLAYER')
-    return native,sorted(corroborated)
+                    and len(parts[0])>2,'POSSIBLE_SHEET_PLAYER')
+            if normalized(player['name']) not in corroborated:
+                proof=separate_names(name,player['name'],number,side_name,day,reports)
+                require(proof,'POSSIBLE_SHEET_PLAYER')
+                distinctions.append(proof)
+    return native,sorted(corroborated),distinctions
 
 
 def recover(db,requests,reports,body):
@@ -68,28 +90,33 @@ def recover(db,requests,reports,body):
     from pypdf import PdfReader
     changes=[]
     holds=[]
+    checked=[]
+    for record in reports:
+        if (record.get('status')!='REPORT_DATE_VERIFIED' or
+                '/newsfiles/UNL/' not in record['source']['url'] or
+                record.get('selection',{}).get('status')!='VERIFIED_LEDGER'):continue
+        raw=body(record['source']['sha256'])
+        require(raw and sha(raw)==record['source']['sha256'],'REPORT_DIGEST')
+        view=parse(panels(PdfReader(str(raw),strict=True)))
+        require(digest(view)==digest({k:v for k,v in record['selection'].items() if k!='panels'}),'SHEET_REPLAY_CONFLICT')
+        checked.append(dict(record,selection=view))
     for (team,mid,day),people in requests:
-        eligible=[v for v in reports if v.get('date')==day and v.get('status')=='REPORT_DATE_VERIFIED'
-                  and '/newsfiles/UNL/' in v['source']['url']]
+        eligible=[v for v in checked if v['date']==day]
         if len(eligible)!=1:continue
         report=eligible[0]
         ref=report['source']
-        source=body(ref['sha256'])
-        require(source and sha(source)==ref['sha256'],'REPORT_DIGEST')
-        panel=report['selection']
-        if panel.get('status')!='VERIFIED_LEDGER':continue
-        replay=parse(panels(PdfReader(str(source),strict=True)))
-        require(digest(replay)==digest({k:v for k,v in panel.items() if k!='panels'}),'SHEET_REPLAY_CONFLICT')
-        for pid in people:
+        replay=report['selection']
+        for pid in sorted(people):
             if db.execute('SELECT 1 FROM international_appearances WHERE player_id=? AND match_id=?',(pid,mid)).fetchone():continue
             try:
                 side=verify_match(db,team,mid,day,replay)
-                native,peers=bind(db,team,mid,pid,replay['sides'][side])
+                native,peers,distinctions=bind(db,team,mid,pid,replay['sides'][side],
+                    replay['teams'][int(side=='away')],day,checked)
             except (KeyError,ValueError,TypeError) as exc:
                 holds.append([mid,pid,str(exc)[:90]])
                 continue
             proof=dict(provider='UEFA',url=ref['url'],sha256=ref['sha256'],location='Full Time Report / '+side,
-                       selection=digest(replay),team=team,match_id=mid,teammates=peers)
+                       selection=digest(replay),team=team,match_id=mid,teammates=peers,distinctions=distinctions)
             claim=dict(match_id=mid,player_id=pid,represented_team_key=team,minutes=0,
                        participation_status='NOT_IN_MATCHDAY_SQUAD',evidence_scope='COMPLETE_MATCHDAY_SQUAD',
                        minutes_precision='EXPLICIT_NONPARTICIPATION',verification_status='VERIFIED_FULL_REPORT',

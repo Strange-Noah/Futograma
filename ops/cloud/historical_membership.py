@@ -168,9 +168,17 @@ def senior_periods(db,record,cid):
         except ValueError as e:raise Hold('AMBIGUOUS_SENIOR_PERIOD')from e
         periods.append((start,end,row))
     for start,end,row in periods:
-        if row.get('teamId')!=cid or not end:continue
+        if row.get('teamId')!=cid:continue
+        current=end is None
+        if current:
+            primary=data.get('primaryTeam') or {}
+            if (row.get('active') is not True or not isinstance(primary,dict) or
+                str(primary.get('teamId',primary.get('id')))!=str(cid)):continue
+            # Only retrospective dates strictly inside a documented, still active tenure.
+            # No end-of-contract event or future management is inferred.
+            end=datetime.date.fromisoformat(record['observed'][:10])
         require(str(row.get('participantId'))==native and row.get('teamGender')=='male' and row.get('hasUncertainData')is False
-                and row.get('active')is False and str(row.get('appearances','')).isdigit() and int(row['appearances'])>0
+                and row.get('active') is current and str(row.get('appearances','')).isdigit() and int(row['appearances'])>0
                 and start<end<=datetime.date.fromisoformat(record['observed'][:10]),'AMBIGUOUS_SENIOR_PERIOD')
         require(not any(a<end and (not b or b>start)and x is not row for a,b,x in periods),'OVERLAPPING_CLUB_PERIOD')
         # Exclude the transition dates, including an ambiguous contract end.
@@ -208,8 +216,8 @@ def registered_profiles(db,groups,assets,store,work,service):
                 if token in eligible[tag]:
                     pid,n,url,stamp=eligible[tag][token]
                     if str(pid)not in result or result[str(pid)]['observed']<stamp:capture(pid,n,url,stamp,b,tag)
-    for n,pid in sorted(native.items(),key=lambda row:(-len({x['unit'] for x in groups[str(row[1])]}),-len(groups[str(row[1])]),row[0])):
-        if service.client.calls>=10:break
+    for n,pid in sorted(native.items(),key=lambda row:(list(groups).index(str(row[1])),row[0])):
+        if service.client.calls>=getattr(service,'profile_limit',10):break
         if str(pid)in result:continue
         url='https://www.fotmob.com/players/'+n
         dates=[item['date']for item in groups[str(pid)]]
@@ -237,7 +245,7 @@ def profile_batches(db,groups,archives,store,work,service,handoff,release_id):
     from ops.cloud.historical_batch import write
     from squad_pipeline.cloud.quality import sha
     import time
-    entries=sorted(groups,key=lambda p:(-len({x['unit'] for x in groups[p]}),-len(groups[p]),p))
+    entries=list(groups)
     remaining=dict(groups)
     output={}
     receipts=[]
@@ -248,7 +256,7 @@ def profile_batches(db,groups,archives,store,work,service,handoff,release_id):
         assets.update({a['name']:a for a in rows})
         if len(rows)<100:break
     else:raise ValueError('CHECKPOINT_LIST_TRUNCATED')
-    while remaining and service.client.calls<10 and service.bytes<service.max_bytes:
+    while remaining and service.client.calls<getattr(service,"profile_limit",10) and service.bytes<service.max_bytes:
         requested={}
         for pid in entries:
             if pid in remaining:requested[pid]=remaining[pid]

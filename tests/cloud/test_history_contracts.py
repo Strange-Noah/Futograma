@@ -250,3 +250,41 @@ class HistoricalReplays(unittest.TestCase):
         self.assertEqual(sum(p['minutes'] for p in rows.values()),1320)
         with self.assertRaises(ValueError):timeline(roster,swaps,90)
         with self.assertRaises(ValueError):timeline(roster,swaps*2,120)
+
+    def test_legacy_label_never_grants_exclusion(self):
+        from ops.cloud.historical_inspection import audit_exclusion
+        item=dict(scope='COMPLETE_RETAINED_SENIOR_SQUAD_AND_DOCUMENTED_NATIONAL_SELECTION',
+                  match='match',player=42,evidence=[])
+        self.assertEqual(audit_exclusion(item),'SUPPLEMENT_REQUIRED')
+        claim=dict(match_id='match',player_id=42,represented_team_key='a',evidence_scope=item['scope'],
+                   participation_status='NOT_IN_MATCHDAY_SQUAD',minutes=0)
+        item['evidence']=[dict(sha256='a'*64,url='https://example.org',team='a',minutes=0,claim=claim)]
+        self.assertEqual(audit_exclusion(item),'REPLAY_REQUIRED')
+        claim['player_id']=43
+        self.assertEqual(audit_exclusion(item),'CLAIM_CONFLICT_REVIEW')
+
+    def test_large_historical_companion(self):
+        from unittest.mock import patch
+        import base64
+        from ops.cloud.historical_delivery import HistoricalStore, GitHubStore
+        store=HistoricalStore('test/candidate','dummy','isolated')
+        payload=b'x'*1100000
+        item=dict(sha='a'*40,encoding='none',size=len(payload),content='')
+        blob=dict(sha=item['sha'],encoding='base64',content=base64.b64encode(payload).decode())
+        with patch.object(GitHubStore,'api',side_effect=[item,blob]):
+            actual=store.api('GET',store.base+'/contents/checkpoint.json?ref=rev')
+            self.assertEqual(base64.b64decode(actual['content']),payload)
+        with patch.object(GitHubStore,'api',side_effect=[item,dict(blob,sha='b'*40)]):
+            with self.assertRaises(ValueError):store.api('GET',store.base+'/contents/checkpoint.json?ref=rev')
+
+    def test_same_surname_requires_joint_official_sheet(self):
+        from ops.cloud.historical_national_sheet import separate_names
+        peers={'1':dict(name='Alba Smith'),'2':dict(name='Beth Smith')}
+        panel=dict(teams=['A','B'],sides=dict(home=peers,away={}))
+        evidence=[dict(date='2025-03-05',source={},selection=panel)]
+        def proof(number):
+            return separate_names('Alba Smith','Beth Smith',number,'A','2025-01-01',evidence)
+        self.assertTrue(proof('2'))
+        self.assertIsNone(proof('1'))
+        del peers['1']
+        self.assertIsNone(proof('2'))

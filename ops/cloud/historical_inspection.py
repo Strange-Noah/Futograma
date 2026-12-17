@@ -115,3 +115,38 @@ def reconcile_queue(prior,live,ledger):
             counts['result_'+t['status']]+=1
         else:counts['unsent_'+t['status']]+=1
     return dict(counts)
+
+
+def audit_exclusion(item):
+    """Classify the claim; the original frozen snapshot remains immutable."""
+    import re
+    def valid(token):
+        return isinstance(token,str) and bool(re.fullmatch('[0-9a-f]{64}',token))
+    if item.get('differences'):return 'CLAIM_CONFLICT_REVIEW'
+    if not item.get('evidence'):return 'SUPPLEMENT_REQUIRED'
+    mapping=[]
+    for entry in item['evidence']:
+        c=entry['claim']
+        if not isinstance(c,dict) or not valid(entry.get('sha256')):return 'SUPPLEMENT_REQUIRED'
+        if (c.get('match_id')!=item['match'] or c.get('player_id')!=item['player'] or
+            c.get('represented_team_key')!=entry['team'] or c.get('evidence_scope')!=item['scope'] or
+            c.get('participation_status')!='NOT_IN_MATCHDAY_SQUAD' or entry['minutes']!=0 or c.get('minutes')!=0):
+            return 'CLAIM_CONFLICT_REVIEW'
+        try:context=json.loads(c.get('metadata_json') or '{}')
+        except (ValueError,TypeError):return 'SUPPLEMENT_REQUIRED'
+        if not isinstance(context,dict):return 'SUPPLEMENT_REQUIRED'
+        ref=context.get('source') or {}
+        if not isinstance(ref,dict):return 'SUPPLEMENT_REQUIRED'
+        if ref.get('sha256')!=entry['sha256'] or ref.get('url')!=entry['url']:return 'REPLAY_REQUIRED'
+        if ref.get('matchday_disagreement'):return 'DOCUMENTED_SOURCE_DISAGREEMENT'
+        claims=[r for r in context.get('affiliation',[]) if isinstance(r,dict) and r.get('player_id')==item['player']
+                and r.get('scope')=='DATED_PUBLISHED_CLUB_CALLUP_AT_EXACT_NATIONAL_FIXTURE'
+                and r.get('official_documented_selection') is True and r.get('exact_matchday_exclusion') is True
+                and [item['match'],r.get('date')] in r.get('matches',[]) and valid(r.get('sha256'))
+                and r.get('source','').startswith('https://') and r.get('exclusion_source','').startswith('https://')
+                and r.get('possible_display_names')]
+        mapping.append(len(claims)==1 and ref.get('accepted_reference_match')==item['match']
+                and valid(ref.get('reference_database_sha256')) and ref.get('status')=='SUCCESS'
+                and ref.get('http_status')==200 and ref.get('provider')=='Sky'
+                and ref.get('source_locator')=='Existing international_parse.parse_sky: full XI, bench, typed events')
+    return 'MAPPABLE_DOCUMENTED_MATCHDAY_EXCLUSION' if all(mapping) else 'REPLAY_REQUIRED'

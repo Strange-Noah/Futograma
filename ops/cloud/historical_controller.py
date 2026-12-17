@@ -170,10 +170,17 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                          and prior_profiles[pid].get('attempts',0)<3)}
     if remaining_profiles and not stage.get('paused'):
         with closing(sqlite3.connect(candidate))as conn:
-            # One pair of high-reuse profile targets per shared source window.
-            ordered_profiles=sorted(remaining_profiles,key=lambda pid:(-len({t['unit'] for t in remaining_profiles[pid]}),
-                -len(remaining_profiles[pid]),pid))
-            limited={pid:remaining_profiles[pid] for pid in ordered_profiles[:2]}
+            # Put the nearest eligible unit first, sharing its profiles across dates.
+            from ops.cloud import historical_allocation as pool
+            distances={k:sum(v['national']['missing'].values()) for k,v in prior.get('plans',{}).items()}
+            def profile_priority(pid):
+                demand=remaining_profiles[pid]
+                units={x['unit'] for x in demand}
+                distance=min((distances.get(k,10000) for k in units),default=10000)
+                return (distance,-sum(distances.get(x['unit'])==distance for x in demand),-len(units),-len(demand),pid)
+            ordered_profiles=sorted(remaining_profiles,key=profile_priority)
+            service.profile_limit=min(5,max(3,pool.allowance(q.tasks.values(),service.client.budget-1,prior.get('report_windows',0))))
+            limited={pid:remaining_profiles[pid] for pid in ordered_profiles[:10]}
             recovered,batches=profile_batches(conn,limited,source.get('directory_archives',{}),
                          store,work,service,handoff,receipt.release_id)
         for pid in list(recovered):
@@ -844,6 +851,15 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 dates[str(pid)].add(day)
         review_sets[unit]={pid:sorted(days) for pid,days in sorted(dates.items())}
     report['management_dates']=review_sets
+    if plans:
+        nearest=min(plans,key=lambda k:(sum(plans[k]['national']['missing'].values()),k))
+        detail=load(work/('scope-'+plans[nearest]['national']['fingerprint']+'.json'))
+        with closing(sqlite3.connect(candidate)) as directory_db:
+            persons={str(pid):dict(name=name,provider_id=native) for pid,name,native in directory_db.execute(
+                """SELECT p.player_id,p.display_name,i.provider_player_id FROM players p
+                LEFT JOIN verified_identity_links i ON i.player_id=p.player_id AND i.provider='FotMob'""")}
+        report['nearest_scope']=dict(unit=nearest,missing=detail['missing'],
+            roster={str(pid):persons.get(str(pid)) for pid in freezes[nearest]['player_ids']})
     state['squad_leads']=report['squad_leads']=leads
     state['report_windows']=waiting+1 if exceptional.get('deferred') else 0
     if spec.get('cohort'):
@@ -858,6 +874,10 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             old_review=review_accepted(handoff['accepted_snapshots'],rows,store,work,track['static']['releases'])
         except (KeyError,ValueError,OSError,sqlite3.OperationalError) as exc:
             report['review_hold']=str(exc)[:160]
+    from ops.cloud.historical_inspection import audit_exclusion
+    for group in old_review.values():
+        for case in group['items']:
+            case['classification']=audit_exclusion(case)
     state['exclusion_review']=report['exclusion_review']=old_review
     report['promotions']=promotions
     if promotions:
