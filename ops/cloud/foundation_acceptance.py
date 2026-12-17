@@ -315,10 +315,16 @@ def check_replayed_squad(db, unit, row, players, capture, service):
                     by_id = [r for r in players if r['player_id']==person]
                     if len(by_id)!=1 or (not attached and canon(p['name'])!=canon(by_id[0]['source_name'])):
                         raise ValueError('UNBOUND_SQUAD_IDENTITY:'+p['name'])
-                    if (not own.get('complete_events') or own.get('issues') or
-                        (p.get('status'),p.get('derived_minutes')) !=
-                        (by_id[0]['participation_status'],by_id[0]['minutes'])):
+                    from squad_pipeline.minute_policy import select
+                    prior=by_id[0]
+                    decision=select([dict(status=p.get('status'),minutes=p.get('derived_minutes'),provider=provider),
+                        dict(status=prior['participation_status'],minutes=prior['minutes'],provider='RETAINED_ACCEPTED')])
+                    if (not own.get('complete_events') or own.get('issues') or p.get('derived_minutes') is None
+                            or p.get('status')!=prior['participation_status'] or not decision['accepted']
+                            or decision['minutes']!=prior['minutes']):
                         raise ValueError('SQUAD_WORKLOAD_DIFFERENCE:'+str(person))
+                    if p['derived_minutes']!=prior['minutes']:
+                        retained.setdefault('minute_review',[]).append([person,decision])
                 source_roles[(person, p['role'])] += 1
         refs = db.execute("""SELECT provider_match_id,json_extract(evidence_json,'$.url'),
                                     json_extract(evidence_json,'$.sha256')
@@ -331,7 +337,8 @@ def check_replayed_squad(db, unit, row, players, capture, service):
         fingerprints.update(sha256 for _, url, sha256 in refs if request.url == url)
         if capture.get('exact_workload') and provider=='Sky':
             from ops.cloud.historical_squad_material import ordered, SKY
-            if not SKY.fullmatch(request.url) or not ordered(db,row,fixture,mapping):
+            stored=any(url==request.url and token==retained['sha256'] for _,url,token in refs)
+            if not SKY.fullmatch(request.url) or not (stored or ordered(db,row,fixture,mapping)):
                 raise ValueError('SQUAD_ORDERED_TEAM_CONFLICT')
             # A newly recovered sheet needs the full tuple, not a pre-existing source row.
             if db.execute("""SELECT 1 FROM canonical_fixture_sources WHERE domain='CLUB'
@@ -344,7 +351,21 @@ def check_replayed_squad(db, unit, row, players, capture, service):
                      and retained['sha256'] in fingerprints)
     else:
         raise ValueError('FOUNDATION_SQUAD_PROVIDER_UNSUPPORTED')
-    if capture.get('exact_workload') and provider not in ('Sky','Torlytics'):
+    if capture.get('exact_workload') and provider=='FotMob':
+        from ops.cloud.historical_complete_bench import complete_provider_played
+        raw=service.store.read(artifact(capture)).decode()
+        unused=complete_provider_played(raw,observed,own['side'])
+        for person in own['players']:
+            native=str(person['provider_player_id'])
+            linked={r[0] for r in db.execute("SELECT player_id FROM verified_identity_links WHERE provider='FotMob' AND provider_player_id=?",(native,))}
+            known=[r for r in players if r['player_id'] in linked]
+            if len(linked)!=1 or len(known)!=1:
+                raise ValueError('UNVERIFIED_NATIVE_PLAYER:'+native)
+            status='STARTER' if person['role']=='starters' else 'UNUSED_SUBSTITUTE' if native in unused else 'SUBSTITUTE_USED'
+            minutes=0 if native in unused else person['reported_minutes']
+            if (status,minutes)!=(known[0]['participation_status'],known[0]['minutes']):
+                raise ValueError('PROVIDER_WORKLOAD_MISMATCH:'+native)
+    if capture.get('exact_workload') and provider not in ('Sky','Torlytics','FotMob'):
         raise ValueError('DIRECT_WORKLOAD_REPLAY_REQUIRED')
     if not bound or not own['complete_squad']:
         raise ValueError('FOUNDATION_EXACT_SQUAD_SOURCE_MISMATCH:' + row['match_id'])

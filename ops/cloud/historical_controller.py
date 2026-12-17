@@ -273,18 +273,19 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     prior_leads=prior.get('squad_leads',{})
     leads=dict(prior_leads)
     replay_stats={}
-    def available():
+    def squad_lead_refs():
         return [(u,x['sha256']) for u,x in leads.items() if x.get('sha256')]
     with closing(sqlite3.connect(candidate)) as scan:
         scan.row_factory=sqlite3.Row
         for key,row in rows.items():
             if not row['source_ready'] and key in prior.get('directory_units',[]):
-                _,replay_stats[key]=squads.discover(scan,row,archive_index,offline,available())
+                _,replay_stats[key]=squads.discover(scan,row,archive_index,offline,squad_lead_refs())
     waiting=prior.get('report_windows',0)
     ceiling=allocation.allowance(dormant.values(),service.client.budget-1,waiting)
     needed=any(not d.get('verified') and d['located']<d['rows'] for s in replay_stats.values() for d in s['details'])
     if needed:
         for url in spec.get('leads',[]):
+            if not any(url in d['sources'] and not d.get('verified') for s in replay_stats.values() for d in s['details']):continue
             if url in leads or service.client.calls>=ceiling:continue
             req=squads.sky_request(url,True)
             acquired=service.acquire(req)
@@ -610,11 +611,21 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         if req.url in scheduled:continue
         offer(task('DISCOVER_SOURCE',req.url,[asdict(req),targets,sha(Path(__file__).with_name('foundation_hops.py'))],
                    priority=10,refs=[req.url]),(req,targets))
+    # Let unmatched details compete in the same window as calendar discovery.
+    with closing(sqlite3.connect(candidate)) as gap_scan:
+        gap_scan.row_factory=sqlite3.Row
+        early={k:catalogues.compare(gap_scan,rows[k],catalogues_by_key) for k in tracked if k in rows
+               and not rows[k]['source_ready'] and not rows[k]['data_accepted']}
+        for req,targets in catalogues.gap_routes(early):
+            job=task('ACQUIRE_SOURCE',req.url,[targets,sha(Path(catalogues.__file__)),stage['parser']],
+                priority=4,refs=sorted({v['source']['sha256'] for v in targets}))
+            job.update(catalogue_gap=True,distance=1)
+            offer(job,(req,targets))
     # Complete new source writes before freezing the business dependency set.
     scope_tasks=pending[:]
     pending.clear()
     for item in scope_tasks:
-        if item['task_type']=='DISCOVER_SOURCE':pending.append(item)
+        if item['task_type']=='DISCOVER_SOURCE' or item.get('catalogue_gap'):pending.append(item)
     for child,data in historical_inputs.previous_parses(dormant,ROOT/'.cloud',stage['parser'],active_units):
         offer(child,data)
     for child,data in rehydrate_children(dormant,stage['parser'],active_units,active_pairs):
@@ -714,7 +725,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     with closing(sqlite3.connect(candidate)) as scan:
         scan.row_factory=sqlite3.Row
         for key,diff in comparisons.items():
-            material_found,stats=squads.discover(scan,rows[key],archive_index,offline,available())
+            material_found,stats=squads.discover(scan,rows[key],archive_index,offline,squad_lead_refs(),diff)
             stats['before']=replay_stats.get(key,{}).get('located')
             replay_stats[key]=stats
             diff.update(squad_material=material_found,squad_root=str(work/'squad-replay'))
@@ -734,7 +745,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 dormant.pop(task(kind,k,None,k)['task_id'],None)
         offer(item,record)
     for k,record in plans.items():plan_tasks(k,record)
-    pending.extend(t for t in scope_tasks if t['task_type']!='DISCOVER_SOURCE')
+    pending.extend(t for t in scope_tasks if t['task_type']!='DISCOVER_SOURCE' and not t.get('catalogue_gap'))
     q.run(discover,dict(VERIFY_FIXTURE_SCOPE=fixture,VERIFY_NATIONAL_SCOPE=national,BUILD_ACCEPTANCE_PLAN=compile_plan,
                        RUN_AUDIT=review,RUN_ACCEPTANCE=accept),persist)
     write(work/'foundation-hop-receipt.json',dict(rows=ledger))
@@ -788,6 +799,17 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         report['scope_review']=inspect_scope(check_db,comparisons)
     state['reviewed_sources']=exceptional['by_url']
     report['squad_replay']=replay_stats
+    from collections import defaultdict
+    review_sets={}
+    for unit,record in plans.items():
+        detail=load(work/('scope-'+record['national']['fingerprint']+'.json'))
+        dates=defaultdict(set)
+        for obligation in detail['missing']:
+            if obligation[0]=='MANAGEMENT_INTERVAL':
+                pid,team,mid,day=obligation[1]
+                dates[str(pid)].add(day)
+        review_sets[unit]={pid:sorted(days) for pid,days in sorted(dates.items())}
+    report['management_dates']=review_sets
     state['squad_leads']=report['squad_leads']=leads
     state['report_windows']=waiting+1 if exceptional.get('deferred') else 0
     if spec.get('cohort'):

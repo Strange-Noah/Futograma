@@ -214,3 +214,26 @@ class HistoricalContracts(unittest.TestCase):
         self.assertTrue(eligible(restored,120))
         for changed in (dict(now,evidence_refs=['other']),dict(now,entity='other')):
             with self.assertRaises(ValueError):restore_gap(changed,first)
+
+class HistoricalReplays(unittest.TestCase):
+    def test_detail_routes(self):
+        from ops.cloud.historical_routes import match_number
+        for url in ('https://www.fotmob.com/match/123','https://www.fotmob.com/matches/a-vs-b/abc#123'):
+            self.assertEqual(match_number(url),'123')
+        for url in ('https://www.fotmob.com.example/match/123','https://www.fotmob.com/match/123#456'):
+            with self.assertRaises(ValueError):match_number(url)
+
+    def test_report_cohort(self):
+        from ops.cloud.historical_uefa_sheet import sheet
+        left=[(35,210+10*i,str(i+1)) for i in range(20)]+[(58,210+10*i,'Player')for i in range(20)]
+        self.assertEqual(sheet(left,True)['11']['role'],'starters')
+        self.assertEqual(sheet(left,True)['12']['role'],'bench')
+        with self.assertRaises(ValueError):sheet(left,False)
+
+    def test_controller_local_calls_not_shadowed(self):
+        import ast,inspect
+        from ops.cloud import historical_controller
+        tree=ast.parse(inspect.getsource(historical_controller.apply))
+        defs={n.name for n in tree.body[0].body if isinstance(n,ast.FunctionDef)}
+        assigned={n.id for n in ast.walk(tree) if isinstance(n,ast.Name) and isinstance(n.ctx,ast.Store)}
+        self.assertTrue(defs.isdisjoint(assigned),defs & assigned)

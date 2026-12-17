@@ -19,7 +19,7 @@ def index(root):
     for path in sorted(root.rglob('*')):
         if path.is_symlink() or not path.is_file():
             continue
-        if re.fullmatch('[0-9a-f]{64}', path.stem):
+        if path.suffix in ('.response','.html','.pdf') and re.fullmatch('[0-9a-f]{64}', path.stem):
             bodies.setdefault(path.stem, path)
         if path.parent.name == 'artifacts' and path.suffix == '.json':
             value = json.loads(path.read_bytes())
@@ -52,7 +52,7 @@ def ordered(db, row, fixture, mapping):
     return True
 
 
-def discover(db, row, archive, service, leads=()):
+def discover(db, row, archive, service, leads=(), directory=None):
     from ops.cloud.foundation_acceptance import check_replayed_squad
     from squad_pipeline.roster_initialization import PeriodUnit
     from ops.cloud.historical_unit import artifact
@@ -96,15 +96,30 @@ def discover(db, row, archive, service, leads=()):
                   providers=sorted(set(k for k,v in refs)),sources=sorted({u for us in urls.values() for u in us if SKY.fullmatch(u)}))
         data.append(info)
         for url,token in leads:
-            if url in info['sources'] or located<len(players):
+            if url in info['sources']:
                 urls[token].add(url)
         for token in sorted(urls,key=lambda x:(x not in tokens,str(x))):
             if token not in bodies or not urls[token]:
                 continue
             for url in sorted(urls[token]):
                 raw=records.get(token,{}).get(url)
+                official=None
                 if SKY.fullmatch(url):
                     request=sky_request(url)
+                elif re.fullmatch(r'https://www\.fotmob\.com/match/\d+',url) and directory:
+                    exact=[v['fixture'] for v in directory['bound'] if v['match']==mid and v['fixture']['url']==url]
+                    if len(exact)!=1:continue
+                    f=exact[0]
+                    request=SourceRequest('FotMob','match',url,'Verified competition fixture',
+                        expected_ids=dict(match=f['provider_match_id']),context=dict(domain='CLUB',
+                        home_id=f['home']['id'],away_id=f['away']['id'],competition_id=f['competition_key'],kickoff=f['kickoff']))
+                    ref=directory.get('official_calendar')
+                    if ref and any(v.get('sha256')==ref['sha256'] and v.get('url')==ref['url'] for _,v in refs):
+                        official={k:v for k,v in ref.items() if k!='path'}
+                        path=Path(ref['path'])
+                        if sha(path)!=ref['sha256']:raise ValueError('CHANGED_CLUB_CALENDAR')
+                        service.store.import_body(SourceRequest(ref['provider'],'fixture_catalogue',ref['url'],
+                            'Official calendar'),path.read_bytes(),{})
                 elif raw and raw['request']['category'] in ('match','match_squad'):
                     request=artifact(dict(raw,request=dict(raw['request'],policy='ARCHIVE_ONLY'))).request
                 else:
@@ -113,6 +128,11 @@ def discover(db, row, archive, service, leads=()):
                     raise ValueError('SQUAD_CAPTURE_CHANGED')
                 obj=service.store.import_body(request,bodies[token].read_bytes(),(raw or {}).get('metadata',{}))
                 capture=dict(artifact=asdict(obj),exact_workload=True)
+                if official:
+                    from ops.cloud.historical_scope import edition,native_season
+                    identity=edition('FotMob',str(f['competition_key']),row['unit'][:-3],
+                        native_season(f['competition_key'],row['unit'][:-3]),f['competition_label'])
+                    capture.update(official_fixture=official,canonical_competition=identity['canonical_id'])
                 try:
                     proof=check_replayed_squad(db,unit,match,players,capture,service)
                 except (KeyError,ValueError,IndexError,TypeError) as exc:

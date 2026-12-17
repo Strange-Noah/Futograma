@@ -24,6 +24,12 @@ def alternatives(db,mid,club):
                 yield dict(src,via='OPPONENT' if cid!=club else 'MATCH')
 
 
+def match_number(url):
+    found=re.fullmatch(r'https://www\.fotmob\.com/(?:match/|matches/[a-zA-Z0-9/-]+#)([0-9]+)',url)
+    require(found,'NATIVE_ID')
+    return found[1]
+
+
 def match_side(db,mid,club,source,body):
     if hashlib.sha256(body).hexdigest()!=source['sha256']:
         raise ValueError('RETAINED_FIXTURE_DIGEST')
@@ -32,13 +38,12 @@ def match_side(db,mid,club,source,body):
     players=[]
     text=body.decode()
     if source['provider']=='FotMob':
-        native=source['url'].split('#')[-1]
-        require(native.isdigit() and source['url'].startswith('https://www.fotmob.com/matches/'),'NATIVE_ID')
+        native=match_number(source['url'])
         fixture=dict(provider_match_id=native,home=dict(id=match['home_id']),away=dict(id=match['away_id']),
                      kickoff=match['kickoff'],competition_key=match['competition_id'])
         raw=parse_public_club_match(text,source,fixture)
         require(score_fields(raw['score'])==score_fields(match['result']) and raw['duration_minutes'] in (90,120),'SCORE_DURATION')
-        players=provider_players(db,mid,club,text,raw,side)
+        players=provider_players(db,mid,club,text,raw,side,known_only=True)
         source=dict(source,duration=raw['duration_minutes'],complete_events=True)
     elif source['provider']=='Sky':
         require(source['url'].startswith('https://www.skysports.com/football/'),'SOURCE_DOMAIN')
@@ -66,14 +71,19 @@ def match_side(db,mid,club,source,body):
     return reconcile(db,mid,club,dict(players=players),source)
 
 
-def provider_players(db,mid,club,text,raw,side):
+def provider_players(db,mid,club,text,raw,side,*,known_only=False):
     players=[]
     unused=complete_provider_played(text,raw,side)
     for p in raw['sheets'][int(side=='away')]['players']:
         key=str(p['provider_player_id'])
-        row=only(db.execute("""SELECT s.player_id,s.role FROM verified_identity_links i JOIN squad_observations s USING(player_id)
+        matches=list(db.execute("""SELECT s.player_id,s.role FROM verified_identity_links i JOIN squad_observations s USING(player_id)
                       WHERE i.provider='FotMob' AND i.provider_player_id=? AND s.club_id=? AND s.match_id=?""",
-                      (key,club,mid)),'EXACT_LINK_REQUIRED')
+                      (key,club,mid)))
+        if known_only and not matches and key in unused:
+            # Never attach an unresolved bench player. reconcile() still requires
+            # a bijection over every existing row and the full playing total.
+            continue
+        row=only(matches,'EXACT_LINK_REQUIRED')
         require(row[1]==p['role'],'ROLE_CONFLICT')
         status='STARTER' if p['role']=='starters' else 'UNUSED_SUBSTITUTE' if key in unused else 'SUBSTITUTE_USED'
         value=0 if key in unused else p['reported_minutes']

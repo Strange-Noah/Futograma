@@ -160,6 +160,22 @@ def compare(db,row,sources,body=None,extra=()):
     if other or miss or conflicts:ref=None
     supplemental=[dict(b['report'],path=str(body(b['report']['sha256']))) for b in bindings if b.get('report')]
     for entry in list(hold):
+        if entry[0]=='247' and body:
+            from ops.cloud.historical_reviewed_sources import shield_day
+            year=int(row['unit'][:4])
+            refs=[v for v in extra if '/news/'+str(year)+'/' in v['url']
+                  and 'community-shield' in v['url'] and v.get('sha256')]
+            if len(refs)!=1:continue
+            try:day=shield_day(refs[0],body,year)
+            except ValueError as e:
+                diagnostics.append(dict(final_error=str(e)))
+                continue
+            if not w['start']<=day<w['end_exclusive'] and not any(r['competition_id']==247 for r in scope):
+                exceptions.append(dict(native_id=247,canonical_edition=str(year),date=day,
+                    status='OUTSIDE_WINDOW',source=refs[0]['sha256']))
+                hold.remove(entry)
+                supplemental.append(dict(refs[0],path=str(body(refs[0]['sha256']))))
+            continue
         if entry[0]!='74' or not body:continue
         from ops.cloud.historical_reviewed_sources import final_day
         year=int(row['unit'][:4])
