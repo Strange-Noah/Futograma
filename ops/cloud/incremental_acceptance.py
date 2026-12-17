@@ -24,8 +24,8 @@ from squad_pipeline.cloud.quality import inspect, sha
 check = replay.require
 
 
-def report(label, **values):
-    print(label, json.dumps(values, sort_keys=True), flush=True)
+def report(event, **values):
+    print(event, json.dumps(values, sort_keys=True), flush=True)
 
 
 def connect(path):
@@ -84,13 +84,18 @@ def exercise(root, base, primary, at):
         return {}
 
 
+    runs = 0
     def run(path, when, label, interrupt=False):
+        nonlocal runs
+        runs += 1
         from squad_pipeline import live_ingest
         block=[]
         class Clock(datetime):
             @classmethod
             def now(cls,tz=None):
-                return when.astimezone(tz) if tz else when.replace(tzinfo=None)
+                # Separate the log ID from the business clock on repeated runs.
+                current = when + timedelta(microseconds=runs)
+                return current.astimezone(tz) if tz else current.replace(tzinfo=None)
         def no_network(*args,**kwargs):
             block.append(True)
             raise AssertionError('PROVIDER_NETWORK_FORBIDDEN')
@@ -166,8 +171,17 @@ def exercise(root, base, primary, at):
     else:
         raise ValueError('FAULT_NOT_REACHED')
     late=run(copy,later+timedelta(seconds=1),'RESUME')
-    check(late and late['match']==proof['match'],'RESUME_FAILED')
+    # Local entity IDs can differ between independent restorations.
+    check(late and all(late[k]==proof[k] for k in
+          ('keys','club','date','home','away','kickoff','competition','score','primary','secondary')),
+          'RESUME_FAILED')
     audit(copy,late,later.date().isoformat())
+    with connect(copy) as db:
+        db.execute("ATTACH DATABASE ? AS baseline",(path.as_uri()+"?mode=ro",))
+        def players(prefix,match):
+            return sorted(map(tuple,db.execute("SELECT player_id,minutes,participation_status FROM "+
+                           prefix+".player_match_minutes WHERE match_id=?",(match,))))
+        check(players('main',late['match'])==players('baseline',proof['match']),'RESUME_FACT_MISMATCH')
     aged=root/'aged.sqlite'
     shutil.copyfile(base,aged)
     check(not run(aged,at+timedelta(hours=169),'AGE_GATE'),'AGE_BYPASS')
