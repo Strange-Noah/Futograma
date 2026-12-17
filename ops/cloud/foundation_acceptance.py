@@ -311,6 +311,14 @@ def check_replayed_squad(db, unit, row, players, capture, service):
                         raise ValueError('FOUNDATION_EXACT_SQUAD_IDENTITY_CONFLICT:' + row['match_id'])
                 else:
                     person = attached
+                if capture.get('exact_workload'):
+                    by_id = [r for r in players if r['player_id']==person]
+                    if len(by_id)!=1 or (not attached and canon(p['name'])!=canon(by_id[0]['source_name'])):
+                        raise ValueError('UNBOUND_SQUAD_IDENTITY:'+p['name'])
+                    if (not own.get('complete_events') or own.get('issues') or
+                        (p.get('status'),p.get('derived_minutes')) !=
+                        (by_id[0]['participation_status'],by_id[0]['minutes'])):
+                        raise ValueError('SQUAD_WORKLOAD_DIFFERENCE:'+str(person))
                 source_roles[(person, p['role'])] += 1
         refs = db.execute("""SELECT provider_match_id,json_extract(evidence_json,'$.url'),
                                     json_extract(evidence_json,'$.sha256')
@@ -321,10 +329,23 @@ def check_replayed_squad(db, unit, row, players, capture, service):
         admitted = any(native == str(match) or request.url == url for match, url, _ in refs)
         fingerprints = {p['sha256'] for p in players}
         fingerprints.update(sha256 for _, url, sha256 in refs if request.url == url)
-        bound = (bound and admitted and instant(fixture['kickoff']) == instant(row['kickoff'])
-                 and retained['sha256'] in fingerprints)
+        if capture.get('exact_workload') and provider=='Sky':
+            from ops.cloud.historical_squad_material import ordered, SKY
+            if not SKY.fullmatch(request.url) or not ordered(db,row,fixture,mapping):
+                raise ValueError('SQUAD_ORDERED_TEAM_CONFLICT')
+            # A newly recovered sheet needs the full tuple, not a pre-existing source row.
+            if db.execute("""SELECT 1 FROM canonical_fixture_sources WHERE domain='CLUB'
+                    AND provider='Sky' AND match_id<>? AND (provider_match_id=? OR
+                    json_extract(evidence_json,'$.url')=?)""",(row['match_id'],native,request.url)).fetchone():
+                raise ValueError('SQUAD_SOURCE_COLLISION')
+            bound = bound and instant(fixture['kickoff']) == instant(row['kickoff'])
+        else:
+            bound = (bound and admitted and instant(fixture['kickoff']) == instant(row['kickoff'])
+                     and retained['sha256'] in fingerprints)
     else:
         raise ValueError('FOUNDATION_SQUAD_PROVIDER_UNSUPPORTED')
+    if capture.get('exact_workload') and provider not in ('Sky','Torlytics'):
+        raise ValueError('DIRECT_WORKLOAD_REPLAY_REQUIRED')
     if not bound or not own['complete_squad']:
         raise ValueError('FOUNDATION_EXACT_SQUAD_SOURCE_MISMATCH:' + row['match_id'])
     if source_roles != expected_roles:

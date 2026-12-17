@@ -46,9 +46,33 @@ def review_accepted(snapshots,rows,store,work,tags):
             data=db.execute("""SELECT a.player_id,a.evidence_scope,a.match_id FROM international_appearances a
                     JOIN international_matches m USING(match_id) WHERE m.madrid_date>=? AND m.madrid_date<?
                     AND a.participation_status='NOT_IN_MATCHDAY_SQUAD'""",(w['start'],w['end_exclusive'])).fetchall()
+            claims=defaultdict(list)
+            for mid,pid,team,status,minutes,url,token,claim in db.execute("""
+                SELECT a.match_id,a.player_id,a.represented_team_key,a.participation_status,a.minutes,
+                       p.source_url,p.body_sha256,e.claim_json FROM international_appearances a
+                JOIN international_matches m USING(match_id)
+                JOIN international_fact_evidence e ON e.player_id=a.player_id AND e.match_id=a.match_id
+                JOIN persistent_source_evidence p ON p.evidence_id=e.evidence_id
+                WHERE m.madrid_date>=? AND m.madrid_date<? AND a.participation_status='NOT_IN_MATCHDAY_SQUAD'
+                AND e.accepted=1""",(w['start'],w['end_exclusive'])):
+                obj=json.loads(claim)
+                claims[mid,pid].append(dict(url=url,sha256=token,claim=obj,team=team,minutes=minutes))
         selected=[r for r in data if ids is None or r[0] in ids]
         risk=[r for r in selected if not complete_sheet(r[1])]
-        result[k]=dict(revision=2,static_equivalent=equivalent,snapshot=s['sha256'],scope='FROZEN' if ids else 'WHOLE_WINDOW_SUPERSET',
+        items=[]
+        for pid,scope,mid in risk:
+            refs=claims[mid,pid]
+            differences=[]
+            for ref in refs:
+                obj=ref['claim']
+                if not isinstance(obj,dict):continue
+                expected=dict(match_id=mid,player_id=pid,represented_team_key=ref['team'],
+                    participation_status='NOT_IN_MATCHDAY_SQUAD',minutes=ref['minutes'])
+                differences.extend(field for field,value in expected.items() if field in obj and str(obj[field])!=str(value))
+            items.append(dict(reference=digest([pid,scope,mid]),match=mid,player=pid,scope=scope,
+                classification='CLAIM_CONFLICT_REVIEW' if differences else 'REPLAY_REQUIRED' if refs else 'SUPPLEMENT_REQUIRED',
+                differences=differences,evidence=refs))
+        result[k]=dict(revision=3,items=items,static_equivalent=equivalent,snapshot=s['sha256'],scope='FROZEN' if ids else 'WHOLE_WINDOW_SUPERSET',
                        excluded=len(selected),review=len(risk),prior_substring_hits=sum('COMPLETE' in str(r[1]) for r in risk),
                        scopes=dict(Counter(str(r[1]) for r in risk)),references=sorted(map(digest,map(list,risk))))
     return result

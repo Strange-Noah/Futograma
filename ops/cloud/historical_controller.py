@@ -128,7 +128,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     routes={}
     hopstore=EvidenceStore(work/'hops')
     from ops.cloud.historical_reviewed_sources import HOSTS,collect
-    service=SourceService(hopstore,'foundation-hops',{'www.fotmob.com'}|HOSTS,max_calls=12,max_bytes=32000000)
+    service=SourceService(hopstore,'foundation-hops',{'www.fotmob.com','www.skysports.com'}|HOSTS,max_calls=12,max_bytes=32000000)
     from ops.cloud import historical_catalogue as catalogues, historical_inputs
     prior_sets=prior.get('source_sets',[])
     recovered_sources=historical_inputs.recover(store,[source.get('competition_archive'),*prior_sets],work/'previous-captures')
@@ -255,11 +255,51 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     dormant=q.tasks
     q.tasks={}
     def reopen(t):
-        return resume(t,dormant)
+        job=resume(t,dormant)
+        if job['task_type'].endswith('_SOURCE'):
+            from ops.cloud.historical_allocation import score
+            data=material.get(t['task_id'])
+            targets=data[1] if data else []
+            job['priority']=score(t['priority'],max(len(targets),t.get('reuse',1)),
+                t.get('distance',6),job.get('windows',0),job['attempts'],time.time()-job.get('waiting_since',time.time()))
+        return job
     # Independent official admission is separate from provider acquisition. Resume from
     # the published responses even when the acquisition task has already terminated.
+    from ops.cloud import historical_squad_material as squads, historical_allocation as allocation
+    spec=load(root/'historical-replay-inputs.json') if (root/'historical-replay-inputs.json').exists() else {}
+    archive_index=squads.index(ROOT/'.cloud')
+    replay_store=EvidenceStore(work/'squad-replay')
+    offline=SourceService(replay_store,'squad-replay',set(),max_calls=0)
+    prior_leads=prior.get('squad_leads',{})
+    leads=dict(prior_leads)
+    replay_stats={}
+    def available():
+        return [(u,x['sha256']) for u,x in leads.items() if x.get('sha256')]
+    with closing(sqlite3.connect(candidate)) as scan:
+        scan.row_factory=sqlite3.Row
+        for key,row in rows.items():
+            if not row['source_ready'] and key in prior.get('directory_units',[]):
+                _,replay_stats[key]=squads.discover(scan,row,archive_index,offline,available())
+    waiting=prior.get('report_windows',0)
+    ceiling=allocation.allowance(dormant.values(),service.client.budget-1,waiting)
+    needed=any(not d.get('verified') and d['located']<d['rows'] for s in replay_stats.values() for d in s['details'])
+    if needed:
+        for url in spec.get('leads',[]):
+            if url in leads or service.client.calls>=ceiling:continue
+            req=squads.sky_request(url,True)
+            acquired=service.acquire(req)
+            if acquired.outcome=='BUDGET_EXHAUSTED':break
+            leads[url]=dict(status=acquired.outcome)
+            if acquired.outcome=='FOUND':
+                a=acquired.artifact
+                leads[url]['sha256']=a.content_sha256
+                archive_index[0][a.content_sha256]=work/'hops'/a.locator
+                archive_index[1][a.content_sha256][url]=asdict(a)
+            ledger.append(dict(request=asdict(req),obligations=[],cached=False,reason=acquired.reason,
+                outcome=acquired.outcome,artifact=asdict(acquired.artifact) if acquired.artifact else None,observation=None))
+            if acquired.outcome in ('ACCESS_RESTRICTED','ROBOTS_DISALLOWED','RATE_LIMITED'):break
     reviewed,exceptional=collect(load(root/'historical-reviewed-reports.json') if (root/'historical-reviewed-reports.json').is_file() else None,
-                                 service,ROOT/'.cloud',prior,ledger,work)
+                                 service,ROOT/'.cloud',prior,ledger,work,ceiling)
     # Opening a minutes obligation must not hide the remaining catalogue gaps.
     tracked=set(prior.get('directory_units',[]))|{k for k,v in prior.get('checks',{}).items() if v.get('unknown')==0}
     tracked.update(k for k,r in rows.items() if not r['unknown_minutes'])
@@ -553,6 +593,14 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         for req,units in catalogues.requests(scan,matrix['units']):
             if (req.expected_ids['competition'],req.context['season']) in catalogues_by_key:continue
             offer(task('DISCOVER_SOURCE',req.url,[asdict(req),units,stage['parser']],priority=5,refs=[req.url]),(req,[]))
+    for item in pending:
+        data=material.get(item['task_id'])
+        if item['task_type']=='DISCOVER_SOURCE' and data:
+            req=data[0]
+            if req.category=='team_history':
+                affected=[k for (native,_),keys in teams.items() if str(native)==str(req.expected_ids['team']) for k in keys]
+                item.update(reuse=len(affected),distance=min((sum(plans[k]['national']['missing'].values())
+                    for k in affected if k in plans),default=4))
     scheduled={item['entity']for item in pending if item['task_type']=='DISCOVER_SOURCE'}
     from ops.cloud.historical_queue import child_scope
     active_units=child_scope(matrix['units'])
@@ -663,6 +711,16 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                             comparisons[key]=diff
                         item['dependency_fingerprint']=digest([lines,proof,r['unknown_minutes'],current])
             receipt('immediate-admission',matches=len(new),rows=delta[0],minutes=delta[2])
+    with closing(sqlite3.connect(candidate)) as scan:
+        scan.row_factory=sqlite3.Row
+        for key,diff in comparisons.items():
+            material_found,stats=squads.discover(scan,rows[key],archive_index,offline,available())
+            stats['before']=replay_stats.get(key,{}).get('located')
+            replay_stats[key]=stats
+            diff.update(squad_material=material_found,squad_root=str(work/'squad-replay'))
+            for t in scope_tasks:
+                if t['task_type']=='VERIFY_FIXTURE_SCOPE' and t['unit']==key:
+                    t['dependency_fingerprint']=digest([t['dependency_fingerprint'],stats,sha(Path(squads.__file__))])
     write(work/'catalogues.json',comparisons)
 
     # Rebuild transient compiler inputs even if the national check already finished.
@@ -690,6 +748,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     index=int(os.environ.get('HIST_BATCH','0'))
     q.finish_window(index,changed and index+1<max_jobs)
     state=q.snapshot()
+    if state['phase']=='CONTINUE' and index+1>=max_jobs:state['phase']='BUDGET_DEFERRED'
     state['directory_units']=sorted(comparisons)
     # Never erase an unconsumed reservation if the unit drops out of scope.
     retained={**prior.get('pending_directory_recovery',{}),**{key:t for key,t in dormant.items()
@@ -728,14 +787,20 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     with closing(sqlite3.connect(candidate.as_uri()+'?mode=ro',uri=True)) as check_db:
         report['scope_review']=inspect_scope(check_db,comparisons)
     state['reviewed_sources']=exceptional['by_url']
+    report['squad_replay']=replay_stats
+    state['squad_leads']=report['squad_leads']=leads
+    state['report_windows']=waiting+1 if exceptional.get('deferred') else 0
+    if spec.get('cohort'):
+        state['reservations']=report['reservations']=allocation.reconcile(spec['cohort'],state['tasks'],
+            prior.get('reservations',{}).get('states',{}))
     report['reviewed_sources']=exceptional
     report['prior_queue']=reconcile_queue(prior.get('tasks',[]),state['tasks'],ledger)
     old_review=prior.get('exclusion_review',{})
-    if (set(old_review)!=set(handoff['accepted_snapshots']) or any(old_review[k].get('revision')!=2 or old_review[k].get('snapshot')!=v['sha256']
+    if (set(old_review)!=set(handoff['accepted_snapshots']) or any(old_review[k].get('revision')!=3 or old_review[k].get('snapshot')!=v['sha256']
             for k,v in handoff['accepted_snapshots'].items())):
         try:
             old_review=review_accepted(handoff['accepted_snapshots'],rows,store,work,track['static']['releases'])
-        except (KeyError,ValueError,OSError) as exc:
+        except (KeyError,ValueError,OSError,sqlite3.OperationalError) as exc:
             report['review_hold']=str(exc)[:160]
     state['exclusion_review']=report['exclusion_review']=old_review
     report['promotions']=promotions

@@ -1,0 +1,38 @@
+"""One bounded pool for reviewed leads and routine source work."""
+from collections import Counter
+import time
+
+
+def score(priority, reuse, distance, waits, failures, age):
+    return (priority + min(distance,12) - min(12,reuse*2)
+            - 3*waits - min(24,int(age//3600)) + 5*failures)
+
+
+def allowance(previous, remaining, leads):
+    # Reserve routine work whenever both classes are runnable. Age changes
+    # the allocation without increasing the shared transport ceiling.
+    due=[t for t in previous if t['task_type'].endswith('_SOURCE') and
+         t['status'] in ('READY','RETRY','DEFERRED') and t['retry_after']<=time.time()]
+    if not due:return remaining
+    debt=sum(t.get('windows',0) for t in due)//len(due)
+    return min(max(0,remaining-2),max(1,remaining//2+min(3,leads)-min(4,debt)))
+
+
+def reconcile(cohort, tasks, past):
+    live={x['task_id']:x for x in tasks}
+    states={}
+    for row in cohort['tasks']:
+        key=row['id']
+        if key in states:raise ValueError('DUPLICATE_RESERVATION')
+        t=live.get(key)
+        if t and t['entity']!=row['url']:raise ValueError('RESERVATION_ID_CHANGED')
+        if row.get('closed'):state='CLOSED'
+        elif not t:state=past.get(key,'PENDING')
+        elif t['status']=='DONE':state='SUPERSEDED' if t.get('transport')=='CACHE' else 'CLOSED'
+        elif t.get('deferred_reason')=='REQUEST_BUDGET':state='BUDGET'
+        elif t['status']=='RETRY' and t.get('attempts'):state='WAIT_SOURCE'
+        elif t.get('transport')=='REQUESTED' and t['status'] in ('BLOCKED','EXHAUSTED','CONFLICT'):state='FAILED'
+        elif t.get('deferred_reason') or t['status']=='BLOCKED':state='WAIT_SOURCE'
+        else:state='PENDING'
+        states[key]=state
+    return dict(ref=cohort['ref'],states=states,counts=dict(Counter(states.values())))

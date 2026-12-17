@@ -69,11 +69,12 @@ def result_pair(f,refs,body):
     return (home,away),instant(f['kickoff']),scores
 
 
-def collect(source,service,root,prior,ledger,work):
+def collect(source,service,root,prior,ledger,work,ceiling=None):
     if not source:return {},dict(by_url={},reports=[])
     if source.get('role')!='DISCOVERY_ONLY' or source.get('schema')!=1:raise ValueError('UNTRUSTED_LEADS')
     previous=prior.get('reviewed_sources',{})
     by_url={}
+    deferred=[]
     selected={}
     report=[]
     def fetch(url):
@@ -86,7 +87,9 @@ def collect(source,service,root,prior,ledger,work):
                 if not path or sha(path)!=old['sha256']:raise ValueError('REVIEW_SOURCE_CHANGED')
             by_url[url]=old
             return old
-        if service.client.calls>=service.client.budget-1 or service.bytes>=service.max_bytes:return None
+        if service.client.calls>=(service.client.budget-1 if ceiling is None else ceiling) or service.bytes>=service.max_bytes:
+            deferred.append(url)
+            return None
         req=SourceRequest('UEFA' if host=='www.uefa.com' else 'Official','historical_report',url,
                           'Reviewed public report',policy='LIVE_ALLOWED')
         acq=service.acquire(req)
@@ -120,11 +123,18 @@ def collect(source,service,root,prior,ledger,work):
             page=' '.join(doc.pages[0].extract_text().split())
             day=datetime.fromisoformat(item['day']).strftime('%d %B %Y')
             verified='Full Time Report' in page and (day in page or day.lstrip('0') in page)
+            selection={}
+            if verified:
+                from ops.cloud.historical_uefa_sheet import panels,parse
+                cells=panels(doc)
+                try: selection=parse(cells)
+                except (ValueError,IndexError,KeyError) as exc:selection=dict(status=str(exc))
+                selection['panels']=cells
             report.append(dict(date=item['day'],status='REPORT_DATE_VERIFIED' if verified else 'REPORT_DATE_UNPROVEN',
-                               pages=len(doc.pages),source=ref,text_fingerprint=digest(page),selection='PENDING'))
+                               pages=len(doc.pages),source=ref,text_fingerprint=digest(page),selection=selection))
         except (ValueError,PdfReadError,IndexError,KeyError):
             report.append(dict(status='UNREADABLE_REPORT',source=ref))
-    return selected,dict(by_url=by_url,reports=report)
+    return selected,dict(by_url=by_url,reports=report,deferred=deferred)
 
 
 def final_day(ref,body,year):

@@ -91,6 +91,8 @@ class Queue:
             if source and r.details.get('attempted') is False and not r.details.get('cached') and r.status in ('RETRY','BLOCKED','EXHAUSTED'):
                 r.status='DEFERRED'
             if r.status=='DEFERRED':
+                t['windows']=t.get('windows',0)+1
+                t.setdefault('waiting_since',t['last'])
                 t['deferred_reason']=r.details.get('reason','WINDOW')
                 t['transport']='UNSENT'
                 t.update(status='DEFERRED',result=asdict(r))
@@ -121,7 +123,8 @@ class Queue:
         if index<3 and progress:return
         for item in self.tasks.values():
             if item['status']=='DEFERRED' or eligible(item,time.time()):
-                item.update(status='RETRY',retry_after=int(time.time())+3600)
+                budget=item.get('deferred_reason')=='REQUEST_BUDGET'
+                item.update(status='RETRY',retry_after=int(time.time())+(0 if budget else 3600))
 
     def snapshot(self):
         return dict(tasks=[dict(x) for x in self.tasks.values()],progress=self.progress,phase=self.phase(),
@@ -132,9 +135,11 @@ class Queue:
 def resume(t, previous, now=None):
     old=previous.get(t['task_id'])
     if not old:return t
+    if old.get('deferred_reason')=='REQUEST_BUDGET' and old.get('transport')=='UNSENT':
+        old=dict(old,retry_after=0)
     if old['dependency_fingerprint']!=t['dependency_fingerprint']:
         if t['task_type'] in ('DISCOVER_SOURCE','ACQUIRE_SOURCE'):
-            fields={k:old[k] for k in ('attempts','history','transport','result','deferred_reason') if k in old}
+            fields={k:old[k] for k in ('attempts','history','transport','result','deferred_reason','windows','waiting_since') if k in old}
             if old['status']=='RETRY':
                 fields.update(status='RETRY',retry_after=old['retry_after'])
             elif old['attempts']>=3:

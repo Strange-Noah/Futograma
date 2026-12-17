@@ -109,7 +109,19 @@ class HistoricalContracts(unittest.TestCase):
         snap=q.snapshot()
         self.assertEqual(len(snap['tasks']),75)
         self.assertEqual(sum(x['attempts'] for x in snap['tasks']),1)
-        self.assertEqual(Queue(snap).phase(),'WAITING_FOR_RETRY')
+        self.assertEqual(Queue(snap).phase(),'CONTINUE')
+        self.assertTrue(all(x['retry_after']==0 and x['windows']==1 for x in snap['tasks']))
+
+    def test_shared_budget_and_immutable_identity(self):
+        from ops.cloud.historical_allocation import allowance,score,reconcile
+        from ops.cloud.historical_squad_material import sky_request
+        a=task('ACQUIRE_SOURCE','url',[])
+        self.assertLess(allowance([a],11,100),11)
+        self.assertLess(score(4,1,2,6,0,0),score(4,1,2,0,0,0))
+        cohort=dict(ref='v1',tasks=[dict(id=a['task_id'],url='url')])
+        self.assertEqual(reconcile(cohort,[a],{})['counts'],{'PENDING':1})
+        with self.assertRaises(ValueError):reconcile(cohort,[dict(a,entity='other')],{})
+        with self.assertRaises(ValueError):sky_request('https://www.skysports.com.evil/football/a/teams/99')
 
     def test_separate_official_references(self):
         from ops.cloud.historical_reviewed_sources import approved_url,result_pair

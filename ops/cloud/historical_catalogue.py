@@ -244,6 +244,14 @@ def assemble(candidate,row,comparison,sources,work,universe):
         a=artifact(obj)
         store.import_body(a.request,EvidenceStore(folder).read(a),a.metadata,a.authority)
         supplied['rejected_directories'].append(obj)
+    if comparison.get('squad_material'):
+        from ops.cloud.historical_unit import artifact
+        supplied['squad_captures']={}
+        for mid,record in comparison['squad_material'].items():
+            original=artifact(record)
+            source=EvidenceStore(Path(comparison['squad_root']))
+            store.import_body(original.request,source.read(original),original.metadata,original.authority)
+            supplied['squad_captures'][mid]=record
     write(work/'foundation-input.json',supplied)
     verdict=certificate(candidate,row,supplied,SourceService(store,'foundation',set(),max_calls=0))
     write(work/'frozen.json',verdict['population'])
