@@ -10,12 +10,14 @@ from squad_pipeline.canonical_fixture import score_fields,instant
 from squad_pipeline.live_parse import Tree
 from squad_pipeline.international_store import digest
 
-HOSTS={'www.thefa.com','www.premierleague.com','www.chelseafc.com','www.southamptonfc.com','www.manutd.com','www.uefa.com'}
+HOSTS={'www.thefa.com','www.premierleague.com','www.chelseafc.com','www.southamptonfc.com','www.manutd.com','www.uefa.com','www.fff.fr','www.11v11.com'}
 ROUTES={'www.thefa.com':r'/news/\d{4}/[a-z]{3}/\d{2}/[a-z0-9-]+','www.premierleague.com':r'/en/news/\d+(?:/[a-z0-9-]+)?',
         'www.chelseafc.com':r'/en/(?:news/article|match)/[a-z0-9-]+',
         'www.southamptonfc.com':r'/en/news/article/[a-z0-9-]+',
         'www.manutd.com':r'/en/(?:news|matches/mens-team)/[a-z0-9-]+',
-        'www.uefa.com':r'/newsfiles/(?:UNL|SuperCup|UCL)/\d{4}/\d+_FR\.pdf'}
+        'www.fff.fr':r'/equipe-nationale/joueur/\d+-[a-z0-9-]+/fiche\.html',
+        'www.11v11.com':r'/teams/[a-z-]+/tab/matches/season/\d{4}/',
+        'www.uefa.com':r'/newsfiles/(?:UNL|EURO|SuperCup|UCL)/\d{4}/\d+_FR\.pdf'}
 
 
 def approved_url(url):
@@ -124,6 +126,8 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
             outcome=acq.outcome,artifact=asdict(acq.artifact) if acq.artifact else None,observation=None))
         by_url[url]=ref
         return ref
+    # Share the same transport cap. Reuse all saved captures even after the cap.
+    for url in source.get('discovery',[])[:1]:fetch(url)
     for item in source.get('fixtures',[]):
         if item['provider']!='FotMob':raise ValueError('SOURCE_PROVIDER_CONFLICT')
         refs={role:fetch(item[role]) for role in ('result','clock')}
@@ -131,6 +135,7 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
     # First consume dated reports that can close multiple roster obligations.
     for item in source.get('sheets',[]):
         if item.get('day'):fetch(item['url'])
+    for url in source.get('discovery',[])[1:]:fetch(url)
     for url in source.get('single_finals',[]):
         fetch(url)
     for item in source.get('sheets',[]):

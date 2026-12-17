@@ -155,6 +155,8 @@ def publish_static(store, handoff, config, matrix, work, receipt, selected=(), r
         payload = dict(unit=unit, unit_key=key, original=metadata, original_acceptance=verdict,
                        frozen_roster=freeze, facts=values, facts_sha256=digest(values), counts=counts,
                        retained_evidence_release=handoff['release'])
+        if 'national_coverage' in verdict:
+            payload['national_coverage']=verdict['national_coverage']
         bundle = gzip.compress(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode(), mtime=0)
         if json.loads(gzip.decompress(bundle)) != payload:
             raise ValueError('STATIC_PROJECTION_LOCAL_READBACK_MISMATCH')

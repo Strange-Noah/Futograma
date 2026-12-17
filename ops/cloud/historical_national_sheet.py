@@ -4,17 +4,18 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from ops.cloud.historical_uefa_sheet import normalized,require
+from ops.cloud import historical_national as national
 from squad_pipeline.international_store import evidence,put_appearance,digest
 from squad_pipeline.quality_pipeline import verify_participation
 from squad_pipeline.minute_policy import select
 
 
-def verify_match(db,team,mid,day,selection):
+def verify_match(db,team,mid,day,selection,competition=national.CUPS['UNL']):
     row=db.execute("""SELECT m.*,h.display_name home,a.display_name away
         FROM international_matches m JOIN football_teams h ON m.home_team_key=h.team_key
         JOIN football_teams a ON m.away_team_key=a.team_key WHERE m.match_id=?
         AND h.level='SENIOR' AND a.level='SENIOR'""",(mid,)).fetchone()
-    require(row and row['competition_key']=='OFFICIAL_COMPETITION:UEFA_NATIONS_LEAGUE'
+    require(row and row['competition_key']==competition
             and row['match_state'] in ('COMPLETED','FINISHED') and row['madrid_date']==day,
             'UNPROVED_MATCH_SCOPE')
     names=[normalized(row[k]) for k in ('home','away')]
@@ -84,7 +85,7 @@ def bind(db,team,mid,pid,roster,side_name,day,reports):
     return native,sorted(corroborated),distinctions
 
 
-def recover(db,requests,reports,body,dates=(),audit=None):
+def recover(db,requests,reports,body,dates=(),audit=None,verified=None):
     from ops.cloud.historical_uefa_sheet import panels,parse
     from squad_pipeline.cloud.quality import sha
     from pypdf import PdfReader
@@ -93,13 +94,14 @@ def recover(db,requests,reports,body,dates=(),audit=None):
     checked=[]
     for record in reports:
         if (record.get('status')!='REPORT_DATE_VERIFIED' or
-                '/newsfiles/UNL/' not in record['source']['url'] or
+                not any('/newsfiles/'+k+'/' in record['source']['url'] for k in national.CUPS) or
                 record.get('selection',{}).get('status')!='VERIFIED_LEDGER'):continue
         raw=body(record['source']['sha256'])
         require(raw and sha(raw)==record['source']['sha256'],'REPORT_DIGEST')
         view=parse(panels(PdfReader(str(raw),strict=True)))
         require(digest(view)==digest({k:v for k,v in record['selection'].items() if k!='panels'}),'SHEET_REPLAY_CONFLICT')
         checked.append(dict(record,selection=view))
+    if verified is not None:verified.extend(checked)
     if audit is not None:
         for pid,team,day in sorted(set(dates)):
             candidates=[v for v in checked if v['date']==day]
@@ -112,21 +114,30 @@ def recover(db,requests,reports,body,dates=(),audit=None):
                 if event:audit['verified'].append(event)
     for (team,mid,day),people in requests:
         eligible=[v for v in checked if v['date']==day]
-        if len(eligible)!=1:continue
-        report=eligible[0]
+        def compatible(r):
+            f=national.itinerary(r)
+            verify_match(db,team,mid,day,r['selection'],f['competition'])
+            prior=db.execute("SELECT match_id FROM international_match_provider_ids WHERE provider='UEFA' AND provider_match_id=?",
+                             (f['native'],)).fetchone()
+            require(not prior or prior[0]==mid,'REPORT_ID_CONFLICT')
+        try:bound=national.resolve(eligible,compatible)
+        except ValueError as exc:
+            holds.extend([mid,pid,str(exc)[:100]] for pid in sorted(people))
+            continue
+        report=bound[0]
         ref=report['source']
         replay=report['selection']
         for pid in sorted(people):
             if db.execute('SELECT 1 FROM international_appearances WHERE player_id=? AND match_id=?',(pid,mid)).fetchone():continue
             try:
-                side=verify_match(db,team,mid,day,replay)
+                side=verify_match(db,team,mid,day,replay,national.itinerary(report)['competition'])
                 native,peers,distinctions=bind(db,team,mid,pid,replay['sides'][side],
                     replay['teams'][int(side=='away')],day,checked)
             except (KeyError,ValueError,TypeError) as exc:
                 holds.append([mid,pid,str(exc)[:90]])
                 continue
             proof=dict(provider='UEFA',url=ref['url'],sha256=ref['sha256'],location='Full Time Report / '+side,
-                       selection=digest(replay),team=team,match_id=mid,teammates=peers,distinctions=distinctions)
+                       corroboration=[x['source'] for x in bound],selection=digest(replay),team=team,match_id=mid,teammates=peers,distinctions=distinctions)
             claim=dict(match_id=mid,player_id=pid,represented_team_key=team,minutes=0,
                        participation_status='NOT_IN_MATCHDAY_SQUAD',evidence_scope='COMPLETE_MATCHDAY_SQUAD',
                        minutes_precision='EXPLICIT_NONPARTICIPATION',verification_status='VERIFIED_FULL_REPORT',
@@ -170,10 +181,10 @@ def confirm_date(db,pid,team,day,checked):
         WHERE provider='FotMob' AND provider_player_id=?""",(links[0][0],)).fetchone()[0]==1,'PLAYER_ID')
     associated=[]
     for report in checked:
-        try:side=verify_match(db,team,mid,day,report['selection'])
+        try:side=verify_match(db,team,mid,day,report['selection'],national.itinerary(report)['competition'])
         except (ValueError,KeyError,TypeError):continue
         associated.append((report,side))
-    require(len(associated)==1,'OFFICIAL_MATCH_BINDING')
+    require(associated and len({digest(x['selection']) for x,_ in associated})==1,'OFFICIAL_MATCH_BINDING')
     report,side=associated[0]
     roster=report['selection']['sides'][side]
     label=name

@@ -33,7 +33,7 @@ def verify(source,out,folder):
         verify_scope(db,freeze,freeze['unit'])
         supplied=plan['national']
         actual=proof_rows(db,freeze,supplied['directories'],supplied.get('registration'))
-        if (actual['missing'] or actual['conflicts'] or actual['sets']!=supplied['sets']
+        if (actual['coverage']!=supplied['coverage'] or actual['missing'] or actual['conflicts'] or actual['sets']!=supplied['sets']
                 or summary(actual)['fingerprint']!=supplied['fingerprint']):
             raise ValueError('SCOPE_NOT_VERIFIED')
     stable=stable_receipt(original,plan['dependency'],freeze['freeze_sha256'])
@@ -43,7 +43,7 @@ def verify(source,out,folder):
     out.mkdir()
     shutil.copyfile(source,out/'candidate.sqlite')
     write(out/'SUMMARY_PRIVATE.json',dict(totals,data_accepted=True,sqlite_sha256=sha(source),unit=plan['unit'],
-        stable=stable,frozen_union_sha256=freeze['freeze_sha256'],review_sha256=sha(folder/'audit-private.json'),metrics=metrics))
+        national_coverage=actual['coverage'],stable=stable,frozen_union_sha256=freeze['freeze_sha256'],review_sha256=sha(folder/'audit-private.json'),metrics=metrics))
 
 
 if __name__=='__main__':

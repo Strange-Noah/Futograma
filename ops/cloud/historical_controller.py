@@ -171,7 +171,9 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     from ops.cloud import historical_allocation as pool
     leads_file=root/'historical-reviewed-reports.json'
     sources=load(leads_file) if leads_file.is_file() else {}
-    report_urls={x['url'] for x in sources.get('sheets',[])}|set(sources.get('single_finals',[]))
+    from ops.cloud import historical_national as nt
+    national_requests=nt.discover(sources.get('national',{}),sources)
+    report_urls=set(national_requests)|{x['url'] for x in sources.get('sheets',[])}|set(sources.get('single_finals',[]))
     report_urls.update(x[role] for x in sources.get('fixtures',[]) for role in ('result','clock'))
     waiting=prior.get('report_windows',0)
     slots=pool.distribute(q.tasks.values(),service.client.budget-1,waiting,remaining_profiles,
@@ -335,8 +337,10 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             ledger.append(dict(request=asdict(req),obligations=[],cached=False,reason=acquired.reason,
                 outcome=acquired.outcome,artifact=asdict(acquired.artifact) if acquired.artifact else None,observation=None))
             if acquired.outcome in ('ACCESS_RESTRICTED','ROBOTS_DISALLOWED','RATE_LIMITED'):break
+    source_clock=time.monotonic()
     reviewed,exceptional=collect(sources,
                                  service,ROOT/'.cloud',prior,ledger,work,ceiling)
+    source_seconds=round(time.monotonic()-source_clock,3)
     # Opening a minutes obligation must not hide the remaining catalogue gaps.
     tracked=set(prior.get('directory_units',[]))|{k for k,v in prior.get('checks',{}).items() if v.get('unknown')==0}
     tracked.update(k for k,r in rows.items() if not r['unknown_minutes'])
@@ -395,7 +399,10 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         old=dimensions(db)
         from ops.cloud.historical_national_sheet import recover as national_replay
         from ops.cloud.historical_coverage import proof_rows
-        prior_national=db.execute('SELECT count(*) FROM international_appearances').fetchone()[0]
+        nt_start=time.monotonic()
+        prior_national=nt.totals(db)
+        verified=[]
+        history,directory_diff=nt.inspect_routes(national_requests,exceptional['by_url'],capture,db)
         requested={}
         dates=set()
         dated_audit=dict(verified=[],held=[])
@@ -405,9 +412,17 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             dates.update((int(x[1]),x[2],x[3]) for x in pre['missing'] if x[0]=='VERIFY_TEAM_INTERVAL')
             for group,pids in pre['sheet_requests']:
                 requested.setdefault(tuple(group),set()).update(pids)
-        recovered_national,held_national=national_replay(db,sorted(requested.items()),exceptional['reports'],capture,dates,dated_audit)
-        national_delta=db.execute('SELECT count(*) FROM international_appearances').fetchone()[0]-prior_national
-        check(national_delta==len(recovered_national),'NATIONAL_ROW_DIFFERENCE')
+        recovered_national,held_national=national_replay(db,sorted(requested.items()),exceptional['reports'],capture,dates,dated_audit,verified)
+        scope={key:freeze for key,freeze in freezes.items() if key in rows and not rows[key]['data_accepted']}
+        observed=nt.produce(db,verified,scope,history)
+        national_matches,national_delta,national_minutes=nt.increment(db,prior_national)
+        check(national_delta==len(recovered_national)+len(observed['accepted']),'NATIONAL_ROW_DIFFERENCE')
+        replay=nt.produce(db,verified,scope,history)
+        check(not replay['accepted'] and nt.increment(db,prior_national)==[national_matches,national_delta,national_minutes],
+              'NON_IDEMPOTENT_NATIONAL_REPLAY')
+        observed.update(replayed=len(replay['verified']),directories=directory_diff,
+                        seconds=round(time.monotonic()-nt_start,3),source_seconds=source_seconds)
+        config['national_holds']=observed['held']
         prior_count=db.execute('SELECT COUNT(*) FROM matches').fetchone()[0]
         available=catalogues.retained_details(ROOT/'.cloud')
         consume_details(db,available)
@@ -811,11 +826,14 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     original=sum(map(len,groups.values()))
     left=sum(len(x['dates'])for x in remaining.values())
     # Four existing bounded jobs at most. A deferred URL has not made an attempt.
-    changed=bool(dated_audit['verified'] or national_delta or additions or last[1]-first[1] or events or any(b['verified_responses'] and b['requests'] for b in batches) or q.progress['evidence_progress'] or q.progress['delivery_progress'])
+    changed=bool(national_matches or any(x.get('sha256') and url not in prior.get('reviewed_sources',{})
+                   for url,x in exceptional['by_url'].items()) or dated_audit['verified'] or national_delta or additions or last[1]-first[1] or events or any(b['verified_responses'] and b['requests'] for b in batches) or q.progress['evidence_progress'] or q.progress['delivery_progress'])
     index=int(os.environ.get('HIST_BATCH','0'))
     q.finish_window(index,changed and index+1<max_jobs)
     state=q.snapshot()
-    if state['phase']=='CONTINUE' and index+1>=max_jobs:state['phase']='BUDGET_DEFERRED'
+    if state['phase'] in ('CONTINUE','RESOURCE_CHECKPOINT'):
+        state['phase']=('RESOURCE_CHECKPOINT' if changed and index+1<max_jobs and state['pending']
+                        else 'BUDGET_DEFERRED' if state['pending'] else 'WAITING_FOR_EVIDENCE')
     state['directory_units']=sorted(comparisons)
     # Never erase an unconsumed reservation if the unit drops out of scope.
     retained={**prior.get('pending_directory_recovery',{}),**{key:t for key,t in dormant.items()
@@ -840,7 +858,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                                  online=sum(x.get('origin')=='PUBLIC_PROFILE' for x in prior_profiles.values()),
                                  pending=len(set(groups)-set(prior_profiles)))
     track['autonomous']=state
-    counts=dict(new_matches=len(additions),new_player_match_rows=first[0]-old[0],new_national_matches=0,new_national_player_rows=national_delta,
+    counts=dict(new_matches=len(additions),new_player_match_rows=first[0]-old[0],new_national_matches=national_matches,new_national_minutes=national_minutes,new_national_player_rows=national_delta,
                 minutes_recovered=last[1]-first[1],new_minutes=last[2]-old[2],management_events=len(events),
                 scope_rows_closed=original-left)
     report=dict(mode='AUTONOMOUS',status='VERIFIED_INCREMENT' if current!=initial else 'CONTROL_ONLY',
@@ -859,6 +877,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     report['allocation']=slots
     report['membership_review']={t['entity']:t.get('result') for t in state['tasks']
         if t['task_type']=='RESOLVE_MEMBERSHIP' and str(t['entity']) in groups and t['status']!='DONE'}
+    report['national_production']=observed
     report['national_replay']=dict(recovered=recovered_national,held=held_national)
     report['squad_replay']=replay_stats
     from collections import defaultdict

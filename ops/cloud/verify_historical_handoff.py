@@ -110,7 +110,8 @@ class EvidenceArchiveReader:
             self.path = None
 
 
-def verify(store, handoff, root, code):
+def verify(store, handoff, root, code, *, stream_delivered=False):
+    streamed={}
     root.mkdir(exist_ok=False)
     executed = subprocess.check_output(['git', '-C', str(code), 'rev-parse', 'HEAD'], text=True).strip()
     if executed != handoff['code_commit']:
@@ -123,7 +124,16 @@ def verify(store, handoff, root, code):
     archive = manifest['evidence_archive']
     if 'layers' in archive:
         from ops.cloud.historical_layers import restore
-        evidence_sha, evidence_size = restore(store, root, manifest, handoff['evidence_assets'])
+        streams=handoff.get('workstream_checkpoint',{})
+        done=streams.get('static',{}).get('units',[])
+        checked=streams.get('autonomous',{}).get('exclusion_review',{})
+        snapshots=handoff['accepted_snapshots']
+        if stream_delivered and set(checked)==set(snapshots) and all(
+                checked[k].get('snapshot')==v['sha256'] and checked[k].get('revision')==3
+                for k,v in snapshots.items()):
+            streamed={v['database']:v['sha256'] for k,v in snapshots.items() if k in done
+                      and v['database'].endswith('.sqlite') and v['database']!=manifest['candidate']}
+        evidence_sha, evidence_size = restore(store, root, manifest, handoff['evidence_assets'],streamed)
     elif 'evidence_assets' in handoff:
         parts = handoff['evidence_assets']
         description = [{key: r[key] for key in ('name', 'size', 'sha256')} for r in parts]
@@ -178,7 +188,8 @@ def verify(store, handoff, root, code):
     for unit in handoff['accepted_snapshots'].values():
         receipt = json.loads((root / relative_path(unit['receipt'])).read_text())
         database = root / relative_path(unit['database'])
-        if receipt['data_accepted'] is not True or receipt['sqlite_sha256'] != unit['sha256'] or sha(database) != unit['sha256']:
+        if receipt['data_accepted'] is not True or receipt['sqlite_sha256'] != unit['sha256'] or (
+                streamed[unit['database']] if unit['database'] in streamed else sha(database)) != unit['sha256']:
             raise ValueError('ACCEPTED_SNAPSHOT_MISMATCH')
         reused += 1
     if reused != accepted:
@@ -194,7 +205,7 @@ def verify(store, handoff, root, code):
     proof['request']['policy'] = 'ARCHIVE_ONLY'
     stored.read(artifact(proof))
     export(candidate, root / 'isolated-export', head, pointer, code / 'web')
-    return dict(status='PASS', code_commit=executed, data_commit=head, database_sha256=sha(candidate),
+    return dict(status='PASS', streamed=streamed, code_commit=executed, data_commit=head, database_sha256=sha(candidate),
                 evidence_sha256=evidence_sha, evidence_files=len(manifest['files']), accepted=accepted,
                 source_ready=source_ready, total=manifest['units'], accepted_snapshots_reused=reused,
                 ordinary_export='PASS', evidence_replay='PASS', next_scope=witnesses['unit'],

@@ -1,5 +1,6 @@
 """Evidence-bound adapters for legacy fixtures, failures, replay and national data."""
 import json
+import re
 from . import canonical_fixture as c
 
 
@@ -117,6 +118,14 @@ def national(db, match, provider, provider_id, evidence):
     meta=json.loads(match.get('metadata_json') or '{}')
     c.entity(db,'COMPETITION',str(match['competition_key']),meta.get('competition') or str(match['competition_key']))
     obs=dict(domain='NATIONAL',provider=provider,provider_match_id=str(provider_id),home_key=match['home_team_key'],away_key=match['away_team_key'],competition_key=str(match['competition_key']),fields=dict(kickoff=match['kickoff_utc'],match_status=match.get('match_state'),duration_minutes=match.get('duration_minutes'),extra_time_status=match.get('extra_time_status'),**c.score_fields(match.get('score'))),evidence=evidence)
+    # An official youth history may identify a game at day precision.
+    # Leave the canonical time field absent instead of asserting midnight.
+    if provider=='FFF_PROFILE' and match.get('identity_status')=='OFFICIAL_PROFILE_DATE_ONLY':
+        if (match['kickoff_utc']!='' or meta.get('precision')!='FEDERATION_DATE'
+                or not re.fullmatch(r'U(?:1[5-9]|2[0-3])',meta.get('level',''))):
+            raise ValueError('UNVERIFIED_PROFILE_PRECISION')
+        obs['fields'].pop('kickoff')
+        obs['fields']['federation_date']=match['madrid_date']
     existing=c.exists(db,'international_matches') and db.execute('SELECT 1 FROM international_matches WHERE match_id=?',(match['match_id'],)).fetchone()
     try:
         result=c.reconcile(db,obs,create=False,registered_id=match['match_id'] if existing else None)

@@ -232,9 +232,10 @@ def overlay_retained_batch(store, handoff, staging, temp):
     return True
 
 
-def stage(store, handoff, source, temp):
+def stage(store, handoff, source, temp, automatic=False):
     directory = temp / 'restore'
-    verified = verify(store, handoff, directory, source)
+    verified = verify(store, handoff, directory, source, stream_delivered=automatic)
+    write(temp/'streamed.json',verified.get('streamed',{}))
     shutil.copyfile(directory / 'manifest.json', temp / 'verified-parent.json')
     if (verified['source_ready'] != handoff['source_ready'] or
             (handoff.get('matrix_file') and sha(directory / relative_path(handoff['matrix'])) != handoff['matrix_file']['sha256'])):
@@ -885,7 +886,7 @@ def build_bundle(candidate, progress, matrix, output, retain, handoff):
     if sha(parent) != handoff['manifest_asset']['sha256']:
         raise ValueError('PARENT_MANIFEST_CHANGED')
     files, archive = bundle(ROOT, candidate, read(parent), handoff['evidence_assets'],
-                            EvidenceArchiveWriter(output, retain=retain))
+                            EvidenceArchiveWriter(output, retain=retain),read(output/'streamed.json'))
     manifest = output / 'historical-manifest.json'
     write(manifest, dict(files=files, original_workspace=str(ROOT),
              candidate=str(candidate.relative_to(ROOT)), candidate_sha256=sha(candidate),
@@ -1965,8 +1966,8 @@ def run_delivery(request_path, entry_path, base_checkout):
     if follow_head:
         receipt.number = 1000 * int(os.environ.get("HIST_BATCH","1"))
     receipt('restore-start', evidence_bytes=handoff['evidence_asset']['size'])
-    verified, adopted = stage(store, handoff, base_checkout, temp)
-    receipt('restore-done', evidence_files=verified['evidence_files'])
+    verified, adopted = stage(store, handoff, base_checkout, temp, automatic)
+    receipt('restore-done', evidence_files=verified['evidence_files'], streamed_snapshots=len(verified.get('streamed',{})))
     if verified['data_commit'] != parent:
         raise StaleWriter('HISTORICAL_RESTORE_PARENT_MISMATCH')
     config_path = ROOT / relative_path(handoff['runner_config'])

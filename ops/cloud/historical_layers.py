@@ -6,7 +6,15 @@ from squad_pipeline.cloud.quality import sha
 from squad_pipeline.international_store import digest
 
 
-def bundle(root, candidate, parent, assets, writer):
+def retained_files(files, streamed, written):
+    saved=[dict(r) for r in files if r['path'] in streamed]
+    if (len(saved)!=len(streamed) or {r['path']:r['sha256'] for r in saved}!=streamed
+            or any(r['path'] in streamed for r in written)):
+        raise ValueError('STREAMED_SNAPSHOT_CONFLICT')
+    return saved
+
+
+def bundle(root, candidate, parent, assets, writer, streamed=None):
     old = parent['evidence_archive']
     layers = list(old.get('layers', [dict(size=old['size'], sha256=old['sha256'], parts=assets)]))
     if [p for layer in layers for p in layer['parts']] != assets:
@@ -26,6 +34,7 @@ def bundle(root, candidate, parent, assets, writer):
             additions.append((path, rel))
         group, member = objects[key]
         files.append(dict(path=rel, size=path.stat().st_size, sha256=key, layer=group, member=member))
+    files.extend(retained_files(parent['files'],streamed or {},files))
     if additions:
         writer.offset = max(int(p['name'][-7:-3]) for p in assets)
         with closing(writer), tarfile.open(fileobj=writer, mode='w|gz', compresslevel=4) as package:
@@ -42,7 +51,10 @@ def bundle(root, candidate, parent, assets, writer):
                        parts=parts, added_bytes=writer.size, new_objects=len(additions))
 
 
-def restore(store, root, manifest, assets):
+def restore(store, root, manifest, assets, streamed=None):
+    import hashlib
+    streamed=streamed or {}
+    retained_files(manifest['files'],streamed,[])
     from ops.cloud.verify_historical_handoff import EvidenceArchiveReader, relative_path
     spec = manifest['evidence_archive']
     layers = spec['layers']
@@ -63,11 +75,24 @@ def restore(store, root, manifest, assets):
                     if not member.isfile():
                         raise ValueError('INVALID_EVIDENCE_MEMBER')
                     source = None
-                    for dest in pending.pop((index, member.name), []):
+                    targets=pending.pop((index, member.name), [])
+                    # Extract once when another path needs this object. A snapshot
+                    # without consumers is still verified byte-for-byte in transit.
+                    if targets and all(d['path'] in streamed for d in targets):
+                        with tar.extractfile(member) as data:
+                            token=hashlib.file_digest(data,'sha256').hexdigest()
+                        if any(d['size']!=member.size or d['sha256']!=token for d in targets):
+                            raise ValueError('STREAMED_SNAPSHOT_HASH_MISMATCH')
+                        continue
+                    for dest in sorted(targets,key=lambda d:d['path'] in streamed):
                         path = root / relative_path(dest['path'])
                         path.parent.mkdir(parents=True, exist_ok=True)
                         if dest['size'] != member.size:
                             raise ValueError('INVALID_EVIDENCE_SIZE')
+                        if dest['path'] in streamed:
+                            if not source or sha(source)!=dest['sha256']:
+                                raise ValueError('STREAMED_SNAPSHOT_ALIAS')
+                            continue
                         with path.open('xb') as output:
                             with (source.open('rb') if source else tar.extractfile(member)) as inp:
                                 shutil.copyfileobj(inp, output)
