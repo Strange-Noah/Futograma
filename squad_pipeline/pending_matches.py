@@ -109,3 +109,28 @@ def verified_alternatives(db,c):
   for row in db.execute('SELECT url,provider,body_sha256 FROM live_documents WHERE match_id=? AND club_id=?',(mid,c['club_id'])):
    if row['url']!=c['url'] and row['body_sha256']:out.append(dict(url=row['url'],provider=row['provider'],verified_same_fixture=True,canonical_match_id=mid,evidence='PREVIOUSLY_ACCEPTED_LIVE_DOCUMENT_BINDING'))
  return out
+
+
+def unchanged_pair(db, candidate, source, fixture):
+    """Only reuse a resolved, present side with the identical two primary captures."""
+    if candidate['provider']!='Sky' or not candidate.get('catalog_source',{}).get('sha256'):
+        return None
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='canonical_revalidation_events'").fetchone():
+        return None
+    row=db.execute("""SELECT q.canonical_match_id,e.evidence_json FROM match_retry_queue q
+        JOIN canonical_revalidation_events e ON e.task_key=q.match_key
+        WHERE q.match_key=? AND q.state='RESOLVED' AND e.action='PENDING_RETRY'
+        AND e.queue='match_retry_queue' ORDER BY e.rowid DESC LIMIT 1""",(key(candidate),)).fetchone()
+    if not row:
+        return None
+    proof=json.loads(row[1]).get('competition_pair') or {}
+    if (not proof or proof['primary']!=source.get('sha256')
+            or proof['directory']!=candidate['catalog_source']['sha256']
+            or proof['label']!=candidate.get('catalog_competition')
+            or proof['club']!=candidate['club_id'] or proof['date']!=fixture['match_date']
+            or any(proof[k]!=fixture[v] for k,v in [('home','home_team'),('away','away_team'),
+                                                      ('score','score'),('kickoff','kickoff')])):
+        return None
+    n=db.execute("SELECT COUNT(*) FROM player_match_minutes WHERE match_id=? AND club_id=?",
+                 (row[0],proof['club'])).fetchone()[0]
+    return row[0] if n and n==sum(proof['squad'].values()) else None

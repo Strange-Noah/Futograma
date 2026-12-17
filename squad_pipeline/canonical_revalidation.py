@@ -6,7 +6,22 @@ from .pending_matches import policy, clock, dt, iso
 from .competition_identity import COMP
 
 
-def revalidate(db, at=None, *, verified_pairs=None):
+def replayable(row):
+    error = row['last_error'] or ''
+    kind = row['failure_classification']
+    if kind == 'UNSUPPORTED_OR_UNKNOWN_COMPETITION':
+        return error.startswith(('ParseError:UNSUPPORTED_COMPETITION', 'UNSUPPORTED_COMPETITION'))
+    if kind == 'ROSTER_IDENTITY_CONFLICT':
+        return error.startswith(('IdentityError:NEW_SOURCE_IDENTITY_UNRESOLVED:',
+                                 'IdentityError:VERIFIED_REGISTRY_IDENTITY_REQUIRED:'))
+    if kind == 'PARSER_OR_SCHEMA_REGRESSION':
+        return error.startswith(('ParseError:', 'ValueError:NO_VERIFIED_PRIMARY_SHEET',
+                                 'ValueError:UNBOUND_PLAYER:')) and not any(
+            word in error for word in ('MISMATCH','CONFLICT','AMBIGUOUS','CONTRADICT','DUPLICATE'))
+    return False
+
+
+def revalidate(db, at=None, *, verified_pairs=None, reserved=()):
     """Optional replay scope maps previously paired keys to archive-bound proof."""
     if verified_pairs is not None and not verified_pairs:
         return []
@@ -17,7 +32,7 @@ def revalidate(db, at=None, *, verified_pairs=None):
         if not c.exists(db,table):continue
         for raw in db.execute("SELECT * FROM "+table+" WHERE state='QUARANTINED'").fetchall():
             r=dict(raw);task=r[keycol];error=r.get('last_error') or '';candidate=json.loads(r.get('candidate_json') or r.get('payload_json') or '{}')
-            if verified_pairs is not None and task not in verified_pairs:continue
+            if task in reserved or (verified_pairs is not None and task not in verified_pairs):continue
             if table=='international_acquisition_queue':
                 history=db.execute('SELECT result_json FROM international_acquisition_history WHERE task_key=? ORDER BY observed_at DESC,event_id DESC LIMIT 1',(task,)).fetchone()
                 error=(json.loads(history[0]).get('error') or '') if history else ''
@@ -37,8 +52,7 @@ def revalidate(db, at=None, *, verified_pairs=None):
             proof=verified_pairs.get(task) if verified_pairs is not None else None
             if proof is not None:
                 label=proof['label']
-                if (r['failure_classification']!='UNSUPPORTED_OR_UNKNOWN_COMPETITION'
-                    or not error.startswith('ParseError:UNSUPPORTED_COMPETITION')
+                if (not replayable(r)
                     or label not in COMP or str(COMP[label])!=proof['competition']
                     or proof['keys'].get(r['provider'])!=task or r['club_id']!=proof['club']
                     or r['match_date']!=proof['date']):
@@ -53,7 +67,7 @@ def revalidate(db, at=None, *, verified_pairs=None):
                                (c.encoded(candidate),task))
                 elif r['provider']!='Sky' or candidate.get('catalog_competition')!=label:
                     raise ValueError('REPLAY_LABEL_MISMATCH')
-                reason='VERIFIED_PAIRED_COMPETITION_ALIAS';classification='TEMPORARY_SOURCE_INCOMPLETE'
+                reason='VERIFIED_PAIRED_EVIDENCE';classification='TEMPORARY_SOURCE_INCOMPLETE'
             elif error.startswith('ParseError:UNSUPPORTED_COMPETITION') and candidate.get('catalog_competition') in COMP:
                 reason='VERIFIED_COMPETITION_ALIAS_ADAPTER_AVAILABLE';classification='TEMPORARY_SOURCE_INCOMPLETE'
             elif r.get('entity_type')=='NATIONAL_TEAM_FIXTURES' and any(x in error for x in ('HTTP_429','HTTP_500','HTTP_502','HTTP_503','HTTP_504')):

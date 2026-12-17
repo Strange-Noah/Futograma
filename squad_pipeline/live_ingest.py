@@ -161,14 +161,15 @@ def apply_sheet(db,f,s,runid,asof,dry=False):
  db.execute('INSERT OR IGNORE INTO live_sheets VALUES(?,?,?,?,?,?)',(tid,mid,s['provider'],s['source']['sha256'],encoded(s),now()));db.execute('INSERT OR REPLACE INTO live_documents VALUES(?,?,?,?,?,?,?)',(s['source']['url'],tid,mid,s['provider'],s['source']['sha256'],now(),encoded(s['source'])));db.execute('INSERT OR IGNORE INTO validation_match_aliases VALUES(?,?,?)',('url:'+s['source']['url'],mid,'LIVE_PUBLIC_PROVIDER_BINDING'))
  return dict(status='NEW_MATCH' if isnew else 'UPDATED_MATCH' if changed or inserted else 'UNCHANGED',club_id=tid,match_id=mid,inserted_rows=inserted,updated_rows=changed,players=len(s['players']),source=s['source'])
 
-def task(db,c,result,runid):
- pending.observe(db,c,result,runid)
+def task(db,c,result,runid,*,commit=True,at=None):
+ pending.observe(db,c,result,runid,at)
  queued=db.execute('SELECT * FROM match_retry_queue WHERE match_key=?',(pending.key(c),)).fetchone()
  if queued:
   result['failure_classification']=queued['failure_classification'];result['retry_state']=queued['state']
   if queued['state']=='PENDING' and result['status']=='VALIDATION_FAILED':result['status']='PENDING'
  status=result['status'];attempts=queued['attempt_count'] if queued else (db.execute('SELECT attempts FROM live_tasks WHERE url=?',(c['url'],)).fetchone() or [0])[0]+1;retry=queued['next_retry_at'] if queued else None
- db.execute('INSERT INTO live_tasks VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(url) DO UPDATE SET status=excluded.status,attempts=excluded.attempts,next_retry=excluded.next_retry,last_error=excluded.last_error,last_run=excluded.last_run,payload_json=excluded.payload_json',(c['url'],c['club_id'],c['date'],c['provider'],status,attempts,retry,result.get('error'),runid,encoded(c)));db.commit()
+ db.execute('INSERT INTO live_tasks VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(url) DO UPDATE SET status=excluded.status,attempts=excluded.attempts,next_retry=excluded.next_retry,last_error=excluded.last_error,last_run=excluded.last_run,payload_json=excluded.payload_json',(c['url'],c['club_id'],c['date'],c['provider'],status,attempts,retry,result.get('error'),runid,encoded(c)))
+ if commit:db.commit()
 def weekend_report(db):
  runs=[dict(x) for x in db.execute("SELECT * FROM live_runs ORDER BY started_at")];after=[]
  for r in runs:
@@ -258,7 +259,12 @@ def run(args):
     if c.get('catalog_home') and c.get('catalog_away') and (f['home_team'],f['away_team'],f['match_date'])!=(c['catalog_home'],c['catalog_away'],c['date']):raise IdentityError('CATALOG_DETAIL_FIXTURE_IDENTITY_MISMATCH')
     own=next((s for s in sheets if s['club_id']==c['club_id']),None)
     if not own:raise IdentityError('REQUESTED_CLUB_NOT_ON_PARSED_SIDE')
-    if not args.preflight:stage_sheet(db,f,own)
+    if not args.preflight:
+     accepted=pending.unchanged_pair(db,c,r,f)
+     if accepted:
+      result.update(status='UNCHANGED',match_id=accepted,reason='VERIFIED_PAIR_UNCHANGED')
+      report['results'].append(result);continue
+     stage_sheet(db,f,own)
     db.execute('BEGIN');result.update(apply_sheet(db,f,own,runid,asof,args.preflight))
     if args.preflight:db.rollback()
     else:

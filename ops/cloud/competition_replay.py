@@ -8,136 +8,30 @@ import shutil
 import sqlite3
 import subprocess
 
-from ops.cloud import club_reconciliation as cross
 from ops.cloud.build_pages import stage_data
-from ops.cloud.retained_scope import discover, records
-from squad_pipeline import pending_matches as retry
-from squad_pipeline.canonical_revalidation import revalidate
 from squad_pipeline.cloud.all_match_export import export_all_matches
 from squad_pipeline.cloud.github_store import GitHubStore
 from squad_pipeline.cloud.hosted_guard import require_hosted
 from squad_pipeline.cloud.quality import inspect, sha, pack
-from squad_pipeline.international_fotmob import instant, parse_public_club_match
-from squad_pipeline.live_ingest import task
-from squad_pipeline.live_parse import COMP, canon, catalogs, sky_detail
 
 
-def require(ok, reason):
-    if not ok:
-        raise ValueError(reason)
+from ops.cloud.paired_recovery import pair, recover, require
 
 
-def pair(db, archive, cfg):
-    tag, digest = cfg['tag'], cfg['digest']
-    require(sha(archive)==digest, 'ARCHIVE_CHANGED')
-    rows = list(db.execute("""SELECT * FROM match_retry_queue WHERE state='QUARANTINED'
-        AND failure_classification='UNSUPPORTED_OR_UNKNOWN_COMPETITION'"""))
-    selected = {r['provider']:r for r in rows if cfg['ids'].get(r['provider'])==r['provider_match_id']}
-    require(len(selected)==2, 'PAIR_NOT_AVAILABLE')
-    sky, other = selected['Sky'], selected['FotMob']
-    c, x = [json.loads(r['candidate_json']) for r in (sky,other)]
-    club, day = c['club_id'], c['date']
-    require(x['archive_tag']==tag and x.get('archive_digest',digest)==digest
-            and x['task_kind']=='CLUB_CROSSCHECK' and x['date']==day and x['club_id']==club
-            and all(retry.key(k)==r['match_key'] and k['url']==r['url']
-                    for k,r in [(c,sky),(x,other)]), 'UNBOUND_PAIR')
-    end = cfg['as_of']
-    scope,sheets = discover(archive,db,day,end)
-    claims = scope[x['provider_match_id']]
-    require(len({a['player_provider_id'] for a in claims})>=2,'INSUFFICIENT_HISTORY')
-    claim = claims[0]
-    require(all(all(a[k]==claim[k] for k in ('home','away','competition_key','kickoff','url'))
-                for a in claims) and claim['url']==x['url'], 'DISPUTED_HISTORY')
-    labels, cache, directory = {}, {}, []
-    for r,body in records(archive):
-        url = r['url']
-        if r.get('purpose','').startswith('catalog_') and url.startswith('https://www.skysports.com/'):
-            tid = int(r['purpose'].split('_')[1])
-            entries = catalogs(body,'Sky',tid,end)
-            labels[str(tid)] = sorted(set(e['catalog_competition'] for e in entries))
-            if tid==club and r['sha256']==c['catalog_source']['sha256'] and url==c['catalog_source']['url']:
-                directory.extend(e for e in entries if e['catalog_provider_id']==sky['provider_match_id'])
-        if url==x['url'] or r.get('purpose') in ('identity_profile','official_identity'):
-            cache[url] = (r,body.encode())
-    [entry] = directory
-    require(entry['catalog_completed'] and all(c[k]==entry[k] for k in
-            ('url','catalog_competition','catalog_home','catalog_away','catalog_team_labels','date')),
-            'DIRECTORY_MISMATCH')
-    rec,raw = sheets[json.loads(sky['evidence_json'])['source']['sha256']]
-    require(rec['url']==c['url'] and c['url'].rsplit('/',1)[1]==sky['provider_match_id'],'DETAIL_MISMATCH')
-    context=retry.sky_context(raw,c)
-    print('SCOPE',len(labels),sorted(set(sum(labels.values(),[]))-set(COMP)),len(rows),flush=True)
-    f,ss=sky_detail(raw,dict(rec,catalog_candidate=c))
-    [own]=[s for s in ss if s['club_id']==club]
-    require(context['fixture_identity_agrees'] and f['match_date']==day and
-            all(canon(claim[k]['name'])==f[k+'_team'] for k in ('home','away')), 'ORDERED_TEAM_MISMATCH')
-    require(x['url'] in cache,'SECONDARY_CAPTURE_MISSING')
-    src,b=cache[x['url']]
-    m=parse_public_club_match(b.decode('utf-8','replace'),src,claim,claims)
-    secondary=cross.bind(f,own,claim,m)
-    require(len(secondary)==len(own['players']),'SQUAD_SIZE_MISMATCH')
-    counts=Counter(p['status'] for p in own['players'])
-    for p in own['players']:
-        [s]=[a for a in secondary if (str(a['shirt']),a['role'])==(str(p['shirt']),p['role'])]
-        require(s['participation_status'] in (p['status'],'BENCH_PARTICIPATION_UNKNOWN'),
-                'PARTICIPATION_MISMATCH')
-        if s['minutes'] is not None:
-            require(abs(s['minutes']-p['derived_minutes'])<5,'MINUTE_CONFLICT')
-    prior=db.execute("""SELECT COUNT(*) FROM player_match_minutes JOIN matches USING(match_id)
-             WHERE club_id=? AND local_date=?""",(club,day)).fetchone()[0]
-    require(prior==0,'EXISTING_SIDE_REVIEW_REQUIRED')
-    proof=dict(keys={k:v['match_key'] for k,v in selected.items()}, tag=tag,digest=digest,
-               club=club,date=day,label=c['catalog_competition'],competition=str(f['competition_id']),
-               detail=context['detail_label'],directory=c['catalog_source']['sha256'],
-               primary=rec['sha256'],secondary=src['sha256'],claims=len(claims),labels=labels,
-               home=f['home_team'],away=f['away_team'],score=f['score'],kickoff=f['kickoff'],
-               squad=dict(counts),events=[e['clock'] for e in own['events'] if e['type']=='sub-on'])
-    print('VERIFIED',proof['competition'],f['score'],dict(counts),flush=True)
-    return proof,c,x,cache
-
-
-def recover(db, archive, cfg):
-    proof,c,x,cache=pair(db,archive,cfg)
-    keys=set(proof['keys'].values())
-    pairs=dict.fromkeys(keys,proof)
-    now=datetime.now(timezone.utc)
-    with db:
-        changed=revalidate(db,now,verified_pairs=pairs)
-    require(len(changed)==2 and all(e['action']=='PENDING_RETRY' for e in changed),'REVIEW_REQUIRED')
-    with sqlite3.connect(db.execute('PRAGMA database_list').fetchone()[2]) as read:
-        require(all(read.execute("SELECT state FROM match_retry_queue WHERE match_key=?",(k,)).fetchone()[0]=='PENDING'
-                    for k in keys),'REVALIDATION_NOT_DURABLE')
-    due={t['retry_queue_key']:t for t in retry.due_candidates(db,now) if not t.get('alternative_source_for')}
-    require(set(due)==keys and all(t['durable_pending_retry'] and not t['window_start_utc']
-                                  for t in due.values()),'UNEXPECTED_RETRY_SCOPE')
-    opts=dict(start=c['date'],end=cfg['as_of'],bounds=(instant(c['date']+'T00:00:00Z'),now),
-              asset=cfg['tag'],only={(c['club_id'],x['provider_match_id']):due[retry.key(x)]})
-    # Use the normal cross-source registration and fact writer. No provider network.
-    [out]=cross.apply(db,archive,opts,None,retained_cache=cache)
-    require(out['status']=='NEW_MATCH' and out['repeat']=='UNCHANGED' and not out['updated_rows'],
-            'REPLAY_NOT_ACCEPTED')
-    task(db,c,out,os.environ['GITHUB_RUN_ID'])
-    with db:
-        require(not revalidate(db,now,verified_pairs=pairs),'NON_IDEMPOTENT_REOPEN')
-    for key in keys:
-        row=db.execute("SELECT state,canonical_match_id,next_retry_at FROM match_retry_queue WHERE match_key=?",(key,)).fetchone()
-        require(tuple(row)==('RESOLVED',out['match_id'],None),'QUEUE_CLOSURE_MISMATCH')
-    require(not cross.apply(db,archive,opts,None,retained_cache=cache),'DUPLICATE_SIDE')
-    proof.update(match=out['match_id'],bindings=out['bindings'],repeat=out['repeat'])
-    return proof
-
-
-def validate(db, proof, asof):
+def validate(db, proof, asof, *, daily=False):
     for name in ('player_match_minutes','matches','international_appearances','international_matches',
                  'international_acquisition_queue','match_retry_history','canonical_revalidation_events',
                  'pipeline_checkpoints','live_scan_windows','squad_observations'):
+        if daily and name in ('pipeline_checkpoints','live_scan_windows'):
+            continue
         require(not db.execute(f'SELECT * FROM original.{name} EXCEPT SELECT * FROM main.{name} LIMIT 1').fetchone(),
                 'PRIOR_ROW_CHANGED:'+name)
         if name.startswith('international') or name in ('pipeline_checkpoints','live_scan_windows'):
             require(not db.execute(f'SELECT * FROM main.{name} EXCEPT SELECT * FROM original.{name} LIMIT 1').fetchone(),
                     'UNRELATED_DELTA:'+name)
     keys=tuple(proof['keys'].values())
-    require(not db.execute("""SELECT * FROM original.match_retry_queue WHERE match_key NOT IN (?,?)
+    if not daily:
+        require(not db.execute("""SELECT * FROM original.match_retry_queue WHERE match_key NOT IN (?,?)
                   EXCEPT SELECT * FROM main.match_retry_queue LIMIT 1""",keys).fetchone(),'OTHER_TASK_CHANGED')
     delta=list(db.execute("SELECT * FROM main.player_match_minutes EXCEPT SELECT * FROM original.player_match_minutes"))
     require(delta and {(r['match_id'],r['club_id']) for r in delta}=={(proof['match'],proof['club'])}

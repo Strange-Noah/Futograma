@@ -35,7 +35,7 @@ class ArchiveMismatch(ValueError):
     """Reject the affected archive and escalate its tasks."""
 
 
-def track(db, task, result, end):
+def track(db, task, result, end, *, commit=True):
     failure=dict(result,status='SOURCE_UNAVAILABLE')
     observed=failure if result['status']=='OPEN' else result
     retry.observe(db,task,observed,os.environ['GITHUB_RUN_ID'],end)
@@ -43,7 +43,8 @@ def track(db, task, result, end):
                    (retry.key(task),)).fetchone()
     if row:
         result['retry_state'],result['next_retry_at']=row
-    db.commit()
+    if commit:
+        db.commit()
 
 
 def bind(f, sheet, claim, match):
@@ -275,6 +276,8 @@ def official_fetcher(client,entries,cache):
         if not url:
             raise ValueError('NO_OFFICIAL_DIRECTORY')
         if url not in cache:
+            if client is None:
+                raise ValueError('IDENTITY_CAPTURE_MISSING')
             if kind=='fotmob':
                 rec,body=fetch_fixture_discovery(client,url,'identity_profile')
             else:

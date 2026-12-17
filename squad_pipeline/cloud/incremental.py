@@ -50,8 +50,10 @@ def run(database,work,isolated=False,at=None):
     from ..pending_matches import migrate as retry_migrate
     db=sqlite3.connect(database);db.row_factory=sqlite3.Row;migrate(db);management_migrate(db);import_verified_history(db);retry_migrate(db)
     from ..canonical_revalidation import revalidate
+    from ops.cloud import paired_recovery
     with db:
-        revalidate(db,at)
+        reserved=paired_recovery.reserve(db,at) if settings.get('club_recovery') else set()
+        revalidate(db,at,reserved=reserved)
     roster=refresh(db,fetch,end.date().isoformat(),'daily-evidence-'+os.environ['GITHUB_RUN_ID']);db.close()
     db=sqlite3.connect(database);db.row_factory=sqlite3.Row;db.execute('PRAGMA foreign_keys=ON')
     asset_ref='daily-evidence-'+os.environ['GITHUB_RUN_ID'];national=acquire(db,fetch,client,start.date().isoformat(),end.date().isoformat(),os.environ['GITHUB_RUN_ID'],asset_ref,not_before_utc=start.isoformat(),not_after_utc=end.isoformat())
@@ -63,6 +65,8 @@ def run(database,work,isolated=False,at=None):
         from ops.cloud.club_reconciliation import daily
         club_client.blocked.update(client.blocked)
         recovery.update(daily(db,club_client,report,captures,settings['club_recovery'],start,end,asset_ref,due,work))
+        if reserved:
+            paired_recovery.after_daily(db,club_client,recovery,end,work,allow_archive=not due)
         return recovery
     previous=live_ingest.DB;live_ingest.DB=Path(database)
     try:club_code=live_ingest.run(types.SimpleNamespace(preflight=False,recheck=False,budget=160,max_details=72 if isolated and settings["lookback_hours"]>72 else 36,isolated_prelaunch=isolated,
