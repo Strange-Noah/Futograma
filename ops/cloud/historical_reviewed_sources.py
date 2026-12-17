@@ -17,7 +17,7 @@ ROUTES={'www.thefa.com':r'/news/\d{4}/[a-z]{3}/\d{2}/[a-z0-9-]+','www.premierlea
         'www.manutd.com':r'/en/(?:news|matches/mens-team)/[a-z0-9-]+',
         'www.fff.fr':r'/equipe-nationale/joueur/\d+-[a-z0-9-]+/fiche\.html',
         'www.11v11.com':r'/teams/[a-z-]+/tab/matches/season/\d{4}/',
-        'www.uefa.com':r'/newsfiles/(?:UNL|EURO|SuperCup|UCL)/\d{4}/\d+_FR\.pdf'}
+        'www.uefa.com':r'/(?:newsfiles/(?:UNL|EURO|SuperCup|UCL)/\d{4}/\d+_FR\.pdf|uefanationsleague/news/[a-z0-9-]+/)'}
 
 
 def approved_url(url):
@@ -103,6 +103,10 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
         host=approved_url(url)
         if url in by_url:return by_url[url]
         old=previous.get(url)
+        if old and old.get('status')=='TEMPORARILY_FAILED':
+            import time
+            if old.get('retry_after',0)<=time.time() and 0<old.get('attempts',0)<3:
+                old=None
         if old:
             if old.get('sha256'):
                 path=next(root.rglob(old['sha256']+'.response'),None)
@@ -115,7 +119,11 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
         req=SourceRequest('UEFA' if host=='www.uefa.com' else 'Official','historical_report',url,
                           'Reviewed public report',policy='LIVE_ALLOWED')
         acq=service.acquire(req)
-        ref=dict(url=url,status=acq.outcome)
+        import time
+        attempts=previous.get(url,{}).get('attempts',0)+1
+        ref=dict(url=url,status=acq.outcome,attempts=attempts)
+        if acq.outcome=='TEMPORARILY_FAILED':
+            ref.update(retry_after=int(time.time())+3600*2**(attempts-1),reason=str(acq.reason)[:120])
         if acq.outcome=='BUDGET_EXHAUSTED':
             if url not in deferred:deferred.append(url)
             return None
@@ -128,6 +136,19 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
         return ref
     # Share the same transport cap. Reuse all saved captures even after the cap.
     for url in source.get('discovery',[])[:1]:fetch(url)
+    from ops.cloud.historical_national import children
+    known={v['url'] for v in source.get('sheets',[])}
+    for hub in source.get('national',{}).get('hubs',[]):
+        ref=fetch(hub['url'])
+        if not ref or not ref.get('sha256'):continue
+        path=next(root.rglob(ref['sha256']+'.response'),None)
+        if not path or sha(path)!=ref['sha256']:raise ValueError('HUB_DIGEST')
+        try:leads=children(hub,path.read_bytes())
+        except (UnicodeError,ValueError):continue
+        for child in leads:
+            if child['url'] not in known:
+                source.setdefault('sheets',[]).append(child)
+                known.add(child['url'])
     for item in source.get('fixtures',[]):
         if item['provider']!='FotMob':raise ValueError('SOURCE_PROVIDER_CONFLICT')
         refs={role:fetch(item[role]) for role in ('result','clock')}

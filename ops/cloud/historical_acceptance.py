@@ -48,7 +48,15 @@ def dependencies(db,window,freeze,calendar,evidence,rules,code):
 def assess(db,row,freeze,scope,config,code,approved,current):
     unit=str(row['club_id'])+':'+row['unit']
     from ops.cloud.historical_coverage import proof_rows,summary
-    refs=config.get('team_directories',{})
+    refs=dict(config.get('team_directories',{}))
+    from ops.cloud.historical_coverage import directory
+    for team,choices in config.get('annual_refs',{}).items():
+        for alternate in choices:
+            if any(alternate[k]!=freeze['unit'][k] for k in ('start','end_exclusive')):continue
+            try:directory(db,team,freeze['unit'],alternate)
+            except (ValueError,TypeError,KeyError,OSError):continue
+            refs[team]=alternate
+            break
     registration=config.get('dated_registrations',{}).get(unit)
     raw=proof_rows(db,freeze,refs,registration)
     national=dict(summary(raw),team_keys=raw["teams"])

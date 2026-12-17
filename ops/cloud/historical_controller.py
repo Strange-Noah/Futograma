@@ -413,8 +413,14 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             for group,pids in pre['sheet_requests']:
                 requested.setdefault(tuple(group),set()).update(pids)
         recovered_national,held_national=national_replay(db,sorted(requested.items()),exceptional['reports'],capture,dates,dated_audit,verified)
+        folder=sources.get('national',{}).get('extract_folder')
+        if folder:
+            base=(root/folder).resolve()
+            check(base.is_relative_to((root/'reports/historical').resolve()),'EXTRACT_LOCATION')
+            history.extend(nt.extract_profiles(base,work,national_requests))
         scope={key:freeze for key,freeze in freezes.items() if key in rows and not rows[key]['data_accepted']}
         observed=nt.produce(db,verified,scope,history)
+        config['annual_refs']=nt.annual_refs(db,national_requests,exceptional['by_url'],capture)
         national_matches,national_delta,national_minutes=nt.increment(db,prior_national)
         check(national_delta==len(recovered_national)+len(observed['accepted']),'NATIONAL_ROW_DIFFERENCE')
         replay=nt.produce(db,verified,scope,history)
@@ -423,6 +429,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         observed.update(replayed=len(replay['verified']),directories=directory_diff,
                         seconds=round(time.monotonic()-nt_start,3),source_seconds=source_seconds)
         config['national_holds']=observed['held']
+        receipt('national-replay',matches=national_matches,rows=national_delta,minutes=national_minutes,
+                replayed=observed['replayed'],profiles=len(observed['profiles']),held=len(observed['held']))
         prior_count=db.execute('SELECT COUNT(*) FROM matches').fetchone()[0]
         available=catalogues.retained_details(ROOT/'.cloud')
         consume_details(db,available)
@@ -933,6 +941,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         for case in group['items']:
             case['classification']=audit_exclusion(case)
     state['exclusion_review']=report['exclusion_review']=old_review
+    with closing(sqlite3.connect(candidate)) as review_db:
+        report['frozen_challenges']=nt.check_frozen(review_db,old_review,verified)
     report['promotions']=promotions
     if promotions:
         report['foundation_acceptance']=promotions[-1]

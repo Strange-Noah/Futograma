@@ -107,6 +107,38 @@ from squad_pipeline.minute_policy import select
 CUPS={'UNL':'OFFICIAL_COMPETITION:UEFA_NATIONS_LEAGUE','EURO':'OFFICIAL_COMPETITION:EUROPEAN_QUALIFIERS'}
 
 
+def exclusion_check(name,roster):
+    if len(name.split())<2:return 'NAME_PRECISION_REQUIRED'
+    if any(normalized(name)==normalized(x['name']) for x in roster):return 'CONFLICT_LISTED'
+    if any(normalized(name.split()[-1]) in normalized(x['name']) for x in roster):return 'POSSIBLE_ALIAS'
+    return 'NO_NAME_HIT'
+
+
+def check_frozen(db,groups,reports):
+    """Challenge past exclusions without updating their assets or classifications."""
+    rows=[]
+    for unit,g in groups.items():
+        for item in g['items']:
+            pid,mid=item['player'],item['match']
+            out=dict(unit=unit,player=str(pid),match=mid,prior=item['classification'],sheets=[])
+            rows.append(out)
+            name=db.execute('SELECT display_name FROM players WHERE player_id=?',(pid,)).fetchone()
+            if not name or not name[0]:continue
+            for claim in item.get('evidence',[]):
+                meta=json.loads(claim['claim'].get('metadata_json') or '{}')
+                c=meta.get('source',{}).get('verified_fixture_context',{})
+                if c.get('level')!='SENIOR' or not c.get('kickoff'):continue
+                for r in reports:
+                    f=itinerary(r)
+                    if f['teams']!=[c.get('home'),c.get('away')] or datetime.fromisoformat(f['kickoff'])!=datetime.fromisoformat(c['kickoff']):continue
+                    if f['score']!=(c.get('score') or '').replace(' ',''):continue
+                    side=db.execute("SELECT display_name FROM football_teams WHERE team_key=? AND level='SENIOR'",(claim['team'],)).fetchone()
+                    if not side or side[0] not in f['teams']:continue
+                    panel=r['selection']['sides'][('home','away')[f['teams'].index(side[0])]]
+                    out['sheets'].append(dict(source=r['source'],assessment=exclusion_check(name[0],panel.values())))
+    return rows
+
+
 def itinerary(record):
     link=record['source']['url']
     m=re.fullmatch(r'https://www\.uefa\.com/newsfiles/(UNL|EURO)/\d{4}/(\d+)_FR\.pdf',link)
@@ -121,11 +153,14 @@ def itinerary(record):
 
 def fixture(db,f):
     source=dict(f['source'],provider=f['provider'],location='match/'+f['native'])
-    eid=evidence(db,source,'OFFICIAL_FIXTURE','RAW_RESPONSE_VERIFIED')
+    eid=evidence(db,source,'OFFICIAL_FIXTURE','RENDERED_FACT_LINES_VERIFIED' if source.get('method') else 'RAW_RESPONSE_VERIFIED')
     keys=[]
     for label in f['teams']:
+        aliases={normalized(label)}
+        for variants in ({'southkorea','korearepublic'},{'czechrepublic','czechia'}):
+            if aliases&variants:aliases.update(variants)
         found=[k for k,name in db.execute("SELECT team_key,display_name FROM football_teams WHERE team_type='NATIONAL' AND level=?",
-                                     (f['level'],)) if normalized(label)==normalized(name)]
+                                     (f['level'],)) if normalized(name) in aliases]
         require(len(found)<=1,'TEAM_IDENTITY_CONFLICT')
         keys.append(found[0] if found else team(db,label,f['level'],eid))
     home,away=keys
@@ -181,12 +216,51 @@ def write_fact(db,mid,pid,own,day,native,role,minutes,proof,scope):
         require(result['decision']=='ACCEPT','PARTICIPATION_QUALITY')
     else:
         require(direct and proof.get('player_url') and native,'OFFICIAL_MINUTE_SOURCE_REQUIRED')
-    eid=evidence(db,proof,scope,'RAW_RESPONSE_VERIFIED')
+    eid=evidence(db,proof,scope,'RENDERED_FACT_LINES_VERIFIED' if proof.get('method') else 'RAW_RESPONSE_VERIFIED')
     require(put_appearance(db,claim),'WRITE_CONFLICT')
     db.execute('INSERT INTO international_fact_evidence VALUES(?,?,?,?,?,?,?)',
                (mid,pid,eid,'lineup_and_minutes',encoded(claim),1,'OFFICIAL_RECORD'))
     require(not put_appearance(db,claim),'NON_IDEMPOTENT_FACT')
     return [mid,pid,eid,role,minutes]
+
+
+def single_name(label,players,history,role,minutes):
+    require(len(label.split())==1 and len(normalized(label))>=3 and minutes>0,'SINGLE_NAME_SCOPE')
+    people={pid for pid,name in players if name and normalized(name)==normalized(label)}
+    require(len(people)==1 and len(history)==1,'SINGLE_NAME_REVIEW')
+    pid,old,mins=history[0]
+    require(people=={pid} and old==role and mins and abs(mins-minutes)<=5,'SINGLE_NAME_CONFLICT')
+    return pid
+
+
+def historical_name(db,players,checked,f,label,side):
+    # A mononym needs a unique provider identity, the same national side
+    # and a second sheet consistent with an existing dated positive appearance.
+    hits=set()
+    for entry in checked:
+        event=itinerary(entry)
+        country=f['teams'][side]
+        if country not in event['teams'] or event['day']==f['day']:continue
+        if abs((datetime.fromisoformat(event['day'])-datetime.fromisoformat(f['day'])).days)>120:continue
+        s=event['teams'].index(country)
+        panel=entry['selection']['sides'][('home','away')[s]]
+        selected=[v for v in panel.values() if normalized(v['name'])==normalized(label)]
+        if len(selected)!=1 or not selected[0]['minutes']:continue
+        rows=[(pid,role,mins) for pid,role,mins,name,utc,score,team in db.execute("""
+          SELECT a.player_id,a.participation_status,a.minutes,p.display_name,m.kickoff_utc,m.score,t.display_name
+          FROM international_appearances a JOIN international_matches m USING(match_id) JOIN players p USING(player_id)
+          JOIN football_teams t ON t.team_key=a.represented_team_key
+          JOIN football_teams h ON h.team_key=m.home_team_key JOIN football_teams v ON v.team_key=m.away_team_key
+          WHERE t.level='SENIOR' AND h.display_name=? AND v.display_name=? AND m.madrid_date=? AND m.competition_key=?
+          AND EXISTS (SELECT 1 FROM international_fact_evidence z WHERE z.match_id=a.match_id
+                      AND z.player_id=a.player_id AND z.accepted=1)""",(*event['teams'],event['day'],event['competition']))
+          if team==country and normalized(name or '')==normalized(label) and score and
+          score.replace(' ','').replace(':','-')==event['score'] and datetime.fromisoformat(utc)==datetime.fromisoformat(event['kickoff'])]
+        if rows:
+            pid=single_name(label,players,rows,selected[0]['status'],selected[0]['minutes'])
+            hits.add((pid,entry['source']['sha256']))
+    require(len({x[0] for x in hits})==1,'MONONYM_BRIDGE_REQUIRED')
+    return sorted(hits)[0]
 
 
 def produce(db,checked,freezes,profiles):
@@ -202,6 +276,9 @@ def produce(db,checked,freezes,profiles):
         for side,label,role,minutes,binding in entries:
             if not any(normalized(name)==normalized(label) for _,name in players):continue
             try:
+                witness=None
+                if binding is None and len(label.split())==1:
+                    binding,witness=historical_name(db,players,checked,f,label,side)
                 pid=identity(label,players,binding)
                 require(len({p for p,x in players if normalized(x)==normalized(label)})==1,'AMBIGUOUS_CROSS_PROVIDER_NAME')
                 eligible=windows(day,pid)
@@ -212,8 +289,8 @@ def produce(db,checked,freezes,profiles):
                 native=ids.pop()
                 require(db.execute("SELECT count(DISTINCT player_id) FROM verified_identity_links WHERE provider='FotMob' "
                         "AND provider_player_id=?",(native,)).fetchone()[0]==1,'AMBIGUOUS_PROVIDER')
-                if binding is not None:require(native==str(f['provider_id']),'PROVIDER_PLAYER_ID')
-                if f['level']=='SENIOR':
+                if binding is not None and not witness:require(native==str(f['provider_id']),'PROVIDER_PLAYER_ID')
+                if f['level']=='SENIOR' and f['provider']!='11v11':
                     # Team history is one route for a sheet with no provider player ID.
                     links={normalized(x[0]) for x in db.execute("""SELECT DISTINCT t.display_name FROM football_teams t
                         WHERE t.level='SENIOR' AND t.team_key IN (
@@ -223,23 +300,24 @@ def produce(db,checked,freezes,profiles):
                         AND (end_exclusive IS NULL OR substr(end_exclusive,1,10)>?))""",(pid,pid,day,day))}
                     require(links=={normalized(f['teams'][side])},'REPRESENTATIVE_LINK_REQUIRED')
                 participation(role,minutes,True)
-                target.append((pid,side,native,role,minutes,eligible))
+                target.append((pid,side,native,role,minutes,eligible,witness))
             except (ValueError,TypeError) as exc:out['held'].append([day,label,str(exc)])
         if not target:return
         db.execute('SAVEPOINT national_fixture')
         try:
             mid,keys=fixture(db,f)
-            for pid,side,native,role,minutes,eligible in target:
+            for pid,side,native,role,minutes,eligible,witness in target:
                 # National selection is a fact independent of a club's right to
                 # manage the player. Coverage adjudicates that right separately.
                 proof=dict(f['source'],provider=f['provider'],location=f['native']+'/'+str(pid),
-                           player=pid,team=keys[side],day=day,units=sorted(eligible),
+                           player=pid,team=keys[side],day=day,units=sorted(eligible),second_sheet=witness,
                            management={k:dated_roster_decision(db,c,pid,day,dossiers)['cohort'] for k,c in eligible.items()})
                 if f.get('player_url'):proof.update(player_url=f['player_url'],club_interval=f['club_interval'],
                         profile=f['profile'],athlete_id=native)
                 db.execute('SAVEPOINT national_person')
                 try:
                     change=write_fact(db,mid,pid,keys[side],day,native,role,minutes,proof,
+                                    'PLAYER_EVENT_TIMELINE' if f['provider']=='11v11' else
                                     'COMPLETE_MATCHDAY_SQUAD' if f['level']=='SENIOR' else 'OFFICIAL_PLAYER_HISTORY')
                 except (ValueError,sqlite3.IntegrityError) as exc:
                     db.execute('ROLLBACK TO national_person')
@@ -276,6 +354,14 @@ def produce(db,checked,freezes,profiles):
         register(f,entries)
     for row in profiles:
         try:
+            if row.get('kind')=='career':
+                events,holds=career(row)
+                out['profiles'].append(dict(player=row['player'],matches=len(events),extract=row['extract']))
+                out['held'].extend(holds)
+                for event in events:
+                    require(row['unit'] in windows(event['day'],int(row['player'])),'CAREER_OUTSIDE_SCOPE')
+                    register(event,[(event['side'],row['name'],event['role'],event['minutes'],int(row['player']))])
+                continue
             person,events=profile(row)
             pid=int(row['player'])
             require(any(normalized(row['club'])==normalized(name) for cid,name in db.execute('SELECT club_id,name FROM clubs')
@@ -295,6 +381,119 @@ def flatten(raw):
     return ' '.join(html.unescape(re.sub('<[^>]+>',' ',s)).split())
 
 
+def playing_time(name,starter,swaps):
+    ins=[minute for incoming,_,minute in swaps if incoming==name]
+    outs=[minute for _,outgoing,minute in swaps if outgoing==name]
+    require(len(ins)==int(not starter) and len(outs)<=1,'APPEARANCE_NOT_ESTABLISHED')
+    start=0 if starter else ins[0]
+    end=outs[0] if outs else 90
+    require(0<=start<end<=90,'SUBSTITUTION_ORDER')
+    return ('STARTER' if starter else 'SUBSTITUTE_USED'),end-start
+
+
+def career(row):
+    """Link a player page and dated match details for group qualifiers only."""
+    import hashlib
+    require(hashlib.sha256(row['raw']).hexdigest()==row['extract'],'CAREER_HASH')
+    record=json.loads(row['raw'])
+    who,link=record['person'],record['identity']
+    require(re.fullmatch(r'https://www\.11v11\.com/players/[a-z0-9-]+-\d+/',who['url'])
+            and re.fullmatch('https://www[.]fotmob[.]com/players/'+str(int(row['provider_id']))+'/[a-z0-9-]+',link['url']),
+            'CAREER_IDENTITY_ROUTE')
+    label=who['name'].split('】 ')[-1]
+    require(normalized(link['name'].split('# ')[-1])==normalized(label) and
+            sorted(map(normalized,label.split()))==sorted(map(normalized,row['name'].split())) and
+            datetime.strptime(who['birth'].split('| ')[-1],'%d %B %Y')==datetime.strptime(
+            link['birth'].split(': ')[1],'%b %d, %Y'),'CAREER_PERSON')
+    events=[]
+    holds=[]
+    for page in record['matches']:
+        lines=page['lines']
+        try:
+            match=re.fullmatch(r'https://www\.11v11\.com/matches/[a-z0-9-]+-(\d+)/',page['url'])
+            require(match,'CAREER_DETAIL_ROUTE')
+            pair,date=lines['20'].removeprefix('# ').rsplit(', ',1)
+            day=datetime.strptime(date,'%d %B %Y')
+            teams=pair.split(' v ')
+            require(len(teams)==2 and teams.count(row['team'])==1 and record['index'] in routes(row['team'],day.year),'CALENDAR_SIDE')
+            side=teams.index(row['team'])
+            expected=[r for r in record['calendar'] if day.strftime('%d %b %Y') in r and '†'+pair+'】' in r]
+            require(len(expected)==1,'DATE_OR_TEAM_PAIR')
+            score=expected[0].split('|')[3].strip()
+            values=lines['22'].split('|')[-1].strip().split(' to ')
+            if len(values)==2:
+                require(values[1] in teams,'WINNER')
+                if values[1]==teams[1]:values[0]='-'.join(reversed(values[0].split('-')))
+            require(values[0]==score and re.fullmatch(r'\d+-\d+',score),'SCORE')
+            cup=lines['24'].split('|')[-1].strip()
+            require(re.fullmatch(r'FIFA World Cup [A-Za-z ]+ \d+(?:st|nd|rd|th) round group [A-Z]',cup),'REGULATION_GROUP_REQUIRED')
+            venue=lines['25'].split(', ')[-1]
+            clock=datetime.strptime(lines['30'],'Kick-off: %I.%M%p local')
+            dt=day.replace(hour=clock.hour,minute=clock.minute,tzinfo=ZoneInfo(row['zones'][venue]))
+            kickoff=dt.astimezone(timezone.utc).isoformat()
+            sections={}
+            key=None
+            for i in sorted(map(int,lines)):
+                line=lines[str(i)]
+                if line.startswith('#### '):
+                    key=line[5:]
+                    sections.setdefault(key,[]).append([])
+                elif key:sections[key][-1].append(line)
+            require(all(len(sections[k])==2 for k in ('Starting lineup:','Substitutions:','Cards:','On the bench:')),'MATCH_LAYOUT')
+            xi=sections['Starting lineup:'][side]
+            bench=sections['On the bench:'][side]
+            require(len(xi)==11 and sum('†'+label+'】' in x for x in xi+bench)==1,'UNBOUND_MATCHDAY')
+            require(not any(label in x for x in sections['Cards:'][side]),'CARD_REVIEW')
+            swaps=[]
+            for x in sections['Substitutions:'][side]:
+                m=re.fullmatch(r'(.+) for (.+?)\s*\|\s*(\d+)',x)
+                require(m,'SUBSTITUTION_FORMAT')
+                swaps.append((m[1],m[2],int(m[3])))
+            role,minutes=playing_time(label,any('†'+label+'】' in x for x in xi),swaps)
+            events.append(dict(provider='11v11',native=match[1],teams=teams,level='SENIOR',day=madrid(kickoff),
+                 kickoff=kickoff,competition='FIFA_WORLD_CUP_QUALIFYING:'+cup,duration=90,score=score,
+                 source=dict(row['source'],url=page['url'],asset=row['asset'],identity=who['url']),
+                 provider_id=row['provider_id'],role=role,minutes=minutes,side=side))
+        except (ValueError,KeyError,IndexError) as exc:holds.append([page['url'],str(exc)])
+    return events,holds
+
+
+def bridge(record,name,native):
+    """Reconcile a federation full name with an independently ID-bound birth date."""
+    ref=record['identity']
+    require(record['method']=='PUBLIC_RENDERED_FACT_LINES_V1' and str(native).isdigit()
+            and re.fullmatch(r'https://www\.fotmob\.com/players/'+str(native)+r'/[a-z0-9-]+',ref['url']),'ID_ROUTE')
+    title=ref['name'].split(': # ')[-1]
+    require(normalized(title)==normalized(name) and len(title.split())>=2,'ID_NAME')
+    tokens=[normalized(x) for x in record['title'].split()]
+    names=[normalized(x) for x in title.split()]
+    require(tokens[:len(names)]==names,'FEDERATION_SURNAME')
+    months='janvier février mars avril mai juin juillet août septembre octobre novembre décembre'.split()
+    day,month,year=record['bio'].split(' : ')[-1].split()
+    require(datetime(int(year),months.index(month)+1,int(day))==
+            datetime.strptime(ref['birth'].split(': ')[-1],'%b %d, %Y'),'BIRTH_DATE')
+    return name
+
+
+def extract_profiles(folder,work,requests):
+    import hashlib
+    from squad_pipeline.core import ROOT
+    profiles=[]
+    for url,item in requests.items():
+        token=item.get('extract')
+        if not token:continue
+        require(item['kind'] in ('history','career') and re.fullmatch('[a-f0-9]{64}',token),'EXTRACT_KEY')
+        path=(folder/(token+'.json')).resolve()
+        require(path.is_relative_to(folder.resolve()),'EXTRACT_BOUNDARY')
+        raw=path.read_bytes()
+        require(hashlib.sha256(raw).hexdigest()==token,'EXTRACT_DIGEST')
+        dest=work/(token+'.fact-lines')
+        with dest.open('xb') as target:target.write(raw)
+        profiles.append(dict(item,source=dict(url=url,sha256=token,method='PUBLIC_RENDERED_FACT_LINES_V1'),
+                             raw=raw,asset=str(dest.relative_to(ROOT))))
+    return profiles
+
+
 def profile(row):
     from ops.cloud.historical_reviewed_sources import approved_url
     ref=row['source']
@@ -302,11 +501,20 @@ def profile(row):
     raw=row['raw']
     import hashlib
     require(hashlib.sha256(raw).hexdigest()==ref['sha256'],'PROFILE_DIGEST')
-    title=re.search(rb'(?is)<h1\b[^>]*>(.*?)</h1>',raw) or re.search(rb'(?is)<title>(.*?)</title>',raw)
-    require(title,'PROFILE_HEADER')
-    name=flatten(title[1]).split('|')[0].strip()
-    require(normalized(name)==normalized(row['name']),'PROFILE_NAME')
-    body=flatten(raw).replace('’',"'").replace('′',"'")
+    if ref.get('method')=='PUBLIC_RENDERED_FACT_LINES_V1':
+        record=json.loads(raw)
+        require(record['url']==ref['url'] and ref['sha256']==row['extract'],'PROFILE_EXTRACT_SOURCE')
+        name=bridge(record,row['name'],row['provider_id'])
+        lines=[v.split(': ',1)[1] for v in record['events']]
+        require(lines and all(len(x.split('|'))==8 and re.match(r'^\d\d/\d\d/\d{4}',x) for x in lines),'PROFILE_COLUMNS')
+        body=' '.join((record['spell']+' '+' '.join(lines)).replace('|',' ').split())
+    else:
+        title=re.search(rb'(?is)<h1\b[^>]*>(.*?)</h1>',raw) or re.search(rb'(?is)<title>(.*?)</title>',raw)
+        require(title,'PROFILE_HEADER')
+        name=flatten(title[1]).split('|')[0].strip()
+        require(normalized(name)==normalized(row['name']),'PROFILE_NAME')
+        body=flatten(raw)
+    body=body.replace('’',"'").replace('′',"'")
     club=row['club']
     spell=re.search(re.escape(club)+r"\s+de\s+(\d\d/\d{4})\s+à\s+(\d\d/\d{4}|aujourd'hui)",body,re.I)
     require(spell,'CLUB_SPELL')
@@ -331,8 +539,69 @@ def profile(row):
             minutes=int(minutes),role=roles[role],source=ref,player_url=ref['url'],
             provider_id=row['provider_id'],club_interval=[club,start,end],
             profile={k:v for k,v in row.items() if k!='raw'}))
+    if ref.get('method')=='PUBLIC_RENDERED_FACT_LINES_V1':require(len(result)==len(lines),'UNPARSED_PROFILE_ROW')
     require(result and len({x['native'] for x in result})==len(result),'EMPTY_OR_DUPLICATE_HISTORY')
     return name,result
+
+
+def season_rows(raw,label,year,lo,hi):
+    # The season headline alone does not establish a date range.
+    heading=re.findall(rb'(?is)<h1\b[^>]*>(.*?)</h1>',raw)
+    require(len(heading)==1 and flatten(heading[0]).lower()==
+            f"{label} national football team 'A' international record: {year}".lower(),'SEASON_HEADING')
+    require(not re.search(rb'(?i)rel=["\x27]next|[?&]page=\d',raw),'PAGINATION_REQUIRED')
+    records=[]
+    for tr in re.findall(rb'(?is)<tr\b[^>]*>(.*?)</tr>',raw):
+        cells=[flatten(td) for td in re.findall(rb'(?is)<td\b[^>]*>(.*?)</td>',tr)]
+        if not cells or not re.match(r'\d{1,2} [A-Z][a-z]{2} \d{4}',cells[0]):continue
+        day=datetime.strptime(cells[0],'%d %b %Y').date().isoformat()
+        require(len(cells)>=4 and cells[2] in ('W','D','L'),'UNRESOLVED_RESULT')
+        pair=cells[1].split(' v ')
+        require(len(pair)==2 and pair.count(label)==1,'TEAM_PAIR')
+        score=re.match(r'^(\d+)-(\d+)(?:\s|$)',cells[3])
+        require(score,'MATCH_SCORE')
+        diff=(int(score[1])-int(score[2]))*(1 if pair[0]==label else -1)
+        require(not diff or cells[2]==('W' if diff>0 else 'L'),'RESULT_CONFLICT')
+        records.append([day,*pair,score[1]+'-'+score[2]])
+    days=[r[0] for r in records]
+    require(days and days==sorted(set(days)) and days[0]<lo and days[-1]>=hi,'WINDOW_NOT_BRACKETED')
+    inside=[r for r in records if lo<=r[0]<hi]
+    require(inside and len(inside)==sum(lo<=r[0]<hi for r in annual(raw,label,year)),'UNPARSED_CALENDAR_ROWS')
+    return inside
+
+
+def annual_binding(db,team,window,ref,raw):
+    label,level=db.execute('SELECT display_name,level FROM football_teams WHERE team_key=?',(team,)).fetchone()
+    require(level=='SENIOR' and ref['url'] in routes(label,ref['year']),'SEASON_TEAM')
+    lo,hi=window['start'],window['end_exclusive']
+    events=season_rows(raw,label,ref['year'],lo,hi)
+    rows=db.execute("""SELECT m.match_id,m.madrid_date,h.display_name,a.display_name,m.score,m.kickoff_utc,m.match_state
+             FROM international_matches m JOIN football_teams h ON h.team_key=m.home_team_key
+             JOIN football_teams a ON a.team_key=m.away_team_key WHERE ? IN (m.home_team_key,m.away_team_key)
+             AND m.madrid_date>=? AND m.madrid_date<? AND h.level='SENIOR' AND a.level='SENIOR'""",(team,lo,hi))
+    mapped={}
+    for mid,day,home,away,score,utc,status in rows:
+        require(status in ('FINISHED','COMPLETED') and madrid(utc)==day,'UNVERIFIED_LOCAL_DATE')
+        key=encoded([day,home,away,(score or '').replace(' ','').replace(':','-')])
+        require(key not in mapped,'AMBIGUOUS_ANNUAL_BINDING')
+        mapped[key]=mid
+    delta=compare([encoded(x) for x in events],mapped.keys())
+    require(not any(delta.values()),'UNBOUND_ANNUAL_FIXTURES:'+str(delta))
+    return sorted(mapped.values())
+
+
+def annual_refs(db,requests,by_url,capture):
+    refs={}
+    for url,item in requests.items():
+        ref=by_url.get(url)
+        if item['kind']!='annual' or not ref or not ref.get('sha256'):continue
+        teams=list(db.execute("SELECT team_key FROM football_teams WHERE display_name=? AND level='SENIOR' "
+                      "AND team_type='NATIONAL'",(item['label'],)))
+        if len(teams)!=1:continue
+        key=teams[0][0]
+        refs.setdefault(key,[]).append(dict(ref,path=str(capture(ref['sha256'])),year=item['year'],
+                      start=item['start'],end_exclusive=item['end_exclusive'],provider='11v11'))
+    return refs
 
 
 def annual(raw,label,year):
@@ -348,14 +617,58 @@ def annual(raw,label,year):
     return entries
 
 
+def children(item,raw):
+    """Match a seasonal results hub to ordered discovery rows, not the database."""
+    from urllib.parse import urljoin
+    from html.parser import HTMLParser
+    class Links(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.target=None
+            self.links=[]
+        def handle_starttag(self,tag,attrs):
+            if tag=='a':
+                self.target=dict(attrs).get('href')
+                self.words=[]
+        def handle_data(self,data):
+            if self.target:self.words.append(data)
+        def handle_endtag(self,tag):
+            if tag=='a' and self.target:
+                self.links.append((urljoin(item['url'],self.target),' '.join(self.words)))
+                self.target=None
+    parser=Links()
+    parser.feed(raw.decode('utf-8-sig'))
+    output={}
+    for url,label in parser.links:
+        match=re.fullmatch(r'https://www\.uefa\.com/uefanationsleague/match/(\d+)--[a-z0-9-]+/',url)
+        if not match:continue
+        label=normalized(label.split('(')[0])
+        targets={x[0] for x in item['rows'] if normalized(x[1]+x[3]+x[2])==label and
+                datetime.fromisoformat(x[0]).year in (item['year']-1,item['year'])}
+        if len(targets)!=1:continue
+        day=targets.pop()
+        child=f"https://www.uefa.com/newsfiles/UNL/{item['year']}/{match[1]}_FR.pdf"
+        output[child]=dict(day=day,url=child)
+    return list(output.values())
+
+
+def confirmed_empty(players,exclusions):
+    return bool(players) and set(players)=={r[0] for r in exclusions if r[3]=='NOT_APPLICABLE'
+            and re.fullmatch('[a-f0-9]{64}',r[4])}
+
+
 def discover(config,sources):
     routes_seen={}
+    for item in config.get('careers',[]):
+        routes_seen['extract:'+item['extract']]=dict(item,kind='career')
+    for item in config.get('hubs',[]):
+        routes_seen[item['url']]=dict(item,kind='hub')
     for item in config.get('profiles',[]):
         routes_seen[item['url']]=dict(item,kind='history')
     for item in config.get('seasons',[]):
         for url in routes(item['label'],item['year']):
             routes_seen[url]=dict(item,kind='annual')
-    sources['discovery']=list(routes_seen)
+    sources['discovery']=[url for url,item in routes_seen.items() if not item.get('extract')]
     return routes_seen
 
 
@@ -364,6 +677,7 @@ def inspect_routes(requests,by_url,capture,db):
     profiles=[]
     reports=[]
     for url,item in requests.items():
+        if item.get('extract'):continue
         ref=by_url.get(url)
         report=dict(url=url,status=(ref or {}).get('status','DEFERRED'))
         reports.append(report)
@@ -371,6 +685,9 @@ def inspect_routes(requests,by_url,capture,db):
         path=capture(ref['sha256'])
         require(path and sha(path)==ref['sha256'],'HISTORY_RAW_CHANGED')
         raw=path.read_bytes()
+        if item['kind']=='hub':
+            report['children']=children(item,raw)
+            continue
         if item['kind']=='history':
             from squad_pipeline.core import ROOT
             profiles.append(dict(item,source=ref,raw=raw,asset=str(path.relative_to(ROOT))))

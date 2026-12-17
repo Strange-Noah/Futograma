@@ -23,6 +23,7 @@ def directory(db,team,window,ref):
     """An undated, paginated or current-only directory cannot certify a historical window."""
     path=local_path(ref['path'])
     if sha(path)!=ref['sha256']:raise ValueError('DIRECTORY_DIGEST_MISMATCH')
+    if ref.get('provider')=='11v11':return nt.annual_binding(db,team,window,ref,path.read_bytes())
     ids={str(r[0])for r in db.execute("""SELECT provider_team_id FROM football_team_provider_ids
             WHERE provider='FotMob' AND team_key=? AND evidence_id IS NOT NULL""",(team,))}
     if len(ids)!=1:raise ValueError('AMBIGUOUS_TEAM_BINDING')
@@ -228,7 +229,7 @@ def proof_rows(db,freeze,refs=None,registration=None):
     covered={(x[0][2],x[0][0]) for x in membership}
     for mid,pid in facts.keys()-covered:conflicts.append(['UNBOUND_OBSERVATION',mid,pid])
     sets=dict(membership=membership,calendar=calendar,callups=callups,appearances=appearances)
-    coverage['empty_proof']=not links and not facts and not open_items and not conflicts and bool(coverage['excluded'])
+    coverage['empty_proof']=not links and not facts and not open_items and not conflicts and nt.confirmed_empty(people,coverage['excluded'])
     for kind,rows in sets.items():
         if not rows and not coverage['empty_proof']:open_items.append(['EMPTY_SET',kind])
     # One team sheet can address many players, with separate per-player verdicts.
