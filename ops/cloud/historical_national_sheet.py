@@ -84,7 +84,7 @@ def bind(db,team,mid,pid,roster,side_name,day,reports):
     return native,sorted(corroborated),distinctions
 
 
-def recover(db,requests,reports,body):
+def recover(db,requests,reports,body,dates=(),audit=None):
     from ops.cloud.historical_uefa_sheet import panels,parse
     from squad_pipeline.cloud.quality import sha
     from pypdf import PdfReader
@@ -100,6 +100,16 @@ def recover(db,requests,reports,body):
         view=parse(panels(PdfReader(str(raw),strict=True)))
         require(digest(view)==digest({k:v for k,v in record['selection'].items() if k!='panels'}),'SHEET_REPLAY_CONFLICT')
         checked.append(dict(record,selection=view))
+    if audit is not None:
+        for pid,team,day in sorted(set(dates)):
+            candidates=[v for v in checked if v['date']==day]
+            if not candidates:continue
+            try:
+                event=confirm_date(db,pid,team,day,candidates)
+            except (KeyError,ValueError,TypeError) as exc:
+                audit['held'].append([pid,team,day,str(exc)[:90]])
+            else:
+                if event:audit['verified'].append(event)
     for (team,mid,day),people in requests:
         eligible=[v for v in checked if v['date']==day]
         if len(eligible)!=1:continue
@@ -132,3 +142,66 @@ def recover(db,requests,reports,body):
             require(not put_appearance(db,claim),'NON_IDEMPOTENT_EXCLUSION')
             changes.append([mid,pid,eid])
     return changes,holds
+
+
+def dated_player(roster,name,status,minutes):
+    key=normalized(name)
+    require(len(name.split())>=2 and len(key)>=6,'SHORT_PLAYER_LABEL')
+    rows=[(str(n),p) for n,p in roster.items() if normalized(p['name'])==key]
+    require(len(rows)==1,'AMBIGUOUS_OFFICIAL_PLAYER')
+    shirt,row=rows[0]
+    require(status in ('STARTER','SUBSTITUTE_USED','UNUSED_SUBSTITUTE')
+            and row['status']==status and minutes==row['minutes'],'PLAYER_MINUTES_OR_ROLE')
+    return shirt
+
+
+def confirm_date(db,pid,team,day,checked):
+    """An independent roster confirms only the day of an existing canonical appearance."""
+    from datetime import date,timedelta
+    matches=list(db.execute("""SELECT a.match_id,a.participation_status,a.minutes,p.display_name
+        FROM international_appearances a JOIN international_matches m USING(match_id)
+        JOIN players p USING(player_id) WHERE a.player_id=? AND m.madrid_date=?
+        AND a.represented_team_key=?""",(pid,day,team)))
+    require(len(matches)==1,'AMBIGUOUS_DATE')
+    mid,status,minutes,name=matches[0]
+    links=list(db.execute("""SELECT DISTINCT provider_player_id FROM verified_identity_links
+        WHERE player_id=? AND provider='FotMob' AND provider_player_id IS NOT NULL""",(pid,)))
+    require(len(links)==1 and db.execute("""SELECT count(DISTINCT player_id) FROM verified_identity_links
+        WHERE provider='FotMob' AND provider_player_id=?""",(links[0][0],)).fetchone()[0]==1,'PLAYER_ID')
+    associated=[]
+    for report in checked:
+        try:side=verify_match(db,team,mid,day,report['selection'])
+        except (ValueError,KeyError,TypeError):continue
+        associated.append((report,side))
+    require(len(associated)==1,'OFFICIAL_MATCH_BINDING')
+    report,side=associated[0]
+    roster=report['selection']['sides'][side]
+    shirt=dated_player(roster,name,status,minutes)
+    peers=set()
+    for other,label,role,mins in db.execute("""SELECT a.player_id,p.display_name,a.participation_status,a.minutes
+        FROM international_appearances a JOIN players p USING(player_id)
+        WHERE a.match_id=? AND a.represented_team_key=? AND a.player_id<>?""",(mid,team,pid)):
+        if not label:continue
+        require(normalized(label)!=normalized(name),'DUPLICATE_TEAMMATE')
+        hits=[p for p in roster.values() if normalized(p['name'])==normalized(label)]
+        if not hits:continue
+        require(len(hits)==1 and hits[0]['status']==role and mins is not None
+                and abs(hits[0]['minutes']-mins)<=5,'PEER_CONFLICT')
+        peers.add(normalized(label))
+    require(len(peers)>=2,'TEAMMATE_SCOPE')
+    require(not db.execute("""SELECT 1 FROM national_affiliation_events a JOIN football_teams t USING(team_key)
+        WHERE a.player_id=? AND t.level='SENIOR' AND a.team_key<>? AND a.effective_from<=?
+        AND (a.end_exclusive IS NULL OR a.end_exclusive>?)""",(pid,team,day,day)).fetchone(),'COMPETING_TEAM')
+    ref=report['source']
+    proof=dict(provider='UEFA',url=ref['url'],sha256=ref['sha256'],team=team,
+               location='Full Time Report / '+side+' / '+shirt,player=pid,native=links[0][0],
+               match_id=mid,day=day,peers=sorted(peers),selection=digest(report['selection']))
+    end=(date.fromisoformat(day)+timedelta(days=1)).isoformat()
+    event=digest(['OFFICIAL_SELECTION_DAY',pid,team,mid,day,ref['sha256']])
+    if db.execute('SELECT 1 FROM national_affiliation_events WHERE event_id=?',(event,)).fetchone():return
+    eid=evidence(db,proof,'OFFICIAL_SELECTION_DAY','RAW_RESPONSE_VERIFIED')
+    db.execute("""INSERT INTO national_affiliation_events
+        (event_id,player_id,team_key,effective_from,end_exclusive,observed_on,affiliation_kind,
+         verification_status,evidence_id,date_precision) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+         (event,pid,team,day,end,day,'OFFICIAL_SELECTION_DAY','VERIFIED',eid,'EXACT_SINGLE_DAY'))
+    return [pid,team,mid,day,end,eid]

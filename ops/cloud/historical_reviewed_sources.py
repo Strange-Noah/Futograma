@@ -108,13 +108,15 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
             by_url[url]=old
             return old
         if service.client.calls>=(service.client.budget-1 if ceiling is None else ceiling) or service.bytes>=service.max_bytes:
-            deferred.append(url)
+            if url not in deferred:deferred.append(url)
             return None
         req=SourceRequest('UEFA' if host=='www.uefa.com' else 'Official','historical_report',url,
                           'Reviewed public report',policy='LIVE_ALLOWED')
         acq=service.acquire(req)
         ref=dict(url=url,status=acq.outcome)
-        if acq.outcome=='BUDGET_EXHAUSTED':return None
+        if acq.outcome=='BUDGET_EXHAUSTED':
+            if url not in deferred:deferred.append(url)
+            return None
         if acq.outcome=='FOUND':
             raw=service.store.read(acq.artifact)
             ref.update(sha256=acq.artifact.content_sha256,size=len(raw))
@@ -126,6 +128,9 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
         if item['provider']!='FotMob':raise ValueError('SOURCE_PROVIDER_CONFLICT')
         refs={role:fetch(item[role]) for role in ('result','clock')}
         if all(v and v.get('sha256') for v in refs.values()):selected[item['native']]=refs
+    # First consume dated reports that can close multiple roster obligations.
+    for item in source.get('sheets',[]):
+        if item.get('day'):fetch(item['url'])
     for url in source.get('single_finals',[]):
         fetch(url)
     for item in source.get('sheets',[]):

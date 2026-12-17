@@ -288,3 +288,22 @@ class HistoricalReplays(unittest.TestCase):
         self.assertIsNone(proof('1'))
         del peers['1']
         self.assertIsNone(proof('2'))
+
+    def test_shared_ceiling_after_profile_requests(self):
+        from ops.cloud.historical_allocation import distribute
+        job=task('DISCOVER_SOURCE','sample',[])
+        for age in range(15):
+            a=distribute([job],11,age,True,True)
+            self.assertGreaterEqual(a['routine'],3)
+            self.assertGreaterEqual(a['review']-a['profile'],2)
+            self.assertEqual(a['review']+a['routine'],11)
+        self.assertEqual(distribute([job],11,3,False,False)['review'],0)
+
+    def test_verified_day_is_player_and_role_specific(self):
+        from ops.cloud.historical_national_sheet import dated_player
+        one=dict(name='Alpha Bravo',status='SUBSTITUTE_USED',minutes=31)
+        self.assertEqual(dated_player({7:one},'Alpha Bravo','SUBSTITUTE_USED',31),'7')
+        for rows,name,role,minutes in [({7:one},'Bravo','SUBSTITUTE_USED',31),
+              ({7:one,10:one},'Alpha Bravo','SUBSTITUTE_USED',31),
+              ({7:one},'Alpha Bravo','STARTER',31),({7:one},'Alpha Bravo','SUBSTITUTE_USED',32)]:
+            with self.assertRaises(ValueError):dated_player(rows,name,role,minutes)

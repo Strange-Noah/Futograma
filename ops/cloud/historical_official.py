@@ -93,7 +93,44 @@ def equivalent(a,b):
     return bool((forms(a)&forms(b))-{''})
 
 
-def fixture_bridge(db,row,f,proof,extra=(),body=None):
+def reciprocal(db,row,f,side,key,label,fixtures,scope,sources):
+    """Two league legs, exact independent ordered tuples and one unique short label."""
+    if not any(p=='LALIGA' for p,_,_ in sources):return
+    short=f[side]['name']
+    terms=[name_key(w) for w in label.split() if name_key(w)]
+    if (len(terms)<2 or len(name_key(short))<5 or terms[0]!=name_key(short)
+        or ' de ' not in label.lower()):return
+    native=str(f[side]['id'])
+    if {str(x[s]['id']) for x in fixtures for s in ('home','away')
+        if name_key(x[s]['name'])==name_key(short)}!={native}:return
+    if db.execute("""SELECT 1 FROM canonical_provider_entities WHERE kind='TEAM'
+        AND provider='FotMob' AND entity_id=? AND provider_id<>?""",(key,native)).fetchone():return
+    reverse=[x for x in fixtures if all(str(x[k]['id'])==str(f[j]['id']) for k,j
+        in [('home','away'),('away','home')]) and x['competition_key']==f['competition_key']]
+    if len(reverse)!=1:return
+    other=reverse[0]
+    opp='home' if side=='away' else 'away'
+    if (not other['score'] or other['provider_match_id']==f['provider_match_id']
+        or other['kickoff'][:10]==f['kickoff'][:10] or other[opp]['name']!=short):return
+    matches=[x for x in scope if x['competition_id']==row['competition_id'] and
+              x['local_date']==other['kickoff'][:10]]
+    if len(matches)!=1:return
+    partner=matches[0]
+    if (partner['match_state']!='COMPLETED' or not partner['result'] or not partner['kickoff']
+        or partner[opp+'_key']!=key or partner[side+'_key']!=row[opp+'_key']
+        or instant(partner['kickoff'])!=instant(other['kickoff'])
+        or score_fields(partner['result'])!=score_fields(other['score'])):return
+    refs=list(db.execute("""SELECT provider,provider_match_id,evidence_json FROM canonical_fixture_sources
+        WHERE match_id=? AND domain='CLUB'""",(partner['match_id'],)))
+    if any(p=='FotMob' and str(i)!=str(other['provider_match_id']) for p,i,e in refs):return
+    distinct=[(str(i),digest(json.loads(e))) for p,i,e in refs if p=='LALIGA' and i and e and json.loads(e)
+              and str(i) not in {m for src,m,_ in sources if src=='LALIGA'}]
+    if len(distinct)!=1:return
+    return dict(match=partner['match_id'],fixture=other['provider_match_id'],source=list(distinct[0]),
+                name=label,short=short)
+
+
+def fixture_bridge(db,row,f,proof,extra=(),body=None,fixtures=(),scope=()):
     """No same-day inference. Require the managed side, full UTC, result and a second retained provider."""
     if not row['result'] or not f['score'] or row['match_state']!='COMPLETED':return None
     if instant(row['kickoff'])!=instant(f['kickoff']) or score_fields(row['result'])!=score_fields(f['score']):return None
@@ -126,13 +163,16 @@ def fixture_bridge(db,row,f,proof,extra=(),body=None):
         if provider in {'UEFA','Sky','PSG','LALIGA','Mancity','DFB','BUNDESLIGA'} and mid and item:
             sources.append([provider,str(mid),digest(item)])
     if not sources:return None
-    bulletin=None
+    bulletin=pair=None
     if not equivalent(name[0],f[s]['name']):
         bulletin=report_binding(row,f,s,name[0],sources,extra,body)
-        if not bulletin:return None
+        if not bulletin:
+            pair=reciprocal(db,row,f,s,label=name[0],key=key,fixtures=fixtures,scope=scope,sources=sources)
+            if not pair:return None
     data=dict(provider='FotMob',native=str(f[s]['id']),canonical=key,side=s,kickoff=instant(f['kickoff']),
               competition=row['competition_id'],fixture=f['provider_match_id'],match=row['match_id'],
               directory=proof['sha256'],corroboration=sorted(sources))
+    if pair:data['reciprocal']=pair
     if registry:data['registry']=registry
     if bulletin:data['report']=bulletin
     return dict(data,fingerprint=digest(data))

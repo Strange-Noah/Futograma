@@ -36,3 +36,17 @@ def reconcile(cohort, tasks, past):
         else:state='PENDING'
         states[key]=state
     return dict(ref=cohort['ref'],states=states,counts=dict(Counter(states.values())))
+
+
+def distribute(previous,limit,windows,profiles,reports):
+    """Allocate cumulative ceilings. Leave room for robots before each new origin."""
+    due=[t for t in previous if t['task_type'].endswith('_SOURCE') and
+         t['status'] in ('READY','RETRY','DEFERRED') and t['retry_after']<=time.time()
+         and t['attempts']<3]
+    if limit<0:raise ValueError('INVALID_LIMIT')
+    floor=min(limit,3 if due else 0)
+    available=limit-floor
+    official=min(available,2+min(windows,3)) if reports else 0
+    people=min(available-official,3 if reports else 5) if profiles else 0
+    return dict(profile=people,review=people+official,routine=limit-people-official,
+                total=limit,waiting=len(due),windows=windows)

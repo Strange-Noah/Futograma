@@ -112,7 +112,7 @@ def compare(db,row,sources,body=None,extra=()):
                    and instant(f['kickoff']) in {instant(x[k]) for k in ('kickoff','scheduled_kickoff') if x[k]}
                    and x['match_state']=='COMPLETED' and x['result'] and f['score']
                    and score_fields(x['result'])==score_fields(f['score'])]
-            if not exact and len(by_date)==1 and (bridge:=fixture_bridge(db,by_date[0],f,proof,extra,body)):
+            if not exact and len(by_date)==1 and (bridge:=fixture_bridge(db,by_date[0],f,proof,extra,body,fixtures,scope)):
                 bindings.append(bridge)
                 exact=by_date
             target=dict(fixture=f,source=proof)

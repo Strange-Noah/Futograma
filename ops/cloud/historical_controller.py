@@ -168,6 +168,14 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     remaining_profiles={pid:items for pid,items in groups.items() if pid not in prior_profiles or
                         (prior_profiles[pid].get('status')=='RETRY' and prior_profiles[pid].get('retry_after',0)<=time.time()
                          and prior_profiles[pid].get('attempts',0)<3)}
+    from ops.cloud import historical_allocation as pool
+    leads_file=root/'historical-reviewed-reports.json'
+    sources=load(leads_file) if leads_file.is_file() else {}
+    report_urls={x['url'] for x in sources.get('sheets',[])}|set(sources.get('single_finals',[]))
+    report_urls.update(x[role] for x in sources.get('fixtures',[]) for role in ('result','clock'))
+    waiting=prior.get('report_windows',0)
+    slots=pool.distribute(q.tasks.values(),service.client.budget-1,waiting,remaining_profiles,
+                          report_urls-set(prior.get('reviewed_sources',{})))
     if remaining_profiles and not stage.get('paused'):
         with closing(sqlite3.connect(candidate))as conn:
             # Put the nearest eligible unit first, sharing its profiles across dates.
@@ -179,7 +187,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 distance=min((distances.get(k,10000) for k in units),default=10000)
                 return (distance,-sum(distances.get(x['unit'])==distance for x in demand),-len(units),-len(demand),pid)
             ordered_profiles=sorted(remaining_profiles,key=profile_priority)
-            service.profile_limit=min(5,max(3,pool.allowance(q.tasks.values(),service.client.budget-1,prior.get('report_windows',0))))
+            service.profile_limit=slots['profile']
             limited={pid:remaining_profiles[pid] for pid in ordered_profiles[:10]}
             recovered,batches=profile_batches(conn,limited,source.get('directory_archives',{}),
                          store,work,service,handoff,receipt.release_id)
@@ -309,8 +317,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         for key,row in rows.items():
             if not row['source_ready'] and key in prior.get('directory_units',[]):
                 _,replay_stats[key]=squads.discover(scan,row,archive_index,offline,squad_lead_refs())
-    waiting=prior.get('report_windows',0)
-    ceiling=allocation.allowance(dormant.values(),service.client.budget-1,waiting)
+    ceiling=service.client.calls if stage.get('paused') else slots['review']
     needed=any(not d.get('verified') and d['located']<d['rows'] for s in replay_stats.values() for d in s['details'])
     if needed:
         for url in spec.get('leads',[]):
@@ -328,7 +335,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             ledger.append(dict(request=asdict(req),obligations=[],cached=False,reason=acquired.reason,
                 outcome=acquired.outcome,artifact=asdict(acquired.artifact) if acquired.artifact else None,observation=None))
             if acquired.outcome in ('ACCESS_RESTRICTED','ROBOTS_DISALLOWED','RATE_LIMITED'):break
-    reviewed,exceptional=collect(load(root/'historical-reviewed-reports.json') if (root/'historical-reviewed-reports.json').is_file() else None,
+    reviewed,exceptional=collect(sources,
                                  service,ROOT/'.cloud',prior,ledger,work,ceiling)
     # Opening a minutes obligation must not hide the remaining catalogue gaps.
     tracked=set(prior.get('directory_units',[]))|{k for k,v in prior.get('checks',{}).items() if v.get('unknown')==0}
@@ -390,11 +397,15 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         from ops.cloud.historical_coverage import proof_rows
         prior_national=db.execute('SELECT count(*) FROM international_appearances').fetchone()[0]
         requested={}
+        dates=set()
+        dated_audit=dict(verified=[],held=[])
         for key,row in rows.items():
             if not row['source_ready'] or row['data_accepted']:continue
-            for group,pids in proof_rows(db,freezes[key])['sheet_requests']:
+            pre=proof_rows(db,freezes[key])
+            dates.update((int(x[1]),x[2],x[3]) for x in pre['missing'] if x[0]=='VERIFY_TEAM_INTERVAL')
+            for group,pids in pre['sheet_requests']:
                 requested.setdefault(tuple(group),set()).update(pids)
-        recovered_national,held_national=national_replay(db,sorted(requested.items()),exceptional['reports'],capture)
+        recovered_national,held_national=national_replay(db,sorted(requested.items()),exceptional['reports'],capture,dates,dated_audit)
         national_delta=db.execute('SELECT count(*) FROM international_appearances').fetchone()[0]-prior_national
         check(national_delta==len(recovered_national),'NATIONAL_ROW_DIFFERENCE')
         prior_count=db.execute('SELECT COUNT(*) FROM matches').fetchone()[0]
@@ -640,6 +651,10 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             req=data[0]
             if req.category=='team_history':
                 affected=[k for (native,_),keys in teams.items() if str(native)==str(req.expected_ids['team']) for k in keys]
+                if any(k in plans and sum(plans[k]['national']['missing'].values())==
+                       min(sum(plan_row['national']['missing'].values()) for plan_row in plans.values())
+                       for k in affected):
+                    item['priority']-=12
                 item.update(reuse=len(affected),distance=min((sum(plans[k]['national']['missing'].values())
                     for k in affected if k in plans),default=4))
     scheduled={item['entity']for item in pending if item['task_type']=='DISCOVER_SOURCE'}
@@ -795,7 +810,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     original=sum(map(len,groups.values()))
     left=sum(len(x['dates'])for x in remaining.values())
     # Four existing bounded jobs at most. A deferred URL has not made an attempt.
-    changed=bool(national_delta or additions or last[1]-first[1] or events or any(b['verified_responses'] and b['requests'] for b in batches) or q.progress['evidence_progress'] or q.progress['delivery_progress'])
+    changed=bool(dated_audit['verified'] or national_delta or additions or last[1]-first[1] or events or any(b['verified_responses'] and b['requests'] for b in batches) or q.progress['evidence_progress'] or q.progress['delivery_progress'])
     index=int(os.environ.get('HIST_BATCH','0'))
     q.finish_window(index,changed and index+1<max_jobs)
     state=q.snapshot()
@@ -838,6 +853,10 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     with closing(sqlite3.connect(candidate.as_uri()+'?mode=ro',uri=True)) as check_db:
         report['scope_review']=inspect_scope(check_db,comparisons)
     state['reviewed_sources']=exceptional['by_url']
+    report['dated_selections']=dated_audit
+    report['allocation']=slots
+    report['membership_review']={t['entity']:t.get('result') for t in state['tasks']
+        if t['task_type']=='RESOLVE_MEMBERSHIP' and str(t['entity']) in groups and t['status']!='DONE'}
     report['national_replay']=dict(recovered=recovered_national,held=held_national)
     report['squad_replay']=replay_stats
     from collections import defaultdict
@@ -851,6 +870,20 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 dates[str(pid)].add(day)
         review_sets[unit]={pid:sorted(days) for pid,days in sorted(dates.items())}
     report['management_dates']=review_sets
+    report['directory_inventory']={}
+    from squad_pipeline.international_discovery import team_payload
+    for team,native in linked.items():
+        ref=team_refs.get(native)
+        info=dict(native=native,source=ref and ref['sha256'])
+        report['directory_inventory'][team]=info
+        if not ref:continue
+        try:
+            page=team_payload(Path(ref['path']).read_text(),native)[0]['fixtures']['allFixtures']
+            stamps=sorted(row['status']['utcTime'] for row in page['fixtures'])
+            info.update(keys=sorted(page),count=len(stamps),first=stamps[:1],last=stamps[-1:],
+                        terminal=page.get('hasMore') is False,cursor=bool(page.get('nextCursor')))
+        except (KeyError,TypeError,ValueError,AttributeError,ParseError) as exc:
+            info['hold']=type(exc).__name__
     if plans:
         nearest=min(plans,key=lambda k:(sum(plans[k]['national']['missing'].values()),k))
         detail=load(work/('scope-'+plans[nearest]['national']['fingerprint']+'.json'))

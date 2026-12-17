@@ -138,6 +138,22 @@ def federation_transfer(pid,cid,url,body,person,profile,until):
     return MembershipEvidence(pid,cid,'LOAN_OUT',*dates,url,hashlib.sha256(body).hexdigest())
 
 
+def profile_label(db,pid,native,label,canonical):
+    if key(label)==key(canonical) and key(label):return True
+    # A shorter published name must also have a verified ID in both directions
+    # and positive club appearances. Ambiguous surnames alone never qualify.
+    short=label.split()
+    full=canonical.split()
+    if len(short)!=2 or len(full)<3 or min(map(len,short))<3:return False
+    if [key(s) for s in short]!=[key(full[0]),key(full[-1])]:return False
+    ids={str(r[0]) for r in db.execute("""SELECT provider_player_id FROM verified_identity_links
+        WHERE provider='FotMob' AND player_id=?""",(pid,))}
+    if ids!={native}:return False
+    return not any(other!=pid and name and len(name.split())>=2 and
+                   key(name.split()[0])==key(short[0]) and key(name.split()[-1])==key(short[-1])
+                   for other,name in db.execute('SELECT player_id,display_name FROM players'))
+
+
 def senior_periods(db,record,cid):
     """Retrospective senior-team intervals only. Never infer a return or a departure."""
     import gzip,base64
@@ -155,10 +171,14 @@ def senior_periods(db,record,cid):
     players=db.execute("""SELECT p.player_id,p.display_name FROM verified_identity_links i JOIN players p USING(player_id)
                          WHERE provider='FotMob' AND provider_player_id=?""",(native,)).fetchall()
     require(len(players)==1 and players[0][0]==pid and str(data.get('id'))==native and data.get('gender')=='male'
-            and not data.get('isCoach') and data.get('name') and key(data['name'])==key(players[0][1]),'PROFILE_IDENTITY_CONFLICT')
+            and not data.get('isCoach') and data.get('name') and profile_label(db,pid,native,data['name'],players[0][1]),'PROFILE_IDENTITY_CONFLICT')
     # The local club ID must also be independently bound in the same provider's canonical fixtures.
     from squad_pipeline.six_club_validation import CLUBS
     require(cid in CLUBS,'UNVERIFIED_CLUB_KEY')
+    if key(data['name'])!=key(players[0][1]):
+        require(db.execute("""SELECT count(DISTINCT match_id) FROM player_match_minutes
+                WHERE player_id=? AND club_id=? AND minutes>0""",(pid,cid)).fetchone()[0]>=2,
+                'PROFILE_CLUB_CONFLICT')
     periods=[]
     for row in history:
         if not row.get('startDate'):continue
