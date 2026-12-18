@@ -114,5 +114,33 @@ def restore(store, root, manifest, assets, streamed=None):
     return digest(layers), sum(g['size'] for g in layers)
 
 
+def shareable(path,key):
+    from pathlib import PurePath
+    import re
+    return bool(re.fullmatch('[a-f0-9]{64}',key) and PurePath(path).name==key+'.response')
+
+
+def immutable_cache(root,manifest):
+    """Only disposable runner files. The archive retains all paths and independent hashes."""
+    import os
+    aliases={}
+    saved=0
+    for item in manifest['files']:
+        key=item['sha256']
+        if not shareable(item['path'],key):continue
+        path=root/item['path']
+        if not path.resolve().is_relative_to(root.resolve()) or path.is_symlink() or not path.is_file():
+            raise ValueError('IMMUTABLE_RESPONSE_PATH')
+        other=aliases.setdefault(key,path)
+        if other==path or other.samefile(path):continue
+        if sha(path)!=key or sha(other)!=key:raise ValueError('IMMUTABLE_RESPONSE_HASH')
+        tmp=path.with_suffix('.dedup-link')
+        try:os.link(other,tmp)
+        except OSError:continue
+        os.replace(tmp,path)
+        saved+=item['size']
+    return saved
+
+
 def reserve(size,free):
     if free<size+256*1024**2:raise ValueError('INSUFFICIENT_PEAK_SPACE')

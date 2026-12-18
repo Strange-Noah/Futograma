@@ -155,3 +155,10 @@ class TestGradedV3(unittest.TestCase):
         items=nt.discover({'seasons':scopes+scopes},sources)
         self.assertEqual(len(sources['discovery']),1)
         self.assertEqual(len(next(iter(items.values()))['windows']),2)
+
+    def test_only_content_named_responses_share_storage(self):
+        from ops.cloud.historical_layers import shareable
+        key='f'*64
+        self.assertTrue(shareable('.cloud/history/'+key+'.response',key))
+        for name in ('db.sqlite','index.json','raw.response','a'*64+'.response'):
+            self.assertFalse(shareable('.cloud/'+name,key))
