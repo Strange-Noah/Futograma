@@ -574,8 +574,7 @@ def career(row):
             else:require(cup=='International Friendly' or re.fullmatch(r'FIFA World Cup (?:[A-Za-z ]+ \d+(?:st|nd|rd|th) round group [A-Z]|South America qualifying)',cup),'REGULATION_GROUP_REQUIRED')
             venue=field('Venue ').split(', ')[-1]
             clock=datetime.strptime(field('Kick-off: ').split(' . ')[0],'%I.%M%p local')
-            dt=day.replace(hour=clock.hour,minute=clock.minute,tzinfo=ZoneInfo(row['zones'][venue]))
-            kickoff=dt.astimezone(timezone.utc).isoformat()
+            kickoff=local_kickoff(day.replace(hour=clock.hour,minute=clock.minute),row['zones'][venue])
             sections={}
             key=None
             for i in sorted(map(int,lines)):
@@ -799,8 +798,8 @@ def annual(raw,label,year):
     body=flatten(raw)
     require(label.lower() in body.lower() and str(year) in body,'ANNUAL_HEADER')
     entries=[]
-    for part in re.split(r'(?=\b\d{2} [A-Z][a-z]{2} \d{4}\s)',body)[1:]:
-        m=re.match(r'^(\d{2} [A-Z][a-z]{2} \d{4}) (.+?) v (.+?) [WDL] (\d+-\d+)',part)
+    for part in re.split(r'(?=\b\d{1,2} [A-Z][a-z]{2} \d{4}\s)',body)[1:]:
+        m=re.match(r'^(\d{1,2} [A-Z][a-z]{2} \d{4}) (.+?) v (.+?) [WDL] (\d+-\d+)',part)
         if not m:continue
         day=datetime.strptime(m[1],'%d %b %Y').date().isoformat()
         if label in (m[2],m[3]):entries.append([day,m[2],m[3],m[4]])
@@ -893,14 +892,16 @@ def inspect_routes(requests,by_url,capture,db):
             windows=item.get('windows',[[item['start'],item['end_exclusive']]])
             lo,hi=min(a for a,b in windows),max(b for a,b in windows)
             report['windows']=windows
-            report['key']=cache_key(item['label'],'SENIOR',lo,hi,ref['sha256'],'11v11')
-            events=[x for x in events if lo<=x[0]<hi]
+            def included(day):
+                return any(start<=day<end for start,end in windows)
+            report['key']=digest([cache_key(item['label'],'SENIOR',lo,hi,ref['sha256'],'11v11'),sorted(windows)])
+            events=[x for x in events if included(x[0])]
             report['external']=events
-            report['match_links']=match_links(raw,item['label'],lo,hi)
+            report['match_links']=[x for x in match_links(raw,item['label'],lo,hi) if included(x['day'])]
             existing=[list(x) for x in db.execute("""SELECT m.madrid_date,h.display_name,a.display_name,m.score
                 FROM international_matches m JOIN football_teams h ON h.team_key=m.home_team_key
                 JOIN football_teams a ON a.team_key=m.away_team_key WHERE h.level='SENIOR' AND a.level='SENIOR'
-                AND ? COLLATE NOCASE IN (h.display_name,a.display_name) AND m.madrid_date>=? AND m.madrid_date<?""",(item['label'],lo,hi))]
+                AND ? COLLATE NOCASE IN (h.display_name,a.display_name) AND m.madrid_date>=? AND m.madrid_date<?""",(item['label'],lo,hi)) if included(x[0])]
             report.update(status='LOCAL_DATE_DISCOVERY_ONLY',difference=compare(
                 [match_tuple(*x) for x in events],[match_tuple(*x) for x in existing]))
         except (ValueError,UnicodeError) as exc:report.update(status=str(exc)[:120])
@@ -1253,6 +1254,55 @@ def calendar_team(db,label,links,start,end):
     if len(candidates)==1 and next(iter(candidates.values())).casefold()==label.casefold():return next(iter(candidates))
 
 
+def due_profiles(work, previous, now):
+    """Use one retry policy for management requests and history-only investigations."""
+    def due(pid):
+        old = previous.get(pid)
+        return old is None or (old.get('status') == 'RETRY'
+                               and old.get('retry_after', 0) <= now and old.get('attempts', 0) < 3)
+    return {pid: items for pid, items in work.items() if due(pid)}
+
+
+def calendar_children(directories, reviewed, fixtures):
+    """Preserve pending retries across checkpoints, including JSON round trips."""
+    bound = {str(row[1]) for row in fixtures}
+    work = {}
+    for calendar in directories:
+        missing = {tuple(row) for row in calendar.get('difference', {}).get('missing', [])}
+        for detail in calendar.get('match_links', []):
+            if match_tuple(detail['day'], *detail['teams'], detail['score']) not in missing:
+                continue
+            url = detail['url']
+            if url.rstrip('/').split('-')[-1] in bound:
+                continue
+            old = reviewed.get(url)
+            if old and not (old.get('status') == 'TEMPORARILY_FAILED' and 0 < old.get('attempts', 0) < 3):
+                continue
+            work[url] = dict(detail, parent=calendar['url'])
+    return list(work.values())
+
+
+def fixture_zones(item, explicit, careers):
+    """Reuse exact venue keys from retained histories for the participating teams only."""
+    candidates = {}
+    for mapping in [explicit, *(x.get('zones') for x in careers if x.get('team') in item['teams'])]:
+        for venue, zone in (mapping or {}).items():
+            candidates.setdefault(venue, set()).add(zone)
+    return {venue: next(iter(values)) for venue, values in candidates.items() if len(values) == 1}
+
+
+def local_kickoff(wall, zone):
+    """Reject ambiguous or nonexistent local clocks instead of assuming fold=0."""
+    try:
+        tz = ZoneInfo(zone)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ValueError('VENUE_ZONE_INVALID') from exc
+    instants = {wall.replace(tzinfo=tz, fold=fold).astimezone(timezone.utc) for fold in (0, 1)}
+    valid = [t for t in instants if t.astimezone(tz).replace(tzinfo=None) == wall]
+    require(len(valid) == 1, 'DETAIL_CLOCK_AMBIGUOUS_OR_MISSING')
+    return valid[0].isoformat()
+
+
 def historical_detail(raw,item,zones):
     """Bind an archived directory child without deriving any player status from absence."""
     native=re.fullmatch(r'https://www\.11v11\.com/matches/[a-z0-9-]+-(\d+)/',item['url'])
@@ -1267,7 +1317,15 @@ def historical_detail(raw,item,zones):
             require(cols[0] not in rows,'DETAIL_DUPLICATE')
             rows[cols[0]]=' '.join(cols[1:])
     cup=rows.get('Competition','').rstrip(' -')
-    require(cup in ('International Friendly','UEFA Nations League Play-off 1st leg'),'DETAIL_CUP')
+    if cup == 'International Friendly':
+        competition = 'INTERNATIONAL_FRIENDLY'
+    elif cup == 'UEFA Nations League Play-off 1st leg' or re.fullmatch(
+            r'UEFA Nations League (?:League )?[A-D] [Gg]roup [1-9]\d*', cup):
+        competition = CUPS['UNL']
+    elif re.fullmatch(r'FIFA World Cup (?:[A-Za-z ]+ \d+(?:st|nd|rd|th) round group [A-Z]|South America qualifying)', cup):
+        competition = 'FIFA_WORLD_CUP_QUALIFYING:' + cup
+    else:
+        raise ValueError('DETAIL_CUP')
     score=rows.get('Score','').split(' to ')
     a,b=map(int,item['score'].split('-'))
     if a==b:require(score==[item['score']],'DETAIL_DRAW')
@@ -1278,14 +1336,13 @@ def historical_detail(raw,item,zones):
     times=re.findall(r'Kick-off:\s*(\d\d?[.]\d\d[ap]m) local',text)
     require(len(times)==1 and not re.search(r'extra time|abandoned|postponed|penalty shoot',text,re.I),'DETAIL_CLOCK')
     when=datetime.strptime(times[0],'%I.%M%p')
-    start=day.replace(hour=when.hour,minute=when.minute,tzinfo=ZoneInfo(zones[venue]))
-    kick=start.astimezone(timezone.utc).isoformat()
+    kick=local_kickoff(day.replace(hour=when.hour,minute=when.minute),zones[venue])
     return dict(native=native[1],provider='11v11',teams=item['teams'],level='SENIOR',day=madrid(kick),
-                kickoff=kick,competition=CUPS['UNL'] if cup.startswith('UEFA') else 'INTERNATIONAL_FRIENDLY',
+                kickoff=kick,competition=competition,
                 duration=90,score=item['score'],local_zone=zones[venue])
 
 
-def consume_children(db,directories,refs,capture,zones,freezes):
+def consume_children(db,directories,refs,capture,zones,freezes,careers=()):
     from squad_pipeline.cloud.quality import sha
     outcomes=[]
     for directory in directories:
@@ -1299,7 +1356,7 @@ def consume_children(db,directories,refs,capture,zones,freezes):
             require(path and sha(path)==ref['sha256'] and ref['url']==url,'CHILD_CAPTURE_CHANGED')
             db.execute('SAVEPOINT calendar_child')
             try:
-                event=historical_detail(path.read_bytes(),item,zones)
+                event=historical_detail(path.read_bytes(),item,fixture_zones(item,zones,careers))
                 candidates={int(pid) for unit in freezes.values() if unit['unit']['start']<=event['day']<unit['unit']['end_exclusive']
                             for pid in unit['player_ids']}
                 require(any(p in candidates for p, in db.execute("""SELECT DISTINCT a.player_id FROM international_appearances a

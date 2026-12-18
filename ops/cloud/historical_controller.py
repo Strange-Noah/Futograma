@@ -165,14 +165,11 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             raise ValueError('PRIOR_DIRECTORY_DIGEST')
         prior_profiles.update(load(path))
     import time
-    remaining_profiles={pid:items for pid,items in groups.items() if pid not in prior_profiles or
-                        (prior_profiles[pid].get('status')=='RETRY' and prior_profiles[pid].get('retry_after',0)<=time.time()
-                         and prior_profiles[pid].get('attempts',0)<3)}
     from ops.cloud import historical_allocation as pool
     leads_file=root/'historical-reviewed-reports.json'
     sources=load(leads_file) if leads_file.is_file() else {}
     from ops.cloud import historical_national as nt
-    profile_work=dict(groups)
+    profile_work={pid:list(items) for pid,items in groups.items()}
     with closing(sqlite3.connect(candidate)) as scan:
         for key,freeze in freezes.items():
             if key not in rows or rows[key]['data_accepted']:continue
@@ -182,21 +179,25 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 if not scan.execute("""SELECT 1 FROM international_appearances a JOIN international_matches m USING(match_id)
                     JOIN football_teams t ON t.team_key=a.represented_team_key WHERE player_id=? AND t.level='SENIOR'
                     AND madrid_date>=? AND madrid_date<?""",(pid,w['start'],w['end_exclusive'])).fetchone():
-                    profile_work.setdefault(str(pid),[dict(unit=key,date=w['start'])])
+                    demands=profile_work.setdefault(str(pid),[])
+                    if not any(d['unit']==key for d in demands):
+                        demands.append(dict(unit=key,date=w['start']))
             for label,level in scan.execute("""SELECT DISTINCT t.display_name,t.level FROM football_teams t
                     JOIN international_appearances a ON t.team_key=a.represented_team_key JOIN international_matches m USING(match_id)
                     WHERE m.madrid_date>=? AND m.madrid_date<? AND a.player_id IN ("""+','.join('?' for _ in ids)+')',
                     [w['start'],w['end_exclusive'],*ids]):
                 sources.setdefault('national',{}).setdefault('seasons',[]).extend(nt.calendar_work(label,level,w['start'],w['end_exclusive']))
-    for pid,items in profile_work.items():
-        if pid not in prior_profiles:remaining_profiles.setdefault(pid,items)
+    remaining_profiles=nt.due_profiles(profile_work,prior_profiles,time.time())
     national_requests=nt.discover(sources.get('national',{}),sources)
     report_only=[u for u in national_requests if not u.startswith('extract:')]
     report_urls=set(report_only)|{x['url'] for x in sources.get('sheets',[])}|set(sources.get('single_finals',[]))
     report_urls.update(x[role] for x in sources.get('fixtures',[]) for role in ('result','clock'))
     waiting=prior.get('report_windows',0)
-    slots=pool.distribute(q.tasks.values(),service.client.budget-1,waiting,remaining_profiles,
-                          report_urls-set(prior.get('reviewed_sources',{})))
+    previous_reports=prior.get('reviewed_sources',{})
+    pending_reports=report_urls-set(previous_reports)
+    pending_reports.update(d['url'] for d in prior.get('calendar_children',[])
+                           if previous_reports.get(d['url'],{}).get('retry_after',0)<=time.time())
+    slots=pool.distribute(q.tasks.values(),service.client.budget-1,waiting,remaining_profiles,pending_reports)
     if remaining_profiles and not stage.get('paused'):
         with closing(sqlite3.connect(candidate))as conn:
             # Put the nearest eligible unit first, sharing its profiles across dates.
@@ -443,7 +444,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         observed=nt.produce(db,verified,scope,history)
         routed={**prior.get('reviewed_sources',{}),**exceptional['by_url']}
         zones=sources.get('national',{}).get('venue_zones',{})
-        observed['child_details']=nt.consume_children(db,directory_diff,routed,capture,zones,scope)
+        careers=[record for record in history if record.get('kind')=='career']
+        observed['child_details']=nt.consume_children(db,directory_diff,routed,capture,zones,scope,careers)
         if any(d['status']=='BOUND' for d in observed['child_details']):
             new_matches={d['match'] for d in observed['child_details'] if d['status']=='BOUND'}
             additions_by_team={}
@@ -458,7 +460,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         national_matches,national_delta,national_minutes=nt.increment(db,prior_national)
         check(national_delta==len(recovered_national)+len(observed['accepted']),'NATIONAL_ROW_DIFFERENCE')
         replay=nt.produce(db,verified,scope,history)
-        again=nt.consume_children(db,directory_diff,routed,capture,zones,scope)
+        again=nt.consume_children(db,directory_diff,routed,capture,zones,scope,careers)
         check(not any(x['status']=='BOUND' for x in again) and not replay['accepted'] and nt.increment(db,prior_national)==[national_matches,national_delta,national_minutes],
               'NON_IDEMPOTENT_NATIONAL_REPLAY')
         observed.update(replayed=len(replay['verified']),directories=directory_diff,
@@ -983,15 +985,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     with closing(sqlite3.connect(candidate.as_uri()+'?mode=ro',uri=True)) as check_db:
         report['scope_review']=inspect_scope(check_db,comparisons)
     state['reviewed_sources']={**prior.get('reviewed_sources',{}),**exceptional['by_url']}
-    children={}
-    for calendar in directory_diff:
-        missing=calendar.get('difference',{}).get('missing',[])
-        for detail in calendar.get('match_links',[]):
-            if nt.match_tuple(detail['day'],*detail['teams'],detail['score']) not in missing:continue
-            url=detail['url']
-            if url in state['reviewed_sources'] or any(str(row[1])==url.rstrip('/').split('-')[-1] for row in observed['fixtures']):continue
-            children[url]=dict(detail,parent=calendar['url'])
-    state['calendar_children']=list(children.values())
+    state['calendar_children']=nt.calendar_children(directory_diff,state['reviewed_sources'],observed['fixtures'])
     report['dated_selections']=dated_audit
     track['foundations']['status']=f"SOURCE_READY_{report['source_ready']}_OF_{len(rows)}"
     report['allocation']=slots

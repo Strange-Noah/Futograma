@@ -189,7 +189,13 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
     for item in source.get('sheets',[]):
         if item.get('day'):fetch(item['url'])
     for url in source.get('club_profiles',[]):fetch(url)
-    for detail in prior.get('calendar_children',[])[:3]:fetch(detail['url'])
+    # A cooling-down child must not occupy a slot ahead of a ready source.
+    import time
+    due = (d['url'] for d in prior.get('calendar_children', [])
+           if previous.get(d['url'], {}).get('retry_after', 0) <= time.time())
+    from itertools import islice
+    for url in islice(due, 3):
+        fetch(url)
     for url in source.get('discovery',[])[1:]:fetch(url)
     for url in source.get('single_finals',[]):
         fetch(url)
