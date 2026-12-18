@@ -172,3 +172,19 @@ class TestGradedV3(unittest.TestCase):
                'other/delivery-1/'+'a'*64+'/directory.tar.gz',base+'review.sqlite']
         rows=[dict(path=n,sha256=digest) for n in names]
         self.assertEqual(transport_objects(rows),{n:digest for n in names[:2]})
+
+    def test_empty_history_has_no_coverage_boundary(self):
+        self.assertFalse(nt.reviewed_history([], '31', '2025-01-01', '2025-07-01'))
+
+    def test_bounded_review_uses_real_dates(self):
+        evidence=dict(kind='CAP_TABLE', provider='11v11',
+            url='https://www.11v11.com/players/fixture-name-12345/',
+            lines=['01 Jan 2022','31 Dec 2024','01 Jul 2025'], total=3)
+        verdict=lambda:nt.outside_window(evidence,'2025-01-01','2025-07-01')
+        self.assertTrue(verdict())
+        evidence['total']=4
+        self.assertFalse(verdict())
+        evidence.update(total=3,lines=['01 Jan 2022','01 Jan 2025','01 Jul 2025'])
+        self.assertFalse(verdict())
+        evidence.update(url='https://www.11v11.com.example.org/players/fixture-name-12345/',lines=['01 Jan 2022','31 Dec 2024','01 Jul 2025'])
+        self.assertFalse(verdict())
