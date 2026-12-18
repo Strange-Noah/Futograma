@@ -438,6 +438,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             base=(root/folder).resolve()
             check(base.is_relative_to((root/'reports/historical').resolve()),'EXTRACT_LOCATION')
             history.extend(nt.extract_profiles(base,work,national_requests))
+            config['survey_refs']=nt.survey_archive(sources['national'],base,work)
         scope={key:freeze for key,freeze in freezes.items() if key in rows and not rows[key]['data_accepted']}
         observed=nt.produce(db,verified,scope,history)
         config['annual_refs']=nt.annual_refs(db,national_requests,exceptional['by_url'],capture)

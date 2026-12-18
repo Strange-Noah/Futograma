@@ -188,3 +188,15 @@ class TestGradedV3(unittest.TestCase):
         self.assertFalse(verdict())
         evidence.update(url='https://www.11v11.com.example.org/players/fixture-name-12345/',lines=['01 Jan 2022','31 Dec 2024','01 Jul 2025'])
         self.assertFalse(verdict())
+
+    def test_fff_count_is_not_a_match_table(self):
+        evidence=dict(provider='FFF',url='https://www.fff.fr/equipe-nationale/joueur/31-example-player/fiche.html',
+                kind='YOUTH_TABLE',total=2,lines=['08/09/2025','16/11/2024'],played=[True,False])
+        check=lambda:nt.outside_window(evidence,'2025-01-01','2025-07-01')
+        self.assertFalse(check())
+        evidence.update(played=[True,True])
+        self.assertTrue(check())
+        evidence.update(kind='LATEST_CAP',heading='Dernière sélection',lines=['30/06/2025'])
+        self.assertFalse(check())
+        evidence.update(lines=['31/12/2024'])
+        self.assertTrue(check())

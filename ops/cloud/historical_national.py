@@ -1006,7 +1006,7 @@ def issues(db,freezes,items,observed=None):
 def reviewed_history(entries,native,start,end):
     """A positive, bounded historical span wholly outside the target. No inference from a missing section."""
     from datetime import date
-    if not isinstance(entries,list):return False
+    if not isinstance(entries,list) or not entries:return False
     try:
         for item in entries:
             lo=date.fromisoformat(item['startDate'][:10]).isoformat()
@@ -1090,3 +1090,124 @@ def match_links(raw,label,start,end):
             if not re.fullmatch(r'https://www\.11v11\.com/matches/[a-z0-9-]+-\d+/',url):continue
             result[url]=dict(day=day,teams=pair,score=flatten(cells[3]).split()[0],provider='11v11',url=url)
     return list(result.values())
+
+
+def outside_window(item,start,end):
+    """Nonempty bounded observations. No negative lineup or non-selection is inferred."""
+    try:
+        kind,source,url=item['kind'],item['provider'],item['url']
+        parse=lambda x,fmt:datetime.strptime(x,fmt).date().isoformat()
+        if start>=end:return False
+        if source=='11v11' and kind=='CAP_TABLE':
+            if not re.fullmatch(r'https://www\.11v11\.com/players/[a-z0-9-]+-\d+/',url):return False
+            days=[parse(d,'%d %b %Y') for d in item['lines']]
+            if days!=sorted(set(days)) or len(days)!=item['total']:return False
+        elif source=='FFF':
+            if not re.fullmatch(r'https://www\.fff\.fr/equipe-nationale/joueur/\d+-[a-z0-9-]+/fiche\.html',url):return False
+            days=[parse(d,'%d/%m/%Y') for d in item['lines']]
+            if kind=='LATEST_CAP':
+                return item['heading']=='Dernière sélection' and item['total']>0 and len(days)==1 and days[0]<start
+            if kind=='FIRST_YOUTH_CALL':
+                return (len(days)==1 and days[0]>=end and item['prior']=='Jamais appelé en équipe de France de jeunes avant ce Mondial U20'
+                        and item['level']=='U20' and item['competition']=='Coupe du monde U20'
+                        and re.fullmatch(r'https://ligue1\.com/fr/articles/[a-z0-9_-]+',item['article']) is not None
+                        and end<=item['tournament_start']<=days[0])
+            if (kind!='YOUTH_TABLE' or days!=sorted(set(days),reverse=True) or len(item['played'])!=len(days)
+                    or not all(type(x) is bool for x in item['played']) or not sum(item['played'])
+                    or sum(item['played'])!=item['total']):return False
+        elif source=='RFEF' and kind=='U21_TABLE':
+            if not re.fullmatch(r'https://rfef\.es/es/selecciones/jugadores/[a-z-]+-sub-21',url):return False
+            days=[parse(d,'%d/%m/%Y') for d in item['lines']]
+            if len(days)!=item['total'] or days!=sorted(set(days)):return False
+        else:return False
+        return bool(days) and all(d<start or d>=end for d in days)
+    except (ValueError,TypeError,AttributeError,KeyError):return False
+
+
+def survey_archive(source,folder,work):
+    import hashlib
+    indexed={}
+    for token in source.get('surveys',[]):
+        require(re.fullmatch('[a-f0-9]{64}',token),'SURVEY_ID')
+        path=(folder/(token+'.json')).resolve()
+        require(path.is_relative_to(folder.resolve()),'SURVEY_PATH')
+        raw=path.read_bytes()
+        require(hashlib.sha256(raw).hexdigest()==token,'SURVEY_DIGEST')
+        body=json.loads(raw)
+        require(body['method']=='PUBLIC_RENDERED_FACT_LINES_V1','SURVEY_METHOD')
+        key=body['unit']
+        people=indexed.setdefault(key,{})
+        require(body['player'] not in people,'AMBIGUOUS_SURVEY')
+        dest=work/(token+'.investigation')
+        with dest.open('xb') as out:out.write(raw)
+        people[body['player']]=dict(asset=str(dest),sha256=token)
+    return indexed
+
+
+def targeted_survey(db,ref,pid,unit,windows):
+    from ops.cloud.historical_batch import local_path
+    import hashlib
+    raw=local_path(ref['asset']).read_bytes()
+    require(hashlib.sha256(raw).hexdigest()==ref['sha256'],'SURVEY_CHANGED')
+    entry=json.loads(raw)
+    native=entry['native']
+    start,end=unit['start'],unit['end_exclusive']
+    def blocked(reason):
+        return dict(player=pid,sha256=ref['sha256'],provider_id=native,reason=reason,reviewed_empty=False)
+    if (str(pid)!=entry['player'] or entry['start']!=start or entry['end_exclusive']!=end
+        or entry['observed']<end or not windows or entry['method']!='PUBLIC_RENDERED_FACT_LINES_V1'
+        or not outside_window(entry,start,end)):return blocked('BOUNDARY_OR_SOURCE')
+    ident=entry['identity']
+    label=ident['name'].split(': # ')[-1]
+    if not native.isdigit() or not re.fullmatch(r'https://www\.fotmob\.com/players/'+native+r'/[a-z0-9-]+',ident['url']):
+        return blocked('SURVEY_NATIVE')
+    names=list(db.execute("""SELECT DISTINCT p.player_id,p.display_name FROM players p JOIN verified_identity_links i USING(player_id)
+                  WHERE i.provider='FotMob' AND i.provider_player_id=?""",(native,)))
+    if (len(names)!=1 or names[0][0]!=pid or not names[0][1] or len(label.split())<2
+        or normalized(names[0][1])!=normalized(entry['canonical'])):return blocked('SURVEY_IDENTITY')
+    tokens=lambda text:set(normalized(x) for x in re.findall(r'[^\W_]+',text))
+    if not tokens(label)<=tokens(names[0][1]):return blocked('SURVEY_NAME')
+    if entry['provider']=='FFF':
+        bridge(entry,label,native)
+    elif entry['provider'] in ('RFEF','11v11'):
+        if not tokens(label)<=tokens(entry['title']):return blocked('SURVEY_TITLE')
+        if entry['provider']=='11v11':
+            if datetime.strptime(ident['birth'].split(': ')[-1],'%b %d, %Y')!=datetime.strptime(entry['birth'],'%d %B %Y'):
+                return blocked('SURVEY_BIRTH')
+        elif normalized(entry['title'])!=normalized(entry['canonical']):return blocked('SURVEY_FULL_NAME')
+        if not window_squads(entry,windows,start,end):return blocked('WINDOW_SQUAD_REVIEW')
+    else:return blocked('SURVEY_SOURCE')
+    return dict(player=pid,sha256=ref['sha256'],provider_id=native,source=entry['url'],kind=entry['kind'],
+                start=start,end_exclusive=end,observed=entry['observed'],reviewed_empty=True,
+                scope='PLAYER_HISTORY_ONLY',method=entry['method'])
+
+
+def window_squads(entry,windows,start,end):
+    """Compare against independently identified senior fixtures, including games outside R5."""
+    if not windows:return False
+    fixtures=entry.get('senior_fixtures',[])
+    if not fixtures or not re.fullmatch(r'https://www\.11v11\.com/teams/[a-z-]+/tab/matches/season/\d{4}/',entry.get('directory','')):return False
+    import hashlib
+    from squad_pipeline.core import ROOT
+    token=entry.get('directory_sha256','')
+    if not re.fullmatch('[0-9a-f]{64}',token):return False
+    year=int(entry['directory'].split('/')[-2])
+    if entry['directory'] not in routes(entry['team'],year):return False
+    page=next((ROOT/'.cloud').rglob(token+'.response'),None)
+    if not page:return False
+    raw=page.read_bytes()
+    require(hashlib.sha256(raw).hexdigest()==token,'SURVEY_DIRECTORY_CHANGED')
+    if [d for d,*_ in season_rows(raw,entry['team'],year,start,end)]!=fixtures:return False
+    if not entry.get('aliases') or not all(normalized(x) for x in entry['aliases']):return False
+    if not {normalized(x) for x in entry['identity']['name'].split(': # ')[-1].split()}<=set(map(normalized,entry['aliases'])):return False
+    covered=set()
+    for row in entry.get('panels',[]):
+        if not re.fullmatch(r'https://rfef\.es/es/noticias/[a-z0-9-]+',row['url']):return False
+        players=row['players']
+        if len(players) not in (23,26) or [x[0] for x in players]!=list(range(1,len(players)+1)):return False
+        roster=[normalized(x[1]) for x in players]
+        if not all(roster) or len(set(roster))!=len(players):return False
+        if any(normalized(alias) in v for alias in entry['aliases'] for v in roster):return False
+        if not row['days'] or any(not start<=d<end or not any(lo<=d<=hi for lo,hi in windows) for d in row['days']):return False
+        covered.update(row['days'])
+    return set(fixtures)==covered

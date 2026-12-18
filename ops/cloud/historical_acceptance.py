@@ -62,7 +62,7 @@ def assess(db,row,freeze,scope,config,code,approved,current):
             break
     registration=config.get('dated_registrations',{}).get(unit)
     path=config.get('profile_directory')
-    investigation=dict(alternatives=alternatives,calendar=config.get('calendar'),players=path,sha256=sha(local_path(path)) if path else None,
+    investigation=dict(surveys=config.get('survey_refs',{}).get(unit,{}),alternatives=alternatives,calendar=config.get('calendar'),players=path,sha256=sha(local_path(path)) if path else None,
                        holds=[x for x in config.get('national_holds',[]) if unit in x['unit_keys']])
     raw=proof_rows(db,freeze,refs,registration,investigation)
     national=dict(summary(raw),team_keys=raw["teams"])

@@ -207,6 +207,15 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
         conclusion=None
         if not teams and investigation:
             record=nt.survey(db,pid,profiles.get(str(pid)),start,end)
+            alternate=investigation.get('surveys',{}).get(str(pid))
+            if alternate and not (record or {}).get('reviewed_empty'):
+                bounded=nt.targeted_survey(db,alternate,pid,window,opportunities)
+                if record:bounded['provider_review']=record
+                # A known, overlapping senior career needs investigation, including sparse histories.
+                if record and record.get('national') and any((x.get('startDate') or '')[:10]<end and
+                        (x.get('endDate') or '9999-01-01')[:10]>=start for x in record['national']):
+                    bounded.update(reviewed_empty=False,reason='SENIOR_SIGNAL_REVIEW')
+                record=bounded
             youth=[x for x in coverage['limited'] if x[0]==pid]
             history=list(db.execute("""SELECT DISTINCT t.team_key FROM football_teams t JOIN international_appearances a
                  ON t.team_key=a.represented_team_key JOIN international_matches m USING(match_id)
