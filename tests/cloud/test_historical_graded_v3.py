@@ -1,0 +1,77 @@
+import unittest
+from ops.cloud import historical_national as nt
+from ops.cloud import historical_coverage as cv
+from ops.cloud import historical_uefa_sheet as sheet
+
+
+class TestGradedV3(unittest.TestCase):
+    def test_opportunity_only(self):
+        self.assertEqual(nt.opportunity_gaps(['2025-03-20'],[('2025-03-20','2025-03-21')]),[])
+
+    def test_whole_season_not_bracketed(self):
+        raw=b"<h1>Example national football team 'A' international record: 2025</h1><table><tr><td>22 Dec 2024</td><td>Example v B</td><td>W</td><td>1-0</td></tr><tr><td>13 Mar 2025</td><td>B v Example</td><td>D</td><td>0-0</td></tr></table>"
+        self.assertEqual(len(nt.annual(raw,'Example',2025)),2)
+        self.assertEqual(len(nt.season_rows(raw,'Example',2025,'2025-01-01','2025-07-01')),1)
+
+    def test_management(self):
+        self.assertEqual(nt.load_class('U19','UNKNOWN',None),'SUPPLEMENTARY_OBSERVATION')
+        self.assertEqual(nt.load_class('SENIOR','FIRST_TEAM',None),'MATERIAL_FACT_MISSING')
+        self.assertEqual(nt.load_class('SENIOR','EXCLUDED',90),'NOT_APPLICABLE')
+
+    def test_issue_levels(self):
+        self.assertEqual(nt.severity('NO_REPORT_BINDING:'),'SOURCE_GAP')
+        self.assertEqual(nt.severity('TEAM_IDENTITY_CONFLICT'),'IDENTITY')
+        self.assertEqual(nt.severity('PHYSICAL_MATCH_CONFLICT'),'CONFLICT')
+
+    def test_events(self):
+        squad={i:dict(role='starters' if i<11 else 'bench') for i in range(14)}
+        result=sheet.timeline(squad,[{'in':11,'out':0,'minute':46},{'in':12,'out':2,'minute':90}],90,
+                              [{'player':1,'minute':70},{'player':13,'minute':80}])
+        self.assertEqual(sum(r['minutes'] for r in result.values()),970)
+        self.assertEqual(result[11]['minutes'],44)
+        self.assertEqual(result[12]['status'],'SUBSTITUTE_USED')
+        self.assertEqual(nt.participation('SUBSTITUTE_USED',0,True,entered=True),'SUBSTITUTE_USED')
+        self.assertEqual(sheet.clock("46'"),46)
+        self.assertEqual(sheet.clock('HT'),45)
+
+    def test_adult_partial(self):
+        self.assertEqual(nt.classify('SENIOR',True,False,3,False,False),'VERIFIED_FACTS_PARTIAL_COVERAGE')
+        self.assertEqual(nt.classify('SENIOR',False,False,0,False,False),'UNINVESTIGATED')
+        self.assertEqual(nt.classify('SENIOR',True,False,0,True,False),'MATERIAL_FACT_MISSING')
+
+    def test_closed_audit(self):
+        from squad_pipeline.international_store import digest
+        findings=[dict(domain='CLUB',player='1',canonical='a',team='c',state='STARTER')]
+        audit=dict(stages=['R1','R2','R5','R3_R4','R6'],resolutions=[],final_gaps=[],opportunities=findings,
+                   final_opportunities=findings,metrics=dict(opportunities=1,conflicts=0,unperformed_paths=0,
+                   source_work_required=0,accepted_challenges=0,pending=0,human_pending=0,final_gap_count=0,r4_triggers=0,resolved=0))
+        audit['execution']=cv.execution(audit,['1'],['a'],['1'],['a'],1,'f','d')
+        cv.stable_receipt(audit,'d','f')
+        with self.assertRaises(ValueError):cv.stable_receipt(dict(audit,final_opportunities=[]),'d','f')
+        with self.assertRaises(ValueError):cv.stable_receipt(dict(audit,execution={}), 'd','f')
+        audit['metrics'].update(resolved=1,r4_triggers=1)
+        audit['resolutions']=[dict(state='RESOLVED')]
+        audit['execution']=cv.execution(audit,['1'],['a'],['1'],['a'],1,'f','d')
+        cv.stable_receipt(audit,'d','f')
+
+    def test_audit_restart(self):
+        self.assertEqual(cv.next_review('a','b',{'a'},1),'RECOMPILE')
+        self.assertEqual(cv.next_review('a','b',{'a','b'},1),'REPEATED')
+        self.assertEqual(cv.next_review('a','b',{'a'},3),'CHECKPOINT')
+
+    def test_population(self):
+        self.assertRaises(ValueError,cv.execution,{},['1'],['a'],[],['a'],1,'f','d')
+
+    def test_route(self):
+        self.assertTrue(nt.calendar_work('Example','SENIOR','2024-07-01','2025-01-01'))
+        self.assertFalse(nt.calendar_work('Example','U18','2024-07-01','2025-01-01'))
+
+    def test_static_reference(self):
+        from ops.cloud import historical_static as hs
+        self.assertEqual(hs.snapshot_evidence({'sqlite_sha256':'a','review_sha256':'b','national_coverage':{}},'a')['review_sha256'],'b')
+        self.assertRaises(ValueError,hs.snapshot_evidence,{'sqlite_sha256':'a'},'c')
+
+    def test_space(self):
+        from ops.cloud import historical_layers as hl
+        self.assertRaises(ValueError,hl.reserve,10,5)
+        self.assertIsNone(hl.reserve(10,10**9))
