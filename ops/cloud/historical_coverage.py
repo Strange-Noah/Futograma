@@ -270,7 +270,7 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
     for mid,pid in facts.keys()-covered:conflicts.append(['UNBOUND_OBSERVATION',mid,pid])
     sets=dict(membership=membership,calendar=calendar,callups=callups,appearances=appearances)
     coverage['empty_proof']=not links and not facts and not open_items and not conflicts and nt.confirmed_empty(people,coverage['excluded'])
-    if investigation and not open_items and not conflicts:
+    if investigation and not all(sets.values()) and not open_items and not conflicts:
         coverage['empty_proof']=bool(coverage['excluded'] or coverage['investigations'] or coverage['player_search'] or exclusions)
     for kind,rows in sets.items():
         if not rows and not coverage['empty_proof']:open_items.append(['EMPTY_SET',kind])

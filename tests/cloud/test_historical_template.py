@@ -67,7 +67,7 @@ class WholeUnit(unittest.TestCase):
         refs={'A':dict(url='https://www.fotmob.com/teams/3/fixtures',path=str(path),sha256=sha(path))}
         with closing(sqlite3.connect(self.source))as db:
             db.row_factory=sqlite3.Row
-            evidence=proof_rows(db,self.freeze,refs)
+            evidence=proof_rows(db,self.freeze,refs,investigation=dict(holds=[]))
         national=dict(summary(evidence),sets=evidence['sets'],directories=refs,investigation=dict(holds=[]))
         self.record=dict(unit=self.unit,status='READY_TO_COMPILE',approval=policy(),national=national,
                    source_sha256=sha(self.source),code='a'*40,freeze=self.freeze['freeze_sha256'],missing=[],dependency='f'*64)
@@ -92,7 +92,7 @@ class WholeUnit(unittest.TestCase):
         return ok
 
     def test_compiler_executor_and_snapshot(self):
-        self.assertTrue(self.execute())
+        self.assertTrue(self.execute(),[log.read_text()[-500:] for log in self.work.rglob('run.log')])
 
     def test_conflict_stays_open(self):
         self.assertFalse(self.execute(1))

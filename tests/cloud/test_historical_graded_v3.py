@@ -86,4 +86,4 @@ class TestGradedV3(unittest.TestCase):
 
     def test_no_partial_exclusion(self):
         self.assertEqual(nt.uncovered('2025-01-01','2025-07-01',[('2025-01-01','2025-02-01')]),
-                         [('2025-02-01','2025-07-01')])
+                         [['2025-02-01','2025-07-01']])
