@@ -18,3 +18,11 @@ class MissingClocks(unittest.TestCase):
         self.assertFalse(mr.compatible_clock(record,'SUBSTITUTE_USED',14))
         self.assertFalse(mr.compatible_clock(record,'UNUSED_SUBSTITUTE',0))
         self.assertFalse(mr.compatible_clock(dict(record,minutes=None),'SUBSTITUTE_USED',19))
+
+    def test_official_short_and_long_club_labels(self):
+        from ops.cloud.historical_official import documented_pair
+        page='Club facts: Capital City Athletic Capital City Formed: 1900'
+        self.assertTrue(documented_pair(page,'Athletic Capital','Capital City'))
+        self.assertFalse(documented_pair(page,'Athletic Capital','Capital United'))
+        self.assertFalse(documented_pair(page,'Athletic','Capital City'))
+        self.assertFalse(documented_pair(page.replace('Formed:', 'Mention:'),'Athletic Capital','Capital City'))

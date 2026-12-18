@@ -159,6 +159,9 @@ def compare(db,row,sources,body=None,extra=()):
                 ref=None
     if other or miss or conflicts:ref=None
     supplemental=[dict(b['report'],path=str(body(b['report']['sha256']))) for b in bindings if b.get('report')]
+    for record in list(supplemental):
+        if ref_profile:=record.get('club_profile'):
+            supplemental.append(dict(ref_profile,path=str(body(ref_profile['sha256']))))
     for entry in list(hold):
         if entry[0]=='247' and body:
             from ops.cloud.historical_reviewed_sources import shield_day

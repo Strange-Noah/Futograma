@@ -93,6 +93,17 @@ def equivalent(a,b):
     return bool((forms(a)&forms(b))-{''})
 
 
+def documented_pair(page,printed,listed):
+    """The printed prefix and directory name must form the federation's own full name."""
+    prefix=printed.casefold().split()
+    suffix=listed.casefold().split()
+    if min(len(prefix),len(suffix))<2 or prefix[-1]!=suffix[0]:return False
+    full=' '.join(prefix+suffix[1:])
+    page=' '.join(page.casefold().split())
+    return (bool(re.search(r'\bclub facts:\s*'+re.escape(' '.join(suffix))+r'\b',page))
+            and bool(re.search(r'\b'+re.escape(full)+r'\s+formed:\s*\d{4}\b',page)))
+
+
 def reciprocal(db,row,f,side,key,label,fixtures,scope,sources):
     """Two league legs, exact independent ordered tuples and one unique short label."""
     if not any(p=='LALIGA' for p,_,_ in sources):return
@@ -221,7 +232,30 @@ def report_binding(row,f,side,keyname,sources,extra,body):
         return equivalent(club,label) or terms(club)==terms(label) and bool(terms(club))
     pairs=[(home,away) for x,y,home in cells if x<265 and check(f['home']['name'],home)
            for u,v,away in cells if u>300 and abs(y-v)<=5 and check(f['away']['name'],away)]
+    extra_proof={}
+    if not pairs:
+        from ops.cloud.historical_reviewed_sources import normalized,approved_url
+        profiles=[]
+        for rec in extra:
+            link=rec['url']
+            if '/uefachampionsleague/news/' not in link or not rec.get('sha256'):continue
+            if approved_url(link)!='www.uefa.com':continue
+            asset=body(rec['sha256'])
+            if not asset or sha(asset)!=rec['sha256']:raise ValueError('PROFILE_REPLAY_DIGEST')
+            page=normalized(asset.read_bytes())
+            for x,y,home in cells:
+                if x>=265:continue
+                for u,v,away in cells:
+                    if u<=300 or abs(y-v)>5:continue
+                    labels=dict(home=home,away=away)
+                    own='away' if side=='home' else 'home'
+                    if not check(f[own]['name'],labels[own]) or not equivalent(labels[side],keyname):continue
+                    if documented_pair(page,labels[side],f[side]['name']):
+                        profiles.append(((home,away),dict(url=link,sha256=rec['sha256'])))
+        if len(profiles)!=1:return
+        pairs=[profiles[0][0]]
+        extra_proof['club_profile']=profiles[0][1]
     if len(pairs)!=1:return
     label=pairs[0][int(side=='away')]
     if not (equivalent(keyname,label) or name_key(keyname) in terms(label)):return
-    return dict(url=url,sha256=ref['sha256'],teams=list(pairs[0]),match=mid)
+    return dict(url=url,sha256=ref['sha256'],teams=list(pairs[0]),match=mid,**extra_proof)
