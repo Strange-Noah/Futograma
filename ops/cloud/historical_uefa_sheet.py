@@ -102,6 +102,8 @@ def timeline(roster,swaps,duration,cards=()):
     for k,p in roster.items():
         status='STARTER' if k in starters else 'SUBSTITUTE_USED' if k in starts else 'UNUSED_SUBSTITUTE'
         result[k]=dict(p,status=status,minutes=stops.get(k,duration)-starts[k] if k in starts else 0)
+        if status=='SUBSTITUTE_USED' and result[k]['minutes']==0:
+            result[k]['entry_clock']=[starts[k],stops.get(k,duration)]
     require(sum(p['minutes'] for p in result.values())==11*duration-loss,'MINUTES_CONFLICT')
     return result
 

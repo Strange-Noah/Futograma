@@ -281,8 +281,11 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
                         conflicts.append(['CLAIM_DIFFERENCE',key,eid])
                         continue
                     if (obj.get('minutes') is None and (fact[2] is not None or category!='SUPPLEMENTARY_OBSERVATION')) or obj.get('participation_status')!=fact[1]:continue
+                    if fact[2]==0 and fact[1]=='SUBSTITUTE_USED':
+                        proof=json.loads(obj.get('metadata_json') or '{}').get('source',{})
+                        if proof.get('sha256')!=token or not nt.zero_entry(fact[1],fact[2],proof):continue
                     sources.setdefault(token,[eid,url,token,digest(obj)])
-                if (fact[2] is None and category!='SUPPLEMENTARY_OBSERVATION') or not sources or (fact[2]==0 and fact[1] not in ('UNUSED_SUBSTITUTE','NOT_IN_MATCHDAY_SQUAD')):
+                if (fact[2] is None and category!='SUPPLEMENTARY_OBSERVATION') or not sources or (fact[2]==0 and fact[1] not in ('UNUSED_SUBSTITUTE','NOT_IN_MATCHDAY_SQUAD','SUBSTITUTE_USED')):
                     open_items.append(['POSITIVE_PARTICIPATION_MINUTES',key])
                     continue
                 evidence=sorted(sources.values())

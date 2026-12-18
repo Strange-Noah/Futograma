@@ -136,3 +136,22 @@ class TestGradedV3(unittest.TestCase):
         html=b'<table><tr><td>25 Mar 2025</td><td><a href="/matches/alpha-v-beta-25-march-2025-321/">Alpha v Beta</a></td><td>D</td><td>0-0</td></tr></table>'
         self.assertEqual(len(nt.match_links(html,'Alpha','2025-01-01','2025-07-01')),1)
         self.assertFalse(nt.match_links(html.replace(b'/matches/',b'https://other.org/matches/'),'Alpha','2025-01-01','2025-07-01'))
+
+    def test_stoppage_entry_requires_replayable_clock(self):
+        roster={i:dict(role='starters' if i<12 else 'bench') for i in range(1,14)}
+        side=sheet.timeline(roster,[{'in':12,'out':5,'minute':90}],90)
+        self.assertEqual(side[12]['entry_clock'],[90,90])
+        proof=dict(provider='UEFA',entry_clock=side[12]['entry_clock'],sha256='c'*64)
+        self.assertTrue(nt.zero_entry('SUBSTITUTE_USED',0,proof))
+        self.assertFalse(nt.zero_entry('UNUSED_SUBSTITUTE',0,proof))
+        self.assertFalse(nt.zero_entry('SUBSTITUTE_USED',0,dict(proof,entry_clock=[89,90])))
+        self.assertFalse(nt.zero_entry('SUBSTITUTE_USED',0,{}))
+        self.assertNotIn('entry_clock',side[13])
+
+    def test_one_season_resource_multiple_windows(self):
+        scopes=[dict(label='Alpha',year=2025,start=lo,end_exclusive=hi)
+                for lo,hi in [('2024-07-01','2025-01-01'),('2025-01-01','2025-07-01')]]
+        sources={}
+        items=nt.discover({'seasons':scopes+scopes},sources)
+        self.assertEqual(len(sources['discovery']),1)
+        self.assertEqual(len(next(iter(items.values()))['windows']),2)

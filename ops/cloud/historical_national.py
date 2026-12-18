@@ -220,8 +220,17 @@ def fixture(db,f):
     return put_match(db,match,f['provider'],f['native'],eid),keys
 
 
+def zero_entry(role,minutes,source):
+    clock=source.get('entry_clock')
+    return (role=='SUBSTITUTE_USED' and type(minutes) is int and minutes==0
+            and source.get('provider')=='UEFA' and bool(re.fullmatch('[a-f0-9]{64}',source.get('sha256') or ''))
+            and isinstance(clock,list) and len(clock)==2 and all(type(i) is int for i in clock)
+            and 0<clock[0]==clock[1]<=120)
+
+
 def write_fact(db,mid,pid,own,day,native,role,minutes,proof,scope):
-    participation(role,minutes,scope=='COMPLETE_MATCHDAY_SQUAD')
+    entered=zero_entry(role,minutes,proof)
+    participation(role,minutes,scope=='COMPLETE_MATCHDAY_SQUAD',entered=entered)
     old=db.execute('SELECT represented_team_key,participation_status,minutes FROM international_appearances '
                    'WHERE match_id=? AND player_id=?',(mid,pid)).fetchone()
     if old:
@@ -229,10 +238,10 @@ def write_fact(db,mid,pid,own,day,native,role,minutes,proof,scope):
         return None
     direct=scope=='OFFICIAL_PLAYER_HISTORY'
     claim=dict(match_id=mid,player_id=pid,represented_team_key=own,minutes=minutes,
-        participation_status=role,evidence_scope=scope,minutes_precision=('EXPLICIT_NONPARTICIPATION' if minutes==0
+        participation_status=role,evidence_scope=scope,minutes_precision=('DERIVED_CLOCK' if entered else 'EXPLICIT_NONPARTICIPATION' if minutes==0
                 else 'OFFICIAL_REPORTED' if direct else 'DERIVED_CLOCK'),
         verification_status='VERIFIED_OFFICIAL_RECORD',revision=1,metadata_json=encoded(dict(source=proof,policy=VERSION)))
-    if minutes:claim['reported_minutes' if direct else 'derived_minutes']=minutes
+    if minutes or entered:claim['reported_minutes' if direct else 'derived_minutes']=minutes
     if role!='PLAYED_ROLE_UNKNOWN':
         require(select([dict(status=role,minutes=minutes,provider='OFFICIAL_REPORTED' if direct else 'DERIVED_CLOCK')])['accepted'],
                 'MINUTE_POLICY')
@@ -344,8 +353,9 @@ def produce(db,checked,freezes,profiles):
                         AND (effective_from IS NULL OR substr(effective_from,1,10)<=?)
                         AND (end_exclusive IS NULL OR substr(end_exclusive,1,10)>?))""",(pid,pid,day,day))}
                     require(links=={normalized(f['teams'][side])},'REPRESENTATIVE_LINK_REQUIRED')
-                participation(role,minutes,True)
-                target.append((pid,side,native,role,minutes,eligible,witness))
+                clock=f.get('entries',{}).get((side,label))
+                participation(role,minutes,True,entered=zero_entry(role,minutes,dict(f['source'],provider=f['provider'],entry_clock=clock)))
+                target.append((pid,side,native,role,minutes,eligible,witness,clock))
             except (ValueError,TypeError) as exc:out['held'].append([day,label,str(exc)])
         if not target:
             out.setdefault('unassigned_fixtures',[]).append([day,f['teams'],f['native']])
@@ -353,12 +363,13 @@ def produce(db,checked,freezes,profiles):
         db.execute('SAVEPOINT national_fixture')
         try:
             mid,keys=fixture(db,f)
-            for pid,side,native,role,minutes,eligible,witness in target:
+            for pid,side,native,role,minutes,eligible,witness,clock in target:
                 # National selection is a fact independent of a club's right to
                 # manage the player. Coverage adjudicates that right separately.
                 proof=dict(f['source'],provider=f['provider'],location=f['native']+'/'+str(pid),
                            player=pid,team=keys[side],day=day,units=sorted(eligible),second_sheet=witness,
                            management={k:dated_roster_decision(db,c,pid,day,dossiers)['cohort'] for k,c in eligible.items()})
+                if clock:proof['entry_clock']=clock
                 if f.get('player_url'):proof.update(player_url=f['player_url'],club_interval=f['club_interval'],
                         profile=f['profile'],athlete_id=native)
                 db.execute('SAVEPOINT national_person')
@@ -377,6 +388,14 @@ def produce(db,checked,freezes,profiles):
             out['fixtures'].append([mid,f['native'],day,f['level']])
         except (ValueError,sqlite3.IntegrityError) as exc:
             db.execute('ROLLBACK TO national_fixture')
+            if str(exc) in ('TEAM_IDENTITY_CONFLICT','PHYSICAL_MATCH_CONFLICT','MULTIPLE_SAME_TEAM_FIXTURES','TIME_OR_DURATION_CONFLICT'):
+                out.setdefault('identity_review',[]).append(dict(day=day,teams=f['teams'],source=f['native'],reason=str(exc),
+                   candidates=[list(x) for x in db.execute("""SELECT t.display_name,t.team_key,i.provider,i.provider_team_id,
+                   m.match_id,m.kickoff_utc,m.competition_key,m.score FROM football_teams t
+                   LEFT JOIN football_team_provider_ids i ON t.team_key=i.team_key
+                   LEFT JOIN international_matches m ON t.team_key IN (m.home_team_key,m.away_team_key)
+                   AND m.madrid_date=? WHERE t.level=?""",(day,f['level']))
+                   if normalized(x[0]) in {normalized(n) for n in f['teams']}|{'korearepublic','southkorea'}]))
             for pid,side,*_ in target:
                 out['held'].append(dict(date=day,player_id=pid,provider=f['provider'],provider_match_id=f['native'],
                     level=f['level'],reason=str(exc),evidence_refs=[f['source']['sha256']]))
@@ -399,6 +418,7 @@ def produce(db,checked,freezes,profiles):
                 if sum(normalized(t['name'])==normalized(v['name']) for t in panel)!=1:
                     out['held'].append([f['day'],v['name'],'DUPLICATE_NAME'])
                     continue
+                if v.get('entry_clock'):f.setdefault('entries',{})[i,v['name']]=v['entry_clock']
                 entries.append((i,v['name'],v['status'],v['minutes'],None))
         register(f,entries)
     for row in profiles:
@@ -677,8 +697,10 @@ def annual_refs(db,requests,by_url,capture):
                       "AND team_type='NATIONAL'",(item['label'],)))
         if len(teams)!=1:continue
         key=teams[0][0]
-        refs.setdefault(key,[]).append(dict(ref,path=str(capture(ref['sha256'])),year=item['year'],
-                      start=item['start'],end_exclusive=item['end_exclusive'],provider='11v11',label=item['label']))
+        path=str(capture(ref['sha256']))
+        for lo,hi in item.get('windows',[[item['start'],item['end_exclusive']]]):
+            refs.setdefault(key,[]).append(dict(ref,path=path,year=item['year'],
+                          start=lo,end_exclusive=hi,provider='11v11',label=item['label']))
     return refs
 
 
@@ -748,7 +770,9 @@ def discover(config,sources):
             routes_seen[item['url']]={k:v for k,v in routes_seen[item['url']].items() if k!='extract'}
     for item in config.get('seasons',[]):
         for url in routes(item['label'],item['year']):
-            routes_seen.setdefault(url,dict(item,kind='annual'))
+            route=routes_seen.setdefault(url,dict(item,kind='annual',windows=[]))
+            span=[item['start'],item['end_exclusive']]
+            if span not in route['windows']:route['windows'].append(span)
     sources['discovery']=[url for url,item in routes_seen.items() if not item.get('extract')]
     return routes_seen
 
@@ -775,7 +799,9 @@ def inspect_routes(requests,by_url,capture,db):
             continue
         try:
             events=annual(raw,item['label'],item['year'])
-            lo,hi=item['start'],item['end_exclusive']
+            windows=item.get('windows',[[item['start'],item['end_exclusive']]])
+            lo,hi=min(a for a,b in windows),max(b for a,b in windows)
+            report['windows']=windows
             report['key']=cache_key(item['label'],'SENIOR',lo,hi,ref['sha256'],'11v11')
             events=[x for x in events if lo<=x[0]<hi]
             report['external']=events
