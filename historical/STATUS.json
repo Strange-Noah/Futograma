@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "channel": "historical",
+  "updated_at": "2026-12-18T21:14:06+08:00",
+  "onboarding": "PENDING_CHANNEL_CHAT",
+  "business_task": null,
+  "next_task": null,
+  "tasks": {},
+  "latest_receipt": null
+}
