@@ -441,11 +441,15 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             config['survey_refs']=nt.survey_archive(sources['national'],base,work)
         scope={key:freeze for key,freeze in freezes.items() if key in rows and not rows[key]['data_accepted']}
         observed=nt.produce(db,verified,scope,history)
+        routed={**prior.get('reviewed_sources',{}),**exceptional['by_url']}
+        zones=sources.get('national',{}).get('venue_zones',{})
+        observed['child_details']=nt.consume_children(db,directory_diff,routed,capture,zones,scope)
         config['annual_refs']=nt.annual_refs(db,national_requests,exceptional['by_url'],capture)
         national_matches,national_delta,national_minutes=nt.increment(db,prior_national)
         check(national_delta==len(recovered_national)+len(observed['accepted']),'NATIONAL_ROW_DIFFERENCE')
         replay=nt.produce(db,verified,scope,history)
-        check(not replay['accepted'] and nt.increment(db,prior_national)==[national_matches,national_delta,national_minutes],
+        again=nt.consume_children(db,directory_diff,routed,capture,zones,scope)
+        check(not any(x['status']=='BOUND' for x in again) and not replay['accepted'] and nt.increment(db,prior_national)==[national_matches,national_delta,national_minutes],
               'NON_IDEMPOTENT_NATIONAL_REPLAY')
         observed.update(replayed=len(replay['verified']),directories=directory_diff,
                         seconds=round(time.monotonic()-nt_start,3),source_seconds=source_seconds)

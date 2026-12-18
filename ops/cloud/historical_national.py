@@ -1226,3 +1226,67 @@ def calendar_team(db,label,links,start,end):
         hits.extend(x[side] for x in rows)
     if hits:return evidenced_team(candidates,hits)
     if len(candidates)==1 and next(iter(candidates.values())).casefold()==label.casefold():return next(iter(candidates))
+
+
+def historical_detail(raw,item,zones):
+    """Bind an archived directory child without deriving any player status from absence."""
+    native=re.fullmatch(r'https://www\.11v11\.com/matches/[a-z0-9-]+-(\d+)/',item['url'])
+    heads=re.findall(rb'(?is)<h1\b[^>]*>(.*?)</h1>',raw)
+    day=datetime.fromisoformat(item['day'])
+    expected=' v '.join(item['teams'])+day.strftime(', %d %B %Y')
+    require(native and len(heads)==1 and flatten(heads[0])==expected,'DETAIL_ORDER_OR_DATE')
+    rows={}
+    for tr in re.findall(rb'(?is)<tr\b[^>]*>(.*?)</tr>',raw):
+        cols=[flatten(x) for x in re.findall(rb'(?is)<t[dh]\b[^>]*>(.*?)</t[dh]>',tr)]
+        if len(cols)>=2 and cols[0] in ('Venue','Score','Competition'):
+            require(cols[0] not in rows,'DETAIL_DUPLICATE')
+            rows[cols[0]]=' '.join(cols[1:])
+    cup=rows.get('Competition','').rstrip(' -')
+    require(cup in ('International Friendly','UEFA Nations League Play-off 1st leg'),'DETAIL_CUP')
+    score=rows.get('Score','').split(' to ')
+    a,b=map(int,item['score'].split('-'))
+    if a==b:require(score==[item['score']],'DETAIL_DRAW')
+    else:require(score==[str(max(a,b))+'-'+str(min(a,b)),item['teams'][int(b>a)]],'DETAIL_SCORE')
+    venue=rows['Venue'].split(', ')[-1]
+    require(venue in zones,'VENUE_ZONE:'+venue)
+    text=flatten(raw)
+    times=re.findall(r'Kick-off:\s*(\d\d?[.]\d\d[ap]m) local',text)
+    require(len(times)==1 and not re.search(r'extra time|abandoned|postponed|penalty shoot',text,re.I),'DETAIL_CLOCK')
+    when=datetime.strptime(times[0],'%I.%M%p')
+    start=day.replace(hour=when.hour,minute=when.minute,tzinfo=ZoneInfo(zones[venue]))
+    kick=start.astimezone(timezone.utc).isoformat()
+    return dict(native=native[1],provider='11v11',teams=item['teams'],level='SENIOR',day=madrid(kick),
+                kickoff=kick,competition=CUPS['UNL'] if cup.startswith('UEFA') else 'INTERNATIONAL_FRIENDLY',
+                duration=90,score=item['score'],local_zone=zones[venue])
+
+
+def consume_children(db,directories,refs,capture,zones,freezes):
+    from squad_pipeline.cloud.quality import sha
+    outcomes=[]
+    for directory in directories:
+        for item in directory.get('match_links',[]):
+            url=item['url']
+            ref=refs.get(url)
+            if not ref or ref.get('status')!='FOUND' or not ref.get('sha256'):continue
+            if db.execute("SELECT 1 FROM international_match_provider_ids WHERE provider='11v11' AND provider_match_id=?",
+                    (url.rstrip('/').split('-')[-1],)).fetchone():continue
+            path=capture(ref['sha256'])
+            require(path and sha(path)==ref['sha256'] and ref['url']==url,'CHILD_CAPTURE_CHANGED')
+            db.execute('SAVEPOINT calendar_child')
+            try:
+                event=historical_detail(path.read_bytes(),item,zones)
+                candidates={int(pid) for unit in freezes.values() if unit['unit']['start']<=event['day']<unit['unit']['end_exclusive']
+                            for pid in unit['player_ids']}
+                require(any(p in candidates for p, in db.execute("""SELECT DISTINCT a.player_id FROM international_appearances a
+                        JOIN football_teams t ON t.team_key=a.represented_team_key JOIN international_matches m USING(match_id)
+                        WHERE t.display_name IN (?,?) AND t.level='SENIOR' AND abs(julianday(m.madrid_date)-julianday(?))<=100
+                        AND a.minutes>0""",(*item['teams'],event['day']))),'NO_FROZEN_TEAM_LINK')
+                event['source']=dict(ref,directory=directory['url'],directory_sha256=refs[directory['url']]['sha256'],
+                                     scope='FIXTURE_ONLY')
+                mid,_=fixture(db,event)
+                outcomes.append(dict(url=url,status='BOUND',match=mid))
+            except (KeyError,ValueError,TypeError,sqlite3.IntegrityError) as exc:
+                db.execute('ROLLBACK TO calendar_child')
+                outcomes.append(dict(url=url,status='HELD',reason=str(exc)[:120]))
+            finally:db.execute('RELEASE calendar_child')
+    return outcomes

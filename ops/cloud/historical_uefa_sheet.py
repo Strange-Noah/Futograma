@@ -109,7 +109,7 @@ def timeline(roster,swaps,duration,cards=()):
 
 
 def event_name(cells,y,home,roster):
-    parts=sorted((x,s) for x,b,s in cells if abs(b-y)<=1.5 and (147<x<260 if home else 336<x<438))
+    parts=sorted((x,s) for x,b,s in cells if abs(b-y)<=1.5 and (141<x<260 if home else 336<x<438))
     name=' '.join(s for _,s in parts)
     m=re.fullmatch(r'(\d{1,2})\s*(\D.*)',name)
     require(m and m[1] in roster and normalized(m[2])==normalized(roster[m[1]]['name']),'SWAP_IDENTITY:'+name)
@@ -147,6 +147,13 @@ def substitutions(pages,home,roster):
                        and len(ends)==1 and 10<=b-ends[0]<=20]
                 if len(added)==1 and ends[0]<y-3<added[0]:
                     clocks=[(y-3,"90'")]
+            if not clocks and not home:
+                # A paired left and right time can be delivered as one PDF text run.
+                # Require two literal clocks and independently anchored right-side names.
+                paired=[s for a,b,s in cells if 279<=a<=284 and 3<=y-3-b<=7
+                         and re.fullmatch(r"\d{1,3}' \d{1,3}'",s)]
+                if len(paired)==1:
+                    clocks=[(y-3,paired[0].split()[1])]
             require(len(clocks)==1,'SWAP_CLOCK')
             base,value=clocks[0]
             minute=clock(value)
