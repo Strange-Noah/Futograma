@@ -200,3 +200,26 @@ class TestGradedV3(unittest.TestCase):
         self.assertFalse(check())
         evidence.update(lines=['31/12/2024'])
         self.assertTrue(check())
+
+    def test_directory_alias_needs_ordered_external_id(self):
+        import sqlite3
+        from contextlib import closing
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.executescript("""
+                CREATE TABLE football_teams(team_key,display_name,level,team_type);
+                INSERT INTO football_teams VALUES('A','SouthKorea','SENIOR','NATIONAL'),('B','Korea Republic','SENIOR','NATIONAL');
+                CREATE TABLE international_matches(match_id,home_team_key,away_team_key);
+                INSERT INTO international_matches VALUES('x','A','Z');
+                CREATE TABLE international_match_provider_ids(provider,provider_match_id,match_id,evidence_id);
+                INSERT INTO international_match_provider_ids VALUES('11v11','456','x','e');""")
+            links=[dict(day='2025-06-01',teams=['Korea Republic','Away'],url='https://www.11v11.com/matches/game-456/')]
+            self.assertEqual(nt.calendar_team(db,'Korea Republic',links,'2025-01-01','2025-07-01'),'A')
+            self.assertIsNone(nt.calendar_team(db,'Korea Republic',links,'2024-01-01','2024-07-01'))
+            links[0]['teams'].reverse()
+            self.assertIsNone(nt.calendar_team(db,'Korea Republic',links,'2025-01-01','2025-07-01'))
+
+    def test_zero_club_evaluations_cannot_certify_a_frozen_sheet(self):
+        with self.assertRaisesRegex(ValueError,'FROZEN_EVALUATION_GAP'):
+            cv.panel_receipt({'m':{'5':'starters'}},[],[],[])
+        opportunities=[dict(domain='CLUB',canonical='m',player='5')]
+        self.assertEqual(cv.panel_receipt({'m':{'5':'starters'}},opportunities,opportunities,[])['club_rows'],1)
