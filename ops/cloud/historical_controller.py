@@ -172,6 +172,24 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     leads_file=root/'historical-reviewed-reports.json'
     sources=load(leads_file) if leads_file.is_file() else {}
     from ops.cloud import historical_national as nt
+    profile_work=dict(groups)
+    with closing(sqlite3.connect(candidate)) as scan:
+        for key,freeze in freezes.items():
+            if key not in rows or rows[key]['data_accepted']:continue
+            w=freeze['unit']
+            ids=list(map(int,freeze['player_ids']))
+            for pid in ids:
+                if not scan.execute("""SELECT 1 FROM international_appearances a JOIN international_matches m USING(match_id)
+                    JOIN football_teams t ON t.team_key=a.represented_team_key WHERE player_id=? AND t.level='SENIOR'
+                    AND madrid_date>=? AND madrid_date<?""",(pid,w['start'],w['end_exclusive'])).fetchone():
+                    profile_work.setdefault(str(pid),[dict(unit=key,date=w['start'])])
+            for label,level in scan.execute("""SELECT DISTINCT t.display_name,t.level FROM football_teams t
+                    JOIN international_appearances a ON t.team_key=a.represented_team_key JOIN international_matches m USING(match_id)
+                    WHERE m.madrid_date>=? AND m.madrid_date<? AND a.player_id IN ("""+','.join('?' for _ in ids)+')',
+                    [w['start'],w['end_exclusive'],*ids]):
+                sources.setdefault('national',{}).setdefault('seasons',[]).extend(nt.calendar_work(label,level,w['start'],w['end_exclusive']))
+    for pid,items in profile_work.items():
+        if pid not in prior_profiles:remaining_profiles.setdefault(pid,items)
     national_requests=nt.discover(sources.get('national',{}),sources)
     report_urls=set(national_requests)|{x['url'] for x in sources.get('sheets',[])}|set(sources.get('single_finals',[]))
     report_urls.update(x[role] for x in sources.get('fixtures',[]) for role in ('result','clock'))
@@ -203,6 +221,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 stage['paused']=record['reason']
         prior_profiles.update(recovered)
     write(work/'senior-directory.json',prior_profiles)
+    config['profile_directory']=str(work/'senior-directory.json')
     profiles.update({'fm:'+pid:r for pid,r in prior_profiles.items() if pid in groups})
     def offer(t,data=None):
         pending.append(t)
@@ -317,7 +336,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     with closing(sqlite3.connect(candidate)) as scan:
         scan.row_factory=sqlite3.Row
         for key,row in rows.items():
-            if not row['source_ready'] and key in prior.get('directory_units',[]):
+            if not row['source_ready'] and not row['data_accepted']:
                 _,replay_stats[key]=squads.discover(scan,row,archive_index,offline,squad_lead_refs())
     ceiling=service.client.calls if stage.get('paused') else slots['review']
     needed=any(not d.get('verified') and d['located']<d['rows'] for s in replay_stats.values() for d in s['details'])
@@ -343,7 +362,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     source_seconds=round(time.monotonic()-source_clock,3)
     # Opening a minutes obligation must not hide the remaining catalogue gaps.
     tracked=set(prior.get('directory_units',[]))|{k for k,v in prior.get('checks',{}).items() if v.get('unknown')==0}
-    tracked.update(k for k,r in rows.items() if not r['unknown_minutes'])
+    tracked.update(k for k,r in rows.items() if not r['data_accepted'] and not r['source_ready'])
     def consume_details(db,available):
         if not available:return
         for key,row in rows.items():
@@ -428,7 +447,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
               'NON_IDEMPOTENT_NATIONAL_REPLAY')
         observed.update(replayed=len(replay['verified']),directories=directory_diff,
                         seconds=round(time.monotonic()-nt_start,3),source_seconds=source_seconds)
-        config['national_holds']=observed['held']
+        config['national_holds']=nt.issues(db,scope,[*held_national,*observed['held']])
+        observed['issues']=config['national_holds']
         receipt('national-replay',matches=national_matches,rows=national_delta,minutes=national_minutes,
                 replayed=observed['replayed'],profiles=len(observed['profiles']),held=len(observed['held']))
         prior_count=db.execute('SELECT COUNT(*) FROM matches').fetchone()[0]
@@ -545,14 +565,56 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         planfile=compile_acceptance_plan(record,candidate,freezes[key],work)
         offer(task('RUN_AUDIT',key,[record['dependency'],current],key,8),planfile)
         return Result(details=dict(plan=sha(planfile)))
+    review_log=[]
+    followups={}
     def review(t):
+        nonlocal current,after,remaining,national_delta,national_minutes
         from ops.cloud.historical_delivery import runtime_report
+        from ops.cloud.historical_coverage import adopt,next_review
+        from ops.cloud.historical_acceptance import compile_acceptance_plan
         key=t['unit']
         path=material[t['task_id']]
-        result,out,_=runtime_report(candidate,matrix,key,handoff,config,path.parent/'review.json',{},receipt,1,
-                                      frozen=freezes[key],registrations=roles if key==registered else None)
-        if out!=candidate or not result['audit'].get('stages'):
-            return Result('BLOCKED',details=dict(reason='REVIEW_REQUIRES_NEW_INPUT'))
+        seen=set()
+        for number in range(1,4):
+            if plans[key]['source_sha256']!=current or plans[key]['status']!='READY_TO_COMPILE':
+                return Result('BLOCKED',details=dict(reason='REBUILD_DEPENDENCY',unit=key))
+            seen.add(current)
+            item=dict(unit=key,round=number,source=current)
+            review_log.append(item)
+            clock=time.monotonic()
+            try:
+                result,out,requests=runtime_report(candidate,matrix,key,handoff,config,path.parent/'review.json',
+                      dict(dependency=plans[key]['dependency']),receipt,number,frozen=freezes[key],registrations=roles if key==registered else None)
+                item.update(audit=result['audit'],followup=result['audit_followup'],seconds=round(time.monotonic()-clock,3))
+                followups[key]=requests
+                if out==candidate:
+                    if not result['audit'].get('stages'):return Result('BLOCKED',details=item)
+                    break
+                try:
+                    item['adopted']=adopt(candidate,out,current,load(path.parent/'adjudication-private.json'))
+                finally:
+                    if out.resolve()==(path.parent/'audit-input.sqlite').resolve():out.unlink(missing_ok=True)
+            except (ValueError,sqlite3.Error,OSError) as exc:
+                item['error']=str(exc)[:160]
+                return Result('BLOCKED',details=item)
+            previous=current
+            current=sha(candidate)
+            inspect(candidate)
+            refresh_matrix(matrix,candidate)
+            with closing(sqlite3.connect(candidate)) as live:
+                live.row_factory=sqlite3.Row
+                after,remaining=all_dependencies(live)
+                _,national_delta,national_minutes=nt.increment(live,prior_national)
+                for k,oldplan in list(plans.items()):
+                    if rows[k]['data_accepted']:continue
+                    fresh=assess(live,rows[k],freezes[k],after[k],config,software,policy,current)
+                    if fresh['dependency']!=oldplan['dependency']:item.setdefault('invalidated',[]).append(k)
+                    plans[k]=fresh
+            item['outcome']=next_review(previous,current,seen,number)
+            if item['outcome']!='RECOMPILE' or plans[key]['status']!='READY_TO_COMPILE':
+                return Result('BLOCKED',details=item)
+            path=compile_acceptance_plan(plans[key],candidate,freezes[key],work)
+        else:return Result('BLOCKED',details=dict(reason='BOUNDED_REVIEW'))
         from ops.cloud.historical_coverage import stable_receipt
         try:
             stable=stable_receipt(load(path.parent/'audit-private.json'),plans[key]['dependency'],freezes[key]['freeze_sha256'])
@@ -563,7 +625,9 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     def accept(t):
         from ops.cloud.historical_acceptance import independent
         key=t['unit']
-        ok=independent(material[t['task_id']],candidate,rows[key])
+        original=material[t['task_id']]
+        if load(original)['source_sha256']!=current:return Result('BLOCKED',details=dict(reason='AUDIT_INPUT_CHANGED'))
+        ok=independent(original,candidate,rows[key])
         return Result('DONE' if ok else 'BLOCKED',promoted=int(ok))
     def search(t):
         request,targets=material[t['task_id']]
@@ -874,7 +938,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         source_requests=calls+transfer_service.client.calls+service.client.calls+(prior.get('calls',0)if prior.get('fault_run')==run else 0),
         batches=batches,source_results=dict(Counter(v['outcome']for v in ledger)),profiles=dict(Counter(v['status']for v in profiles.values())),
         counts=counts,changes=changes,events=events,phase=state['phase'],progress=state['progress'],recovery=state['recovery'],
-        executed=dict(Counter(v['type']for v in q.results)),ordinary_export='PASS',audit_followup=dict(rounds=0),
+        executed=dict(Counter(v['type']for v in q.results)),ordinary_export='NOT_RUN',audit_followup=dict(rounds=len(review_log),reviews=review_log,requests=followups),
         run=action(),input_sha256=initial,output_sha256=current)
     from ops.cloud.historical_inspection import inspect_scope,review_accepted,reconcile_queue
     with closing(sqlite3.connect(candidate.as_uri()+'?mode=ro',uri=True)) as check_db:
@@ -886,6 +950,11 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     report['membership_review']={t['entity']:t.get('result') for t in state['tasks']
         if t['task_type']=='RESOLVE_MEMBERSHIP' and str(t['entity']) in groups and t['status']!='DONE'}
     report['national_production']=observed
+    report['graded_scope']={}
+    for k,v in plans.items():
+        detail=load(work/('scope-'+v['national']['fingerprint']+'.json'))
+        report['graded_scope'][k]=dict(missing=detail['missing'],conflicts=detail['conflicts'],counts=v['national']['counts'],
+           summary=v['national']['missing'],status=v['status'],obligations=v['missing'],coverage=detail['coverage'])
     report['national_replay']=dict(recovered=recovered_national,held=held_national)
     report['squad_replay']=replay_stats
     from collections import defaultdict
@@ -928,6 +997,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         state['reservations']=report['reservations']=allocation.reconcile(spec['cohort'],state['tasks'],
             prior.get('reservations',{}).get('states',{}))
     report['reviewed_sources']=exceptional
+    report['recovery_space']=__import__('shutil').disk_usage(work).free
     report['prior_queue']=reconcile_queue(prior.get('tasks',[]),state['tasks'],ledger)
     old_review=prior.get('exclusion_review',{})
     if (set(old_review)!=set(handoff['accepted_snapshots']) or any(old_review[k].get('revision')!=3 or old_review[k].get('snapshot')!=v['sha256']

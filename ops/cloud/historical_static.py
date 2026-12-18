@@ -156,7 +156,25 @@ def publish_static(store, handoff, config, matrix, work, receipt, selected=(), r
                        frozen_roster=freeze, facts=values, facts_sha256=digest(values), counts=counts,
                        retained_evidence_release=handoff['release'])
         if 'national_coverage' in verdict:
-            payload['national_coverage']=verdict['national_coverage']
+            scope=verdict['national_coverage']
+            payload['national_coverage']=scope
+            if scope.get('version')=='national-graded-v3':
+                payload.pop('retained_evidence_release')
+                payload['immutable_evidence']=snapshot_evidence(verdict,sha(database))
+                by_key={(r[0],r[1]):r for r in scope['dispositions']}
+                facts=values['national_appearances']
+                if len(facts)!=len(by_key) or len(by_key)!=len(scope['dispositions']):raise ValueError('LOAD_SCOPE')
+                groups={}
+                for row in facts:
+                    k=(row['match_id'],row['player_id'])
+                    category=by_key[k][2]
+                    if row['minutes']!=by_key[k][3] or category not in ('FORMAL','SUPPLEMENTARY_OBSERVATION','NOT_APPLICABLE'):
+                        raise ValueError('LOAD_MISMATCH')
+                    groups.setdefault(category,[]).append(row)
+                payload['workload']={k:dict(rows=len(v),matches=len({x['match_id'] for x in v}),
+                     known_minutes=sum(x['minutes'] for x in v if x['minutes'] is not None),
+                     unknown=sum(x['minutes'] is None for x in v)) for k,v in groups.items()}
+                payload['formal_national_keys']=[list(k) for k,r in by_key.items() if r[2]=='FORMAL']
         bundle = gzip.compress(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode(), mtime=0)
         if json.loads(gzip.decompress(bundle)) != payload:
             raise ValueError('STATIC_PROJECTION_LOCAL_READBACK_MISMATCH')
@@ -197,3 +215,10 @@ def publish_static(store, handoff, config, matrix, work, receipt, selected=(), r
     else:
         receipt('static-equivalence', count=0, results=results)
         return dict(release=None, results=results)
+
+
+def snapshot_evidence(verdict,actual):
+    if verdict.get('sqlite_sha256')!=actual or not verdict.get('review_sha256'):
+        raise ValueError('UNBOUND_SNAPSHOT')
+    return dict(sqlite_sha256=actual,review_sha256=verdict['review_sha256'],
+                coverage_sha256=digest(verdict['national_coverage']),stable=verdict.get('stable'))

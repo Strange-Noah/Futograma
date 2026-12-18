@@ -56,14 +56,15 @@ def international_scope(db, freeze, window, registrations=None):
          WHERE m.madrid_date>=? AND m.madrid_date<? AND a.player_id IN (""" +
          ','.join('?' for _ in ids) + ') ORDER BY m.madrid_date,m.match_id,a.player_id',
          (window['start'],window['end_exclusive'],*ids)):
-        decision = roster_decision(db,window['club_id'],pid,day,dossiers)
+        from ops.cloud import historical_national as nt
+        decision = nt.management(db,window['club_id'],pid,day,dossiers,registrations)
         cohort = decision['cohort']
         evidence = (registrations or {}).get(pid)
         if (cohort == 'UNKNOWN' and evidence and evidence['effective_from'] <= day < evidence['end_exclusive']
                 and decision.get('status') != 'RETURN_UNVERIFIED'):
             cohort = 'FIRST_TEAM_RETAINED_REGISTRATION'
         counts[cohort] += 1
-        if cohort == 'UNKNOWN' or minutes is None:
+        if nt.load_class(level,cohort,minutes) in ('UNINVESTIGATED','MATERIAL_FACT_MISSING'):
             unresolved.append(dict(match=mid,date=day,player=pid,team=team,level=level,
                                    membership=cohort,minutes_unknown=minutes is None))
     return dict(scope='OBSERVED_ROWS_ONLY', cohorts=dict(counts), pending=unresolved)
@@ -79,6 +80,7 @@ class FrozenAdapter(RetainedAdapter):
                       end_exclusive=ev['end_exclusive'],precision=ev['date_precision'])
         if registrations:
             self.dossiers = latest(self.db)
+        self.frozen_players=set(map(int,freeze['player_ids']))
         self.sheets = verify_scope(self.db,freeze,window)
         self.fingerprint = freeze['freeze_sha256']
         self.version = digest([self.version,self.fingerprint,registrations,'dated-complete-squads/1'])
@@ -89,6 +91,9 @@ class FrozenAdapter(RetainedAdapter):
                 self.window['end_exclusive']) - datetime.timedelta(days=1)).isoformat()):
             raise ValueError('FROZEN_REVIEW_WINDOW_CHANGED')
         members,fixtures,statuses,windows = super().discover(start,cutoff,mode)
+        self.coverage['population']=sorted(self.frozen_players)
+        self.coverage['observed']=sorted({int(s.player) for s in statuses if s.team==str(self.club_id)})
+        self.coverage['membership_unconfirmed']=sorted(self.frozen_players-{int(m.player) for m in members if m.domain=='CLUB'})
         known = {(s.player,s.canonical,s.team) for s in statuses}
         clubs = {f.canonical:f for f in fixtures if f.domain=='CLUB' and f.identity_basis=='ACCEPTED_CANONICAL'}
         if set(clubs) != set(self.sheets):

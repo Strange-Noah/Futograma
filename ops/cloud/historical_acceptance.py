@@ -7,12 +7,12 @@ from squad_pipeline.cloud.quality import sha
 from squad_pipeline.international_store import digest
 
 RULES=('UNIQUE_FREEZE','DATED_MEMBERSHIP','NATIONAL_CALENDAR_CALLUPS_FACTS','R5_BEFORE_R3_R4',
-       'R1_R6','NO_OPEN_CONFLICT','NO_UNKNOWN_MINUTES','STABLE','INDEPENDENT_RECEIPT')
+       'R1_R6','NO_OPEN_CONFLICT','NO_MATERIAL_UNKNOWN_MINUTES','national-graded-v3','STABLE','INDEPENDENT_RECEIPT')
 
 
 def policy():
-    return dict(version='whole-unit-v2',rules=digest(RULES),engine=sha(ROOT/'squad_pipeline/reconstruction/engine.py'),scripts={name:sha(Path(__file__).with_name(name+'.py'))
-        for name in ('historical_acceptance','historical_batch','historical_frozen_scope','historical_delivery','historical_verdict','historical_coverage','historical_catalogue','foundation_acceptance','historical_national','historical_national_sheet','historical_uefa_sheet','historical_reviewed_sources','historical_static')})
+    return dict(version='whole-unit-v3',adapter=sha(ROOT/'squad_pipeline/reconstruction/retained_adapter.py'),rules=digest(RULES),engine=sha(ROOT/'squad_pipeline/reconstruction/engine.py'),scripts={name:sha(Path(__file__).with_name(name+'.py'))
+        for name in ('historical_acceptance','historical_batch','historical_frozen_scope','historical_delivery','historical_verdict','historical_coverage','historical_catalogue','foundation_acceptance','historical_national','historical_national_sheet','historical_uefa_sheet','historical_reviewed_sources','historical_static','historical_controller','historical_layers','historical_membership')})
 
 
 def dependencies(db,window,freeze,calendar,evidence,rules,code):
@@ -58,13 +58,16 @@ def assess(db,row,freeze,scope,config,code,approved,current):
             refs[team]=alternate
             break
     registration=config.get('dated_registrations',{}).get(unit)
-    raw=proof_rows(db,freeze,refs,registration)
+    path=config.get('profile_directory')
+    investigation=dict(players=path,sha256=sha(local_path(path)) if path else None,
+                       holds=[x for x in config.get('national_holds',[]) if unit in x['unit_keys']])
+    raw=proof_rows(db,freeze,refs,registration,investigation)
     national=dict(summary(raw),team_keys=raw["teams"])
     if config.get('scope_work'):
         folder=local_path(config['scope_work'])
         write(folder/('scope-'+national['fingerprint']+'.json'),raw)
     if not raw['missing'] and not raw['conflicts']:
-        national.update(sets=raw['sets'],directories={k:refs[k]for k in raw['teams'] if k in refs},registration=registration)
+        national.update(investigation=investigation,sets=raw['sets'],directories={k:refs[k]for k in raw['teams'] if k in refs},registration=registration)
     calendar=sha(local_path(config['calendar'])) if config.get('calendar') else None
     binding=dependencies(db,unit_window(row),freeze,calendar,[scope,national],policy(),code)
     missing=[]
@@ -73,13 +76,6 @@ def assess(db,row,freeze,scope,config,code,approved,current):
     if not calendar:missing.append('FIFA_CALENDAR')
     missing.extend(sorted(national['missing']))
     if national['conflicts']:missing.append('NATIONAL_CONFLICT')
-    ids=set(map(int,freeze['player_ids']))
-    for conflict in config.get('national_holds',[]):
-        if len(conflict)==3 and conflict[1] in ids and db.execute(
-                'SELECT 1 FROM international_matches WHERE match_id=? AND madrid_date>=? AND madrid_date<?',
-                (conflict[0],freeze['unit']['start'],freeze['unit']['end_exclusive'])).fetchone():
-            missing.append('NATIONAL_OBSERVATION_HOLD')
-            break
     status=('MISSING_TEMPLATE_AUTHORIZATION' if not approved else 'STALE_TEMPLATE' if approved!=policy() else
             'MISSING_BUSINESS_EVIDENCE' if missing else 'READY_TO_COMPILE')
     return dict(unit=unit,dependency=binding,source_sha256=current,approval=approved,code=code,
@@ -95,12 +91,10 @@ def compile_acceptance_plan(record,candidate,freeze,work):
     national=record['national']
     from ops.cloud.historical_national import VERSION
     coverage=national.get('coverage',{})
-    empty=(coverage.get('empty_proof') and coverage.get('excluded') and
-           all(national.get('sets',{}).get(k)==[] for k in KINDS))
-    if (coverage.get('version')!=VERSION or
-            (not empty and (not all(national.get('sets',{}).get(k) for k in KINDS) or
-             not (national.get('directories') or coverage.get('limited'))))
-            or national.get('missing') or national.get('conflicts')):
+    if (coverage.get('version')!=VERSION or not national.get('investigation') or
+        any(not isinstance(national.get('sets',{}).get(k),list) for k in KINDS)
+        or (not coverage.get('empty_proof') and not all(national['sets'][k] for k in KINDS))
+        or national.get('missing') or national.get('conflicts')):
         raise ValueError('MISSING_INDEPENDENT_EVIDENCE')
     folder=work/record['dependency']
     folder.mkdir(exist_ok=True)

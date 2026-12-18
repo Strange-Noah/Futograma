@@ -80,6 +80,7 @@ class RetainedAdapter:
         self.details={}
         self.candidate_packets={}
         keys={r[0] for r in self.db.execute('SELECT DISTINCT player_id FROM club_management_events WHERE club_id=?',(self.club_id,))}
+        if hasattr(self,'frozen_players'):keys=set(self.frozen_players)
         self.coverage = dict(managed_days=0,uncertified_managed_days=0,unknown_membership_days=0,
             accepted_baseline_managed_days=0,source_contract_replay_gap_days=0,
             raw_sheets=0,verified_source_sheets=0,national_membership='NO_VERIFIED_CALLUP_INTERVALS;NOT_INFERRED_FROM_CAREER_NATIONALITY_OR_APPEARANCES',
@@ -88,7 +89,10 @@ class RetainedAdapter:
         while d<=day(cutoff):
             on=d.isoformat()
             for pid in sorted(keys):
-                decision=roster_decision(self.db,self.club_id,pid,on,self.dossiers)
+                if hasattr(self,'frozen_players'):
+                    from ops.cloud.historical_national import management
+                    decision=management(self.db,self.club_id,pid,on,self.dossiers,None)
+                else:decision=roster_decision(self.db,self.club_id,pid,on,self.dossiers)
                 if not decision.get('included'):
                     if decision.get('cohort')=='UNKNOWN':self.coverage['unknown_membership_days']+=1
                     continue
@@ -304,7 +308,12 @@ class RetainedAdapter:
         members=[];fixtures=[];statuses=[];seen=set()
         for row in self.db.execute('SELECT a.*,m.madrid_date,m.competition_key,m.home_team_key,m.away_team_key,t.level FROM international_appearances a JOIN international_matches m USING(match_id) JOIN football_teams t ON t.team_key=a.represented_team_key WHERE m.madrid_date BETWEEN ? AND ?',(start,cutoff)):
             pid=row['player_id'];on=row['madrid_date']
-            if pid not in players or not roster_decision(self.db,self.club_id,pid,on,self.dossiers).get('included'):continue
+            if pid not in players:continue
+            if hasattr(self,'frozen_players'):
+                from ops.cloud.historical_national import management,load_class
+                scope=management(self.db,self.club_id,pid,on,self.dossiers,None)
+                if load_class(row['level'],scope['cohort'],row['minutes'])!='FORMAL':continue
+            elif not roster_decision(self.db,self.club_id,pid,on,self.dossiers).get('included'):continue
             receipt=self.baseline_receipt('international_appearances+matches',dict(row));team=row['represented_team_key'];mid=row['match_id']
             if (mid,team) not in seen:
                 seen.add((mid,team));opponent=row['away_team_key'] if row['home_team_key']==team else row['home_team_key']

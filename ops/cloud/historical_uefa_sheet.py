@@ -60,7 +60,7 @@ def parse(pages):
     for side,roster in result['sides'].items():
         swaps=substitutions(pages,side=='home',roster)
         result['events'][side]=swaps
-        result['sides'][side]=timeline(roster,swaps,duration)
+        result['sides'][side]=timeline(roster,swaps,duration,dismissals(pages,side=='home',roster,duration))
     result['status']='VERIFIED_LEDGER'
     return result
 
@@ -73,7 +73,7 @@ def require(test,reason):
     if not test:raise ValueError(reason)
 
 
-def timeline(roster,swaps,duration):
+def timeline(roster,swaps,duration,cards=()):
     """Nominal playing time excludes added time and any shootout."""
     require(duration in (90,120),'MATCH_DURATION')
     starters={k for k,v in roster.items() if v['role']=='starters'}
@@ -88,11 +88,21 @@ def timeline(roster,swaps,duration):
                 and outgoing not in stops and clock>=starts[outgoing],'SWAP_CONFLICT')
         starts[incoming]=clock
         stops[outgoing]=clock
+    loss=0
+    dismissed=set()
+    for card in cards:
+        k,when=card['player'],card['minute']
+        require(k in roster and k not in dismissed and 0<=when<=duration,'RED_IDENTITY_OR_CLOCK')
+        dismissed.add(k)
+        if k not in starts or stops.get(k,duration)<when:continue
+        require(k not in stops and when>=starts[k],'SWAP_AFTER_DISMISSAL')
+        loss+=duration-when
+        stops[k]=when
     result={}
     for k,p in roster.items():
         status='STARTER' if k in starters else 'SUBSTITUTE_USED' if k in starts else 'UNUSED_SUBSTITUTE'
         result[k]=dict(p,status=status,minutes=stops.get(k,duration)-starts[k] if k in starts else 0)
-    require(sum(p['minutes'] for p in result.values())==11*duration,'MINUTES_CONFLICT')
+    require(sum(p['minutes'] for p in result.values())==11*duration-loss,'MINUTES_CONFLICT')
     return result
 
 
@@ -114,7 +124,7 @@ def substitutions(pages,home,roster):
         lx,ly=legends[0]
         icon=[k for x,y,w,k in marks if 0<lx-x<24 and abs(y-ly)<9 and 10<=w<=16]
         require(len(icon)==1,'LEGEND_SYMBOL')
-        require(not any(s in ('R','YR') for x,y,s in cells if 190<y<735 and 252<x<342),'DISMISSAL_REVIEW')
+
         for x,y,w,k in marks:
             if k!=icon[0] or y>=740:continue
             require(abs(x-268)<=3 or abs(x-317)<=3,'SWAP_COLUMN')
@@ -131,11 +141,34 @@ def substitutions(pages,home,roster):
                     clocks=[(y-3,"90'")]
             require(len(clocks)==1,'SWAP_CLOCK')
             base,value=clocks[0]
-            m=re.fullmatch(r"(\d{1,3})'",value)
-            require(m,'ADDED_TIME_REVIEW')
-            minute=int(m[1])
+            minute=clock(value)
             output.append({'in':event_name(cells,base-3.5,home,roster),
                            'out':event_name(cells,base+3.5,home,roster),
-                           'minute':45 if minute==46 else 105 if minute==106 else minute})
+                           'minute':minute})
     require(0<len(output)<=6,'SUBSTITUTION_COUNT')
     return sorted(output,key=lambda x:x['minute'])
+
+def clock(value):
+    if value in ('HT','ET HT'):return 45 if value=='HT' else 105
+    m=re.fullmatch(r"(\d{1,3})(?:\+(\d+))?'",value)
+    require(m and (not m[2] or int(m[1]) in (45,90,105,120)),'ADDED_TIME_REVIEW')
+    return int(m[1])
+
+
+def dismissals(pages,home,roster,duration):
+    cards=[]
+    for page in pages:
+        cells=page['text']
+        for x,y,s in cells:
+            if s not in ('R','YR') or not (190<y<735 and 252<x<342) or (x<300)!=home:continue
+            side=[(a,t) for a,b,t in cells if abs(b-y)<=1 and (147<a<265 if home else 325<a<439)]
+            label=' '.join(t for a,t in sorted(side))
+            if re.fullmatch(r'(Coach|Assistant coach): .+',label):continue
+            m=re.fullmatch(r'(\d{1,2})\s+(.+)',label)
+            require(m and m[1] in roster and normalized(m[2])==normalized(roster[m[1]]['name']),'RED_IDENTITY')
+            values=[t for a,b,t in cells if abs(b-y)<=1 and (274<=a<=291 if home else 298<=a<=315) and "'" in t]
+            if not values and any(abs(b-y)<=1 and re.fullmatch(r"\d+'\d\d''",t) for a,b,t in cells):
+                values=[t for a,b,t in cells if 285<=a<=293 and 10<=y-b<=20 and t==str(duration)+"'"]
+            require(len(values)==1,'RED_CLOCK')
+            cards.append(dict(player=m[1],minute=clock(values[0]),type=s))
+    return cards

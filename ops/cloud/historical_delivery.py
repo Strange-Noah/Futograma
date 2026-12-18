@@ -653,6 +653,8 @@ def runtime_report(candidate, matrix, key, handoff, config, destination, request
             parser=calendar_parse, official_windows=len(calendars), issue=calendar_issue)
     # Audit operates on a disposable SQLite copy. Its disposition and evidence
     # remain separate from the existing whole-unit acceptance gate.
+    from ops.cloud.historical_layers import reserve
+    reserve(candidate.stat().st_size,shutil.disk_usage(work).free)
     audit_copy = work / 'audit-input.sqlite'
     with closing(sqlite3.connect(candidate.as_uri() + '?mode=ro', uri=True)) as src, closing(
             sqlite3.connect(audit_copy)) as dst:
@@ -684,6 +686,12 @@ def runtime_report(candidate, matrix, key, handoff, config, destination, request
             if audit_adopted:
                 audit = run(db, adapter, begin, cutoff, mode='BACKFILL' if frozen else 'INCREMENTAL', max_attempts=None)
                 db.commit()
+            if frozen and request.get('dependency'):
+                from ops.cloud.historical_coverage import execution
+                audit['execution']=execution(audit,frozen['player_ids'],list(adapter.sheets),
+                     adapter.coverage['observed'],[r[0] for r in db.execute("""SELECT DISTINCT m.match_id FROM matches m
+                     JOIN player_match_minutes p USING(match_id) WHERE p.club_id=? AND m.local_date BETWEEN ? AND ?""",
+                     (unit['club_id'],begin,cutoff))],len(calendars),frozen['freeze_sha256'],request['dependency'])
             write(work / 'audit-private.json', audit)
             followup = audit_followup(db, audit)
             receipt('audit-mapped', round=round_number, mapped=len(followup['requests']),
@@ -2355,6 +2363,11 @@ def run_delivery(request_path, entry_path, base_checkout):
     quality = inspect(candidate)
     export_pointer = dict(pointer, current=dict(pointer['current'], database=quality))
     export(candidate, temp / 'verified-output-export', parent, export_pointer, ROOT / 'web')
+    if automatic:
+        report['ordinary_export']='PASS'
+        write(work/'scope.json',report)
+    from ops.cloud.historical_layers import reserve
+    reserve(candidate.stat().st_size//4,shutil.disk_usage(temp).free)
     receipt('bundle-start', batches=len(batches), rounds=rounds)
     receipt.archive(work)
     compressed = publication_path(temp,candidate)

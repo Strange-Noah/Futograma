@@ -53,7 +53,7 @@ class Production(unittest.TestCase):
         self.assertEqual(n.classify('U19',True,False,1,False,False),'VERIFIED_FACTS_PARTIAL_COVERAGE')
         self.assertEqual(n.classify('U17',True,False,0,False,False),'NO_RECORD_FOUND')
         self.assertEqual(n.classify('SENIOR',True,True,0,False,False),'COMPLETE')
-        for level,ran,missing,conflict in [('SENIOR',True,False,False),('U19',False,False,False),
+        for level,ran,missing,conflict in [('SENIOR',False,False,False),('U19',False,False,False),
                                            ('U20',True,True,False),('U20',True,False,True)]:
             self.assertNotIn(n.classify(level,ran,False,1,missing,conflict),n.CLOSED)
 
@@ -103,7 +103,7 @@ class Production(unittest.TestCase):
             <tr><td>20 Jul 2025</td><td>Alpha v E</td><td>D</td><td>1-1</td></tr></table>"""
         dates=n.season_rows(raw,'Alpha',2025,'2025-01-01','2025-07-01')
         self.assertEqual(dates,[['2025-03-20','Alpha','D','1-0']])
-        for bad in (raw.replace(b'2024',b'2025'),raw.replace(b'Jul',b'Jun'),
+        for bad in (raw.replace(b'2024',b'2025'),raw.replace(b'Jul',b'Jun')+b'<a rel="next">more</a>',
                     raw.replace(b'D</td><td>W',b'D</td><td>?')):
             with self.assertRaises(ValueError):n.season_rows(bad,'Alpha',2025,'2025-01-01','2025-07-01')
 

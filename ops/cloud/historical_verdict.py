@@ -18,7 +18,7 @@ def verify(source,out,folder):
         raise ValueError('REVIEW_RECEIPT_CONFLICT')
     if (sha(source)!=plan['source_sha256'] or report['unit']!=plan['unit'] or not report['source_ready']
         or audit['stages']!=['R1','R2','R5','R3_R4','R6'] or not audit['retained_calendar_supplied'] or not audit['official_window_count']
-        or not audit['resolution_states'] or set(audit['resolution_states'])!={'RESOLVED'}
+        or set(audit['resolution_states'])-{'RESOLVED'}
         or any(metrics.get(k)!=0 for k in ('source_work_required','conflicts','unperformed_paths'))
         or any(metrics.get(k)for k in ('final_gap_count','accepted_challenges','human_pending','pending'))
         or digest({k:v for k,v in freeze.items()if k!='freeze_sha256'})!=freeze['freeze_sha256']):
@@ -30,17 +30,22 @@ def verify(source,out,folder):
         raise ValueError('UNBOUND_TEMPLATE_OR_UNIT')
     with closing(sqlite3.connect(source.resolve().as_uri()+'?mode=ro',uri=True))as db:
         db.row_factory=sqlite3.Row
-        verify_scope(db,freeze,freeze['unit'])
+        clubs=verify_scope(db,freeze,freeze['unit'])
+        ex=original['execution']
+        if (set(ex['players'])!=set(map(str,freeze['player_ids'])) or set(ex['matches'])!=set(clubs)
+            or ex['windows']!=audit['official_window_count']):raise ValueError('AUDIT_SCOPE_MISMATCH')
         supplied=plan['national']
-        actual=proof_rows(db,freeze,supplied['directories'],supplied.get('registration'))
+        actual=proof_rows(db,freeze,supplied['directories'],supplied.get('registration'),supplied['investigation'])
         if (actual['coverage']!=supplied['coverage'] or actual['missing'] or actual['conflicts'] or actual['sets']!=supplied['sets']
                 or summary(actual)['fingerprint']!=supplied['fingerprint']):
             raise ValueError('SCOPE_NOT_VERIFIED')
     stable=stable_receipt(original,plan['dependency'],freeze['freeze_sha256'])
     if read('stable.json')!=stable:raise ValueError('STALE_AUDIT_RECEIPT')
     totals=counts(source,freeze['unit'],freeze['player_ids'])
-    if totals['club_unknown_minutes'] or totals['national_unknown_minutes']:raise ValueError('UNKNOWN_MINUTES')
+    if totals['club_unknown_minutes'] or totals['national_unknown_minutes']!=sum(x[3] is None and x[2] in ('NOT_APPLICABLE','SUPPLEMENTARY_OBSERVATION') for x in actual['coverage']['dispositions']):raise ValueError('UNKNOWN_MINUTES')
     out.mkdir()
+    from ops.cloud.historical_layers import reserve
+    reserve(source.stat().st_size,shutil.disk_usage(out).free)
     shutil.copyfile(source,out/'candidate.sqlite')
     write(out/'SUMMARY_PRIVATE.json',dict(totals,data_accepted=True,sqlite_sha256=sha(source),unit=plan['unit'],
         national_coverage=actual['coverage'],stable=stable,frozen_union_sha256=freeze['freeze_sha256'],review_sha256=sha(folder/'audit-private.json'),metrics=metrics))

@@ -68,6 +68,12 @@ def restore(store, root, manifest, assets, streamed=None):
         relative_path(f['member'])
         pending.setdefault((f['layer'], f['member']), []).append(f)
     for index, group in enumerate(layers):
+        needed=[k for k in pending if k[0]==index]
+        if streamed and needed and all(all(d['path'] in streamed for d in pending[k]) for k in needed):
+            # The parent manifest binds each streamed member, asset and digest.
+            # Full restore (no streamed members) always reads every byte.
+            for key in needed:pending.pop(key)
+            continue
         with closing(EvidenceArchiveReader(store, group['parts'], root)) as stream:
             with tarfile.open(fileobj=stream, mode='r|gz') as tar:
                 for member in tar:
@@ -106,3 +112,7 @@ def restore(store, root, manifest, assets, streamed=None):
     if pending:
         raise ValueError('EVIDENCE_MEMBERS_MISSING')
     return digest(layers), sum(g['size'] for g in layers)
+
+
+def reserve(size,free):
+    if free<size+256*1024**2:raise ValueError('INSUFFICIENT_PEAK_SPACE')

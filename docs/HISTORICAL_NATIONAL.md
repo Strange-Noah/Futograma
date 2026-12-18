@@ -1,3 +1,17 @@
+# Historical national evidence policy
+
+## national-graded-v3
+
+Effective on new isolated historical candidates and future acceptances only. The six earlier acceptances and static snapshots retain their own rules. Never use a coverage grade to establish a football fact.
+
+Use one reliable, identity-bound official report, federation record or provider history when internally consistent. Check ambiguous names, transfers, loans, real selection leads, peers, extra-window matches and contradictions separately. A verified match date does not establish continuous affiliation. Review known opportunities inside the management window. Investigate absent senior activity through dated history and targeted follow-up. A successful investigation with full coverage yields COMPLETE. Reliable facts with bounded coverage yield VERIFIED_FACTS_PARTIAL_COVERAGE. A documented search without an applicable record can yield NO_RECORD_FOUND. Verified exclusions yield NOT_APPLICABLE. Failed, missing, malformed and deferred requests cannot close a search.
+
+An identity-bound youth appearance can stand alone. Missing youth minutes remain null. SUPPLEMENTARY_OBSERVATION retains youth facts without demonstrated first-team management or with missing minutes. Exclude supplemental and non-applicable facts from formal international, total and rolling workload. Preserve all original facts in static evidence and use formal_national_keys for workload. Retain bench, unused, omitted and played statuses separately.
+
+UNINVESTIGATED, MATERIAL_FACT_MISSING and UNRESOLVED_CONFLICT block acceptance. The same proof is recomputed in the read-only verdict. An empty disposition set needs a real executed audit, exact population, fixtures and opportunities, closed mandatory paths, unchanged dependency and review digests. A changed audit candidate must be reconciled by adjudicated row and evidence, then recompiled. Preserve deferred requests for replay. Ordinary export, independent acceptance, static publication and readback are separate gates.
+
+## Archived predecessor rules
+
 # Historical national evidence v2
 
 The graded policy applies to new historical candidates only. Preserve the six previous independent snapshots, receipts and static releases. Production collection is out of scope.

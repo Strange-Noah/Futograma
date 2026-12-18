@@ -5,8 +5,8 @@ from zoneinfo import ZoneInfo
 from squad_pipeline.international_store import digest
 from ops.cloud.historical_uefa_sheet import normalized,require
 
-VERSION='national-graded-v2'
-CLOSED={'COMPLETE','NOT_APPLICABLE','VERIFIED_FACTS_PARTIAL_COVERAGE','NO_RECORD_FOUND'}
+VERSION='national-graded-v3'
+CLOSED={'SUPPLEMENTARY_OBSERVATION','COMPLETE','NOT_APPLICABLE','VERIFIED_FACTS_PARTIAL_COVERAGE','NO_RECORD_FOUND'}
 
 
 def totals(db):
@@ -18,10 +18,10 @@ def increment(db,before):
     return [a-b for a,b in zip(totals(db),before)]
 
 
-def participation(role,minutes,sheet):
+def participation(role,minutes,sheet,*,entered=False):
     require(type(minutes) is int and 0<=minutes<=150,'MINUTES_REQUIRED')
     if role in ('STARTER','SUBSTITUTE_USED','PLAYED_ROLE_UNKNOWN'):
-        require(minutes>0,'POSITIVE_MINUTES_REQUIRED')
+        require(minutes>0 or (role=='SUBSTITUTE_USED' and entered),'POSITIVE_MINUTES_REQUIRED')
     else:
         require(minutes==0 and (role=='UNUSED_SUBSTITUTE' or
                 (role=='NOT_IN_MATCHDAY_SQUAD' and sheet)),'NO_EXPLICIT_NONPARTICIPATION')
@@ -86,10 +86,10 @@ def uncovered(start,end,periods):
 
 def classify(level,ran,complete,facts,missing,conflict):
     if conflict:return 'UNRESOLVED_CONFLICT'
-    if missing:return 'MISSING_FACT'
+    if missing:return 'MATERIAL_FACT_MISSING'
     if not ran:return 'UNINVESTIGATED'
     if complete:return 'COMPLETE'
-    if not re.fullmatch(r'U(?:1[5-9]|2[0-3])',level):return 'WINDOW_REQUIRED'
+    if level!='SENIOR' and not re.fullmatch(r'U(?:1[5-9]|2[0-3])',level):return 'WINDOW_REQUIRED'
     return 'VERIFIED_FACTS_PARTIAL_COVERAGE' if facts else 'NO_RECORD_FOUND'
 
 
@@ -166,6 +166,22 @@ def fixture(db,f):
             if aliases&variants:aliases.update(variants)
         found=[k for k,name in db.execute("SELECT team_key,display_name FROM football_teams WHERE team_type='NATIONAL' AND level=?",
                                      (f['level'],)) if normalized(name) in aliases]
+        if len(found)>1:
+            # Resolve this occurrence only. Never merge team keys. Prefer an
+            # independently evidenced provider mapping valid on this date.
+            same_day={key for key in found if db.execute(
+                "SELECT 1 FROM international_matches WHERE madrid_date=? AND ? IN (home_team_key,away_team_key)",
+                (f['day'],key)).fetchone()}
+            bound={key for key in found if db.execute("""SELECT 1 FROM football_team_provider_ids
+                WHERE team_key=? AND evidence_id IS NOT NULL AND (valid_from IS NULL OR valid_from<=?)
+                AND (end_exclusive IS NULL OR end_exclusive>?)""",(key,f['day'],f['day'])).fetchone()}
+            candidate=same_day or bound
+            if len(candidate)==1 and (not same_day or not bound or same_day<=bound):found=list(candidate)
+            elif not same_day and f['provider']=='11v11':
+                exact=[key for key in found if db.execute("""SELECT 1 FROM football_teams t JOIN international_matches m
+                    ON t.team_key IN (m.home_team_key,m.away_team_key) WHERE t.team_key=? AND t.display_name=? COLLATE NOCASE
+                    AND m.match_state IN ('FINISHED','COMPLETED')""",(key,label)).fetchone()]
+                if len(exact)==1 and (not bound or exact[0] in bound):found=exact
         require(len(found)<=1,'TEAM_IDENTITY_CONFLICT')
         keys.append(found[0] if found else team(db,label,f['level'],eid))
     home,away=keys
@@ -279,17 +295,24 @@ def produce(db,checked,freezes,profiles):
         day=f['day']
         target=[]
         for side,label,role,minutes,binding in entries:
-            if not any(normalized(name)==normalized(label) for _,name in players):continue
+            if binding is None and not any(normalized(name)==normalized(label) for _,name in players):
+                out.setdefault('unassigned',[]).append([day,f['teams'][side],label,f['native'],f['source']['sha256']])
+                continue
             try:
                 witness=None
                 if binding is None and len(label.split())==1:
                     binding,witness=historical_name(db,players,checked,f,label,side)
-                pid=identity(label,players,binding)
-                require(len({p for p,x in players if normalized(x)==normalized(label)})==1,'AMBIGUOUS_CROSS_PROVIDER_NAME')
+                if binding is not None and not witness and f.get('provider_id'):
+                    pid=binding
+                    require(any(p==pid for p,x in players),'UNKNOWN_PERSON')
+                else:
+                    pid=identity(label,players,binding)
+                    require(len({p for p,x in players if normalized(x)==normalized(label)})==1,'AMBIGUOUS_CROSS_PROVIDER_NAME')
                 eligible=windows(day,pid)
                 if not eligible:continue
                 ids={str(x[0]) for x in db.execute("SELECT DISTINCT provider_player_id FROM verified_identity_links "
                      "WHERE player_id=? AND provider='FotMob' AND provider_player_id IS NOT NULL",(pid,))}
+                if binding is not None and not witness:ids.intersection_update({str(f['provider_id'])})
                 require(len(ids)==1,'UNVERIFIED_PLAYER')
                 native=ids.pop()
                 require(db.execute("SELECT count(DISTINCT player_id) FROM verified_identity_links WHERE provider='FotMob' "
@@ -335,7 +358,9 @@ def produce(db,checked,freezes,profiles):
             out['fixtures'].append([mid,f['native'],day,f['level']])
         except (ValueError,sqlite3.IntegrityError) as exc:
             db.execute('ROLLBACK TO national_fixture')
-            out['held'].append([day,f['native'],str(exc)])
+            for pid,side,*_ in target:
+                out['held'].append(dict(date=day,player_id=pid,provider=f['provider'],provider_match_id=f['native'],
+                    level=f['level'],reason=str(exc),evidence_refs=[f['source']['sha256']]))
         finally:db.execute('RELEASE national_fixture')
     groups={}
     for r in checked:
@@ -375,7 +400,7 @@ def produce(db,checked,freezes,profiles):
             out['profiles'].append(dict(player=row['player'],matches=len(events),source=row['source']))
             for event in events:
                 require(row['unit'] in windows(event['day'],pid),'PROFILE_OUTSIDE_FREEZE')
-                register(event,[(event['teams'].index('France'),person,event['role'],event['minutes'],int(row['player']))])
+                register(event,[(event['side'],person,event['role'],event['minutes'],int(row['player']))])
         except (ValueError,KeyError,IndexError,TypeError) as exc:out['held'].append([row['player'],str(exc)])
     return out
 
@@ -494,7 +519,7 @@ def extract_profiles(folder,work,requests):
         require(hashlib.sha256(raw).hexdigest()==token,'EXTRACT_DIGEST')
         dest=work/(token+'.fact-lines')
         with dest.open('xb') as target:target.write(raw)
-        profiles.append(dict(item,source=dict(url=url,sha256=token,method='PUBLIC_RENDERED_FACT_LINES_V1'),
+        profiles.append(dict(item,source=dict(url=item.get('url',url),sha256=token,method='PUBLIC_RENDERED_FACT_LINES_V1'),
                              raw=raw,asset=str(dest.relative_to(ROOT))))
     return profiles
 
@@ -535,11 +560,11 @@ def profile(row):
         require(match,'PROFILE_ROW:'+day)
         home,away,score,cup,minutes,role=match.groups()
         level=re.findall(r'\bU(?:1[5-9]|2[0-3])\b',cup)
-        require(len(level)==1 and [home,away].count('France')==1,'PROFILE_SCOPE')
+        require(len(level)==1 and [home,away].count(row.get('team','France'))==1,'PROFILE_SCOPE')
         require(start<day[:7] and (not end or day[:7]<end),'CLUB_BOUNDARY_MONTH')
         teams=[row.get('translations',{}).get(x,x) for x in (home,away)]
         token=digest([day,level[0],teams,cup])
-        result.append(dict(provider='FFF_PROFILE',native=token,day=day,teams=teams,level=level[0],
+        result.append(dict(provider='FFF_PROFILE',native=token,day=day,teams=teams,level=level[0],side=[home,away].index(row.get('team','France')),
             kickoff='',duration=None,score=score.replace(' ',''),competition='FFF:'+cup,
             minutes=int(minutes),role=roles[role],source=ref,player_url=ref['url'],
             provider_id=row['provider_id'],club_interval=[club,start,end],
@@ -569,7 +594,7 @@ def season_rows(raw,label,year,lo,hi):
         require(not diff or cells[2]==('W' if diff>0 else 'L'),'RESULT_CONFLICT')
         records.append([day,*pair,score[1]+'-'+score[2]])
     days=[r[0] for r in records]
-    require(days and days==sorted(set(days)) and days[0]<lo and days[-1]>=hi,'WINDOW_NOT_BRACKETED')
+    require(days and days==sorted(set(days)) and ((days[0]<lo and days[-1]>=hi) or (f'{year-1}-07-01'<=lo<hi<=f'{year}-07-01' and days[0]<f'{year}-01-01'<=days[-1])),'SEASON_COVERAGE_UNPROVEN')
     inside=[r for r in records if lo<=r[0]<hi]
     require(inside and len(inside)==sum(lo<=r[0]<hi for r in annual(raw,label,year)),'UNPARSED_CALENDAR_ROWS')
     return inside
@@ -617,7 +642,7 @@ def annual(raw,label,year):
         m=re.match(r'^(\d{2} [A-Z][a-z]{2} \d{4}) (.+?) v (.+?) [WDL] (\d+-\d+)',part)
         if not m:continue
         day=datetime.strptime(m[1],'%d %b %Y').date().isoformat()
-        if int(day[:4])==year and label in (m[2],m[3]):entries.append([day,m[2],m[3],m[4]])
+        if label in (m[2],m[3]):entries.append([day,m[2],m[3],m[4]])
     require(entries,'NO_APPLICABLE_YEAR')
     return entries
 
@@ -670,9 +695,12 @@ def discover(config,sources):
         routes_seen[item['url']]=dict(item,kind='hub')
     for item in config.get('profiles',[]):
         routes_seen[item['url']]=dict(item,kind='history')
+        if item.get('extract'):
+            routes_seen['extract:'+item['extract']]=routes_seen[item['url']]
+            routes_seen[item['url']]={k:v for k,v in routes_seen[item['url']].items() if k!='extract'}
     for item in config.get('seasons',[]):
         for url in routes(item['label'],item['year']):
-            routes_seen[url]=dict(item,kind='annual')
+            routes_seen.setdefault(url,dict(item,kind='annual'))
     sources['discovery']=[url for url,item in routes_seen.items() if not item.get('extract')]
     return routes_seen
 
@@ -712,3 +740,107 @@ def inspect_routes(requests,by_url,capture,db):
         except (ValueError,UnicodeError) as exc:report.update(status=str(exc)[:120])
     return profiles,reports
 
+
+def opportunity_gaps(days,periods):
+    return sorted({d for d in days if not any(a<=d<b for a,b in periods)})
+
+
+def load_class(level,cohort,minutes):
+    if cohort=='EXCLUDED':return 'NOT_APPLICABLE'
+    if re.fullmatch(r'U(?:1[5-9]|2[0-3])',level or '') and (cohort!='FIRST_TEAM' or minutes is None):
+        return 'SUPPLEMENTARY_OBSERVATION'
+    if cohort=='YOUTH':return 'SUPPLEMENTARY_OBSERVATION'
+    if cohort!='FIRST_TEAM':return 'UNINVESTIGATED'
+    return 'MATERIAL_FACT_MISSING' if minutes is None else 'FORMAL'
+
+
+def management(db,cid,pid,day,dossiers,registrations):
+    value=dated_roster_decision(db,cid,pid,day,dossiers)
+    if value.get('date_precision')=='OBSERVED_SNAPSHOT' and not db.execute("""
+        SELECT 1 FROM club_management_events WHERE club_id=? AND player_id=? AND observed_on=?
+        AND verification_status='VERIFIED'""",(cid,pid,day)).fetchone():
+        value=dict(value,cohort='UNKNOWN')
+    role=(registrations or {}).get(pid)
+    if (value['cohort']=='UNKNOWN' and value.get('status')!='RETURN_UNVERIFIED' and role
+        and role['effective_from']<=day<role['end_exclusive']):
+        return dict(role,cohort='FIRST_TEAM')
+    return value
+
+
+def calendar_work(label,level,lo,hi):
+    if level!='SENIOR':return []
+    return [dict(label=label,year=y,start=lo,end_exclusive=hi) for y in
+            range(int(lo[:4]),int(hi[:4])+1) if routes(label,y)]
+
+
+def severity(reason):
+    if reason.startswith(('NO_REPORT_BINDING','UNBOUND_MATCHDAY','NO_MATCH','PROFILE_HEADER','PROFILE_ROW','CLUB_SPELL')):
+        return 'SOURCE_GAP'
+    if any(k in reason for k in ('IDENTITY','AMBIGUOUS','MONONYM','DUPLICATE_NAME','UNVERIFIED_PLAYER','POSSIBLE_SHEET_PLAYER')):
+        return 'IDENTITY'
+    if 'CONFLICT' in reason or 'MISMATCH' in reason:return 'CONFLICT'
+    return 'REVIEW'
+
+
+def issues(db,freezes,items):
+    roster={}
+    for pid,name in db.execute('SELECT player_id,display_name FROM players WHERE display_name IS NOT NULL'):
+        roster.setdefault(normalized(name),set()).add(pid)
+    records={}
+    for raw in items:
+        data=dict(raw) if isinstance(raw,dict) else dict(reason=raw[-1])
+        if not isinstance(raw,dict):
+            if len(raw)==3 and isinstance(raw[1],int):
+                data.update(player_id=raw[1],match_id=raw[0])
+            elif len(raw)==3:
+                data.update(date=raw[0],label=raw[1])
+            elif isinstance(raw[0],(tuple,list)):
+                data.update(date=raw[0][0],teams=raw[0][1])
+            elif str(raw[0]).lstrip('-').isdigit():data.update(player_id=int(raw[0]))
+            else:data.update(evidence_refs=[str(raw[0])])
+        if data.get('match_id'):
+            result=db.execute('SELECT madrid_date,home_team_key,away_team_key FROM international_matches WHERE match_id=?',
+                              (data['match_id'],)).fetchone()
+            if result:data.update(date=result[0],teams=list(result[1:]))
+        ids=roster.get(normalized(data.get('label','')),set()) if data.get('player_id') is None else {int(data['player_id'])}
+        if len(ids)==1:data.update(player_id=next(iter(ids)))
+        day=data.get('date')
+        units=sorted(k for k,x in freezes.items() if (not day or x['unit']['start']<=day<x['unit']['end_exclusive'])
+                     and ids.intersection(map(int,x['player_ids'])))
+        if data.get('teams') and not ids:
+            units=sorted(k for k,x in freezes.items() if x['unit']['start']<=day<x['unit']['end_exclusive'] and
+                any(db.execute("""SELECT 1 FROM national_affiliation_events a JOIN football_teams t USING(team_key)
+                    WHERE player_id=? AND t.display_name IN (?,?)""",(int(pid),*data['teams'])).fetchone()
+                    for pid in x['player_ids']))
+        value=dict(player_id=None,team_key=None,match_id=None,provider=None,provider_match_id=None,
+                   date=None,level=None,evidence_refs=[],resolution='OPEN')
+        value.update(data)
+        value.update(unit_keys=units,severity=severity(data['reason']))
+        token=digest(value)
+        value.update(issue_id=token,dependency_fingerprint=digest([VERSION,value]))
+        records[token]=value
+    return [records[k] for k in sorted(records)]
+
+
+def survey(db,pid,record,start,end):
+    """Replay a provider's dated career section. Empty/malformed payloads carry no weight."""
+    import gzip,base64,hashlib
+    from squad_pipeline.identity_sources import next_data
+    from ops.cloud.historical_membership import profile_label
+    if not record or record.get('status')!='FOUND':return None
+    try:
+        native=str(record['task']['native'])
+        if not native.isdigit() or not re.fullmatch('https://www[.]fotmob[.]com/players/'+native+'(?:/[A-Za-z0-9-]+)?/?',record['url']):return None
+        raw=gzip.decompress(base64.b64decode(record['body'],validate=True))
+        if hashlib.sha256(raw).hexdigest()!=record['sha256']:return None
+        data=next_data(raw.decode())['data']
+        rows=list(db.execute("""SELECT DISTINCT p.player_id,p.display_name FROM players p JOIN verified_identity_links i USING(player_id)
+                    WHERE i.provider='FotMob' AND provider_player_id=?""",(native,)))
+        if (len(rows)!=1 or rows[0][0]!=pid or str(data['id'])!=native or data.get('isCoach') or data.get('gender')!='male'
+                or not profile_label(db,pid,native,data['name'],rows[0][1]) or str(record['observed'])[:10]<end):return None
+        history=data['careerHistory']['careerItems']
+        if not history['senior']['teamEntries']:return None
+        international=next((history[k] for k in ('nationalTeam','national','international') if k in history),None)
+        return dict(player=pid,sha256=record['sha256'],provider_id=native,sections=sorted(history),
+                    national=international.get('teamEntries') if isinstance(international,dict) else None)
+    except (KeyError,IndexError,TypeError,ValueError,OSError,AttributeError):return None

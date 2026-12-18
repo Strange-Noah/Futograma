@@ -66,11 +66,12 @@ def differences(expected,actual):
     return nt.compare(expected,actual)
 
 
-def proof_rows(db,freeze,refs=None,registration=None):
+def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
     window=freeze['unit']
     cid,start,end=(window[k]for k in ('club_id','start','end_exclusive'))
     people=sorted(set(map(int,freeze['player_ids'])))
     coverage=dict(version=nt.VERSION,limited=[],excluded=[],investigations=[],empty_proof=False)
+    coverage.update(dispositions=[],interval_review=[],player_search=[],holds=(investigation or {}).get('holds',[]))
     if not people:raise ValueError('EMPTY_POPULATION')
     keys=','.join('?' for _ in people)
     links=defaultdict(list)
@@ -118,7 +119,7 @@ def proof_rows(db,freeze,refs=None,registration=None):
                      FROM international_matches m JOIN football_teams t ON t.team_key=?
                      JOIN football_teams h ON h.team_key=m.home_team_key JOIN football_teams a ON a.team_key=m.away_team_key
                      WHERE m.match_id=?""",(team,mid)).fetchone()
-                if (not row or list(row)!=[event['level'],'France',event['score'],event['competition'],*event['teams']]
+                if (not row or list(row)!=[event['level'],event['teams'][event['side']],event['score'],event['competition'],*event['teams']]
                       or int(item['player'])!=pid or event['role']!=status or minutes!=event['minutes']
                       or item['start']>start or item['end_exclusive']<end or not db.execute(
                       """SELECT 1 FROM verified_identity_links i JOIN players p USING(player_id)
@@ -131,15 +132,54 @@ def proof_rows(db,freeze,refs=None,registration=None):
                 conflicts.append(['PROFILE_REPLAY',pid,mid,str(exc)[:100]])
         if not any(lo<=day<hi for lo,hi,*_ in links[pid,team]):
             links[pid,team].append([day,(date.fromisoformat(day)+timedelta(days=1)).isoformat(),mid,None,'OBSERVATION_ONLY'])
-            if (pid,team,day) not in limited:open_items.append(['VERIFY_TEAM_INTERVAL',pid,team,day])
+            if not investigation and (pid,team,day) not in limited:open_items.append(['VERIFY_TEAM_INTERVAL',pid,team,day])
     for pid in people:
         if not db.execute("SELECT 1 FROM verified_identity_links WHERE player_id=? AND provider_player_id IS NOT NULL",(pid,)).fetchone():
             open_items.append(['IDENTITY_EVIDENCE',pid])
+    directory_path=(investigation or {}).get('players')
+    profiles={}
+    if directory_path:
+        path=local_path(directory_path)
+        if sha(path)!=investigation['sha256']:raise ValueError('DIRECTORY_CHANGED')
+        profiles=json.loads(path.read_bytes())
+    senior={r[0] for r in db.execute("SELECT team_key FROM football_teams WHERE level='SENIOR' AND team_type='NATIONAL'")}
+    for issue in coverage['holds']:
+        if issue['resolution']!='OPEN':continue
+        if issue['severity']=='CONFLICT':conflicts.append(['OBSERVATION_CONFLICT',issue['issue_id']])
+        elif issue['severity'] in ('IDENTITY','REVIEW'):open_items.append(['OBSERVATION_REVIEW',issue['issue_id']])
     for pid in people:
         periods=[(lo,hi) for (person,team),timeframes in links.items() if person==pid
                  for lo,hi,eid,token,level in timeframes if token and level=='SENIOR']
         gaps=nt.uncovered(start,end,periods)
         if not gaps:continue
+        teams={team for p,team in links if p==pid and team in senior}
+        known={v[3] for (_,p),v in facts.items() if p==pid and v[0] in senior}
+        searches=[]
+        for team in sorted(teams):
+            matches=list(db.execute("""SELECT match_id,madrid_date FROM international_matches
+                WHERE ? IN (home_team_key,away_team_key) AND madrid_date>=? AND madrid_date<? ORDER BY madrid_date,match_id""",
+                (team,start,end)))
+            # A positive selection or a peer at the same competition window
+            # triggers review, never a synthetic negative appearance.
+            for mid,d in matches:
+                if (mid,pid) in facts:continue
+                nearby=any(abs((date.fromisoformat(d)-date.fromisoformat(v)).days)<=14 for v in known)
+                if not nearby:continue
+                if nt.opportunity_gaps([d],[(lo,hi) for lo,hi,*_ in links[pid,team]]):
+                    links[pid,team].append([d,(date.fromisoformat(d)+timedelta(days=1)).isoformat(),mid,None,'OPPORTUNITY_ONLY'])
+                    searches.append([mid,d])
+        conclusion=None
+        if not teams and investigation:
+            record=nt.survey(db,pid,profiles.get(str(pid)),start,end)
+            youth=[x for x in coverage['limited'] if x[0]==pid]
+            history=list(db.execute("""SELECT DISTINCT t.team_key FROM football_teams t JOIN international_appearances a
+                 ON t.team_key=a.represented_team_key JOIN international_matches m USING(match_id)
+                 WHERE a.player_id=? AND t.level='SENIOR' AND m.madrid_date<?""",(pid,end)))
+            if youth and not history:
+                conclusion='VERIFIED_FACTS_PARTIAL_COVERAGE'
+            elif record and record['national']==[] and not history:
+                conclusion='NO_RECORD_FOUND'
+            coverage['player_search'].append([pid,conclusion or 'UNINVESTIGATED',record,sorted(x[0] for x in history)])
         # An exclusion must survive all management event boundaries, including early returns.
         for lo,hi in gaps:
             dates={lo}
@@ -152,7 +192,13 @@ def proof_rows(db,freeze,refs=None,registration=None):
                        p==pid and lo<=value[3]<hi for (_,p),value in facts.items()):
                 coverage['excluded'].append([pid,lo,hi,'NOT_APPLICABLE',digest(proof)])
                 continue
-            open_items.append(['AFFILIATION_OR_EXCLUSION',pid,lo,hi])
+            if not investigation:
+                open_items.append(['AFFILIATION_OR_EXCLUSION',pid,lo,hi])
+                continue
+            coverage['interval_review'].append([pid,lo,hi,conclusion or ('MATCHDAY_SCOPE' if teams else 'UNINVESTIGATED'),
+                [x for x in searches if lo<=x[1]<hi]])
+        if investigation and not teams and not conclusion and not nt.confirmed_empty([pid],[x for x in coverage['excluded'] if x[0]==pid]) :
+            open_items.append(['PLAYER_HISTORY_REQUIRED',pid])
     membership=[]
     calendar=[]
     callups=[]
@@ -180,23 +226,17 @@ def proof_rows(db,freeze,refs=None,registration=None):
             for (pid,affiliation),periods in sorted(links.items()):
                 if team!=affiliation or not any(lo<=day<hi for lo,hi,*_ in periods):continue
                 key=[pid,team,mid,day]
-                decision=dated_roster_decision(db,cid,pid,day,dossiers)
+                decision=nt.management(db,cid,pid,day,dossiers,registrations)
                 cohort=decision['cohort']
-                # Never extrapolate a registration snapshot from a single day.
-                if decision.get('date_precision')=='OBSERVED_SNAPSHOT' and not db.execute("""
-                     SELECT 1 FROM club_management_events WHERE club_id=? AND player_id=? AND observed_on=?
-                     AND verification_status='VERIFIED'""",(cid,pid,day)).fetchone():cohort='UNKNOWN'
-                role=registrations.get(pid)
-                if (cohort=='UNKNOWN' and decision.get('status')!='RETURN_UNVERIFIED' and role
-                        and role['effective_from']<=day<role['end_exclusive']):
-                    cohort='FIRST_TEAM'
-                    decision=role
                 membership.append([key,cohort,digest(decision),periods])
-                if cohort in ('EXCLUDED','YOUTH'):
+                fact=facts.get((mid,pid))
+                level=db.execute('SELECT level FROM football_teams WHERE team_key=?',(team,)).fetchone()[0]
+                category=nt.load_class(level,cohort,fact[2] if fact else None)
+                if fact:coverage['dispositions'].append([mid,pid,category,fact[2],cohort])
+                if cohort=='EXCLUDED' or (cohort=='YOUTH' and not fact):
                     exclusions.append([key,cohort,digest(decision)])
                     continue
-                if cohort!='FIRST_TEAM':open_items.append(['MANAGEMENT_INTERVAL',key])
-                fact=facts.get((mid,pid))
+                if cohort!='FIRST_TEAM' and category!='SUPPLEMENTARY_OBSERVATION':open_items.append(['MANAGEMENT_INTERVAL',key])
                 if not fact:
                     open_items.append(['CALLUP_OR_COMPLETE_SHEET',key])
                     continue
@@ -215,9 +255,9 @@ def proof_rows(db,freeze,refs=None,registration=None):
                             ('participation_status',fact[1]),('minutes',fact[2])]):
                         conflicts.append(['CLAIM_DIFFERENCE',key,eid])
                         continue
-                    if obj.get('minutes') is None or obj.get('participation_status')!=fact[1]:continue
+                    if (obj.get('minutes') is None and (fact[2] is not None or category!='SUPPLEMENTARY_OBSERVATION')) or obj.get('participation_status')!=fact[1]:continue
                     sources.setdefault(token,[eid,url,token,digest(obj)])
-                if fact[2] is None or not sources or (fact[2]==0 and fact[1] not in ('UNUSED_SUBSTITUTE','NOT_IN_MATCHDAY_SQUAD')):
+                if (fact[2] is None and category!='SUPPLEMENTARY_OBSERVATION') or not sources or (fact[2]==0 and fact[1] not in ('UNUSED_SUBSTITUTE','NOT_IN_MATCHDAY_SQUAD')):
                     open_items.append(['POSITIVE_PARTICIPATION_MINUTES',key])
                     continue
                 evidence=sorted(sources.values())
@@ -230,6 +270,8 @@ def proof_rows(db,freeze,refs=None,registration=None):
     for mid,pid in facts.keys()-covered:conflicts.append(['UNBOUND_OBSERVATION',mid,pid])
     sets=dict(membership=membership,calendar=calendar,callups=callups,appearances=appearances)
     coverage['empty_proof']=not links and not facts and not open_items and not conflicts and nt.confirmed_empty(people,coverage['excluded'])
+    if investigation and not open_items and not conflicts:
+        coverage['empty_proof']=bool(coverage['excluded'] or coverage['investigations'] or coverage['player_search'] or exclusions)
     for kind,rows in sets.items():
         if not rows and not coverage['empty_proof']:open_items.append(['EMPTY_SET',kind])
     # One team sheet can address many players, with separate per-player verdicts.
@@ -252,8 +294,89 @@ def summary(proof):
 def stable_receipt(audit,dependency,freeze):
     stages=['R1','R2','R5','R3_R4','R6']
     resolutions=audit['resolutions']
-    if (audit['stages']!=stages or not resolutions or any(r['state']!='RESOLVED' or r.get('next_retry_on')
+    ex=audit.get('execution')
+    if not ex and not resolutions:raise ValueError('UNPROVEN_EMPTY_AUDIT')
+    if ex:
+        m=audit['metrics']
+        if (execution(audit,ex['players'],ex['matches'],ex['players'],ex['matches'],ex['windows'],freeze,dependency)!=ex
+            or any(m.get(k)!=0 for k in ('conflicts','source_work_required','unperformed_paths','human_pending','pending','accepted_challenges','final_gap_count'))
+            or m.get('resolved')!=len(resolutions) or len(resolutions)!=m.get('r4_triggers')
+            or any(x['state'] in ('CONFLICT','INSUFFICIENT_COVERAGE') or x.get('challenge') for x in audit['final_opportunities'])):
+            raise ValueError('AUDIT_NOT_CLOSED')
+    if (audit['stages']!=stages or any(r['state']!='RESOLVED' or r.get('next_retry_on')
             for r in resolutions) or audit.get('final_gaps') or any(audit['metrics'].get(k) for k in
             ('conflicts','source_work_required','unperformed_paths','human_pending','pending','accepted_challenges'))):
         raise ValueError('UNSTABLE_REVIEW')
     return dict(dependency=dependency,freeze=freeze,review=digest(audit),resolutions=digest(resolutions))
+
+
+def execution(audit,population,fixtures,observed,evaluated,windows,freeze,dependency):
+    players=sorted(set(map(str,population)))
+    matches=sorted(set(fixtures))
+    if (not players or not matches or not windows or set(map(str,observed))!=set(players)
+        or set(evaluated)!=set(matches) or not dependency or not freeze):
+        raise ValueError('UNREVIEWED_POPULATION')
+    def assessed(rows):
+        return sorted([x['domain'],x['player'],x['canonical'],x['team']] for x in rows)
+    initial=assessed(audit['opportunities'])
+    final=assessed(audit['final_opportunities'])
+    if (not initial or initial!=final or len(initial)!=audit['metrics']['opportunities']
+        or len(initial)!=len(set(map(tuple,initial))) or any(str(x[1]) not in players for x in initial)
+        or any(x[0]=='CLUB' and x[2] not in matches for x in initial)):
+        raise ValueError('AUDIT_EVALUATION_MISMATCH')
+    return dict(players=players,matches=matches,windows=windows,opportunities=digest(initial),
+                output=digest({k:v for k,v in audit.items() if k!='execution'}),freeze=freeze,dependency=dependency)
+
+
+def next_review(before,after,seen,round_number):
+    if before==after:return 'UNCHANGED'
+    if after in seen:return 'REPEATED'
+    return 'CHECKPOINT' if round_number>=3 else 'RECOMPILE'
+
+
+def adopt(candidate,copy,expected,decisions):
+    """Restrict audit mutations to adjudicated national rows and their exact evidence."""
+    import sqlite3
+    from contextlib import closing
+    if sha(candidate)!=expected:raise ValueError('STALE_INPUT')
+    approved={}
+    for item in decisions:
+        change=item.get('result',{})
+        if change.get('state') not in ('RECORDED_NEW','SUPPLEMENTED_UNKNOWN'):continue
+        domain,mid,pid=item['key']
+        if (domain!='NATIONAL' or item['repeat']['state']!='UNCHANGED_ACCEPTED' or
+            (change.get('before') or {}).get('minutes') is not None or change['after']['minutes'] is None):
+            raise ValueError('NON_ADDITIVE_AUDIT')
+        approved[mid,pid]=(change,item['source_sha256'])
+    if not approved:raise ValueError('NO_ADJUDICATED_ROWS')
+    with closing(sqlite3.connect(candidate)) as db,db:
+        db.row_factory=sqlite3.Row
+        db.execute('PRAGMA foreign_keys=ON')
+        db.execute('ATTACH DATABASE ? AS checked',(str(copy),))
+        db.execute('BEGIN IMMEDIATE')
+        for key,(change,token) in approved.items():
+            where=' WHERE match_id=? AND player_id=?'
+            prior=db.execute('SELECT * FROM main.international_appearances'+where,key).fetchone()
+            observed=db.execute('SELECT * FROM checked.international_appearances'+where,key).fetchone()
+            if (dict(prior) if prior else None)!=change.get('before') or dict(observed)!=change['after']:
+                raise ValueError('ROW_BINDING')
+            claims=list(db.execute("""SELECT e.* FROM checked.international_fact_evidence e
+                JOIN checked.persistent_source_evidence s USING(evidence_id) WHERE match_id=? AND player_id=?
+                AND accepted=1 AND s.body_sha256=?""",(*key,token)))
+            if not claims:raise ValueError('MISSING_FACT_PROVENANCE')
+            for claim in claims:
+                db.execute("""INSERT OR IGNORE INTO main.persistent_source_evidence
+                    SELECT * FROM checked.persistent_source_evidence WHERE evidence_id=?""",(claim['evidence_id'],))
+                if not db.execute('SELECT 1 FROM main.persistent_source_evidence WHERE evidence_id=? AND body_sha256=?',
+                                  (claim['evidence_id'],token)).fetchone():raise ValueError('EVIDENCE_COLLISION')
+            if prior:
+                columns=[k for k in observed.keys() if k not in ('match_id','player_id')]
+                db.execute('UPDATE main.international_appearances SET '+','.join(k+'=?' for k in columns)+where,
+                           [*(observed[k] for k in columns),*key])
+            else:db.execute('INSERT INTO main.international_appearances SELECT * FROM checked.international_appearances'+where,key)
+            for claim in claims:
+                db.execute('INSERT OR IGNORE INTO main.international_fact_evidence VALUES(?,?,?,?,?,?,?)',tuple(claim))
+            if dict(db.execute('SELECT * FROM main.international_appearances'+where,key).fetchone())!=change['after']:
+                raise ValueError('AUDIT_ADOPTION_DIFF')
+        if db.execute('PRAGMA main.foreign_key_check').fetchone():raise ValueError('AUDIT_FOREIGN_KEYS')
+    return len(approved)
