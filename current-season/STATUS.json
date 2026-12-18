@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-19T03:58:51+08:00",
+  "updated_at": "2026-12-19T04:06:27+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261218-001",
   "next_task": "CUR-20261218-001",
@@ -35,5 +35,17 @@
       "next_action": "已验收，无须重复接入。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261218-002-v1-001.md"
+  "latest_receipt": "receipts/CUR-20261218-002-v1-001.md",
+  "monitoring": {
+    "task_id": "CUR-20261219-001",
+    "version": 1,
+    "instruction": "instructions/CUR-20261219-001.md",
+    "instruction_commit": "15fc2fe64f94e7f5102a1cd9c719a1e4001ee71a",
+    "status": "READY",
+    "test_receipt": "receipts/CUR-20261219-001-v1-001.md",
+    "daily_pattern": "receipts/daily/YYYY-MM-DD.md",
+    "timezone": "Asia/Shanghai",
+    "scheduled_time": "16:00",
+    "scope": "仅限原监测任务。接入回执与日报各按键追加，其他路径只读。"
+  }
 }
