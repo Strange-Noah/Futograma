@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-19T04:28:51+08:00",
+  "updated_at": "2026-12-19T04:47:43+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261219-001",
   "next_task": "HIST-20261219-001",
@@ -38,13 +38,13 @@
       "instruction_commit": "5ef065a0006b97a783a00e7a4b802229590e2d5b",
       "status": "RUNNING",
       "supersedes": "HIST-20261218-002",
-      "latest_receipt": "receipts/HIST-20261219-001-v1-002.md",
+      "latest_receipt": "receipts/HIST-20261219-001-v1-003.md",
       "decision": "decisions/20261219-round4-resume.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "继续核对后续批次。写入者释放后登记已核实的地点时区及球员履历并按新父版本回放。"
+      "next_action": "核对模板生效、证据闭合、真实增量与剩余阻塞。已在执行，勿重复领取。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261219-001-v1-002.md"
+  "latest_receipt": "receipts/HIST-20261219-001-v1-003.md"
 }
