@@ -18,9 +18,38 @@ def allowance(previous, remaining, leads):
     return min(max(0,remaining-2),max(1,remaining//2+min(3,leads)-min(4,debt)))
 
 
+def scoped_proof(task,tasks):
+    """Receipt for the requested side only. Do not certify other sides or the provider response."""
+    if not task or task.get('task_type')!='ACQUIRE_SOURCE' or task.get('status')!='BLOCKED':return []
+    detail=task.get('result',{}).get('details',{})
+    if detail.get('parser')!='INCOMPLETE' or detail.get('outcome')!='FOUND' or not task.get('inputs'):return []
+    req,hints=task['inputs']
+    if req.get('provider')!='FotMob' or req.get('category')!='match' or req['url']!=task['entity']:return []
+    requested=set()
+    for h in hints:
+        if not h.get('match') or h.get('url')!=req['url'] or str(h.get('provider_match_id'))!=str(req['expected_ids']['match']):return []
+        units=h.get('units') or [h.get('unit')]
+        if not all(units):return []
+        requested.update((h['match'],u) for u in units)
+    proofs={}
+    for child in tasks:
+        if child.get('task_type')!='PARSE_EVIDENCE':continue
+        artifact=child.get('capture') or {}
+        archived=artifact.get('request')
+        if archived!=req and not (archived==dict(req,policy='ARCHIVE_ONLY') and req.get('policy')=='LIVE_ALLOWED'):continue
+        checked=child.get('result',{}).get('details',{})
+        if child['status']!='DONE' or checked.get('reason')!='ROSTER_IDENTITIES_MATCH':return []
+        pair=checked['match'],child['unit']
+        if (pair in proofs or checked['missing'] or checked['unexpected'] or not artifact.get('content_sha256')
+            or artifact['content_sha256']!=checked['source']):return []
+        proofs[pair]=child['task_id']
+    return sorted(proofs.values()) if requested and set(proofs)==requested else []
+
+
 def reconcile(cohort, tasks, past):
     live={x['task_id']:x for x in tasks}
     states={}
+    receipts={}
     for row in cohort['tasks']:
         key=row['id']
         if key in states:raise ValueError('DUPLICATE_RESERVATION')
@@ -29,6 +58,9 @@ def reconcile(cohort, tasks, past):
         if row.get('closed'):state='CLOSED'
         elif not t:state=past.get(key,'PENDING')
         elif t['status']=='DONE':state='SUPERSEDED' if t.get('transport')=='CACHE' else 'CLOSED'
+        elif (verified:=scoped_proof(t,tasks)):
+            state='SUPERSEDED'
+            receipts[key]=verified
         elif t.get('deferred_reason')=='REQUEST_BUDGET':state='BUDGET'
         elif t['status']=='RETRY' and t.get('attempts'):state='WAIT_SOURCE'
         elif t['status'] in ('BLOCKED','EXHAUSTED','CONFLICT') and (
@@ -39,7 +71,7 @@ def reconcile(cohort, tasks, past):
         elif t.get('deferred_reason') or t['status']=='BLOCKED':state='WAIT_SOURCE'
         else:state='PENDING'
         states[key]=state
-    return dict(ref=cohort['ref'],states=states,counts=dict(Counter(states.values())))
+    return dict(ref=cohort['ref'],states=states,counts=dict(Counter(states.values())),scoped_rosters=receipts)
 
 
 def distribute(previous,limit,windows,profiles,reports):
