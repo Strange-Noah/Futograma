@@ -3,6 +3,7 @@ import argparse,base64,hashlib,json,os,re,sqlite3,subprocess
 from pathlib import Path
 from datetime import datetime,timezone
 from squad_pipeline.core import ROOT,BASE
+from squad_pipeline.production_schedule import cron, ZONE
 from squad_pipeline.cloud.hosted_guard import require_hosted
 from squad_pipeline.cloud.github_store import GitHubStore
 REPORT_REF='production-reports'
@@ -35,11 +36,19 @@ def schedule_check(run, rows):
     from squad_pipeline.production_reliability import timeline, instant
     slot=timeline(run)['expected_trigger']
     earlier=[r for r in rows if r['event']=='schedule' and r['head_branch']=='main'
-             and r['id']!=run['id'] and r['created_at']<run['created_at']]
+             and r.get('run_attempt',1)==1 and r['id']!=run['id'] and r['created_at']<run['created_at']]
     if not slot or not earlier:
         return {'state':'NO_COMPARABLE_SLOT'}
     prior=max(earlier,key=lambda r:r['created_at'])
-    days=(instant(slot)-instant(timeline(prior)['expected_trigger'])).days
+    previous=timeline(prior)['expected_trigger']
+    if not previous:
+        return dict(state='NO_COMPARABLE_SLOT',prior=prior['id'])
+    # Adjacent plan dates can be only 16h17 apart across the clock change.
+    day=lambda s:instant(s).astimezone(ZONE).date()
+    days=(day(slot)-day(previous)).days
+    if days<=0:
+        return dict(state='AMBIGUOUS_SLOT',prior=prior['id'])
+
     return dict(state='SLOT_GAP' if days>1 else 'OBSERVED',prior=prior['id'],
                 missing_visible_slots=max(0,days-1),prior_conclusion=prior['conclusion'])
 
@@ -50,7 +59,10 @@ def enrich_timing(s,record):
         from squad_pipeline.production_reliability import timeline
         run=s.api('GET',s.base+'/actions/runs/'+str(record['run_id']))
         jobs=s.api('GET',s.base+'/actions/runs/'+str(record['run_id'])+'/jobs?per_page=100')
-        record=dict(record,timing=timeline(dict(run,jobs=jobs['jobs'])))
+        expression=os.environ.get('FUTOGRAMA_SCHEDULE')
+        if run['event']=='schedule' and expression:
+            run=dict(run,schedule=expression)
+        record=dict(record,schedule=run.get('schedule') or cron(),timing=timeline(dict(run,jobs=jobs['jobs'])))
         from squad_pipeline.production_reliability import freshness as policy_freshness
         failures=[step['name'] for job in jobs['jobs'] for step in job.get('steps',[])
                   if step.get('conclusion') in ('failure','timed_out','cancelled')]
@@ -136,7 +148,7 @@ def main():
                     item={k:row[k] for k in row.keys() if k in ('match_key','task_key','club_id','player_id','provider','provider_match_id','canonical_match_id','match_id','url','match_date','state','last_attempt_at','attempt_count','next_retry_at','failure_classification','escalation_status','last_error')};unresolved.append(dict(queue=table,**item))
         db.close()
     status='WAITING_FOR_FIRST_FORMAL_RUN' if waiting else ('COMPLETED_WITH_SOURCE_ISSUES' if detail.get('network_exit') else 'COMPLETED') if complete else 'OPERATION_SUCCEEDED' if args.job_conclusion=='success' and operation else 'FAILED_OR_INCOMPLETE'
-    report=dict(schema_version=1,run_id=run,run_attempt=attempt,workflow_url='https://github.com/Strange-Noah/Futograma-data/actions/runs/'+run,event=os.environ.get('GITHUB_EVENT_NAME'),mode=args.mode,started_at=start.get('started_at'),finished_at=utc(),workflow_conclusion=args.job_conclusion,status=status,collection_completed=complete,formal_ingestion=complete,application_code_commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),reporting_code_commit=os.environ.get('REPORTING_CODE_SHA'),before=start.get('current'),after=pointer['current'],data_commit=head,match_counts=counts,unchanged_definition='Existing accepted matches with identical facts; separately see actually checked club status counts',checked_club_status_counts=club.get('status_counts',{}) if args.mode=='update' else {},catalog_results=club.get('catalogs',[]) if args.mode=='update' else [],unresolved_source_issues=unresolved,remaining_unresolved_count=len(unresolved),snapshot_publication=dict(published=published,result=detail.get('status'),version=pointer['current']['version'],sha256=pointer['current']['database']['sha256']),recovery_or_retry_actions=dict(club_recovery=club.get('club_recovery',{}) if args.mode=='update' else {},policy='72-hour lookback + checkpoint catchup + durable due retries; quarantines not silently retried',missed_window_catchup=club.get('missed_window_catchup',[]),source_results=club.get('results',[]) if args.mode=='update' else []),next_scheduled_update_enabled=os.environ.get('SCHEDULER_ENABLED')=='true' and os.environ.get('FUTBOL_CLOUD_ENABLED')=='true' and os.environ.get('FUTBOL_AUTHORITY_HANDOVER')=='CONFIRMED',schedule='0 8 * * *',first_formal_run=os.environ.get('FUTOGRAMA_FIRST_FORMAL_RUN') or json.loads((ROOT/'ops/cloud/runtime.json').read_text())['first_formal_run'],site_publication=operation.get('site'),failure_phase='No successful cloud controller result' if not operation else None)
+    report=dict(schema_version=1,run_id=run,run_attempt=attempt,workflow_url='https://github.com/Strange-Noah/Futograma-data/actions/runs/'+run,event=os.environ.get('GITHUB_EVENT_NAME'),mode=args.mode,started_at=start.get('started_at'),finished_at=utc(),workflow_conclusion=args.job_conclusion,status=status,collection_completed=complete,formal_ingestion=complete,application_code_commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),reporting_code_commit=os.environ.get('REPORTING_CODE_SHA'),before=start.get('current'),after=pointer['current'],data_commit=head,match_counts=counts,unchanged_definition='Existing accepted matches with identical facts; separately see actually checked club status counts',checked_club_status_counts=club.get('status_counts',{}) if args.mode=='update' else {},catalog_results=club.get('catalogs',[]) if args.mode=='update' else [],unresolved_source_issues=unresolved,remaining_unresolved_count=len(unresolved),snapshot_publication=dict(published=published,result=detail.get('status'),version=pointer['current']['version'],sha256=pointer['current']['database']['sha256']),recovery_or_retry_actions=dict(club_recovery=club.get('club_recovery',{}) if args.mode=='update' else {},policy='72-hour lookback + checkpoint catchup + durable due retries; quarantines not silently retried',missed_window_catchup=club.get('missed_window_catchup',[]),source_results=club.get('results',[]) if args.mode=='update' else []),next_scheduled_update_enabled=os.environ.get('SCHEDULER_ENABLED')=='true' and os.environ.get('FUTBOL_CLOUD_ENABLED')=='true' and os.environ.get('FUTBOL_AUTHORITY_HANDOVER')=='CONFIRMED',schedule=cron(),first_formal_run=os.environ.get('FUTOGRAMA_FIRST_FORMAL_RUN') or json.loads((ROOT/'ops/cloud/runtime.json').read_text())['first_formal_run'],site_publication=operation.get('site'),failure_phase='No successful cloud controller result' if not operation else None)
     if os.environ.get('SOFTWARE_GATE')=='failure':
         report.update(failure_phase='SOFTWARE_VERIFICATION_FAILED',collection_completed=False,
                       remaining_unresolved_count=None)

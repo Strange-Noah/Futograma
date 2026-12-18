@@ -4,14 +4,17 @@ from datetime import datetime,timezone,timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from .core import ROOT
+from .production_schedule import PLAN
 TEMP={'TEMPORARY_SOURCE_INCOMPLETE','TEMPORARY_SOURCE_UNAVAILABLE'}
 CLASSES=TEMP|{'UNSUPPORTED_OR_UNKNOWN_COMPETITION','ROSTER_IDENTITY_CONFLICT','PARSER_OR_SCHEMA_REGRESSION','DATA_INTEGRITY_FAILURE'}
-DEFAULT={'initial_hours':24,'alternative_after_hours':72,'escalate_after_hours':168,'daily_hour':16,'timezone':'Asia/Shanghai','max_recent_days':7}
+DEFAULT={'initial_hours':24,'alternative_after_hours':72,'escalate_after_hours':168,'max_recent_days':7}
 DDL="""CREATE TABLE IF NOT EXISTS match_retry_queue(match_key TEXT PRIMARY KEY,club_id INTEGER,provider TEXT,provider_match_id TEXT,canonical_match_id TEXT,url TEXT,match_date TEXT,first_observed_at TEXT,match_completion_at TEXT,last_attempt_at TEXT,attempt_count INTEGER DEFAULT 0,failure_classification TEXT,evidence_json TEXT,next_retry_at TEXT,escalation_status TEXT,state TEXT,last_error TEXT,candidate_json TEXT,resolved_at TEXT);
 CREATE TABLE IF NOT EXISTS match_retry_history(event_id TEXT PRIMARY KEY,match_key TEXT,observed_at TEXT,attempt_token TEXT,result_json TEXT);
 CREATE INDEX IF NOT EXISTS match_retry_due ON match_retry_queue(state,next_retry_at);"""
 def policy():
- p=ROOT/'ops/cloud/retry-policy.json';return DEFAULT| (json.loads(p.read_text()) if p.is_file() else {})
+ p=ROOT/'ops/cloud/retry-policy.json'
+ settings=DEFAULT | (json.loads(p.read_text()) if p.is_file() else {})
+ return settings | {k:PLAN[k] for k in ('daily_hour','daily_minute','timezone')}
 def migrate(db):
  db.executescript(DDL)
  if not db.execute("SELECT 1 FROM sqlite_master WHERE name='live_tasks'").fetchone():return
@@ -29,7 +32,7 @@ def key(c):
  stable=c.get('catalog_provider_id') or c.get('provider_match_id') or c['url'].rstrip('/').rsplit('/',1)[-1]
  return hashlib.sha256(json.dumps([c['club_id'],c['provider'],str(stable)]).encode()).hexdigest()
 def next_slot(at,p):
- local=at.astimezone(ZoneInfo(p['timezone']));slot=local.replace(hour=p['daily_hour'],minute=0,second=0,microsecond=0)
+ local=at.astimezone(ZoneInfo(p['timezone']));slot=local.replace(hour=p['daily_hour'],minute=p['daily_minute'],second=0,microsecond=0)
  if slot<=local:slot+=timedelta(days=1)
  return iso(slot)
 def classify(result,candidate,at=None):

@@ -3,7 +3,7 @@
   "on": {
     "schedule": [
       {
-        "cron": "0 8 * * *"
+        "cron": "17 0 * * *"
       }
     ],
     "workflow_dispatch": {
@@ -87,7 +87,7 @@
         },
         {
           "name": "Apply delay-only first-run guard",
-          "run": "python -P - <<'PY'\nimport json,os\nfrom datetime import datetime\nfrom pathlib import Path\nfrom squad_pipeline.cloud.hosted_guard import require_hosted\nrequire_hosted()\np=Path('ops/cloud/runtime.json');settings=json.loads(p.read_text());requested=os.environ['FUTOGRAMA_FIRST_FORMAL_RUN']\nassert datetime.fromisoformat(requested)>=datetime.fromisoformat(settings['first_formal_run']), 'FIRST_RUN_GUARD_MAY_ONLY_BE_DELAYED'\nsettings['first_formal_run']=requested\np.write_text(json.dumps(settings,indent=2)+'\\n')\nprint('Effective first formal collection:',requested,'; regular daily schedule remains08:00UTC')\nPY"
+          "run": "python -P - <<'PY'\nimport json,os\nfrom datetime import datetime\nfrom pathlib import Path\nfrom squad_pipeline.cloud.hosted_guard import require_hosted\nrequire_hosted()\np=Path('ops/cloud/runtime.json');settings=json.loads(p.read_text());requested=os.environ['FUTOGRAMA_FIRST_FORMAL_RUN']\nassert datetime.fromisoformat(requested)>=datetime.fromisoformat(settings['first_formal_run']), 'FIRST_RUN_GUARD_MAY_ONLY_BE_DELAYED'\nsettings['first_formal_run']=requested\np.write_text(json.dumps(settings,indent=2)+'\\n')\nprint('Effective first formal collection:',requested,'; local schedule',settings['timezone'], '%02d:%02d' % (settings['daily_hour'],settings['daily_minute']))\nPY"
         },
         {
           "name": "Honor the authorized collection deadline",
@@ -194,6 +194,7 @@
   "env": {
     "EXPECTED_CODE_SHA": "__APPROVED_SHA__",
     "REPORTING_CODE_SHA": "__APPROVED_SHA__",
-    "REVIEWED_SOFTWARE": "__SOFTWARE_RECEIPT__"
+    "REVIEWED_SOFTWARE": "__SOFTWARE_RECEIPT__",
+    "FUTOGRAMA_SCHEDULE": "${{ github.event.schedule }}"
   }
 }

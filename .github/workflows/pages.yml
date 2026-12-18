@@ -4,7 +4,7 @@
     "workflow_dispatch": {},
     "schedule": [
       {
-        "cron": "30 8,9,10 * * *"
+        "cron": "47 0,1,2 * * *"
       }
     ]
   },

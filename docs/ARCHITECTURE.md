@@ -8,6 +8,8 @@ Read [AGENTS](../AGENTS.md) first. Authorized operators read the private data re
 2. `codex/historical-cloud-handoff-20261125:historical-handoff.json` selects the separate historical snapshot, code and checkpoint. Follow its matrix, acceptance and static delivery references for the requested scope. Compare the latest request and receipt to any older next-action text. Check running writers before resuming.
 3. Read older reports only to resolve a specific discrepancy. Keep permanent policy in AGENTS, implementation here, active state in private pointers and dated evidence with its original version.
 
+The [production schedule](../ops/cloud/runtime.json) uses Asia/Shanghai plan dates. From 2026-12-19, collection is due at 08:17 and the independent Pages opportunities are 08:47, 09:47 and 10:47. Check each installed workflow at the actual run head. See the [cutover procedure](ORDINARY_UPDATES.md) for the transition between the legacy Variable and the reviewed Git pin.
+
 ## Execution boundaries
 
 ```mermaid
@@ -73,13 +75,17 @@ The independent finalizer retains failure steps and publication age even when co
 
 ### Switching an approved production version
 
+Follow the [ordinary software update procedure](ORDINARY_UPDATES.md). Keep the reviewed application commit separate from its Pages configuration commit. Both production writers use the same bounded queue and the existing publication lock.
+
 1. Verify the signed-off software tree, exact CI and current data parent. Merge approved source first. Install the matching reviewed software in both private workflows without changing the snapshot or schedule. Keep the existing Pages pin.
 2. Wait for the new update to pass ingestion, validation and publication. Check the actual pointer-changing commit, database hash, software SHA, restored snapshot, operation receipt and the independent site transport. A workflow-only commit does not change the pointer version.
 3. Before switching Pages, run the existing build gate against the new pinned checkout and the exact transport bytes. Check for an in-flight deploy and re-read both refs. A scheduled run during the transition can still publish a matching old pair or fail closed before upload. A failed build leaves the previous public site in place. Never edit manifest fields to make them match.
-4. After matching data and transport are available, pin Pages to the same approved software SHA. Dispatch the separate deploy or verify the next natural publish. Independently compare the public manifest and browser hash. If only transport failed, recover it from the published database and repeat the gate. Restore an old Pages pin only with its matching data and transport.
+4. After matching data and transport are available, pin Pages to the same approved software SHA. Use the shared Git pin in the Pages workflow for publish and health, then verify the next natural publish. Independently compare the public manifest and browser hash. If only transport failed, recover it from the published database and repeat the gate. Restore an old Pages pin only with its matching data and transport.
 
 Count scheduled successes by the application SHA in update receipts. Check each data commit against transport and Pages readback. Keep coverage metrics separate. Manual runs and duplicate attempts never count as new scheduled slots.
 
 ### Supplemental club checks
+
+[Paired replay](../ops/cloud/paired_recovery.py) uses the same competition proof, identity reconciliation and fact writer as isolated recovery. It runs after primary collection, reserves only eligible tasks and checks archived evidence before transactional closure. An ordinary due cross-check group takes priority. Record deferrals and remaining time to human review.
 
 One due archive group shares the existing club request budget with the current window. Archive HTTP or transport failures keep the original evidence binding and use the existing due queue. A digest mismatch raises an Actions error annotation and quarantines affected work before parsing. Review the archive against its original binding before any authorized recovery. Integrity errors, contradictory identities and unsafe redirects remain blocking. Inspect the production receipt for deferred work, task errors and next retry times.

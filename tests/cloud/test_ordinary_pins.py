@@ -21,7 +21,7 @@ class OrdinaryPins(unittest.TestCase):
         render=lambda run,review:pins.render(self.sha,self.tree,[run],review)
         files=render(self.ci,self.review)
         self.assertEqual(len(files),2)
-        self.assertEqual(files['data-platform.yml']['on']['schedule'],[dict(cron='0 8 * * *')])
+        self.assertEqual(files['data-platform.yml']['on']['schedule'],[dict(cron='17 0 * * *')])
         for obj in files.values():
             self.assertEqual(obj['concurrency'],{'group':'futograma-data-authority-and-recovery',
                                                 'cancel-in-progress':False,'queue':'max'})

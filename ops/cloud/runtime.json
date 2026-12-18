@@ -1,7 +1,7 @@
 {
   "timezone": "Asia/Shanghai",
-  "daily_hour": 16,
-  "daily_minute": 0,
+  "daily_hour": 8,
+  "daily_minute": 17,
   "lookback_hours": 72,
   "first_formal_run": "2026-10-31T16:00:00+08:00",
   "background_desktop_permission": "NOT_APPLICABLE_GITHUB_HOSTED_RUNNER",
@@ -10,11 +10,31 @@
     "max_requests": 65,
     "directories": {
       "8456": "https://www.uefa.com/uefachampionsleague/clubs/52919--man-city/squad/",
-      "9823": "https://www.uefa.com/uefachampionsleague/clubs/50037--bayern-munchen/squad/",
-      "8636": "https://www.uefa.com/uefachampionsleague/clubs/50138--inter/squad/",
       "8634": "https://www.uefa.com/uefachampionsleague/clubs/50080--barcelona/squad/",
+      "8636": "https://www.uefa.com/uefachampionsleague/clubs/50138--inter/squad/",
+      "9823": "https://www.uefa.com/uefachampionsleague/clubs/50037--bayern-munchen/squad/",
       "9825": "https://www.uefa.com/uefachampionsleague/clubs/52280--arsenal/squad/",
       "9847": "https://www.uefa.com/uefachampionsleague/clubs/52747--paris/squad/"
     }
-  }
+  },
+  "effective_from": "2026-12-19",
+  "pages_hours": [
+    8,
+    9,
+    10
+  ],
+  "pages_minute": 47,
+  "schedule_history": [
+    {
+      "daily_hour": 16,
+      "daily_minute": 0,
+      "pages_hours": [
+        16,
+        17,
+        18
+      ],
+      "pages_minute": 30,
+      "through": "2026-12-18"
+    }
+  ]
 }
