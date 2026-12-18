@@ -223,3 +223,16 @@ class TestGradedV3(unittest.TestCase):
             cv.panel_receipt({'m':{'5':'starters'}},[],[],[])
         opportunities=[dict(domain='CLUB',canonical='m',player='5')]
         self.assertEqual(cv.panel_receipt({'m':{'5':'starters'}},opportunities,opportunities,[])['club_rows'],1)
+
+    def test_long_substitute_and_shared_clock(self):
+        roster={'1':{'name':'Long Family Name'},'2':{'name':'Player Two'}}
+        self.assertEqual(sheet.event_name([(144,637,'1 Long Family Name'),(128,637,'period')],637,True,roster),'1')
+        page=dict(marks=[(143,748,12,'swap'),(317,388,11,'swap')],
+                  text=[(160,751,'Substitution'),(282,380,"35' 40'"),(339,382,'2 Player Two'),(339,388,'1 Long Family Name')])
+        self.assertEqual(sheet.substitutions([page],False,roster),[{'in':'2','out':'1','minute':40}])
+
+    def test_fixture_route_requires_calendar_detail_agreement(self):
+        item=dict(day='2025-06-08',teams=['A','B'],score='1-1',url='https://www.11v11.com/matches/a-v-b-08-june-2025-123/')
+        raw=b'<h1>A v B, 08 June 2025</h1><tr><td>Score</td><td>1-1</td></tr><tr><td>Competition</td><td>International Friendly</td></tr><tr><td>Venue</td><td>Stadium, City</td></tr>Kick-off: 8.00pm local'
+        self.assertEqual(nt.historical_detail(raw,item,{'City':'Asia/Tbilisi'})['kickoff'],'2025-06-08T16:00:00+00:00')
+        with self.assertRaises(ValueError):nt.historical_detail(raw,dict(item,score='1-0'),{'City':'Asia/Tbilisi'})

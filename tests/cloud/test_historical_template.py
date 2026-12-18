@@ -81,6 +81,9 @@ class WholeUnit(unittest.TestCase):
         from ops.cloud.historical_coverage import execution
         findings=[dict(domain='CLUB',canonical=1,player=str(i),team='1',state='STARTER' if i<12 else 'UNUSED_SUBSTITUTE') for i in range(1,13)]
         original=dict(audit,resolutions=[dict(state='RESOLVED')],opportunities=findings,final_opportunities=findings,final_gaps=[])
+        from ops.cloud.historical_coverage import panel_receipt
+        original['panels']=panel_receipt({1:{str(i):True for i in range(1,13)}},findings,findings,
+                                          [['M',str(i),0] for i in range(1,13)])
         original['execution']=execution(original,range(1,13),[1],range(1,13),[1],1,self.freeze['freeze_sha256'],self.record['dependency'])
         write(path.parent/'audit-private.json',original)
         if not conflicts:
