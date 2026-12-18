@@ -298,16 +298,30 @@ def produce(db,checked,freezes,profiles):
         day=f['day']
         target=[]
         for side,label,role,minutes,binding in entries:
+            witness=None
             if binding is None and not any(normalized(name)==normalized(label) for _,name in players):
-                out.setdefault('unassigned',[]).append([day,f['teams'][side],label,f['native'],f['source']['sha256']])
-                continue
+                # Short forms require positive, evidence-bound same-team history plus
+                # a unique ID and an independently recorded club name.
+                candidates={p for p,n in players if n and len(n.split())>2 and normalized(n.split()[0]+' '+n.split()[-1])==normalized(label)}
+                linked={pid for pid in candidates if windows(day,pid) and db.execute("""
+                    SELECT 1 FROM international_appearances a JOIN football_teams t ON t.team_key=a.represented_team_key
+                    JOIN international_fact_evidence e ON e.match_id=a.match_id AND e.player_id=a.player_id
+                    WHERE a.player_id=? AND t.level=? AND t.display_name=? COLLATE NOCASE AND a.minutes>0 AND e.accepted=1""",
+                    (pid,f['level'],f['teams'][side])).fetchone() and any(normalized(x[0] or '')==normalized(label)
+                    for x in db.execute('SELECT DISTINCT source_name FROM squad_observations WHERE player_id=?',(pid,)))}
+                binding=short_name(label,players,linked)
+                if binding is None:
+                    out.setdefault('unassigned',[]).append([day,f['teams'][side],label,f['native'],f['source']['sha256']])
+                    continue
+                witness='CLUB_AND_NATIONAL_HISTORY'
             try:
-                witness=None
                 if binding is None and len(label.split())==1:
                     binding,witness=historical_name(db,players,checked,f,label,side)
                 if binding is not None and not witness and f.get('provider_id'):
                     pid=binding
                     require(any(p==pid for p,x in players),'UNKNOWN_PERSON')
+                elif witness=='CLUB_AND_NATIONAL_HISTORY':
+                    pid=binding
                 else:
                     pid=identity(label,players,binding)
                     require(len({p for p,x in players if normalized(x)==normalized(label)})==1,'AMBIGUOUS_CROSS_PROVIDER_NAME')
@@ -350,7 +364,7 @@ def produce(db,checked,freezes,profiles):
                 db.execute('SAVEPOINT national_person')
                 try:
                     change=write_fact(db,mid,pid,keys[side],day,native,role,minutes,proof,
-                                    'PLAYER_EVENT_TIMELINE' if f['provider']=='11v11' else
+                                    'PLAYER_EVENT_TIMELINE' if f['provider']=='11v11' and role!='NOT_IN_MATCHDAY_SQUAD' else
                                     'COMPLETE_MATCHDAY_SQUAD' if f['level']=='SENIOR' else 'OFFICIAL_PLAYER_HISTORY')
                 except (ValueError,sqlite3.IntegrityError) as exc:
                     db.execute('ROLLBACK TO national_person')
@@ -449,7 +463,11 @@ def career(row):
         try:
             match=re.fullmatch(r'https://www\.11v11\.com/matches/[a-z0-9-]+-(\d+)/',page['url'])
             require(match,'CAREER_DETAIL_ROUTE')
-            pair,date=lines['20'].removeprefix('# ').rsplit(', ',1)
+            def field(prefix):
+                vals=[v[len(prefix):].lstrip(' |') for v in lines.values() if v.startswith(prefix)]
+                require(len(vals)==1,'DETAIL_FIELD:'+prefix)
+                return vals[0]
+            pair,date=field('# ').rsplit(', ',1)
             day=datetime.strptime(date,'%d %B %Y')
             teams=pair.split(' v ')
             require(len(teams)==2 and teams.count(row['team'])==1 and record['index'] in routes(row['team'],day.year),'CALENDAR_SIDE')
@@ -457,15 +475,15 @@ def career(row):
             expected=[r for r in record['calendar'] if day.strftime('%d %b %Y') in r and '†'+pair+'】' in r]
             require(len(expected)==1,'DATE_OR_TEAM_PAIR')
             score=expected[0].split('|')[3].strip()
-            values=lines['22'].split('|')[-1].strip().split(' to ')
+            values=field('Score ').split(' to ')
             if len(values)==2:
                 require(values[1] in teams,'WINNER')
                 if values[1]==teams[1]:values[0]='-'.join(reversed(values[0].split('-')))
             require(values[0]==score and re.fullmatch(r'\d+-\d+',score),'SCORE')
-            cup=lines['24'].split('|')[-1].strip()
-            require(re.fullmatch(r'FIFA World Cup (?:[A-Za-z ]+ \d+(?:st|nd|rd|th) round group [A-Z]|South America qualifying)',cup),'REGULATION_GROUP_REQUIRED')
-            venue=lines['25'].split(', ')[-1]
-            clock=datetime.strptime(lines['30'],'Kick-off: %I.%M%p local')
+            cup=field('Competition ').rstrip(' -')
+            require(cup=='International Friendly' or re.fullmatch(r'FIFA World Cup (?:[A-Za-z ]+ \d+(?:st|nd|rd|th) round group [A-Z]|South America qualifying)',cup),'REGULATION_GROUP_REQUIRED')
+            venue=field('Venue ').split(', ')[-1]
+            clock=datetime.strptime(field('Kick-off: ').split(' . ')[0],'%I.%M%p local')
             dt=day.replace(hour=clock.hour,minute=clock.minute,tzinfo=ZoneInfo(row['zones'][venue]))
             kickoff=dt.astimezone(timezone.utc).isoformat()
             sections={}
@@ -482,16 +500,24 @@ def career(row):
             require(all(len(sections[k])==2 for k in ('Starting lineup:','Substitutions:','Cards:','On the bench:')),'MATCH_LAYOUT')
             xi=sections['Starting lineup:'][side]
             bench=sections['On the bench:'][side]
-            require(len(xi)==11 and sum('†'+label+'】' in x for x in xi+bench)==1,'UNBOUND_MATCHDAY')
-            require(not any(label in x for x in sections['Cards:'][side]),'CARD_REVIEW')
+            exclude=page.get('exclusion')
+            require(len(xi)==11 and sum('†'+label+'】' in x for x in xi+bench)==int(not exclude),'UNBOUND_MATCHDAY')
+            if exclude:
+                require(len(bench)==12 and len({x.split('†')[-1].split('】')[0] for x in xi+bench if '†' in x})==23
+                    and exclude['name']==label and exclude['opponent']==teams[1-side] and exclude['date']==day.date().isoformat()
+                    and ((exclude['reason']=='SUSPENSION' and re.fullmatch(r'https://snrtnews[.]com/fr/article/[a-z0-9-]+',exclude['url'])
+                    and any('ne participera pas' in x and 'cartons jaunes' in x for x in exclude['refs'])) or
+                    (exclude['reason']=='WITHDRAWN' and re.fullmatch(r'https://www[.]koreatimes[.]co[.]kr/(?:amp/)?sports/'+day.strftime('%Y%m%d')+r'/[a-z0-9-]+',exclude['url'])
+                    and any(normalized(label) in normalized(x) and 'sent home' in x for x in exclude['refs']))),'ABSENCE_NOT_CONFIRMED')
+            require(not any(label in x and not x.rstrip().endswith('| Y') for x in sections['Cards:'][side]),'CARD_REVIEW')
             swaps=[]
             for x in sections['Substitutions:'][side]:
-                m=re.fullmatch(r'(.+) for (.+?)\s*\|\s*(\d+)(?:\+\d+)?',x)
+                m=re.fullmatch(r'(.+?)\s+for\s+(.+?)(?:\s*\|\s*|\s{2,})(\d+)(?:\+\d+)?',x)
                 require(m,'SUBSTITUTION_FORMAT')
                 swaps.append((m[1],m[2],int(m[3])))
-            role,minutes=ledger_time(label,any('†'+label+'】' in x for x in xi),swaps,len(bench)>=7 and 0<len(swaps)<=5)
+            role,minutes=('NOT_IN_MATCHDAY_SQUAD',0) if exclude else ledger_time(label,any('†'+label+'】' in x for x in xi),swaps,len(bench)>=7 and 0<len(swaps)<=5)
             events.append(dict(provider='11v11',native=match[1],teams=teams,level='SENIOR',day=madrid(kickoff),
-                 kickoff=kickoff,competition='FIFA_WORLD_CUP_QUALIFYING:'+cup,duration=90,score=score,
+                 kickoff=kickoff,competition='INTERNATIONAL_FRIENDLY' if cup=='International Friendly' else 'FIFA_WORLD_CUP_QUALIFYING:'+cup,duration=90,score=score,
                  source=dict(row['source'],url=page['url'],asset=row['asset'],identity=who['url']),
                  provider_id=row['provider_id'],role=role,minutes=minutes,side=side,local_zone=row['zones'][venue]))
         except (ValueError,KeyError,IndexError) as exc:holds.append([page['url'],str(exc)])
@@ -753,6 +779,7 @@ def inspect_routes(requests,by_url,capture,db):
             report['key']=cache_key(item['label'],'SENIOR',lo,hi,ref['sha256'],'11v11')
             events=[x for x in events if lo<=x[0]<hi]
             report['external']=events
+            report['match_links']=match_links(raw,item['label'],lo,hi)
             existing=[list(x) for x in db.execute("""SELECT m.madrid_date,h.display_name,a.display_name,m.score
                 FROM international_matches m JOIN football_teams h ON h.team_key=m.home_team_key
                 JOIN football_teams a ON a.team_key=m.away_team_key WHERE h.level='SENIOR' AND a.level='SENIOR'
@@ -888,3 +915,27 @@ def combine_pages(pages):
         for row in page:
             require(dated.setdefault(row[0],row)==row,'SEASON_CONFLICT')
     return [dated[k] for k in sorted(dated)]
+
+def short_name(label,players,linked):
+    names=label.split()
+    if len(names)!=2 or min(map(len,names))<3:return None
+    candidates={pid for pid,name in players if name and len(name.split())>=2
+                and [normalized(name.split()[i]) for i in (0,-1)]==list(map(normalized,names))}
+    if len(candidates)==1 and candidates<=linked:return next(iter(candidates))
+
+
+def match_links(raw,label,start,end):
+    from urllib.parse import urljoin
+    result={}
+    for row in re.findall(rb'(?is)<tr\b[^>]*>(.*?)</tr>',raw):
+        cells=re.findall(rb'(?is)<td\b[^>]*>(.*?)</td>',row)
+        if len(cells)<4:continue
+        pair=flatten(cells[1]).split(' v ')
+        if len(pair)!=2 or label not in pair:continue
+        day=datetime.strptime(flatten(cells[0]),'%d %b %Y').date().isoformat()
+        if not start<=day<end:continue
+        for href in re.findall(rb'(?i)href=["\x27]([^"\x27]+)',cells[1]):
+            url=urljoin('https://www.11v11.com/',href.decode())
+            if not re.fullmatch(r'https://www\.11v11\.com/matches/[a-z0-9-]+-\d+/',url):continue
+            result[url]=dict(day=day,teams=pair,score=flatten(cells[3]).split()[0],provider='11v11',url=url)
+    return list(result.values())

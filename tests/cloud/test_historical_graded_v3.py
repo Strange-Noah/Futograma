@@ -125,3 +125,14 @@ class TestGradedV3(unittest.TestCase):
     def test_earned_priority(self):
         from ops.cloud.historical_allocation import detail_priority
         self.assertLess(detail_priority(9,'ACQUIRE_SOURCE',12),detail_priority(9,'DISCOVER_SOURCE',12))
+
+    def test_corroborated_short_name(self):
+        people=[(1,'First Middle Last'),(2,'Another Test')]
+        self.assertEqual(nt.short_name('First Last',people,{1}),1)
+        self.assertIsNone(nt.short_name('First Last',people,set()))
+        self.assertIsNone(nt.short_name('First Last',people+[(3,'First Other Last')],{1,3}))
+
+    def test_season_links(self):
+        html=b'<table><tr><td>25 Mar 2025</td><td><a href="/matches/alpha-v-beta-25-march-2025-321/">Alpha v Beta</a></td><td>D</td><td>0-0</td></tr></table>'
+        self.assertEqual(len(nt.match_links(html,'Alpha','2025-01-01','2025-07-01')),1)
+        self.assertFalse(nt.match_links(html.replace(b'/matches/',b'https://other.org/matches/'),'Alpha','2025-01-01','2025-07-01'))

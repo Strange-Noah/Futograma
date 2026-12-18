@@ -892,6 +892,23 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     pending.extend(t for t in scope_tasks if t['task_type']!='DISCOVER_SOURCE' and not t.get('catalogue_gap'))
     q.run(discover,dict(VERIFY_FIXTURE_SCOPE=fixture,VERIFY_NATIONAL_SCOPE=national,BUILD_ACCEPTANCE_PLAN=compile_plan,
                        RUN_AUDIT=review,RUN_ACCEPTANCE=accept),persist)
+    # Diagnostic only. Never copy, promote or adopt a blocked plan's audit output.
+    if not review_log and plans and int(os.environ.get('HIST_BATCH','0'))==0:
+        import tempfile
+        from ops.cloud.historical_delivery import runtime_report
+        key=min(plans,key=lambda k:(sum(plans[k]['national']['missing'].values()),k))
+        clock=time.monotonic()
+        item=dict(unit=key,round=1,source=current,mode='DIAGNOSTIC_ONLY')
+        review_log.append(item)
+        try:
+            with tempfile.TemporaryDirectory(dir=work) as tmp:
+                result,out,requests=runtime_report(candidate,matrix,key,handoff,config,Path(tmp)/'review.json',
+                     dict(dependency=plans[key]['dependency']),receipt,1,frozen=freezes[key],registrations=roles if key==registered else None)
+                item.update(audit=result['audit'],followup=result['audit_followup'],changed=out!=candidate)
+                followups[key]=requests
+        except (ValueError,sqlite3.Error,KeyError,TypeError,OSError) as exc:
+            item['error']=str(exc)[:180]
+        item['seconds']=round(time.monotonic()-clock,3)
     write(work/'foundation-hop-receipt.json',dict(rows=ledger))
     write(work/'coverage-obligations.json',{key:load(work/('scope-'+rec['national']['fingerprint']+'.json'))
                                         for key,rec in plans.items()})
@@ -944,7 +961,16 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     from ops.cloud.historical_inspection import inspect_scope,review_accepted,reconcile_queue
     with closing(sqlite3.connect(candidate.as_uri()+'?mode=ro',uri=True)) as check_db:
         report['scope_review']=inspect_scope(check_db,comparisons)
-    state['reviewed_sources']=exceptional['by_url']
+    state['reviewed_sources']={**prior.get('reviewed_sources',{}),**exceptional['by_url']}
+    children={}
+    for calendar in directory_diff:
+        missing=calendar.get('difference',{}).get('missing',[])
+        for detail in calendar.get('match_links',[]):
+            if nt.match_tuple(detail['day'],*detail['teams'],detail['score']) not in missing:continue
+            url=detail['url']
+            if url in state['reviewed_sources'] or any(str(row[1])==url.rstrip('/').split('-')[-1] for row in observed['fixtures']):continue
+            children[url]=dict(detail,parent=calendar['url'])
+    state['calendar_children']=list(children.values())
     report['dated_selections']=dated_audit
     track['foundations']['status']=f"SOURCE_READY_{report['source_ready']}_OF_{len(rows)}"
     report['allocation']=slots

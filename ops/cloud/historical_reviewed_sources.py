@@ -16,7 +16,7 @@ ROUTES={'www.thefa.com':r'/news/\d{4}/[a-z]{3}/\d{2}/[a-z0-9-]+','www.premierlea
         'www.southamptonfc.com':r'/en/news/article/[a-z0-9-]+',
         'www.manutd.com':r'/en/(?:news|matches/mens-team)/[a-z0-9-]+',
         'www.fff.fr':r'/equipe-nationale/joueur/\d+-[a-z0-9-]+/fiche\.html',
-        'www.11v11.com':r'/teams/[a-z-]+/tab/matches/season/\d{4}/',
+        'www.11v11.com':r'/(?:teams/[a-z-]+/tab/matches/season/\d{4}/|matches/[a-z0-9-]+-\d+/)',
         'www.uefa.com':r'/(?:newsfiles/(?:UNL|EURO|SuperCup|UCL)/\d{4}/\d+_FR\.pdf|uefanationsleague/news/[a-z0-9-]+/)'}
 
 
@@ -156,6 +156,7 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
     # First consume dated reports that can close multiple roster obligations.
     for item in source.get('sheets',[]):
         if item.get('day'):fetch(item['url'])
+    for detail in prior.get('calendar_children',[])[:3]:fetch(detail['url'])
     for url in source.get('discovery',[])[1:]:fetch(url)
     for url in source.get('single_finals',[]):
         fetch(url)
