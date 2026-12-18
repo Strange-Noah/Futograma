@@ -738,7 +738,10 @@ def season_rows(raw,label,year,lo,hi):
 
 def annual_binding(db,team,window,ref,raw):
     label,level=db.execute('SELECT display_name,level FROM football_teams WHERE team_key=?',(team,)).fetchone()
-    require(level=='SENIOR' and label.casefold()==ref['label'].casefold() and ref['url'] in routes(ref['label'],ref['year']),'SEASON_TEAM')
+    require(level=='SENIOR' and ref['url'] in routes(ref['label'],ref['year']),'SEASON_TEAM')
+    if label.casefold()!=ref['label'].casefold():
+        links=match_links(raw,ref['label'],window['start'],window['end_exclusive'])
+        require(calendar_team(db,ref['label'],links,window['start'],window['end_exclusive'])==team,'ANNUAL_ALIAS_ID')
     lo,hi=window['start'],window['end_exclusive']
     pages=[season_rows(raw,ref['label'],ref['year'],lo,hi)]
     for page in ref.get('adjacent',[]):
@@ -758,6 +761,10 @@ def annual_binding(db,team,window,ref,raw):
         zone=None
         row=db.execute('SELECT metadata_json FROM international_matches WHERE match_id=?',(mid,)).fetchone()
         if row:zone=json.loads(row[0] or '{}').get('local_zone')
+        if label.casefold()!=ref['label'].casefold():
+            # Only translate the side which has this exact team key.
+            ordered=db.execute('SELECT home_team_key,away_team_key FROM international_matches WHERE match_id=?',(mid,)).fetchone()
+            home,away=[ref['label'] if value==team else name for value,name in zip(ordered,(home,away))]
         pairs=[e for e in events if local_pair(e,[day,home,away,score,utc],zone)]
         require(len(pairs)==1,'SEASON_PAIR_OR_TIME:'+str(mid))
         key=match_tuple(*pairs[0])
@@ -778,24 +785,11 @@ def annual_refs(db,requests,by_url,capture):
     for url,item in requests.items():
         ref=by_url.get(url)
         if item['kind']!='annual' or not ref or not ref.get('sha256'):continue
-        teams=list(db.execute("SELECT team_key FROM football_teams WHERE display_name=? COLLATE NOCASE AND level='SENIOR' "
-                      "AND team_type='NATIONAL'",(item['label'],)))
-        if len(teams)==1:key=teams[0][0]
-        else:
-            raw=capture(ref['sha256']).read_bytes()
-            links=match_links(raw,item['label'],'1900-01-01','2100-01-01')
-            hits=[]
-            for event in links:
-                side=event['teams'].index(item['label'])
-                mid=event['url'].rstrip('/').split('-')[-1]
-                rows=db.execute("""SELECT m.home_team_key,m.away_team_key FROM international_matches m
-                     JOIN international_match_provider_ids i USING(match_id)
-                     WHERE i.provider='11v11' AND i.provider_match_id=? AND i.evidence_id IS NOT NULL""",(mid,))
-                hits.extend(x[side] for x in rows)
-            key=evidenced_team([t[0] for t in teams],hits)
-            if not key:continue
         path=str(capture(ref['sha256']))
+        links=match_links(capture(ref['sha256']).read_bytes(),item['label'],'1900-01-01','2100-01-01')
         for lo,hi in item.get('windows',[[item['start'],item['end_exclusive']]]):
+            key=calendar_team(db,item['label'],links,lo,hi)
+            if not key:continue
             refs.setdefault(key,[]).append(dict(ref,path=path,year=item['year'],
                           start=lo,end_exclusive=hi,provider='11v11',label=item['label']))
     return refs
@@ -1211,3 +1205,24 @@ def window_squads(entry,windows,start,end):
         if not row['days'] or any(not start<=d<end or not any(lo<=d<=hi for lo,hi in windows) for d in row['days']):return False
         covered.update(row['days'])
     return set(fixtures)==covered
+
+
+def calendar_team(db,label,links,start,end):
+    names={normalized(label)}
+    for aliases in ({'southkorea','korearepublic'},{'czechrepublic','czechia'}):
+        if names&aliases:names.update(aliases)
+    candidates={key:name for key,name in db.execute(
+        "SELECT team_key,display_name FROM football_teams WHERE level='SENIOR' AND team_type='NATIONAL'")
+        if normalized(name) in names}
+    if not candidates:return None
+    hits=[]
+    for event in links:
+        if not start<=event['day']<end or event['teams'].count(label)!=1:continue
+        side=event['teams'].index(label)
+        native=event['url'].rstrip('/').split('-')[-1]
+        rows=db.execute("""SELECT m.home_team_key,m.away_team_key FROM international_matches m
+            JOIN international_match_provider_ids i USING(match_id)
+            WHERE i.provider='11v11' AND i.provider_match_id=? AND i.evidence_id IS NOT NULL""",(native,))
+        hits.extend(x[side] for x in rows)
+    if hits:return evidenced_team(candidates,hits)
+    if len(candidates)==1 and next(iter(candidates.values())).casefold()==label.casefold():return next(iter(candidates))

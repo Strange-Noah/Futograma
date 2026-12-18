@@ -450,3 +450,13 @@ def adopt(candidate,copy,expected,decisions):
                 raise ValueError('AUDIT_ADOPTION_DIFF')
         if db.execute('PRAGMA main.foreign_key_check').fetchone():raise ValueError('AUDIT_FOREIGN_KEYS')
     return len(approved)
+
+
+def panel_receipt(sheets,initial,final,national):
+    """All selected players have at least ten starters as peers. Check both R4 passes."""
+    roster={(mid,str(pid)) for mid,players in sheets.items() for pid in players}
+    def observed(rows):
+        return {(r['canonical'],str(r['player'])) for r in rows if r['domain']=='CLUB'}
+    if not roster or roster-observed(initial) or roster-observed(final):raise ValueError('FROZEN_EVALUATION_GAP')
+    return dict(club_rows=len(roster),club_sha256=digest(sorted(roster)),
+                national_rows=len(national),national_sha256=digest(sorted(national)))

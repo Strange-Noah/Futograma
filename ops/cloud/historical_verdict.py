@@ -36,6 +36,10 @@ def verify(source,out,folder):
             or ex['windows']!=audit['official_window_count']):raise ValueError('AUDIT_SCOPE_MISMATCH')
         supplied=plan['national']
         actual=proof_rows(db,freeze,supplied['directories'],supplied.get('registration'),supplied['investigation'])
+        from ops.cloud.historical_coverage import panel_receipt
+        formal=[[mid,str(pid),minutes] for mid,pid,grade,minutes,_ in actual['coverage']['dispositions'] if grade=='FORMAL']
+        if original.get('panels')!=panel_receipt(clubs,original['opportunities'],original['final_opportunities'],formal):
+            raise ValueError('PREFLIGHT_AUDIT_PANEL_MISMATCH')
         if (actual['coverage']!=supplied['coverage'] or actual['missing'] or actual['conflicts'] or actual['sets']!=supplied['sets']
                 or summary(actual)['fingerprint']!=supplied['fingerprint']):
             raise ValueError('SCOPE_NOT_VERIFIED')

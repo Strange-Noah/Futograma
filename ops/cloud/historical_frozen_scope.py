@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 import datetime
 from squad_pipeline.international_store import digest
 from squad_pipeline.reconstruction.retained_adapter import RetainedAdapter
-from squad_pipeline.reconstruction.engine import SquadStatus
+from squad_pipeline.reconstruction.engine import SquadStatus,Membership
 from squad_pipeline.roster_policy import latest, roster_decision
 
 
@@ -91,6 +91,9 @@ class FrozenAdapter(RetainedAdapter):
                 self.window['end_exclusive']) - datetime.timedelta(days=1)).isoformat()):
             raise ValueError('FROZEN_REVIEW_WINDOW_CHANGED')
         members,fixtures,statuses,windows = super().discover(start,cutoff,mode)
+        self.formal_panel=sorted([s.canonical,str(s.player),s.minutes] for s in statuses
+                 if s.authority=='ACCEPTED_BASELINE' and s.canonical in {f.canonical for f in fixtures if f.domain=='NATIONAL'})
+        self.coverage['formal_panel_rows']=len(self.formal_panel)
         self.coverage['population']=sorted(self.frozen_players)
         self.coverage['observed']=sorted({int(s.player) for s in statuses if s.team==str(self.club_id)})
         self.coverage['membership_unconfirmed']=sorted(self.frozen_players-{int(m.player) for m in members if m.domain=='CLUB'})
@@ -98,11 +101,25 @@ class FrozenAdapter(RetainedAdapter):
         clubs = {f.canonical:f for f in fixtures if f.domain=='CLUB' and f.identity_basis=='ACCEPTED_CANONICAL'}
         if set(clubs) != set(self.sheets):
             raise ValueError('FROZEN_REVIEW_FIXTURE_SET_CHANGED')
+        from ops.cloud.historical_national import management
         count = 0
+        direct = []
         for mid,f in clubs.items():
             squad = self.sheets[mid]
             proof = self.baseline_receipt('Accepted full squad and frozen observed dates',
                 dict(match_id=mid,freeze_sha256=self.fingerprint,complete_squad=squad))
+            for player in sorted(squad):
+                if any(m.player==player and m.managed() and m.covers(f) for m in members):continue
+                if (player,mid,f.team) not in known:raise ValueError('FROZEN_STATUS_NOT_OBSERVED')
+                decision=management(self.db,self.club_id,int(player),f.on,self.dossiers,None)
+                if decision['cohort']=='EXCLUDED' or decision.get('status')=='RETURN_UNVERIFIED':
+                    raise ValueError('MATCHDAY_AND_MANAGEMENT_CONFLICT:'+mid+':'+player)
+                # Selection proves representation for this audit date only. Never
+                # create a management event or extend the player's tenure.
+                through=(datetime.date.fromisoformat(f.on)+datetime.timedelta(days=1)).isoformat()
+                members.append(Membership(player,f.team,'CLUB',f.level,f.on,through,
+                    'MATCHDAY_REPRESENTATIVE',(proof,),precision='VERIFIED_FROZEN_SQUAD_DAY_ONLY'))
+                direct.append([mid,player])
             for m in members:
                 key = (m.player,mid,f.team)
                 if (m.domain == 'CLUB' and m.team == f.team and m.managed() and m.covers(f)
@@ -110,7 +127,8 @@ class FrozenAdapter(RetainedAdapter):
                     statuses.append(SquadStatus(*key,'ABSENT_COMPLETE_SQUAD',None,(proof,),True,'ACCEPTED_BASELINE'))
                     known.add(key)
                     count += 1
-        self.coverage.update(verified_frozen_sheets=len(clubs),dated_absences=count)
+        self.coverage.update(verified_frozen_sheets=len(clubs),dated_absences=count,
+                             matchday_only_rows=len(direct),matchday_only_sha256=digest(sorted(direct)))
         return members,fixtures,statuses,windows
 
 

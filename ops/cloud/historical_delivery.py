@@ -700,6 +700,8 @@ def runtime_report(candidate, matrix, key, handoff, config, destination, request
                 db.commit()
             if frozen and request.get('dependency'):
                 from ops.cloud.historical_coverage import execution
+                from ops.cloud.historical_coverage import panel_receipt
+                audit['panels']=panel_receipt(adapter.sheets,audit['opportunities'],audit['final_opportunities'],adapter.formal_panel)
                 audit['execution']=execution(audit,frozen['player_ids'],list(adapter.sheets),
                      adapter.coverage['observed'],[r[0] for r in db.execute("""SELECT DISTINCT m.match_id FROM matches m
                      JOIN player_match_minutes p USING(match_id) WHERE p.club_id=? AND m.local_date BETWEEN ? AND ?""",
