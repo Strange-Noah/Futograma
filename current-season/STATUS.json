@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-19T04:06:27+08:00",
+  "updated_at": "2026-12-19T04:15:54+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261218-001",
   "next_task": "CUR-20261218-001",
@@ -46,6 +46,9 @@
     "daily_pattern": "receipts/daily/YYYY-MM-DD.md",
     "timezone": "Asia/Shanghai",
     "scheduled_time": "16:00",
-    "scope": "仅限原监测任务。接入回执与日报各按键追加，其他路径只读。"
+    "scope": "仅限原监测任务。接入回执与日报各按键追加，其他路径只读。",
+    "onboarding": "ACCEPTED",
+    "acceptance": "decisions/20261219-CUR-20261219-001-monitoring-acceptance.md",
+    "test_receipt_commit": "271f68356ca982c528405a1d199f625e858ee068"
   }
 }
