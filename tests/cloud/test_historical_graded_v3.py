@@ -248,3 +248,15 @@ class TestGradedV3(unittest.TestCase):
         a.pop('21')
         self.assertFalse(panel_witness(a,b,'New Player'))
         self.assertFalse(panel_witness(roster(30),b,'New Player'))
+
+    def test_youth_total_needs_all_dates_outside(self):
+        item=dict(provider='BeSoccer',kind='YOUTH_HISTORY',url='https://www.besoccer.com/player/example-67890',
+                  lines=[['U18',2022,2],['U20',2024,4]],totals={'U18':2,'U20':4})
+        outside=lambda:nt.outside_window(item,'2025-01-01','2025-07-01')
+        self.assertTrue(outside())
+        item['lines'][1][1]=2025
+        self.assertFalse(outside())
+        item['debut']=['U20','2025-11-03']
+        self.assertTrue(outside())
+        item['lines'].pop()
+        self.assertFalse(outside())

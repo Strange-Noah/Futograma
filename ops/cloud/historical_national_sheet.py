@@ -260,4 +260,4 @@ def panel_witness(roster,other,name):
                 and sum(x['role']=='bench' for x in panel.values())==12)
     if not complete(roster) or not complete(other):return False
     a,b=({normalized(p['name']) for p in row.values()} for row in (roster,other))
-    return (normalized(name) in b and national.exclusion_check(name,roster)=='NO_NAME_HIT' and len(a&b)>=11)
+    return (normalized(name) in b and national.exclusion_check(name,roster.values())=='NO_NAME_HIT' and len(a&b)>=11)
