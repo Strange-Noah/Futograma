@@ -1109,6 +1109,19 @@ def outside_window(item,start,end):
             if (kind!='YOUTH_TABLE' or days!=sorted(set(days),reverse=True) or len(item['played'])!=len(days)
                     or not all(type(x) is bool for x in item['played']) or not sum(item['played'])
                     or sum(item['played'])!=item['total']):return False
+        elif source=='BeSoccer' and kind=='YOUTH_HISTORY':
+            if not re.fullmatch(r'https://www\.besoccer\.com/player/[a-z0-9-]+-\d+',url):return False
+            sums={}
+            seen=set()
+            for level,year,caps in item['lines']:
+                if (not re.fullmatch('U(1[5-9]|2[0-3])',level) or (level,year) in seen or
+                        type(caps) is not int or caps<1 or type(year) is not int or year<1900):return False
+                seen.add((level,year))
+                sums[level]=sums.get(level,0)+caps
+                if str(year)+'-12-31'<start or str(year)+'-01-01'>=end:continue
+                debut,day=item.get('debut',[None,None])
+                if level!=debut or not day or parse(day,'%Y-%m-%d')<end or int(day[:4])!=year:return False
+            return bool(sums) and sums==item['totals']
         elif source=='RFEF' and kind=='U21_TABLE':
             if not re.fullmatch(r'https://rfef\.es/es/selecciones/jugadores/[a-z-]+-sub-21',url):return False
             days=[parse(d,'%d/%m/%Y') for d in item['lines']]
@@ -1163,6 +1176,18 @@ def targeted_survey(db,ref,pid,unit,windows):
     if not tokens(label)<=tokens(names[0][1]):return blocked('SURVEY_NAME')
     if entry['provider']=='FFF':
         bridge(entry,label,native)
+    elif entry['provider']=='BeSoccer':
+        if (not tokens(label)<=tokens(entry['title']) or
+            datetime.strptime(ident['birth'].split(': ')[-1],'%b %d, %Y')!=datetime.strptime(entry['birth'],'%d %B %Y')):
+            return blocked('YOUTH_IDENTITY')
+        if entry.get('debut'):
+            if (not re.fullmatch(r'https://www[.]psg[.]fr/en/players/[a-z0-9-]+',entry['club'])
+                or normalized(entry['title'])!=normalized(entry['club_name'])
+                or datetime.strptime(entry['club_birth'].replace('Sept ','Sep '),'%d %b %Y')!=datetime.strptime(entry['birth'],'%d %B %Y')):
+                return blocked('YOUTH_DEBUT_IDENTITY')
+        elif (not re.fullmatch(r'https://www[.]padovacalcio[.]it/[a-z-]+/',entry['club'])
+              or entry['totals']!=entry['club_totals'] or normalized(entry['title'])!=normalized(entry['canonical'])):
+            return blocked('YOUTH_CAP_SUMMARY')
     elif entry['provider'] in ('RFEF','11v11'):
         if not tokens(label)<=tokens(entry['title']):return blocked('SURVEY_TITLE')
         if entry['provider']=='11v11':
