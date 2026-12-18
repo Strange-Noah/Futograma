@@ -1,23 +1,23 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-19T03:56:11+08:00",
-  "onboarding": "AWAITING_CHAT",
+  "updated_at": "2026-12-19T04:01:49+08:00",
+  "onboarding": "ACCEPTED",
   "business_task": "HIST-20261218-002",
-  "next_task": null,
+  "next_task": "HIST-20261218-002",
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
       "instruction": "instructions/HIST-20261218-001.md",
       "instruction_commit": "2dbf3383bcdc541244606839c25a0579d6232fbc",
-      "status": "COMPLETED",
+      "status": "ACCEPTED",
       "supersedes": null,
       "latest_receipt": "receipts/HIST-20261218-001-v1-001.md",
-      "decision": "decisions/20261218-communication.md",
+      "decision": "decisions/20261219-onboarding-accepted.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "待历史决策 Chat 核验接入回执。"
+      "next_action": "接入验收完成，不再重复领取测试。"
     },
     "HIST-20261218-002": {
       "version": 1,
@@ -30,7 +30,7 @@
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "第四轮已到预算检查点。测试结束并由 Chat 验收后，按已有权限核对最新交接并仅恢复未完成工作。"
+      "next_action": "业务入口已恢复。收到业务启动要求后，核对权威交接、写入者、代码与资源余量，仅继续第四轮尚未完成的工作。"
     }
   },
   "latest_receipt": "receipts/HIST-20261218-001-v1-001.md"
