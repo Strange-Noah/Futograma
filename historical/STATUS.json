@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-19T04:17:21+08:00",
+  "updated_at": "2026-12-19T04:24:00+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261219-001",
   "next_task": "HIST-20261219-001",
@@ -36,15 +36,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261219-001.md",
       "instruction_commit": "5ef065a0006b97a783a00e7a4b802229590e2d5b",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "HIST-20261218-002",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/HIST-20261219-001-v1-001.md",
       "decision": "decisions/20261219-round4-resume.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "由所有者启动历史 Agent 后，先核验精确 CI 和最新检查点，再执行第四轮隔离批量回放与验收。"
+      "next_action": "跟踪已启动的单写入作业，核对到期队列、赛历差集、球员履历与审计补查。不得重复启动。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261218-001-v1-001.md"
+  "latest_receipt": "receipts/HIST-20261219-001-v1-001.md"
 }
