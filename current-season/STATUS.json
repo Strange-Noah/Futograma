@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "channel": "current-season",
+  "updated_at": "2026-12-18T21:16:01+08:00",
+  "onboarding": "AWAITING_AGENT",
+  "business_task": "CUR-20261218-001",
+  "next_task": "CUR-20261218-002",
+  "tasks": {
+    "CUR-20261218-001": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261218-001.md",
+      "instruction_commit": "2f28efa43950177a5daff602c9a965fb0461bdcc",
+      "status": "CHECKPOINT",
+      "supersedes": null,
+      "latest_receipt": null,
+      "decision": "decisions/20261218-communication.md",
+      "authority": [
+        "CURRENT",
+        "INSTALL-2"
+      ],
+      "next_action": "软件及调度已安装。复核新版正式采集、补录与传输，达标后续办独立 Pages 切换和公网验收。"
+    },
+    "CUR-20261218-002": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261218-002.md",
+      "instruction_commit": "2f28efa43950177a5daff602c9a965fb0461bdcc",
+      "status": "READY",
+      "supersedes": null,
+      "latest_receipt": null,
+      "decision": "decisions/20261218-communication.md",
+      "authority": [
+        "CURRENT",
+        "INSTALL-2"
+      ],
+      "next_action": "仅执行无副作用接入测试，写回执后停止。"
+    }
+  },
+  "latest_receipt": null
+}
