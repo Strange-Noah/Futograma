@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-19T04:01:49+08:00",
+  "updated_at": "2026-12-19T04:17:21+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261218-002",
-  "next_task": "HIST-20261218-002",
+  "business_task": "HIST-20261219-001",
+  "next_task": "HIST-20261219-001",
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -23,14 +23,27 @@
       "version": 1,
       "instruction": "instructions/HIST-20261218-002.md",
       "instruction_commit": "2dbf3383bcdc541244606839c25a0579d6232fbc",
-      "status": "CHECKPOINT",
+      "status": "SUPERSEDED",
       "supersedes": null,
       "latest_receipt": null,
       "decision": "decisions/20261218-communication.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "业务入口已恢复。收到业务启动要求后，核对权威交接、写入者、代码与资源余量，仅继续第四轮尚未完成的工作。"
+      "next_action": "由 HIST-20261219-001 承接原检查点，禁止重复领取。"
+    },
+    "HIST-20261219-001": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261219-001.md",
+      "instruction_commit": "5ef065a0006b97a783a00e7a4b802229590e2d5b",
+      "status": "READY",
+      "supersedes": "HIST-20261218-002",
+      "latest_receipt": null,
+      "decision": "decisions/20261219-round4-resume.md",
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "由所有者启动历史 Agent 后，先核验精确 CI 和最新检查点，再执行第四轮隔离批量回放与验收。"
     }
   },
   "latest_receipt": "receipts/HIST-20261218-001-v1-001.md"
