@@ -50,16 +50,19 @@ def assess(db,row,freeze,scope,config,code,approved,current):
     from ops.cloud.historical_coverage import proof_rows,summary
     refs=dict(config.get('team_directories',{}))
     from ops.cloud.historical_coverage import directory
+    alternatives={}
     for team,choices in config.get('annual_refs',{}).items():
         for alternate in choices:
             if any(alternate[k]!=freeze['unit'][k] for k in ('start','end_exclusive')):continue
             try:directory(db,team,freeze['unit'],alternate)
-            except (ValueError,TypeError,KeyError,OSError):continue
+            except (ValueError,TypeError,KeyError,OSError) as exc:
+                alternatives.setdefault(team,[]).append([alternate,str(exc)[:180]])
+                continue
             refs[team]=alternate
             break
     registration=config.get('dated_registrations',{}).get(unit)
     path=config.get('profile_directory')
-    investigation=dict(players=path,sha256=sha(local_path(path)) if path else None,
+    investigation=dict(alternatives=alternatives,calendar=config.get('calendar'),players=path,sha256=sha(local_path(path)) if path else None,
                        holds=[x for x in config.get('national_holds',[]) if unit in x['unit_keys']])
     raw=proof_rows(db,freeze,refs,registration,investigation)
     national=dict(summary(raw),team_keys=raw["teams"])

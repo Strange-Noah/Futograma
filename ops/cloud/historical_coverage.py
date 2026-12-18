@@ -142,6 +142,18 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
         path=local_path(directory_path)
         if sha(path)!=investigation['sha256']:raise ValueError('DIRECTORY_CHANGED')
         profiles=json.loads(path.read_bytes())
+    opportunities=[]
+    if (investigation or {}).get('calendar'):
+        from squad_pipeline.reconstruction.calendar import fifa_windows
+        from datetime import timezone
+        archive=local_path(investigation['calendar'])
+        try:
+            observed=datetime.fromtimestamp(archive.stat().st_mtime,timezone.utc).isoformat()
+            windows=fifa_windows(archive.read_bytes(),'https://inside.fifa.com/tournament-organisation/international-match-calendars',
+                         observed,start,(date.fromisoformat(end)-timedelta(days=1)).isoformat())
+            opportunities=sorted({(v.start,v.end) for v in windows})
+            coverage['r5']=dict(sha256=sha(archive),windows=[list(x) for x in opportunities])
+        except ValueError as exc:open_items.append(['R5_WINDOW_EVIDENCE',str(exc)[:100]])
     senior={r[0] for r in db.execute("SELECT team_key FROM football_teams WHERE level='SENIOR' AND team_type='NATIONAL'")}
     for issue in coverage['holds']:
         if issue['resolution']!='OPEN':continue
@@ -208,6 +220,9 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
                FROM international_matches WHERE ? IN (home_team_key,away_team_key) AND madrid_date>=? AND madrid_date<?
                ORDER BY madrid_date,match_id""",(team,start,end)))
         ref=(refs or {}).get(team)
+        failed=(investigation or {}).get('alternatives',{}).get(team,[])
+        if failed:coverage.setdefault('directory_checks',{})[team]=[[x['sha256'],message] for x,message in failed]
+        first_open=len(open_items)
         if all((pid,team,lo) in limited and level=='OBSERVATION_ONLY'
                for (pid,t),periods in links.items() if t==team for lo,hi,eid,token,level in periods):
             ref=None
@@ -220,6 +235,16 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
                 if any(delta.values()):open_items.append(['CALENDAR_DIFFERENCE',team,delta])
             except (ValueError,KeyError,TypeError,FileNotFoundError) as exc:
                 open_items.append(['INDEPENDENT_TEAM_CALENDAR',team,str(exc)[:100]])
+        if (len(open_items)>first_open and open_items[-1][0]=='INDEPENDENT_TEAM_CALENDAR'
+                and team in senior and opportunities and matches and not failed
+                and (len(open_items[-1])==2 or open_items[-1][2] in ('PAGE_END_UNPROVEN','WINDOW_NOT_COVERED'))):
+            # Alternate policy path. Each official window must be investigated.
+            # A directory with an actual discrepancy cannot be waived this way.
+            confirmed={mid for (mid,pid),fact in facts.items() if fact[0]==team and fact[2] is not None}
+            checked=[(mid,d) for mid,d,*_ in matches if mid in confirmed]
+            if len(checked)==len(matches) and all(any(lo<=d<hi for mid,d in checked) for lo,hi in opportunities):
+                open_items.pop()
+                coverage['investigations'].append([team,digest(checked),nt.classify('SENIOR',True,False,len(checked),False,False)])
         for mid,day,home,away,state,competition in matches:
             calendar.append([team,mid,day,home,away,state,competition,ref and ref['sha256']])
             if state not in ('COMPLETED','FINISHED') or not competition:open_items.append(['MATCH_SCOPE',mid])

@@ -192,7 +192,10 @@ def fixture(db,f):
     require(len(existing)<=1,'MULTIPLE_SAME_TEAM_FIXTURES')
     if existing:
         row=existing[0]
-        require([row['home_team_key'],row['away_team_key']]==keys and row['competition_key']==f['competition']
+        competition=row['competition_key']
+        compatible=competition==f['competition'] or (f['provider']=='11v11' and f['competition'].startswith('FIFA_WORLD_CUP_QUALIFYING:')
+            and re.fullmatch(r'(?:OFFICIAL_COMPETITION:)?(?:FIFA_)?WORLD_CUP_QUALIF(?:YING|IERS)(?::[A-Z_]+)?',competition or ''))
+        require([row['home_team_key'],row['away_team_key']]==keys and compatible
             and row['match_state'] in ('FINISHED','COMPLETED') and
             re.sub(r'\s+','',row['score'] or '').replace(':','-')==f['score'],'PHYSICAL_MATCH_CONFLICT')
         if f['kickoff']:
@@ -213,7 +216,7 @@ def fixture(db,f):
         extra_time_status=None if day_only else ('EXTRA_TIME' if f['duration']==120 else 'REGULATION'),
         identity_status='OFFICIAL_PROFILE_DATE_ONLY' if day_only else 'VERIFIED_OFFICIAL_REPORT',
         metadata_json=encoded(dict(policy=VERSION,source=source,shootout=f.get('shootout'),
-                        precision='FEDERATION_DATE' if day_only else 'UTC',level=f['level'])))
+                        precision='FEDERATION_DATE' if day_only else 'UTC',level=f['level'],local_zone=f.get('local_zone'))))
     return put_match(db,match,f['provider'],f['native'],eid),keys
 
 
@@ -330,7 +333,9 @@ def produce(db,checked,freezes,profiles):
                 participation(role,minutes,True)
                 target.append((pid,side,native,role,minutes,eligible,witness))
             except (ValueError,TypeError) as exc:out['held'].append([day,label,str(exc)])
-        if not target:return
+        if not target:
+            out.setdefault('unassigned_fixtures',[]).append([day,f['teams'],f['native']])
+            return
         db.execute('SAVEPOINT national_fixture')
         try:
             mid,keys=fixture(db,f)
@@ -431,10 +436,12 @@ def career(row):
             and re.fullmatch('https://www[.]fotmob[.]com/players/'+str(int(row['provider_id']))+'/[a-z0-9-]+',link['url']),
             'CAREER_IDENTITY_ROUTE')
     label=who['name'].split('】 ')[-1]
-    require(normalized(link['name'].split('# ')[-1])==normalized(label) and
+    native_name=normalized(link['name'].split('# ')[-1])
+    require((native_name==normalized(label) or (record.get('schema')=='STRUCTURED_MATCH_OBSERVATIONS_V1'
+             and native_name==normalized(label.split()[-1]) and len(label.split())>=2)) and
             sorted(map(normalized,label.split()))==sorted(map(normalized,row['name'].split())) and
             datetime.strptime(who['birth'].split('| ')[-1],'%d %B %Y')==datetime.strptime(
-            link['birth'].split(': ')[1],'%b %d, %Y'),'CAREER_PERSON')
+            link['birth'].split(': ')[-1],'%b %d, %Y'),'CAREER_PERSON')
     events=[]
     holds=[]
     for page in record['matches']:
@@ -456,7 +463,7 @@ def career(row):
                 if values[1]==teams[1]:values[0]='-'.join(reversed(values[0].split('-')))
             require(values[0]==score and re.fullmatch(r'\d+-\d+',score),'SCORE')
             cup=lines['24'].split('|')[-1].strip()
-            require(re.fullmatch(r'FIFA World Cup [A-Za-z ]+ \d+(?:st|nd|rd|th) round group [A-Z]',cup),'REGULATION_GROUP_REQUIRED')
+            require(re.fullmatch(r'FIFA World Cup (?:[A-Za-z ]+ \d+(?:st|nd|rd|th) round group [A-Z]|South America qualifying)',cup),'REGULATION_GROUP_REQUIRED')
             venue=lines['25'].split(', ')[-1]
             clock=datetime.strptime(lines['30'],'Kick-off: %I.%M%p local')
             dt=day.replace(hour=clock.hour,minute=clock.minute,tzinfo=ZoneInfo(row['zones'][venue]))
@@ -469,6 +476,9 @@ def career(row):
                     key=line[5:]
                     sections.setdefault(key,[]).append([])
                 elif key:sections[key][-1].append(line)
+            if 'Cards:' not in sections and record.get('schema')=='STRUCTURED_MATCH_OBSERVATIONS_V1':
+                require(not any(' | R' in v or ' | YR' in v for v in lines.values()),'CARD_REVIEW')
+                sections['Cards:']=[[],[]]
             require(all(len(sections[k])==2 for k in ('Starting lineup:','Substitutions:','Cards:','On the bench:')),'MATCH_LAYOUT')
             xi=sections['Starting lineup:'][side]
             bench=sections['On the bench:'][side]
@@ -476,14 +486,14 @@ def career(row):
             require(not any(label in x for x in sections['Cards:'][side]),'CARD_REVIEW')
             swaps=[]
             for x in sections['Substitutions:'][side]:
-                m=re.fullmatch(r'(.+) for (.+?)\s*\|\s*(\d+)',x)
+                m=re.fullmatch(r'(.+) for (.+?)\s*\|\s*(\d+)(?:\+\d+)?',x)
                 require(m,'SUBSTITUTION_FORMAT')
                 swaps.append((m[1],m[2],int(m[3])))
-            role,minutes=playing_time(label,any('†'+label+'】' in x for x in xi),swaps)
+            role,minutes=ledger_time(label,any('†'+label+'】' in x for x in xi),swaps,len(bench)>=7 and 0<len(swaps)<=5)
             events.append(dict(provider='11v11',native=match[1],teams=teams,level='SENIOR',day=madrid(kickoff),
                  kickoff=kickoff,competition='FIFA_WORLD_CUP_QUALIFYING:'+cup,duration=90,score=score,
                  source=dict(row['source'],url=page['url'],asset=row['asset'],identity=who['url']),
-                 provider_id=row['provider_id'],role=role,minutes=minutes,side=side))
+                 provider_id=row['provider_id'],role=role,minutes=minutes,side=side,local_zone=row['zones'][venue]))
         except (ValueError,KeyError,IndexError) as exc:holds.append([page['url'],str(exc)])
     return events,holds
 
@@ -604,7 +614,14 @@ def annual_binding(db,team,window,ref,raw):
     label,level=db.execute('SELECT display_name,level FROM football_teams WHERE team_key=?',(team,)).fetchone()
     require(level=='SENIOR' and label.casefold()==ref['label'].casefold() and ref['url'] in routes(ref['label'],ref['year']),'SEASON_TEAM')
     lo,hi=window['start'],window['end_exclusive']
-    events=season_rows(raw,ref['label'],ref['year'],lo,hi)
+    pages=[season_rows(raw,ref['label'],ref['year'],lo,hi)]
+    for page in ref.get('adjacent',[]):
+        from ops.cloud.historical_batch import local_path
+        from squad_pipeline.cloud.quality import sha
+        path=local_path(page['path'])
+        require(page['url'] in routes(label,page['year']) and sha(path)==page['sha256'],'SEASON_ADJACENT')
+        pages.append(season_rows(path.read_bytes(),label,page['year'],lo,hi))
+    events=combine_pages(pages)
     rows=db.execute("""SELECT m.match_id,m.madrid_date,h.display_name,a.display_name,m.score,m.kickoff_utc,m.match_state
              FROM international_matches m JOIN football_teams h ON h.team_key=m.home_team_key
              JOIN football_teams a ON a.team_key=m.away_team_key WHERE ? IN (m.home_team_key,m.away_team_key)
@@ -612,7 +629,12 @@ def annual_binding(db,team,window,ref,raw):
     mapped={}
     for mid,day,home,away,score,utc,status in rows:
         require(status in ('FINISHED','COMPLETED') and madrid(utc)==day,'UNVERIFIED_LOCAL_DATE')
-        key=match_tuple(day,home,away,score)
+        zone=None
+        row=db.execute('SELECT metadata_json FROM international_matches WHERE match_id=?',(mid,)).fetchone()
+        if row:zone=json.loads(row[0] or '{}').get('local_zone')
+        pairs=[e for e in events if local_pair(e,[day,home,away,score,utc],zone)]
+        require(len(pairs)==1,'SEASON_PAIR_OR_TIME:'+str(mid))
+        key=match_tuple(*pairs[0])
         require(key not in mapped,'AMBIGUOUS_ANNUAL_BINDING')
         mapped[key]=mid
     delta=compare([match_tuple(*x) for x in events],mapped.keys())
@@ -844,3 +866,25 @@ def survey(db,pid,record,start,end):
         return dict(player=pid,sha256=record['sha256'],provider_id=native,sections=sorted(history),
                     national=international.get('teamEntries') if isinstance(international,dict) else None)
     except (KeyError,IndexError,TypeError,ValueError,OSError,AttributeError):return None
+
+def ledger_time(label,starter,swaps,complete):
+    if not starter and not any(label in x[:2] for x in swaps):
+        require(complete,'SUBSTITUTIONS_UNVERIFIED')
+        return 'UNUSED_SUBSTITUTE',0
+    return playing_time(label,starter,swaps)
+
+
+def local_pair(external,official,zone):
+    day,home,away,score,utc=official
+    if utc and madrid(utc)!=day:return False
+    bound=day
+    if zone and utc:bound=datetime.fromisoformat(utc).astimezone(ZoneInfo(zone)).date().isoformat()
+    return match_tuple(*external)==match_tuple(bound,home,away,score)
+
+
+def combine_pages(pages):
+    dated={}
+    for page in pages:
+        for row in page:
+            require(dated.setdefault(row[0],row)==row,'SEASON_CONFLICT')
+    return [dated[k] for k in sorted(dated)]

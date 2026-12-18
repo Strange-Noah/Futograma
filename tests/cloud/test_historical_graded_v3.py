@@ -87,3 +87,26 @@ class TestGradedV3(unittest.TestCase):
     def test_no_partial_exclusion(self):
         self.assertEqual(nt.uncovered('2025-01-01','2025-07-01',[('2025-01-01','2025-02-01')]),
                          [['2025-02-01','2025-07-01']])
+
+    def test_same_date_only_with_zone(self):
+        event=['2025-06-10','Home','Visitors','1-0']
+        row=['2025-06-11','Home','Visitors','1-0','2025-06-11T00:45:00Z']
+        self.assertTrue(nt.local_pair(event,row,'America/Sao_Paulo'))
+        self.assertFalse(nt.local_pair(event,row,None))
+        self.assertFalse(nt.local_pair(event,[*row[:3],'0-0',row[4]],'America/Sao_Paulo'))
+
+    def test_bench_explicit(self):
+        self.assertEqual(nt.ledger_time('A',False,[('X','Y',90)],True),('UNUSED_SUBSTITUTE',0))
+        self.assertRaises(ValueError,nt.ledger_time,'A',False,[],False)
+        self.assertEqual(nt.ledger_time('A',False,[('A','B',74)],True),('SUBSTITUTE_USED',16))
+
+    def test_adjacent_seasons(self):
+        early=[['2024-09-01','H','V','1-0']]
+        late=[['2025-03-02','V','H','1-0']]
+        self.assertEqual(nt.combine_pages([early,early,late]),early+late)
+        self.assertRaises(ValueError,nt.combine_pages,[early,[['2024-09-01','H','V','0-1']]])
+
+    def test_uninvestigated_no_record(self):
+        self.assertEqual(nt.classify('SENIOR',False,False,0,False,False),'UNINVESTIGATED')
+        self.assertEqual(nt.classify('SENIOR',True,False,0,False,True),'UNRESOLVED_CONFLICT')
+        self.assertEqual(nt.classify('U19',True,False,0,False,False),'NO_RECORD_FOUND')
