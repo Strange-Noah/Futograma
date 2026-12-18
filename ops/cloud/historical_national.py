@@ -471,9 +471,18 @@ def career(row):
             'CAREER_IDENTITY_ROUTE')
     label=who['name'].split('】 ')[-1]
     native_name=normalized(link['name'].split('# ')[-1])
-    require((native_name==normalized(label) or (record.get('schema')=='STRUCTURED_MATCH_OBSERVATIONS_V1'
+    verified_variant=False
+    if record.get('schema')=='STRUCTURED_MATCH_OBSERVATIONS_V2' and native_name!=normalized(label):
+        anchor=record['club']
+        a,b=who['full'].split(),anchor['full'].split()
+        verified_variant=(len(a)>=4 and len(a)==len(b) and a[1:]==b[1:]
+             and who['city']==anchor['city'] and bool(who['city']) and who['birth']==anchor['birth']
+             and a[0]==label.split()[0] and b[0]==row['name'].split()[0] and label.split()[1:]==row['name'].split()[1:]
+             and native_name==normalized(row['name']) and all(x in a for x in label.split()) and all(x in b for x in row['name'].split())
+             and anchor['url']=='https://www.psg.fr/en/players/'+row['name'].lower().replace(' ','-'))
+    require((verified_variant or native_name==normalized(label) or (record.get('schema')=='STRUCTURED_MATCH_OBSERVATIONS_V1'
              and native_name==normalized(label.split()[-1]) and len(label.split())>=2)) and
-            sorted(map(normalized,label.split()))==sorted(map(normalized,row['name'].split())) and
+            (verified_variant or sorted(map(normalized,label.split()))==sorted(map(normalized,row['name'].split()))) and
             datetime.strptime(who['birth'].split('| ')[-1],'%d %B %Y')==datetime.strptime(
             link['birth'].split(': ')[-1],'%b %d, %Y'),'CAREER_PERSON')
     events=[]
@@ -492,9 +501,15 @@ def career(row):
             teams=pair.split(' v ')
             require(len(teams)==2 and teams.count(row['team'])==1 and record['index'] in routes(row['team'],day.year),'CALENDAR_SIDE')
             side=teams.index(row['team'])
-            expected=[r for r in record['calendar'] if day.strftime('%d %b %Y') in r and '†'+pair+'】' in r]
-            require(len(expected)==1,'DATE_OR_TEAM_PAIR')
-            score=expected[0].split('|')[3].strip()
+            if record.get('schema')=='STRUCTURED_MATCH_OBSERVATIONS_V2':
+                expected=[r for r in record['calendar'] if r['day']==day.date().isoformat()
+                       and r['teams']==teams and r['url']==page['url'] and r['provider']=='11v11']
+                require(len(expected)==1,'DATE_OR_TEAM_PAIR')
+                score=expected[0]['score']
+            else:
+                expected=[r for r in record['calendar'] if day.strftime('%d %b %Y') in r and '†'+pair+'】' in r]
+                require(len(expected)==1,'DATE_OR_TEAM_PAIR')
+                score=expected[0].split('|')[3].strip()
             values=field('Score ').split(' to ')
             if len(values)==2:
                 require(values[1] in teams,'WINNER')
@@ -514,7 +529,7 @@ def career(row):
                     key=line[5:]
                     sections.setdefault(key,[]).append([])
                 elif key:sections[key][-1].append(line)
-            if 'Cards:' not in sections and record.get('schema')=='STRUCTURED_MATCH_OBSERVATIONS_V1':
+            if 'Cards:' not in sections and record.get('schema') in ('STRUCTURED_MATCH_OBSERVATIONS_V1','STRUCTURED_MATCH_OBSERVATIONS_V2'):
                 require(not any(' | R' in v or ' | YR' in v for v in lines.values()),'CARD_REVIEW')
                 sections['Cards:']=[[],[]]
             require(all(len(sections[k])==2 for k in ('Starting lineup:','Substitutions:','Cards:','On the bench:')),'MATCH_LAYOUT')
@@ -573,6 +588,16 @@ def extract_profiles(folder,work,requests):
         require(path.is_relative_to(folder.resolve()),'EXTRACT_BOUNDARY')
         raw=path.read_bytes()
         require(hashlib.sha256(raw).hexdigest()==token,'EXTRACT_DIGEST')
+        if item['kind']=='career':
+            data=json.loads(raw)
+            if data.get('schema')=='STRUCTURED_MATCH_OBSERVATIONS_V2':
+                calendar=data['calendar_sha256']
+                require(re.fullmatch('[a-f0-9]{64}',calendar),'HISTORY_DIRECTORY_TOKEN')
+                page=next((ROOT/'.cloud').rglob(calendar+'.response'),None)
+                if not page or hashlib.sha256(page.read_bytes()).hexdigest()!=calendar:
+                    raise ValueError('HISTORY_DIRECTORY_CHANGED')
+                actual=match_links(page.read_bytes(),item['team'],'1900-01-01','2100-01-01')
+                require(all(x in actual for x in data['calendar']),'HISTORY_LINK_CHANGED')
         dest=work/(token+'.fact-lines')
         with dest.open('xb') as target:target.write(raw)
         profiles.append(dict(item,source=dict(url=item.get('url',url),sha256=token,method='PUBLIC_RENDERED_FACT_LINES_V1'),
@@ -688,6 +713,11 @@ def annual_binding(db,team,window,ref,raw):
     return sorted(mapped.values())
 
 
+def evidenced_team(candidates,hits):
+    unique=set(hits)
+    if len(unique)==1 and unique<=set(candidates):return next(iter(unique))
+
+
 def annual_refs(db,requests,by_url,capture):
     refs={}
     for url,item in requests.items():
@@ -695,8 +725,20 @@ def annual_refs(db,requests,by_url,capture):
         if item['kind']!='annual' or not ref or not ref.get('sha256'):continue
         teams=list(db.execute("SELECT team_key FROM football_teams WHERE display_name=? COLLATE NOCASE AND level='SENIOR' "
                       "AND team_type='NATIONAL'",(item['label'],)))
-        if len(teams)!=1:continue
-        key=teams[0][0]
+        if len(teams)==1:key=teams[0][0]
+        else:
+            raw=capture(ref['sha256']).read_bytes()
+            links=match_links(raw,item['label'],'1900-01-01','2100-01-01')
+            hits=[]
+            for event in links:
+                side=event['teams'].index(item['label'])
+                mid=event['url'].rstrip('/').split('-')[-1]
+                rows=db.execute("""SELECT m.home_team_key,m.away_team_key FROM international_matches m
+                     JOIN international_match_provider_ids i USING(match_id)
+                     WHERE i.provider='11v11' AND i.provider_match_id=? AND i.evidence_id IS NOT NULL""",(mid,))
+                hits.extend(x[side] for x in rows)
+            key=evidenced_team([t[0] for t in teams],hits)
+            if not key:continue
         path=str(capture(ref['sha256']))
         for lo,hi in item.get('windows',[[item['start'],item['end_exclusive']]]):
             refs.setdefault(key,[]).append(dict(ref,path=path,year=item['year'],
@@ -857,7 +899,13 @@ def severity(reason):
     return 'REVIEW'
 
 
-def issues(db,freezes,items):
+def superseded(issue,observed):
+    if issue.get('reason') not in ('POSSIBLE_SHEET_PLAYER','NO_REPORT_BINDING:'):return None
+    row=observed.get((issue.get('match_id'),issue.get('player_id')))
+    if row and row[0] in ('STARTER','SUBSTITUTE_USED','UNUSED_SUBSTITUTE') and row[1] is not None:return row[2]
+
+
+def issues(db,freezes,items,observed=None):
     roster={}
     for pid,name in db.execute('SELECT player_id,display_name FROM players WHERE display_name IS NOT NULL'):
         roster.setdefault(normalized(name),set()).add(pid)
@@ -891,10 +939,28 @@ def issues(db,freezes,items):
                    date=None,level=None,evidence_refs=[],resolution='OPEN')
         value.update(data)
         value.update(unit_keys=units,severity=severity(data['reason']))
+        closure=superseded(value,observed or {})
+        if closure:
+            value.update(resolution='REPLAYED_EXACT_PLAYER',evidence_refs=[closure])
         token=digest(value)
         value.update(issue_id=token,dependency_fingerprint=digest([VERSION,value]))
         records[token]=value
     return [records[k] for k in sorted(records)]
+
+
+def reviewed_history(entries,native,start,end):
+    """A positive, bounded historical span wholly outside the target. No inference from a missing section."""
+    from datetime import date
+    if not isinstance(entries,list):return False
+    try:
+        for item in entries:
+            lo=date.fromisoformat(item['startDate'][:10]).isoformat()
+            hi=date.fromisoformat(item['endDate'][:10]).isoformat()
+            if (str(item['participantId'])!=native or not item.get('teamId') or item.get('hasUncertainData')
+                or item.get('active') or not str(item.get('appearances','')).isdigit()
+                or int(item['appearances'])<=0 or lo>hi or not (hi<start or lo>=end)):return False
+    except (KeyError,TypeError,ValueError,AttributeError):return False
+    return True
 
 
 def survey(db,pid,record,start,end):
@@ -915,9 +981,12 @@ def survey(db,pid,record,start,end):
                 or not profile_label(db,pid,native,data['name'],rows[0][1]) or str(record['observed'])[:10]<end):return None
         history=data['careerHistory']['careerItems']
         if not history['senior']['teamEntries']:return None
-        international=next((history[k] for k in ('nationalTeam','national','international') if k in history),None)
+        international=next((history[k] for k in ('national team','nationalTeam','national','international') if k in history),None)
+        entries=international.get('teamEntries') if isinstance(international,dict) else None
+        summary=[{k:v.get(k) for k in ('participantId','teamId','teamName','startDate','endDate','active','appearances','hasUncertainData')}
+                 for v in entries] if isinstance(entries,list) else None
         return dict(player=pid,sha256=record['sha256'],provider_id=native,sections=sorted(history),
-                    national=international.get('teamEntries') if isinstance(international,dict) else None)
+                    national=summary,reviewed_empty=reviewed_history(entries,native,start,end))
     except (KeyError,IndexError,TypeError,ValueError,OSError,AttributeError):return None
 
 def ledger_time(label,starter,swaps,complete):
@@ -958,6 +1027,7 @@ def match_links(raw,label,start,end):
         if len(cells)<4:continue
         pair=flatten(cells[1]).split(' v ')
         if len(pair)!=2 or label not in pair:continue
+        if not re.fullmatch(r'\d{1,2} [A-Z][a-z]{2} \d{4}',flatten(cells[0])):continue
         day=datetime.strptime(flatten(cells[0]),'%d %b %Y').date().isoformat()
         if not start<=day<end:continue
         for href in re.findall(rb'(?i)href=["\x27]([^"\x27]+)',cells[1]):

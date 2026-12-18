@@ -32,6 +32,34 @@ def normalized(raw):
     return ' '.join(html.unescape(text).lower().replace('–','-').replace('‑','-').split())
 
 
+def rendered(item,url,kind):
+    if (item.get('url')!=url or item.get('kind')!=kind or not isinstance(item.get('lines'),list)
+        or not item['lines'] or not all(isinstance(x,str) and x.strip() for x in item['lines'])):
+        raise ValueError('RENDERED_SCOPE_MISMATCH')
+    return ' '.join(' '.join(item['lines']).lower().replace('–','-').replace('‑','-').split())
+
+
+def indexed_pairs(source,selected,work):
+    from hashlib import sha256
+    for pair in source.get('indexed_fixtures',[]):
+        target=pair['native']
+        if target in selected:continue
+        candidates=[r for r in source['fixtures'] if r['native']==target and str(r['competition'])=='132'
+                    and all(r[k]==pair[k]['url'] for k in ('result','clock'))]
+        if len(candidates)!=1:raise ValueError('UNREGISTERED_INDEXED_PAIR')
+        result={}
+        for kind in ('result','clock'):
+            item=pair[kind]
+            if approved_url(item['url'])!='www.thefa.com':raise ValueError('INDEXED_HOST')
+            rendered(item,item['url'],kind)
+            data=json.dumps(item,sort_keys=True,ensure_ascii=False).encode()
+            token=sha256(data).hexdigest()
+            path=work/(token+'.response')
+            with path.open('xb') as dest:dest.write(data)
+            result[kind]=dict(url=item['url'],sha256=token,method='INDEXED_OFFICIAL_LINES_V1')
+        selected[target]=result
+
+
 def result_pair(f,refs,body):
     pages={}
     for role in ('result','clock'):
@@ -39,7 +67,10 @@ def result_pair(f,refs,body):
         host=approved_url(ref['url'])
         path=body(ref['sha256'])
         if not path or sha(path)!=ref['sha256']:raise ValueError('OFFICIAL_REFERENCE_CHANGED')
-        pages[role]=(host,normalized(path.read_bytes()))
+        if ref.get('method')=='INDEXED_OFFICIAL_LINES_V1':
+            if host!='www.thefa.com' or str(f['competition_key'])!='132':raise ValueError('UNSUPPORTED_INDEXED_SOURCE')
+            pages[role]=(host,rendered(json.loads(path.read_bytes()),ref['url'],role))
+        else:pages[role]=(host,normalized(path.read_bytes()))
     host,report=pages['result']
     clock_host,clock=pages['clock']
     when=datetime.fromisoformat(instant(f['kickoff'])).astimezone(ZoneInfo('Europe/London'))
@@ -153,6 +184,7 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
         if item['provider']!='FotMob':raise ValueError('SOURCE_PROVIDER_CONFLICT')
         refs={role:fetch(item[role]) for role in ('result','clock')}
         if all(v and v.get('sha256') for v in refs.values()):selected[item['native']]=refs
+    indexed_pairs(source,selected,work)
     # First consume dated reports that can close multiple roster obligations.
     for item in source.get('sheets',[]):
         if item.get('day'):fetch(item['url'])

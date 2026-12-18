@@ -51,6 +51,12 @@ def bundle(root, candidate, parent, assets, writer, streamed=None):
                        parts=parts, added_bytes=writer.size, new_objects=len(additions))
 
 
+def archived_trials(manifest):
+    """Only historical intermediates. Never select live, reference or accepted snapshots."""
+    return {r['path']:r['sha256'] for r in manifest['files'] if r['path']!=manifest.get('candidate')
+            and __import__('re').fullmatch(r'\.cloud/[^/]+/batch-\d+/(?:ingestion|minutes)-\d+/candidate\.sqlite',r['path'])}
+
+
 def transport_objects(files):
     """These archives were downloaded to derive separately retained observations.
     They remain immutable members. Only a full restore needs materialized copies.
@@ -66,6 +72,7 @@ def restore(store, root, manifest, assets, streamed=None):
     streamed=streamed or {}
     if streamed:
         streamed.update(transport_objects(manifest['files']))
+        streamed.update(archived_trials(manifest))
     retained_files(manifest['files'],streamed,[])
     from ops.cloud.verify_historical_handoff import EvidenceArchiveReader, relative_path
     spec = manifest['evidence_archive']

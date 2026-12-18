@@ -26,3 +26,43 @@ class MissingClocks(unittest.TestCase):
         self.assertFalse(documented_pair(page,'Athletic Capital','Capital United'))
         self.assertFalse(documented_pair(page,'Athletic','Capital City'))
         self.assertFalse(documented_pair(page.replace('Formed:', 'Mention:'),'Athletic Capital','Capital City'))
+
+    def test_isolated_old_working_copies(self):
+        from ops.cloud.historical_layers import archived_trials
+        prefix='.cloud/historical-continuation-20261122/'
+        keys=[prefix+'batch-0073/ingestion-001/candidate.sqlite',
+              prefix+'batch-0072/minutes-001/candidate.sqlite',prefix+'batch-0078/minutes-001/candidate.sqlite',
+              prefix+'batch-0072/reference-001/reference.sqlite',prefix+'accepted/candidate.sqlite']
+        manifest=dict(candidate=keys[2],files=[dict(path=k,sha256='b'*64) for k in keys])
+        self.assertEqual(set(archived_trials(manifest)),set(keys[:2]))
+
+    def test_typed_indexed_observation(self):
+        from ops.cloud.historical_reviewed_sources import rendered
+        item=dict(url='https://www.thefa.com/news/2025/mar/12/example',kind='result',lines=['FA Cup','Red 0-0 Blue (4-3 pens)'])
+        self.assertIn('red 0-0 blue',rendered(item,item['url'],'result'))
+        with self.assertRaises(ValueError):rendered(item,item['url'],'clock')
+        with self.assertRaises(ValueError):rendered(item,item['url']+'2','result')
+
+    def test_exact_same_player_resolution(self):
+        from ops.cloud.historical_national import superseded
+        observed={('A',4):('STARTER',89,'evidence')}
+        issue=dict(match_id='A',player_id=4,reason='POSSIBLE_SHEET_PLAYER')
+        self.assertEqual(superseded(issue,observed),'evidence')
+        self.assertIsNone(superseded(dict(issue,player_id=5),observed))
+        self.assertIsNone(superseded(dict(issue,reason='PHYSICAL_MATCH_CONFLICT'),observed))
+
+    def test_same_external_matches_must_use_one_team_key(self):
+        from ops.cloud.historical_national import evidenced_team
+        self.assertEqual(evidenced_team(['a','b'],['b','b']), 'b')
+        self.assertIsNone(evidenced_team(['a','b'],['a','b']))
+        self.assertIsNone(evidenced_team(['a','b'],[]))
+        self.assertIsNone(evidenced_team(['a','b'],['c']))
+
+    def test_dated_history_does_not_turn_failed_search_into_absence(self):
+        from ops.cloud.historical_national import reviewed_history
+        records=[dict(teamId=10,participantId='41',appearances=3,startDate='2022-03-30',endDate='2023-06-17')]
+        self.assertFalse(reviewed_history(None,'41','2025-01-01','2025-07-01'))
+        self.assertTrue(reviewed_history(records,'41','2025-01-01','2025-07-01'))
+        self.assertFalse(reviewed_history(records,'42','2025-01-01','2025-07-01'))
+        self.assertFalse(reviewed_history(records,'41','2023-01-01','2023-07-01'))
+        self.assertFalse(reviewed_history([dict(records[0],endDate=None)],'41','2025-01-01','2025-07-01'))

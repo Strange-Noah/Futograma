@@ -189,7 +189,7 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
                  WHERE a.player_id=? AND t.level='SENIOR' AND m.madrid_date<?""",(pid,end)))
             if youth and not history:
                 conclusion='VERIFIED_FACTS_PARTIAL_COVERAGE'
-            elif record and record['national']==[] and not history:
+            elif record and record.get('reviewed_empty') and not history:
                 conclusion='NO_RECORD_FOUND'
             coverage['player_search'].append([pid,conclusion or 'UNINVESTIGATED',record,sorted(x[0] for x in history)])
         # An exclusion must survive all management event boundaries, including early returns.

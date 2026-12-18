@@ -448,7 +448,13 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
               'NON_IDEMPOTENT_NATIONAL_REPLAY')
         observed.update(replayed=len(replay['verified']),directories=directory_diff,
                         seconds=round(time.monotonic()-nt_start,3),source_seconds=source_seconds)
-        config['national_holds']=nt.issues(db,scope,[*held_national,*observed['held']])
+        resolved={}
+        for mid,pid,role,mins in replay['verified']:
+            row=db.execute("""SELECT a.participation_status,a.minutes,e.evidence_id FROM international_appearances a
+                JOIN international_fact_evidence e USING(match_id,player_id)
+                WHERE a.match_id=? AND a.player_id=? AND e.accepted=1 ORDER BY e.evidence_id LIMIT 1""",(mid,pid)).fetchone()
+            if row and row[0]==role and row[1]==mins:resolved[mid,pid]=tuple(row)
+        config['national_holds']=nt.issues(db,scope,[*held_national,*observed['held']],resolved)
         observed['issues']=config['national_holds']
         receipt('national-replay',matches=national_matches,rows=national_delta,minutes=national_minutes,
                 replayed=observed['replayed'],profiles=len(observed['profiles']),held=len(observed['held']))
