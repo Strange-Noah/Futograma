@@ -70,8 +70,30 @@ def bind(db,team,mid,pid,roster,side_name,day,reports):
         require(player['status']==status and minutes is not None and abs(player['minutes']-minutes)<=5,
                 'TEAMMATE_CONTRADICTION')
         corroborated.add(normalized(label))
-    require(len(corroborated)>=2,'UNCONFIRMED_TEAMMATES')
     distinctions=[]
+    if len(corroborated)<2:
+        # An official selection in the same window can identify this exact player
+        # even when the other internationals are outside the club's frozen cohort.
+        require(db.execute("""SELECT count(DISTINCT player_id) FROM verified_identity_links
+                  WHERE provider='FotMob' AND provider_player_id=?""",(native,)).fetchone()[0]==1,'NONUNIQUE_ID')
+        for record in reports:
+            other=record['date']
+            if not 0<abs((datetime.fromisoformat(day)-datetime.fromisoformat(other)).days)<=10:continue
+            panel=record['selection']
+            linked=db.execute("""SELECT a.match_id,a.participation_status,a.minutes FROM international_appearances a
+                JOIN international_matches m USING(match_id) WHERE a.player_id=? AND a.represented_team_key=?
+                AND m.madrid_date=? AND a.minutes>0 AND EXISTS(SELECT 1 FROM international_fact_evidence e
+                WHERE e.player_id=a.player_id AND e.match_id=a.match_id AND e.accepted=1)""",(pid,team,other)).fetchall()
+            if len(linked)!=1:continue
+            other_mid,role,minutes=linked[0]
+            try:side=verify_match(db,team,other_mid,other,panel,national.itinerary(record)['competition'])
+            except ValueError:continue
+            peer=panel['sides'][side]
+            if not panel_witness(roster,peer,name):continue
+            positive=next(p for p in peer.values() if normalized(p['name'])==normalized(name))
+            if positive['status']==role and positive['minutes']==minutes:
+                distinctions.append(dict(match=other_mid,date=other,identity=native,counterpart=record['source'],panel=digest(peer)))
+        require(distinctions,'UNCONFIRMED_TEAMMATES')
     for number,player in roster.items():
         parts=player['name'].split()
         if normalized(words[-1]) in normalized(player['name']):
@@ -228,3 +250,14 @@ def confirm_date(db,pid,team,day,checked):
          verification_status,evidence_id,date_precision) VALUES(?,?,?,?,?,?,?,?,?,?)""",
          (event,pid,team,day,end,day,'OFFICIAL_SELECTION_DAY','VERIFIED',eid,'EXACT_SINGLE_DAY'))
     return [pid,team,mid,day,end,eid]
+
+
+def panel_witness(roster,other,name):
+    if len(name.split())<2:return False
+    def complete(panel):
+        return (len(panel)==23 and len({normalized(r['name']) for r in panel.values()})==23
+                and sum(x['role']=='starters' for x in panel.values())==11
+                and sum(x['role']=='bench' for x in panel.values())==12)
+    if not complete(roster) or not complete(other):return False
+    a,b=({normalized(p['name']) for p in row.values()} for row in (roster,other))
+    return (normalized(name) in b and national.exclusion_check(name,roster)=='NO_NAME_HIT' and len(a&b)>=11)

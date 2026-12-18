@@ -444,6 +444,16 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         routed={**prior.get('reviewed_sources',{}),**exceptional['by_url']}
         zones=sources.get('national',{}).get('venue_zones',{})
         observed['child_details']=nt.consume_children(db,directory_diff,routed,capture,zones,scope)
+        if any(d['status']=='BOUND' for d in observed['child_details']):
+            new_matches={d['match'] for d in observed['child_details'] if d['status']=='BOUND'}
+            additions_by_team={}
+            for key,freeze in scope.items():
+                for group,pids in proof_rows(db,freeze)['sheet_requests']:
+                    if group[1] in new_matches:additions_by_team.setdefault(tuple(group),set()).update(pids)
+            if additions_by_team:
+                more,held_more=national_replay(db,sorted(additions_by_team.items()),exceptional['reports'],capture)
+                recovered_national.extend(more)
+                held_national.extend(held_more)
         config['annual_refs']=nt.annual_refs(db,national_requests,exceptional['by_url'],capture)
         national_matches,national_delta,national_minutes=nt.increment(db,prior_national)
         check(national_delta==len(recovered_national)+len(observed['accepted']),'NATIONAL_ROW_DIFFERENCE')
@@ -1063,6 +1073,10 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             calendar=(v.get('official_calendar') or {}).get('sha256'),
             bound_ids=[x['fixture']['provider_match_id'] for x in v['bound']],
             missing_ids=[x['fixture']['provider_match_id'] for x in v['missing_from_candidate']])
+            for k,v in comparisons.items()}
+    report['fixture_conflicts']={k:[dict(native=x['fixture']['provider_match_id'],kickoff=x['fixture']['kickoff'],
+            score=x['fixture'].get('score'),candidates=x['candidates'],source=x['source'].get('sha256'))
+            for x in v['conflicts'] if isinstance(x,dict) and 'fixture' in x and 'candidates' in x]
             for k,v in comparisons.items()}
     report['directory_diagnostics']={k:v.get('diagnostics',[]) for k,v in comparisons.items()}
     report['catalogues']={k:{name:len(v[name])for name in ('bound','missing_from_candidate','conflicts','unverified','unmatched_canonical')} for k,v in comparisons.items()}
