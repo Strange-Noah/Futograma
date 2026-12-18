@@ -12,7 +12,7 @@ RULES=('UNIQUE_FREEZE','DATED_MEMBERSHIP','NATIONAL_CALENDAR_CALLUPS_FACTS','R5_
 
 def policy():
     return dict(version='whole-unit-v3',adapter=sha(ROOT/'squad_pipeline/reconstruction/retained_adapter.py'),rules=digest(RULES),engine=sha(ROOT/'squad_pipeline/reconstruction/engine.py'),scripts={name:sha(Path(__file__).with_name(name+'.py'))
-        for name in ('historical_acceptance','historical_batch','historical_frozen_scope','historical_delivery','historical_verdict','historical_coverage','historical_catalogue','foundation_acceptance','historical_national','historical_national_sheet','historical_uefa_sheet','historical_reviewed_sources','historical_static','historical_controller','historical_layers','historical_membership','historical_match_report','historical_allocation')})
+        for name in ('historical_acceptance','historical_batch','historical_frozen_scope','historical_delivery','historical_verdict','historical_coverage','historical_catalogue','foundation_acceptance','historical_national','historical_national_sheet','historical_uefa_sheet','historical_reviewed_sources','historical_static','historical_controller','historical_layers','historical_membership','historical_match_report','historical_allocation','historical_routes','historical_squad_material')})
 
 
 def dependencies(db,window,freeze,calendar,evidence,rules,code):

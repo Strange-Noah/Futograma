@@ -168,6 +168,17 @@ def apply_side(db,mid,club,proof,raw):
     return reconcile(db,mid,club,sheet,source)
 
 
+def compatible_clock(old,status,value):
+    if old['participation_status'] not in (status,'BENCH_PARTICIPATION_UNKNOWN'):return False
+    if old['minutes'] is None or old['participation_status']=='BENCH_PARTICIPATION_UNKNOWN':
+        return all(old[k] in (None,value) for k in ('minutes','reported_minutes','derived_minutes'))
+    # Only check already resolved rows against the shared tolerance.
+    # They are never modified and the raw observations survive.
+    observations=[dict(provider='RETAINED_ACCEPTED',minutes=old[k],status=status)
+                  for k in ('minutes','reported_minutes','derived_minutes') if old[k] is not None]
+    return minute_policy.select(observations+[dict(provider='DERIVED_CLOCK',minutes=value,status=status)])['accepted']
+
+
 def reconcile(db,mid,club,sheet,source):
     date,state=db.execute('SELECT local_date,match_state FROM matches WHERE match_id=?',(mid,)).fetchone()
     require(state=='COMPLETED' and not db.execute('SELECT 1 FROM live_conflicts WHERE match_id=? AND NOT resolved',(mid,)).fetchone(),'MATCH_REVIEW')
@@ -179,9 +190,7 @@ def reconcile(db,mid,club,sheet,source):
         old=rows[pid]
         status=player['status']
         value=player['derived_minutes']
-        require(old['participation_status'] in (status,'BENCH_PARTICIPATION_UNKNOWN') and
-                old['minutes'] in (None,value) and old['reported_minutes'] in (None,value)
-                and old['derived_minutes'] in (None,value),'PRIOR_STATUS_OR_VALUE_CONFLICT')
+        require(compatible_clock(old,status,value),'PRIOR_STATUS_OR_VALUE_CONFLICT')
         if old['minutes'] is not None:
             continue
         old_evidence=json.loads(old['evidence_json'])

@@ -1987,7 +1987,8 @@ def run_delivery(request_path, entry_path, base_checkout):
         receipt.number = 1000 * int(os.environ.get("HIST_BATCH","1"))
     receipt('restore-start', evidence_bytes=handoff['evidence_asset']['size'])
     verified, adopted = stage(store, handoff, base_checkout, temp, automatic)
-    receipt('restore-done', evidence_files=verified['evidence_files'], streamed_snapshots=len(verified.get('streamed',{})),
+    receipt('restore-done', evidence_files=verified['evidence_files'], streamed_snapshots=sum(k.endswith('.sqlite') for k in verified.get('streamed',{})),
+            streamed_transport=sum(k.endswith('.tar.gz') for k in verified.get('streamed',{})),
             shared_bytes=verified.get('shared_bytes',0),transport_bytes=verified.get('transport_bytes',0),
             largest_assets=verified.get('largest_assets',[]))
     if verified['data_commit'] != parent:

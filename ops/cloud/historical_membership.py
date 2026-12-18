@@ -224,7 +224,18 @@ def registered_profiles(db,groups,assets,store,work,service):
     if eligible:
         tag=max(eligible,key=lambda k:(len(set(row[0] for row in eligible[k].values())),k))
         if assets[tag]['size']>64000000:raise ValueError('PROFILE_ARCHIVE_LIMIT')
-        archive=download(store,assets[tag],work/'directory.tar.gz')
+        # The same immutable input may serve several batches in this runner.
+        # Verify its bytes again, reuse the path and only retain one transport.
+        from squad_pipeline.cloud.quality import sha
+        cache=getattr(service,'_historical_profiles',{})
+        record=assets[tag]
+        archive=cache.get(record['sha256'])
+        if archive is None:
+            archive=download(store,record,work/'directory.tar.gz')
+            cache[record['sha256']]=archive
+            service._historical_profiles=cache
+        elif archive.stat().st_size!=record['size'] or sha(archive)!=record['sha256']:
+            raise ValueError('PROFILE_ARCHIVE_CHANGED')
         total=0
         with tarfile.open(archive,'r|gz')as package:
             for item in package:

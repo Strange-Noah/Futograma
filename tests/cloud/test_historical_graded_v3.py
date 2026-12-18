@@ -162,3 +162,13 @@ class TestGradedV3(unittest.TestCase):
         self.assertTrue(shareable('.cloud/history/'+key+'.response',key))
         for name in ('db.sqlite','index.json','raw.response','a'*64+'.response'):
             self.assertFalse(shareable('.cloud/'+name,key))
+
+    def test_archive_reuse_only_for_historical_transport(self):
+        from ops.cloud.historical_layers import transport_objects
+        digest='b'*64
+        base='.cloud/history/delivery-100003-review-3/'
+        names=[base+'a'*64+'/directory.tar.gz',base+'full-reports.tar.gz',
+               base+'x/directory.tar.gz',base+'senior-directory.json',
+               'other/delivery-1/'+'a'*64+'/directory.tar.gz',base+'review.sqlite']
+        rows=[dict(path=n,sha256=digest) for n in names]
+        self.assertEqual(transport_objects(rows),{n:digest for n in names[:2]})

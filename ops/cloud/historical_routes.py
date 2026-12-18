@@ -30,6 +30,20 @@ def match_number(url):
     return found[1]
 
 
+def bound_panel(players,roster):
+    """A missing stored shirt can only be resolved by the entire same-side, exact panel."""
+    remaining=set()
+    require(len(players)==len(roster) and len({p['shirt'] for p in players})==len(players),'SHEET_SCOPE')
+    result=[]
+    for p in players:
+        row=only((r for r in roster if r[1]==p['role'] and r[2] and normalized(r[2])==normalized(p['name'])
+                  and (r[3] in (None,'') or str(r[3])==str(p['shirt']))),'SQUAD_NUMBER')
+        require(row[0] is not None and row[0] not in remaining,'PLAYER_CONFLICT')
+        remaining.add(row[0])
+        result.append(dict(p,player_id=row[0]))
+    return result
+
+
 def match_side(db,mid,club,source,body):
     if hashlib.sha256(body).hexdigest()!=source['sha256']:
         raise ValueError('RETAINED_FIXTURE_DIGEST')
@@ -54,16 +68,29 @@ def match_side(db,mid,club,source,body):
         names=[canon(n.txt())for n in header.all('sdc-site-match-header__team-name-block-target')]
         require(len(names)==2 and score_fields('-'.join(scores))==score_fields(match['result'])
                 and instant(uk_datetime(header.one('sdc-site-match-header__detail-time').txt()))==instant(match['kickoff']),'HEADER_CONFLICT')
-        require(any(json.loads(x[0]).get('sha256')==source['sha256'] and json.loads(x[0]).get('source_identity_verified')
-                    for x in db.execute("select evidence_json from canonical_fixture_sources where match_id=? and domain='CLUB' and provider='Sky'",(mid,))),'UNVERIFIED_FIXTURE')
-        f=dict(match,home_team=names[0],away_team=names[1])
-        sheets=_sky_lineups(root,f,dict(source,path=source.get('path'),response_timestamp=source.get('acquired_at')))[1]
+        bound=any(json.loads(x[0]).get('sha256')==source['sha256'] and json.loads(x[0]).get('source_identity_verified')
+                    for x in db.execute("select evidence_json from canonical_fixture_sources where match_id=? and domain='CLUB' and provider='Sky'",(mid,)))
+        meta=dict(source,path=source.get('path'),response_timestamp=source.get('acquired_at'),http_status=source.get('http_status'))
+        if not bound:
+            from ops.cloud.historical_squad_material import SKY,ordered
+            from squad_pipeline.live_parse import sky_detail
+            native=SKY.fullmatch(source['url'])
+            require(native and not db.execute("""SELECT 1 FROM canonical_fixture_sources WHERE domain='CLUB'
+                    AND provider='Sky' AND match_id<>? AND (provider_match_id=? OR json_extract(evidence_json,'$.url')=?)""",
+                    (mid,native[1],source['url'])).fetchone(),'UNVERIFIED_FIXTURE')
+            f,sheets=sky_detail(text,meta)
+            row=only(db.execute("SELECT home_key,away_key FROM canonical_fixtures WHERE match_id=? AND domain='CLUB'",(mid,)),'CANONICAL_PAIR')
+            mapping={s+'_club_id':f[s+'_id'] for s in ('home','away')}
+            require(f['competition_id']==match['competition_id'] and f[side+'_id']==club and ordered(db,row,f,mapping),
+                    'ORDERED_COMPETITION_CONFLICT')
+            source=dict(source,identity_replayed=True,provider_match_id=native[1])
+        else:
+            f=dict(match,home_team=names[0],away_team=names[1])
+            sheets=_sky_lineups(root,f,meta)[1]
         selected=only((s for s in sheets if s['club_id']==club),'SHEET_SCOPE')
         require(selected['complete_events'] and not selected['issues'] and any(e['type']=='sub-on' for e in selected['events']),'INCOMPLETE_EVENTS')
-        for p in selected['players']:
-            row=only(db.execute('SELECT player_id,role,source_name FROM squad_observations WHERE club_id=? AND match_id=? AND shirt_number=?',(club,mid,p['shirt'])),'SQUAD_NUMBER')
-            require(row[1]==p['role'] and normalized(row[2])==normalized(p['name']),'PLAYER_CONFLICT')
-            players.append(dict(p,player_id=row[0]))
+        roster=list(db.execute('SELECT player_id,role,source_name,shirt_number FROM squad_observations WHERE club_id=? AND match_id=?',(club,mid)))
+        players=bound_panel(selected['players'],roster)
         require(sum(x['derived_minutes']for x in players)==990,'TEAM_TOTAL_REVIEW')
         source=dict(source,events=selected['events'],complete_events=True)
     else:

@@ -51,9 +51,21 @@ def bundle(root, candidate, parent, assets, writer, streamed=None):
                        parts=parts, added_bytes=writer.size, new_objects=len(additions))
 
 
+def transport_objects(files):
+    """These archives were downloaded to derive separately retained observations.
+    They remain immutable members. Only a full restore needs materialized copies.
+    """
+    import re
+    return {x['path']:x['sha256'] for x in files if re.fullmatch(
+        r'\.cloud/(?:[^/]+/)*delivery-\d+(?:-review-\d+)?/(?:[a-f0-9]{64}/directory|full-reports)\.tar\.gz',x['path'])
+        and '..' not in x['path'].split('/')}
+
+
 def restore(store, root, manifest, assets, streamed=None):
     import hashlib
     streamed=streamed or {}
+    if streamed:
+        streamed.update(transport_objects(manifest['files']))
     retained_files(manifest['files'],streamed,[])
     from ops.cloud.verify_historical_handoff import EvidenceArchiveReader, relative_path
     spec = manifest['evidence_archive']
