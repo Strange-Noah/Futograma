@@ -197,7 +197,7 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
                 continue
             coverage['interval_review'].append([pid,lo,hi,conclusion or ('MATCHDAY_SCOPE' if teams else 'UNINVESTIGATED'),
                 [x for x in searches if lo<=x[1]<hi]])
-        if investigation and not teams and not conclusion and not nt.confirmed_empty([pid],[x for x in coverage['excluded'] if x[0]==pid]) :
+        if investigation and not teams and not conclusion and nt.uncovered(start,end,[(x[1],x[2]) for x in coverage['excluded'] if x[0]==pid]):
             open_items.append(['PLAYER_HISTORY_REQUIRED',pid])
     membership=[]
     calendar=[]
@@ -295,7 +295,7 @@ def stable_receipt(audit,dependency,freeze):
     stages=['R1','R2','R5','R3_R4','R6']
     resolutions=audit['resolutions']
     ex=audit.get('execution')
-    if not ex and not resolutions:raise ValueError('UNPROVEN_EMPTY_AUDIT')
+    if not ex:raise ValueError('UNPROVEN_EMPTY_AUDIT')
     if ex:
         m=audit['metrics']
         if (execution(audit,ex['players'],ex['matches'],ex['players'],ex['matches'],ex['windows'],freeze,dependency)!=ex

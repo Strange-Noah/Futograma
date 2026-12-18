@@ -133,8 +133,14 @@ def substitutions(pages,home,roster):
                     (274<=a<=291 if home else 298<=a<=315) and "'" in s]
             # Only a substitution symbol inside the explicitly bounded
             # second-half stoppage column gets the nominal end minute.
-            if not clocks and len(pages)==1:
-                ends=[b for a,b,s in cells if 285<=a<=293 and s=="90'"]
+            # A duration such as 4'21'' is a period-end marker, not a clock.
+            if len(clocks)==1 and re.fullmatch(r"\d+'\d\d''",clocks[0][1]):
+                anchor=clocks[0][0]
+                ends=[s for a,b,s in cells if 283<=a<=293 and 10<=anchor-b<=20 and s in ("45'","90'","105'","120'")]
+                require(len(ends)==1,'PERIOD_BOUNDARY')
+                clocks=[(anchor,ends[0])]
+            if not clocks and page is pages[0]:
+                ends=[b for a,b,s in cells if 284<=a<=293 and s=="90'"]
                 added=[b for a,b,s in cells if 285<=a<=293 and re.fullmatch(r"[1-9]\d*'\d\d''",s)
                        and len(ends)==1 and 10<=b-ends[0]<=20]
                 if len(added)==1 and ends[0]<y-3<added[0]:

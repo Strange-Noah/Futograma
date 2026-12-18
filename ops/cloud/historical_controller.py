@@ -191,7 +191,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     for pid,items in profile_work.items():
         if pid not in prior_profiles:remaining_profiles.setdefault(pid,items)
     national_requests=nt.discover(sources.get('national',{}),sources)
-    report_urls=set(national_requests)|{x['url'] for x in sources.get('sheets',[])}|set(sources.get('single_finals',[]))
+    report_only=[u for u in national_requests if not u.startswith('extract:')]
+    report_urls=set(report_only)|{x['url'] for x in sources.get('sheets',[])}|set(sources.get('single_finals',[]))
     report_urls.update(x[role] for x in sources.get('fixtures',[]) for role in ('result','clock'))
     waiting=prior.get('report_windows',0)
     slots=pool.distribute(q.tasks.values(),service.client.budget-1,waiting,remaining_profiles,

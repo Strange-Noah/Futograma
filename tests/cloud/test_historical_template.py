@@ -68,16 +68,21 @@ class WholeUnit(unittest.TestCase):
         with closing(sqlite3.connect(self.source))as db:
             db.row_factory=sqlite3.Row
             evidence=proof_rows(db,self.freeze,refs)
-        national=dict(summary(evidence),sets=evidence['sets'],directories=refs)
+        national=dict(summary(evidence),sets=evidence['sets'],directories=refs,investigation=dict(holds=[]))
         self.record=dict(unit=self.unit,status='READY_TO_COMPILE',approval=policy(),national=national,
                    source_sha256=sha(self.source),code='a'*40,freeze=self.freeze['freeze_sha256'],missing=[],dependency='f'*64)
 
     def execute(self,conflicts=0):
         path=compile_acceptance_plan(self.record,self.source,self.freeze,self.work)
         audit=dict(stages=['R1','R2','R5','R3_R4','R6'],retained_calendar_supplied=True,official_window_count=1,
-                   resolution_states={'RESOLVED':1},metrics=dict(conflicts=conflicts,source_work_required=0,unperformed_paths=0))
+                   resolution_states={'RESOLVED':1},metrics=dict(conflicts=conflicts,source_work_required=0,unperformed_paths=0,
+                   opportunities=12,r4_triggers=1,resolved=1,accepted_challenges=0,pending=0,human_pending=0,final_gap_count=0))
         write(path.parent/'review.json',dict(source_ready=True,unit=self.unit,audit=audit))
-        write(path.parent/'audit-private.json',dict(audit,resolutions=[dict(state='RESOLVED')]))
+        from ops.cloud.historical_coverage import execution
+        findings=[dict(domain='CLUB',canonical=1,player=str(i),team='1',state='STARTER' if i<12 else 'UNUSED_SUBSTITUTE') for i in range(1,13)]
+        original=dict(audit,resolutions=[dict(state='RESOLVED')],opportunities=findings,final_opportunities=findings,final_gaps=[])
+        original['execution']=execution(original,range(1,13),[1],range(1,13),[1],1,self.freeze['freeze_sha256'],self.record['dependency'])
+        write(path.parent/'audit-private.json',original)
         if not conflicts:
             original=json.loads((path.parent/'audit-private.json').read_bytes())
             write(path.parent/'stable.json',stable_receipt(original,self.record['dependency'],self.freeze['freeze_sha256']))

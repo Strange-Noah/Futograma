@@ -75,3 +75,15 @@ class TestGradedV3(unittest.TestCase):
         from ops.cloud import historical_layers as hl
         self.assertRaises(ValueError,hl.reserve,10,5)
         self.assertIsNone(hl.reserve(10,10**9))
+
+    def test_red_and_period_clock(self):
+        squad={'9':dict(name='One Two')}
+        page=dict(text=[(220,649,'9 One Two'),(270,649,'YR'),(282,649,"81'")])
+        self.assertEqual(sheet.dismissals([page],True,squad,90)[0]['minute'],81)
+        self.assertFalse(sheet.dismissals([page],False,squad,90))
+        self.assertEqual(sheet.clock("90+4'"),90)
+        self.assertRaises(ValueError,sheet.clock,"4'21''")
+
+    def test_no_partial_exclusion(self):
+        self.assertEqual(nt.uncovered('2025-01-01','2025-07-01',[('2025-01-01','2025-02-01')]),
+                         [('2025-02-01','2025-07-01')])
