@@ -136,6 +136,19 @@ def read_side(db,mid,club,proof,raw):
     require(len(roster)==len(observed)==len({r['player_id'] for r in observed}),'SHEET_SCOPE')
     from pypdf import PdfReader
     pdf=PdfReader(io.BytesIO(raw),strict=True)
+    if len(pdf.pages)==2:
+        from ops.cloud.historical_uefa_sheet import panels,parse,club_side
+        try:
+            pages=panels(pdf)
+            require(any('Full Time Report' in s for x,y,s in pages[0]['text'] if y<131),'REPORT_HEADER')
+            parsed=parse(pages)
+            require(parsed['duration']==120 and parsed['score']==list(score_fields(match['result']).values()),'MATCH_RESULT')
+            players=club_side(parsed['sides'][side],roster)
+            source=dict(provider='UEFA',url=proof['report_url'],sha256=proof['report_sha256'],duration=120,
+                provider_match_id=key,side=side,events=parsed['events'][side],complete_events=True,
+                minute_convention='REGULATION_AND_EXTRA_TIME_EXCLUDING_SHOOTOUT',scope='EXISTING_IDENTITY_BOUND_ROWS_ONLY')
+            return dict(players=players),source
+        except (ValueError,KeyError,IndexError) as exc:raise Hold('FULL_REPORT:'+str(exc)) from exc
     if len(pdf.pages)==1 and round(pdf.pages[0].mediabox.width)==595:
         from ops.cloud.historical_bitmap import parse
         events=parse(pdf.pages[0],side,match,roster)

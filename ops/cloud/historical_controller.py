@@ -316,10 +316,10 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     def reopen(t):
         job=resume(t,dormant)
         if job['task_type'].endswith('_SOURCE'):
-            from ops.cloud.historical_allocation import score
+            from ops.cloud.historical_allocation import score,detail_priority
             data=material.get(t['task_id'])
             targets=data[1] if data else []
-            job['priority']=score(t['priority'],max(len(targets),t.get('reuse',1)),
+            job['priority']=score(detail_priority(t['priority'],t['task_type'],job.get('windows',0)),max(len(targets),t.get('reuse',1)),
                 t.get('distance',6),job.get('windows',0),job['attempts'],time.time()-job.get('waiting_since',time.time()))
         return job
     # Independent official admission is separate from provider acquisition. Resume from

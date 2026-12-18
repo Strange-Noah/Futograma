@@ -54,3 +54,8 @@ def distribute(previous,limit,windows,profiles,reports):
     people=min(available-official,3 if reports else 5) if profiles else 0
     return dict(profile=people,review=people+official,routine=limit-people-official,
                 total=limit,waiting=len(due),windows=windows)
+
+
+def detail_priority(base,kind,windows):
+    # Cap the adjustment. Ordinary age and retry rules remain in force.
+    return base-(min(18,2*windows) if kind=='ACQUIRE_SOURCE' else 0)

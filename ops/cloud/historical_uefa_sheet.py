@@ -178,3 +178,13 @@ def dismissals(pages,home,roster,duration):
             require(len(values)==1,'RED_CLOCK')
             cards.append(dict(player=m[1],minute=clock(values[0]),type=s))
     return cards
+
+def club_side(players,roster):
+    require(len(players)>11 and set(players)==set(roster),'CLUB_SHIRTS')
+    result=[]
+    for shirt,v in players.items():
+        row=roster[shirt]
+        require(v['role']==row['role'] and normalized(v['name'])==normalized(row['source_name']),'CLUB_SHEET_IDENTITY')
+        result.append(dict(player_id=row['player_id'],role=v['role'],status=v['status'],provider_key=shirt,derived_minutes=v['minutes']))
+    require(len(set(p['player_id'] for p in result))==len(result),'CLUB_DUPLICATE_PLAYER')
+    return result

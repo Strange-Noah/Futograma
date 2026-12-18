@@ -110,3 +110,18 @@ class TestGradedV3(unittest.TestCase):
         self.assertEqual(nt.classify('SENIOR',False,False,0,False,False),'UNINVESTIGATED')
         self.assertEqual(nt.classify('SENIOR',True,False,0,False,True),'UNRESOLVED_CONFLICT')
         self.assertEqual(nt.classify('U19',True,False,0,False,False),'NO_RECORD_FOUND')
+
+    def test_club_bound_ledger(self):
+        roster={str(i):dict(player_id=i,role='starters' if i<=11 else 'bench',source_name='Player '+str(i)) for i in range(1,13)}
+        players={k:dict(name=r['source_name'],role=r['role'],status='STARTER' if k!='12' else 'SUBSTITUTE_USED',
+                 minutes=90 if k not in ('1','12') else 50 if k=='1' else 40) for k,r in roster.items()}
+        self.assertEqual(len(sheet.club_side(players,roster)),12)
+        players['12']['name']='Another'
+        self.assertRaises(ValueError,sheet.club_side,players,roster)
+
+    def test_conflict_incomplete_club(self):
+        self.assertRaises(ValueError,sheet.club_side,{},{})
+
+    def test_earned_priority(self):
+        from ops.cloud.historical_allocation import detail_priority
+        self.assertLess(detail_priority(9,'ACQUIRE_SOURCE',12),detail_priority(9,'DISCOVER_SOURCE',12))
