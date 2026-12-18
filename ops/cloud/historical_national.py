@@ -214,7 +214,7 @@ def fixture(db,f):
         home_team_key=home,away_team_key=away,kickoff_utc=f['kickoff'],madrid_date=f['day'],
         competition_key=f['competition'],match_state='COMPLETED',score=f['score'],duration_minutes=f['duration'],
         extra_time_status=None if day_only else ('EXTRA_TIME' if f['duration']==120 else 'REGULATION'),
-        identity_status='OFFICIAL_PROFILE_DATE_ONLY' if day_only else 'VERIFIED_OFFICIAL_REPORT',
+        identity_status='OFFICIAL_PROFILE_DATE_ONLY' if day_only else 'VERIFIED_PROVIDER_RECORD' if f['provider']=='11v11' else 'VERIFIED_OFFICIAL_REPORT',
         metadata_json=encoded(dict(policy=VERSION,source=source,shootout=f.get('shootout'),
                         precision='FEDERATION_DATE' if day_only else 'UTC',level=f['level'],local_zone=f.get('local_zone'))))
     return put_match(db,match,f['provider'],f['native'],eid),keys
@@ -240,7 +240,7 @@ def write_fact(db,mid,pid,own,day,native,role,minutes,proof,scope):
     claim=dict(match_id=mid,player_id=pid,represented_team_key=own,minutes=minutes,
         participation_status=role,evidence_scope=scope,minutes_precision=('DERIVED_CLOCK' if entered else 'EXPLICIT_NONPARTICIPATION' if minutes==0
                 else 'OFFICIAL_REPORTED' if direct else 'DERIVED_CLOCK'),
-        verification_status='VERIFIED_OFFICIAL_RECORD',revision=1,metadata_json=encoded(dict(source=proof,policy=VERSION)))
+        verification_status='VERIFIED_PROVIDER_RECORD' if proof.get('provider')=='11v11' else 'VERIFIED_OFFICIAL_RECORD',revision=1,metadata_json=encoded(dict(source=proof,policy=VERSION)))
     if minutes or entered:claim['reported_minutes' if direct else 'derived_minutes']=minutes
     if role!='PLAYED_ROLE_UNKNOWN':
         require(select([dict(status=role,minutes=minutes,provider='OFFICIAL_REPORTED' if direct else 'DERIVED_CLOCK')])['accepted'],
@@ -252,7 +252,7 @@ def write_fact(db,mid,pid,own,day,native,role,minutes,proof,scope):
     eid=evidence(db,proof,scope,'RENDERED_FACT_LINES_VERIFIED' if proof.get('method') else 'RAW_RESPONSE_VERIFIED')
     require(put_appearance(db,claim),'WRITE_CONFLICT')
     db.execute('INSERT INTO international_fact_evidence VALUES(?,?,?,?,?,?,?)',
-               (mid,pid,eid,'lineup_and_minutes',encoded(claim),1,'OFFICIAL_RECORD'))
+               (mid,pid,eid,'lineup_and_minutes',encoded(claim),1,claim['verification_status']))
     require(not put_appearance(db,claim),'NON_IDEMPOTENT_FACT')
     return [mid,pid,eid,role,minutes]
 
@@ -375,7 +375,7 @@ def produce(db,checked,freezes,profiles):
                 db.execute('SAVEPOINT national_person')
                 try:
                     change=write_fact(db,mid,pid,keys[side],day,native,role,minutes,proof,
-                                    'PLAYER_EVENT_TIMELINE' if f['provider']=='11v11' and role!='NOT_IN_MATCHDAY_SQUAD' else
+                                    'PLAYER_EVENT_TIMELINE' if f['provider'] in ('11v11','RFS') and role!='NOT_IN_MATCHDAY_SQUAD' else
                                     'COMPLETE_MATCHDAY_SQUAD' if f['level']=='SENIOR' else 'OFFICIAL_PLAYER_HISTORY')
                 except (ValueError,sqlite3.IntegrityError) as exc:
                     db.execute('ROLLBACK TO national_person')
@@ -460,11 +460,56 @@ def playing_time(name,starter,swaps):
     return ('STARTER' if starter else 'SUBSTITUTE_USED'),end-start
 
 
+def bounded_caps(records,start,end):
+    days=[datetime.fromisoformat(d).date().isoformat() for d,_ in records]
+    numbers=[i for _,i in records if i is not None]
+    require(days and days==sorted(set(days)) and days[0]<start<end<=days[-1] and numbers
+            and all(type(n) is int and n>0 for n in numbers)
+            and numbers==list(range(numbers[0],numbers[-1]+1)),'UNPROVEN_CAP_WINDOW')
+    return [d for d,n in records if start<=d<end and n is not None]
+
+
+def federation_caps(row,record):
+    dates=bounded_caps(record['caps'],row['start'],row['end_exclusive'])
+    link=record['identity']
+    require(re.fullmatch(r'https://www\.100bombardirov\.ru/intl/ru/player/[a-z_]+\.\d+\.htm',record['archive'])
+            and re.fullmatch(r'https://www\.fotmob\.com/players/'+str(int(row['provider_id']))+r'/[a-z0-9-]+',link['url'])
+            and normalized(link['name'])==normalized(row['name']),'CROSS_PROVIDER_PLAYER')
+    require(dates and dates==[g['date'] for g in record['games']],'UNVERIFIED_CAP')
+    result=[]
+    for g in record['games']:
+        game=re.fullmatch(r'https://www\.rfs\.ru/match/(\d+)',g['source'])
+        d=datetime.fromisoformat(g['date'])
+        names=g['name'].lower().translate(str.maketrans('абвгдежзийклмнопрстуфыэ','abvgdejziyklmnoprstufye'))
+        require(game and g['teams'][0]==row['team']=='Russia' and g['teams'][1]!='Russia'
+               and g['role']=='Стартовый состав' and g['first']==1 and g['last']==90
+               and [g['date'],g['cap']] in record['caps'] and g['competition']=='International friendly'
+               and g['position']=='к/вр' and link['position']=='keeper' and normalized(names)==normalized(link['name'])
+               and re.fullmatch(r'\d+-[а-яё]+-\d{4}',g['birth']),'FEDERATION_IDENTITY')
+        day,month,year=g['birth'].split('-')
+        require(datetime(int(year),'янв фев мар апр май июн июл авг сен окт ноя дек'.split().index(month)+1,int(day))
+                ==datetime.strptime(link['birth'],'%b %d, %Y'),'PLAYER_BIRTH')
+        require(g['details']=='https://www.100bombardirov.ru/intl/friend/'+d.strftime('%Y/match/%Y.%m.%d.')+
+                '__'.join(x.lower().replace(' ','_') for x in g['teams'])+'.htm'
+                and re.fullmatch(r'\d+:\d+',g['score']) and g['local_date']==str(d.day)+' '+
+                'января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split()[d.month-1]+' '+str(d.year),
+                'CAP_FIXTURE')
+        stamp=datetime.strptime(g['date']+' '+g['time'],'%Y-%m-%d %H:%M мск').replace(tzinfo=ZoneInfo('Europe/Moscow'))
+        kickoff=stamp.astimezone(timezone.utc).isoformat()
+        result.append(dict(provider='RFS',native=game[1],teams=g['teams'],level='SENIOR',day=madrid(kickoff),
+             kickoff=kickoff,competition='INTERNATIONAL_FRIENDLY',duration=90,score=g['score'].replace(':','-'),
+             source=dict(row['source'],url=g['source'],asset=row['asset'],identity=link['url'],career=record['archive'],
+                     appearance=g['details'],career_spec={k:row[k] for k in ('extract','name','team','player','provider_id','start','end_exclusive')}),
+             provider_id=row['provider_id'],role='STARTER',minutes=90,side=0,local_zone='Europe/Moscow'))
+    return result,[]
+
+
 def career(row):
     """Link a player page and dated match details for group qualifiers only."""
     import hashlib
     require(hashlib.sha256(row['raw']).hexdigest()==row['extract'],'CAREER_HASH')
     record=json.loads(row['raw'])
+    if record.get('schema')=='FEDERATION_AND_CAPS_V1':return federation_caps(row,record)
     who,link=record['person'],record['identity']
     require(re.fullmatch(r'https://www\.11v11\.com/players/[a-z0-9-]+-\d+/',who['url'])
             and re.fullmatch('https://www[.]fotmob[.]com/players/'+str(int(row['provider_id']))+'/[a-z0-9-]+',link['url']),
@@ -516,7 +561,17 @@ def career(row):
                 if values[1]==teams[1]:values[0]='-'.join(reversed(values[0].split('-')))
             require(values[0]==score and re.fullmatch(r'\d+-\d+',score),'SCORE')
             cup=field('Competition ').rstrip(' -')
-            require(cup=='International Friendly' or re.fullmatch(r'FIFA World Cup (?:[A-Za-z ]+ \d+(?:st|nd|rd|th) round group [A-Z]|South America qualifying)',cup),'REGULATION_GROUP_REQUIRED')
+            if cup=='UEFA Nations League Play-off 2nd leg':
+                legs=[v for v in record['calendar'] if isinstance(v,dict) and v['teams']==teams[::-1]
+                      and 0<(day-datetime.fromisoformat(v['day'])).days<=10]
+                require(len(legs)==1 and record['schema']=='STRUCTURED_MATCH_OBSERVATIONS_V2','FIRST_LEG_REQUIRED')
+                a,b=map(int,legs[0]['score'].split('-'))
+                u,v=map(int,score.split('-'))
+                # Even if the trailing side had scored all its goals in regulation
+                # the aggregate could not have been level at the end of 90.
+                require((b-a>v or a-b>u) and 'on aggregate' in field('Kick-off: ')
+                        and 'extra time' not in field('Kick-off: ').lower(),'DURATION_NOT_ESTABLISHED')
+            else:require(cup=='International Friendly' or re.fullmatch(r'FIFA World Cup (?:[A-Za-z ]+ \d+(?:st|nd|rd|th) round group [A-Z]|South America qualifying)',cup),'REGULATION_GROUP_REQUIRED')
             venue=field('Venue ').split(', ')[-1]
             clock=datetime.strptime(field('Kick-off: ').split(' . ')[0],'%I.%M%p local')
             dt=day.replace(hour=clock.hour,minute=clock.minute,tzinfo=ZoneInfo(row['zones'][venue]))
@@ -552,7 +607,7 @@ def career(row):
                 swaps.append((m[1],m[2],int(m[3])))
             role,minutes=('NOT_IN_MATCHDAY_SQUAD',0) if exclude else ledger_time(label,any('†'+label+'】' in x for x in xi),swaps,len(bench)>=7 and 0<len(swaps)<=5)
             events.append(dict(provider='11v11',native=match[1],teams=teams,level='SENIOR',day=madrid(kickoff),
-                 kickoff=kickoff,competition='INTERNATIONAL_FRIENDLY' if cup=='International Friendly' else 'FIFA_WORLD_CUP_QUALIFYING:'+cup,duration=90,score=score,
+                 kickoff=kickoff,competition=CUPS['UNL'] if cup.startswith('UEFA Nations League') else 'INTERNATIONAL_FRIENDLY' if cup=='International Friendly' else 'FIFA_WORLD_CUP_QUALIFYING:'+cup,duration=90,score=score,
                  source=dict(row['source'],url=page['url'],asset=row['asset'],identity=who['url']),
                  provider_id=row['provider_id'],role=role,minutes=minutes,side=side,local_zone=row['zones'][venue]))
         except (ValueError,KeyError,IndexError) as exc:holds.append([page['url'],str(exc)])

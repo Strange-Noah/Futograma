@@ -138,10 +138,44 @@ def federation_transfer(pid,cid,url,body,person,profile,until):
     return MembershipEvidence(pid,cid,'LOAN_OUT',*dates,url,hashlib.sha256(body).hexdigest())
 
 
+def career_alias(data,native,label,canonical):
+    """Recheck the ID and birth date pair behind an already admitted appearance."""
+    try:
+        who,link=data['person'],data['identity']
+        if not native.isdigit() or not re.fullmatch(r'https://www\.fotmob\.com/players/'+native+r'/[a-z0-9-]+',link['url']):return False
+        published=link['name'].split('# ')[-1]
+        full=who['name'].split('】 ')[-1]
+        tokens=lambda name:sorted(key(w) for w in re.findall(r'[^\W_]+',name))
+        return bool(len(tokens(full))>=2 and tokens(full)==tokens(canonical) and key(label)==key(published)
+            and (tokens(label)==tokens(full) or key(label)==key(canonical.split()[-1]))
+            and datetime.datetime.strptime(who['birth'].split('| ')[-1],'%d %B %Y')==
+                datetime.datetime.strptime(link['birth'].split(': ')[-1],'%b %d, %Y'))
+    except (KeyError,IndexError,TypeError,ValueError,AttributeError):return False
+
+
+def retained_name(db,pid,native,label,canonical):
+    from squad_pipeline.core import ROOT
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='international_fact_evidence'").fetchone():return False
+    if {str(x[0]) for x in db.execute("SELECT provider_player_id FROM verified_identity_links WHERE player_id=? AND provider='FotMob'",(pid,))}!={native}:return False
+    for meta,token in db.execute("""SELECT a.metadata_json,p.body_sha256 FROM international_appearances a
+        JOIN international_fact_evidence e USING(match_id,player_id) JOIN persistent_source_evidence p USING(evidence_id)
+        WHERE a.player_id=? AND a.minutes>0 AND e.accepted=1 AND a.evidence_scope='PLAYER_EVENT_TIMELINE'""",(pid,)):
+        proof=json.loads(meta).get('source',{})
+        if proof.get('provider')!='11v11' or proof.get('player')!=pid or not proof.get('asset') or proof.get('sha256')!=token:continue
+        path=(ROOT/proof['asset']).resolve()
+        if not path.is_relative_to((ROOT/'.cloud').resolve()) or not path.is_file():continue
+        raw=path.read_bytes()
+        if hashlib.sha256(raw).hexdigest()!=token:raise ValueError('IDENTITY_ARCHIVE_CHANGED')
+        packet=json.loads(raw)
+        if packet['person']['url']==proof.get('identity') and career_alias(packet,native,label,canonical):return True
+    return False
+
+
 def profile_label(db,pid,native,label,canonical):
     if key(label)==key(canonical) and key(label):return True
     # A shorter published name must also have a verified ID in both directions
     # and positive club appearances. Ambiguous surnames alone never qualify.
+    if retained_name(db,pid,native,label,canonical):return True
     short=label.split()
     full=canonical.split()
     if len(short)!=2 or len(full)<3 or min(map(len,short))<3:return False

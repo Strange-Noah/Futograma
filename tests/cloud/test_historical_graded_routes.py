@@ -66,3 +66,15 @@ class MissingClocks(unittest.TestCase):
         self.assertFalse(reviewed_history(records,'42','2025-01-01','2025-07-01'))
         self.assertFalse(reviewed_history(records,'41','2023-01-01','2023-07-01'))
         self.assertFalse(reviewed_history([dict(records[0],endDate=None)],'41','2025-01-01','2025-07-01'))
+
+    def test_verified_name_variant_requires_exact_source_id_and_dob(self):
+        from ops.cloud.historical_membership import career_alias
+        pair=dict(person=dict(name='EXAMPLE Hana',birth='03 March 2001'),
+                  identity=dict(url='https://www.fotmob.com/players/456/alias',name='Example Hana',birth='Mar 3, 2001'))
+        self.assertTrue(career_alias(pair,'456','Example Hana','Hana Example'))
+        self.assertFalse(career_alias(pair,'123','Example Hana','Hana Example'))
+        self.assertFalse(career_alias(pair,'456','Example Hana','Hana Example II'))
+        pair['identity'].update(name='Example')
+        self.assertTrue(career_alias(pair,'456','Example','Hana Example'))
+        pair['identity'].update(birth='Mar 4, 2001')
+        self.assertFalse(career_alias(pair,'456','Example','Hana Example'))

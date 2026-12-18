@@ -101,12 +101,36 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
         links[pid,team].append([begin[:10],until[:10] if until else end,eid,token,level])
     facts={}
     limited={}
+    careers={}
     from squad_pipeline.core import ROOT
     for mid,pid,team,status,minutes,day,scope in db.execute(f"""SELECT a.match_id,a.player_id,a.represented_team_key,
         a.participation_status,a.minutes,m.madrid_date,a.evidence_scope FROM international_appearances a
         JOIN international_matches m USING(match_id) WHERE player_id IN ({keys})
         AND m.madrid_date>=? AND m.madrid_date<? ORDER BY 1,2""",[*people,start,end]):
         facts[mid,pid]=[team,status,minutes,day,scope]
+        if scope=='PLAYER_EVENT_TIMELINE':
+            meta=db.execute('SELECT metadata_json FROM international_appearances WHERE match_id=? AND player_id=?',(mid,pid)).fetchone()
+            proof=json.loads(meta[0] or '{}').get('source',{})
+            spec=proof.get('career_spec')
+            if spec:
+                try:
+                    asset=local_path(ROOT/proof['asset'])
+                    events,held=nt.career(dict(spec,raw=asset.read_bytes(),asset=proof['asset'],source=proof))
+                    event,=[e for e in events if e['day']==day]
+                    row=db.execute("""SELECT h.display_name,a.display_name,m.score,m.kickoff_utc,t.display_name,i.provider_match_id
+                        FROM international_matches m JOIN football_teams h ON m.home_team_key=h.team_key
+                        JOIN football_teams a ON a.team_key=m.away_team_key JOIN football_teams t ON t.team_key=?
+                        JOIN international_match_provider_ids i ON i.match_id=m.match_id
+                        WHERE m.match_id=? AND i.provider=?""",(team,mid,event['provider'])).fetchone()
+                    if (held or not row or list(row)!=[*event['teams'],event['score'],event['kickoff'],spec['team'],event['native']]
+                        or status!=event['role'] or minutes!=event['minutes'] or int(spec['player'])!=pid
+                        or proof['sha256']!=spec['extract'] or not db.execute("""SELECT 1 FROM verified_identity_links
+                        WHERE player_id=? AND provider='FotMob' AND provider_player_id=?""",(pid,spec['provider_id'])).fetchone()):
+                        raise ValueError('CAREER_BINDING')
+                    if spec['start']<=start and spec['end_exclusive']>=end:
+                        careers[pid,team]=[spec['extract'],sorted(x['day'] for x in events if start<=x['day']<end)]
+                except (OSError,ValueError,KeyError,TypeError,IndexError) as exc:
+                    conflicts.append(['CAREER_REPLAY',pid,mid,str(exc)[:80]])
         if scope=='OFFICIAL_PLAYER_HISTORY':
             try:
                 meta=db.execute('SELECT metadata_json FROM international_appearances WHERE match_id=? AND player_id=?',(mid,pid)).fetchone()
@@ -235,6 +259,15 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
                 if any(delta.values()):open_items.append(['CALENDAR_DIFFERENCE',team,delta])
             except (ValueError,KeyError,TypeError,FileNotFoundError) as exc:
                 open_items.append(['INDEPENDENT_TEAM_CALENDAR',team,str(exc)[:100]])
+        subjects=sorted({p for p,t in links if t==team})
+        if (len(open_items)>first_open and open_items[-1][0]=='INDEPENDENT_TEAM_CALENDAR'
+            and subjects and all((p,team) in careers and careers[p,team][1]==sorted(
+                v[3] for (m,i),v in facts.items() if i==p and v[0]==team and v[2] is not None and v[2]>0)
+                for p in subjects) and not any('UNBOUND_' in reason or 'CONFLICT' in reason for _,reason in failed)
+            and (len(open_items[-1])==2 or open_items[-1][2] in ('PAGE_END_UNPROVEN','WINDOW_NOT_COVERED'))):
+            open_items.pop()
+            coverage['investigations'].append([team,digest([[p,careers[p,team]] for p in subjects]),
+                                              nt.classify('SENIOR',True,False,len(subjects),False,False)])
         if (len(open_items)>first_open and open_items[-1][0]=='INDEPENDENT_TEAM_CALENDAR'
                 and team in senior and opportunities and matches and not failed
                 and (len(open_items[-1])==2 or open_items[-1][2] in ('PAGE_END_UNPROVEN','WINDOW_NOT_COVERED'))):
