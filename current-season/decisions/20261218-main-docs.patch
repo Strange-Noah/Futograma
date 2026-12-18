@@ -1,0 +1,19 @@
+diff --git a/AGENTS.md b/AGENTS.md
+--- a/AGENTS.md
++++ b/AGENTS.md
+@@ -9,3 +9,4 @@
+ ## 2. Authority and isolation
+ 
++- The sole exception to the Chat read-only rule below covers owner-approved communication files on the public Futograma `communication` branch. Each decision Chat and its executing Agent may write only within their assigned channel there. The current-season Chat may also initialize the shared protocol and empty channels. Communication records confer no release authority.
+ - Chat has read-only GitHub access. Work may write only to explicitly authorized personal branches, candidates and reporting scopes. Verify workspace binding, real paths, symlinks, permissions, network, approval policy, repository, remote, ref and worktree before dependent operations. Preserve existing changes and conflicts.
+diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
+--- a/docs/ARCHITECTURE.md
++++ b/docs/ARCHITECTURE.md
+@@ -3,4 +3,6 @@
+ ## Resume
+ 
+-Read [AGENTS](../AGENTS.md) first. Authorized operators read the private data repository at these paths in order. Resolve each branch to a commit before reading related files.
++Read [AGENTS](../AGENTS.md) first. On the [communication branch](https://github.com/Strange-Noah/Futograma/tree/communication), follow [PROTOCOL.md](https://github.com/Strange-Noah/Futograma/blob/communication/PROTOCOL.md). At startup, executing Agents read their `current-season/STATUS.json` or `historical/STATUS.json` and the indexed instruction. Decision Chats read the corresponding receipt. Owners need not relay entire messages. The index grants no permissions, starts no runs and never replaces the authoritative private pointers below. Read-only monitors remain read-only.
++
++Authorized operators read the private data repository at these paths in order. Resolve each branch to a commit before reading related files.
+ 
