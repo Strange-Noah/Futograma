@@ -236,3 +236,15 @@ class TestGradedV3(unittest.TestCase):
         raw=b'<h1>A v B, 08 June 2025</h1><tr><td>Score</td><td>1-1</td></tr><tr><td>Competition</td><td>International Friendly</td></tr><tr><td>Venue</td><td>Stadium, City</td></tr>Kick-off: 8.00pm local'
         self.assertEqual(nt.historical_detail(raw,item,{'City':'Asia/Tbilisi'})['kickoff'],'2025-06-08T16:00:00+00:00')
         with self.assertRaises(ValueError):nt.historical_detail(raw,dict(item,score='1-0'),{'City':'Asia/Tbilisi'})
+
+    def test_exclusion_requires_positive_counterpart_identity(self):
+        from ops.cloud.historical_national_sheet import panel_witness
+        def roster(offset):
+            return {str(i):{'name':'Given Name'+chr(97+i%26)+chr(97+offset//10),'role':'starters' if i<=11 else 'bench'} for i in range(1,24)}
+        a,b=roster(0),roster(0)
+        b['1']['name']='New Player'
+        self.assertTrue(panel_witness(a,b,'New Player'))
+        self.assertFalse(panel_witness(b,a,'New Player'))
+        a.pop('21')
+        self.assertFalse(panel_witness(a,b,'New Player'))
+        self.assertFalse(panel_witness(roster(30),b,'New Player'))
