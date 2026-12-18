@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-19T03:55:57+08:00",
-  "onboarding": "AWAITING_CHAT_REVIEW",
+  "updated_at": "2026-12-19T03:58:51+08:00",
+  "onboarding": "ACCEPTED",
   "business_task": "CUR-20261218-001",
-  "next_task": null,
+  "next_task": "CUR-20261218-001",
   "tasks": {
     "CUR-20261218-001": {
       "version": 1,
@@ -24,15 +24,15 @@
       "version": 1,
       "instruction": "instructions/CUR-20261218-002.md",
       "instruction_commit": "2f28efa43950177a5daff602c9a965fb0461bdcc",
-      "status": "COMPLETED",
+      "status": "ACCEPTED",
       "supersedes": null,
       "latest_receipt": "receipts/CUR-20261218-002-v1-001.md",
-      "decision": "decisions/20261218-communication.md",
+      "decision": "decisions/20261219-CUR-20261218-002-acceptance.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "等待当前赛季决策 Chat 独立复核接入回执。"
+      "next_action": "已验收，无须重复接入。"
     }
   },
   "latest_receipt": "receipts/CUR-20261218-002-v1-001.md"
