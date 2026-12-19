@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-19T18:00:15+08:00",
+  "updated_at": "2026-12-19T18:09:08+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261219-002",
   "next_task": "CUR-20261219-002",
@@ -46,7 +46,8 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "沿用 INSTALL-2 阶段 3。复用下一次有效自然 Pages 核对实际检出、制品、部署与公网，勿重复安装或采集。意甲修复另待批准。"
+      "next_action": "沿用 INSTALL-2 阶段 3。复用下一次有效自然 Pages 核对实际检出、制品、部署与公网，勿重复安装或采集。意甲修复另待批准。",
+      "checkpoint_review": "decisions/20261219-checkpoint-and-daily-review.md"
     }
   },
   "latest_receipt": "receipts/CUR-20261219-002-v1-001.md",
@@ -69,11 +70,14 @@
       "version": 1,
       "instruction": "instructions/CUR-20261219-003.md",
       "instruction_commit": "62c45722790e0d33b2228568352b99124a81995e",
-      "status": "READY",
+      "status": "ACCEPTED",
       "supersedes": null,
       "plan_date": "2026-12-19",
       "scope": "仅供原监测 Agent 人工核查缺报、待处理事项和任务状态。仍以原日报键为准，不得重复执行或自行解除暂停。",
-      "expected_receipt": "receipts/daily/2026-12-19.md"
+      "expected_receipt": "receipts/daily/2026-12-19.md",
+      "decision": "decisions/20261219-checkpoint-and-daily-review.md",
+      "receipt_commit": "0125846ef02e5f52d015eaa27c5f9f01c5bd3ccf",
+      "acceptance_scope": "仅验收当天人工补投。原定时任务的自动投递仍待独立验收。"
     }
   }
 }
