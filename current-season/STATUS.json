@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-20T03:12:48+08:00",
+  "updated_at": "2026-12-20T04:00:18+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261219-006",
   "next_task": "CUR-20261219-006",
@@ -94,7 +94,8 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "逐组独立裁决 16 个超龄组和 3 个基线外侧，待缺失身份证明与正确比赛来源。跟进 08:17 自然更新和实际延迟，对新父版重验原键与 U52。正式发布与传输匹配且 stage_data 通过后再审 Pages 和公网，不重复安装或采集。"
+      "next_action": "逐组独立裁决 16 个超龄组和 3 个基线外侧，待缺失身份证明与正确比赛来源。跟进 08:17 自然更新和实际延迟，对新父版重验原键与 U52。正式发布与传输匹配且 stage_data 通过后再审 Pages 和公网，不重复安装或采集。",
+      "checkpoint_review": "decisions/20261220-backfill-checkpoint-review.md"
     }
   },
   "latest_receipt": "receipts/CUR-20261219-006-v1-005.md",
