@@ -759,7 +759,7 @@ def profile(row):
     return name,result
 
 
-def season_rows(raw,label,year,lo,hi):
+def _season_table(raw,label,year,lo,hi):
     # The season headline alone does not establish a date range.
     heading=re.findall(rb'(?is)<h1\b[^>]*>(.*?)</h1>',raw)
     require(len(heading)==1 and flatten(heading[0]).lower()==
@@ -779,9 +779,17 @@ def season_rows(raw,label,year,lo,hi):
         require(not diff or cells[2]==('W' if diff>0 else 'L'),'RESULT_CONFLICT')
         records.append([day,*pair,score[1]+'-'+score[2]])
     days=[r[0] for r in records]
-    require(days and days==sorted(set(days)) and ((days[0]<lo and days[-1]>=hi) or (f'{year-1}-07-01'<=lo<hi<=f'{year}-07-01' and days[0]<f'{year}-01-01'<=days[-1])),'SEASON_COVERAGE_UNPROVEN')
+    require(days and days==sorted(set(days)),'SEASON_COVERAGE_UNPROVEN')
     inside=[r for r in records if lo<=r[0]<hi]
     require(inside and len(inside)==sum(lo<=r[0]<hi for r in annual(raw,label,year)),'UNPARSED_CALENDAR_ROWS')
+    return days,inside
+
+
+def season_rows(raw,label,year,lo,hi):
+    days,inside=_season_table(raw,label,year,lo,hi)
+    require((days[0]<lo and days[-1]>=hi) or
+            (f'{year-1}-07-01'<=lo<hi<=f'{year}-07-01' and days[0]<f'{year}-01-01'<=days[-1]),
+            'SEASON_COVERAGE_UNPROVEN')
     return inside
 
 
@@ -792,13 +800,29 @@ def annual_binding(db,team,window,ref,raw):
         links=match_links(raw,ref['label'],window['start'],window['end_exclusive'])
         require(calendar_team(db,ref['label'],links,window['start'],window['end_exclusive'])==team,'ANNUAL_ALIAS_ID')
     lo,hi=window['start'],window['end_exclusive']
-    pages=[season_rows(raw,ref['label'],ref['year'],lo,hi)]
-    for page in ref.get('adjacent',[]):
+    adjacent=ref.get('adjacent',[])
+    if adjacent:
+        require(len(adjacent)==1 and lo==f"{ref['year']-1}-07-01" and hi==f"{ref['year']}-01-01",
+                'SEASON_ADJACENT')
+        days,current=_season_table(raw,ref['label'],ref['year'],lo,hi)
+        require(days[0]<hi<=days[-1],'SEASON_COVERAGE_UNPROVEN')
+        pages=[current]
+    else:
+        pages=[season_rows(raw,ref['label'],ref['year'],lo,hi)]
+    for page in adjacent:
         from ops.cloud.historical_batch import local_path
         from squad_pipeline.cloud.quality import sha
         path=local_path(page['path'])
-        require(page['url'] in routes(label,page['year']) and sha(path)==page['sha256'],'SEASON_ADJACENT')
-        pages.append(season_rows(path.read_bytes(),label,page['year'],lo,hi))
+        require(page['year']==ref['year']-1 and page['label']==ref['label']
+                and (page['start'],page['end_exclusive'])==(lo,hi)
+                and page['url'] in routes(ref['label'],page['year'])
+                and sha(path)==page['sha256'],'SEASON_ADJACENT')
+        prior=path.read_bytes()
+        links=match_links(prior,ref['label'],lo,hi)
+        require(calendar_team(db,ref['label'],links,lo,hi)==team,'SEASON_ADJACENT_TEAM')
+        earlier,overlap=_season_table(prior,ref['label'],page['year'],lo,hi)
+        require(earlier[0]<lo<=earlier[-1],'SEASON_COVERAGE_UNPROVEN')
+        pages.append(overlap)
     events=combine_pages(pages)
     rows=db.execute("""SELECT m.match_id,m.madrid_date,h.display_name,a.display_name,m.score,m.kickoff_utc,m.match_state
              FROM international_matches m JOIN football_teams h ON h.team_key=m.home_team_key
@@ -830,7 +854,7 @@ def evidenced_team(candidates,hits):
 
 
 def annual_refs(db,requests,by_url,capture):
-    refs={}
+    groups={}
     for url,item in requests.items():
         ref=by_url.get(url)
         if item['kind']!='annual' or not ref or not ref.get('sha256'):continue
@@ -839,8 +863,20 @@ def annual_refs(db,requests,by_url,capture):
         for lo,hi in item.get('windows',[[item['start'],item['end_exclusive']]]):
             key=calendar_team(db,item['label'],links,lo,hi)
             if not key:continue
-            refs.setdefault(key,[]).append(dict(ref,path=path,year=item['year'],
-                          start=lo,end_exclusive=hi,provider='11v11',label=item['label']))
+            group=groups.setdefault((key,item['label'],lo,hi),{})
+            group[item['year']]=(dict(ref,path=path,year=item['year'],start=lo,
+                       end_exclusive=hi,provider='11v11',label=item['label']),
+                       any(lo<=link['day']<hi for link in links))
+    refs={}
+    for (key,label,lo,hi),choices in groups.items():
+        year=int(lo[:4])
+        # A previous season can include July tournament matches. Once observed,
+        # never retry the later page alone to bypass a failed two-page check.
+        if (lo==f'{year}-07-01' and hi==f'{year+1}-01-01' and year in choices
+                and year+1 in choices and choices[year][1]):
+            refs.setdefault(key,[]).append(dict(choices[year+1][0],adjacent=[choices[year][0]]))
+        else:
+            refs.setdefault(key,[]).extend(page for page,_ in choices.values())
     return refs
 
 
