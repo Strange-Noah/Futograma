@@ -40,7 +40,7 @@ def retained(db,client,work,due,recovery):
             return path,'DUE_ARCHIVE'
         return None,'DUE_ARCHIVE_UNAVAILABLE'
     local=list(work.glob('retained-*.tar.gz'))
-    if len(local)==1 and local[0].stem=='retained-'+sha(local[0]):
+    if len(local)==1 and local[0].name=='retained-'+sha(local[0])+'.tar.gz':
         return local[0],'PAIRED_ARCHIVE'
     if local or recovery.get('paired',{}).get('requests'):return None,'PRIOR_ARCHIVE_ATTEMPT'
     if client.budget-client.calls<3:return None,'ARCHIVE_BUDGET'

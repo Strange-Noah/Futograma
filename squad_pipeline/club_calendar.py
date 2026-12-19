@@ -1,7 +1,8 @@
 """Season directory and canonical side audit. No mutation of football data."""
 from collections import Counter, defaultdict
 from contextlib import closing
-from datetime import date
+from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 import hashlib
 import html
 import json
@@ -11,6 +12,33 @@ import sqlite3
 from .live_parse import catalogs, canon, COMP, CLUBS
 from .live_sources import CLUB_FEEDS
 from .canonical_fixture import metadata
+
+
+# These aliases apply only to the catalog comparison, not to event admission.
+SKY_LABELS={**COMP,'FA Community Shield':COMP['Community Shield'],
+            'Franz Beckenbauer Super Cup':COMP['DFL Supercup'],
+            'French Ligue 1':COMP['Ligue 1'],'France - Super Cup':COMP['Trophée des Champions']}
+
+
+def listed_times(page):
+    result={}
+    for text in re.findall(r'data-state="([^"<>]*&quot;matchURL&quot;[^"<>]*)"',page):
+        obj=json.loads(html.unescape(text))
+        key=str(obj['id'])
+        local=obj['start'].get('time')
+        if key in result and result[key]!=local:local=None
+        result[key]=local
+    return result
+
+
+def verified_calendar_match(reg,day,competition,pair,clock,dates):
+    if not re.fullmatch(r'[0-2]?[0-9]:[0-5][0-9]',clock or ''):return None
+    try:
+        uk=datetime.strptime(day+' '+clock,'%Y-%m-%d %H:%M').replace(tzinfo=ZoneInfo('Europe/London'))
+    except ValueError:return None
+    found=[mid for mid,row in reg.items() if row[1:]==[day,competition,pair]
+           and dates.get(mid) and datetime.fromisoformat(dates[mid])==uk.astimezone(timezone.utc)]
+    return found[0] if len(found)==1 else None
 
 
 def months(day):
@@ -30,6 +58,8 @@ def collect(client, primary, day):
         items={}
         links=set()
         digests=[]
+        times={}
+        empty=[]
         unbound_labels=set()
         for idx,month in enumerate(reversed(months(day))):
             path='/'+slug+'-scores-fixtures/'+month.isoformat()
@@ -52,6 +82,18 @@ def collect(client, primary, day):
                     raise ValueError('DIGEST')
                 page=raw.decode()
                 links.update(html.unescape(x) for x in re.findall('href="([^"]+)"',page))
+                if idx==0 and path in links and month.isoformat()[:7] not in {
+                        x['date'][:7] for x in catalogs(page,'Sky',club,month.isoformat())}:
+                    rec,raw=client.fetch('https://www.skysports.com'+path,'season_directory',conditional=False)
+                    if (rec.get('status')!='SUCCESS' or rec.get('url')!='https://www.skysports.com'+path
+                            or hashlib.sha256(raw).hexdigest()!=rec['sha256']):raise ValueError('BAD_MONTH_RESPONSE')
+                    page=raw.decode()
+                times_in_page=listed_times(page)
+                if (idx and not times_in_page and 'There are no matches available on this date' in page
+                        and 'matchURL' not in page):
+                    empty.append(month.isoformat())
+                    digests.append([month.isoformat(),rec['sha256']])
+                    continue
                 batch=catalogs(page,'Sky',club,month.isoformat())
                 digests.append([month.isoformat(),rec['sha256']])
                 valid=0
@@ -64,21 +106,22 @@ def collect(client, primary, day):
                     key=item['catalog_provider_id']
                     pair=[item['catalog_home'],item['catalog_away']]
                     label=item['catalog_competition']
+                    times[key]=times_in_page.get(key)
                     if 'friendly' in label.lower():
                         continue
                     completed=item['catalog_completed']
                     state='FT' if completed else 'STATUS_PENDING'
-                    if pair.count(CLUBS[club][1])!=1 or label not in COMP or not key.isdigit():
+                    if pair.count(CLUBS[club][1])!=1 or label not in SKY_LABELS or not key.isdigit():
                         state='UNBOUND'
                         unbound_labels.add(label)
-                    row=[key,item['date'],pair,str(COMP.get(label,'')),state]
+                    row=[key,item['date'],pair,str(SKY_LABELS.get(label,'')),state]
                     if key in items and items[key]!=row:
                         row[-1]='DISPUTED'
                     items[key]=row
                 if not valid:raise ValueError('MONTH_NOT_VERIFIED')
             except (OSError, ValueError, TypeError, KeyError, StopIteration, RuntimeError) as exc:
                 problem.append([month.isoformat(),str(exc)[:65] or 'NO_CAPTURE'])
-        result[str(club)]=dict(requests=client.calls-start_calls,items=list(items.values()),unverified_months=problem,captures=digests,unbound_labels=sorted(unbound_labels))
+        result[str(club)]=dict(explicit_empty=empty,times=times,requests=client.calls-start_calls,items=list(items.values()),unverified_months=problem,captures=digests,unbound_labels=sorted(unbound_labels))
     return dict(as_of=day.isoformat(),first=months(day)[0].isoformat(),clubs=result,requests=client.calls-before)
 
 
@@ -104,11 +147,13 @@ def roster(db,mid,club):
 
 def compare(db,calendar):
     reg=defaultdict(dict)
+    dates={}
     for mid,home,away in db.execute("select match_id,home_key,away_key from canonical_fixtures where domain='CLUB'"):
         data=metadata(db,mid)
         fields=data['fields']
         kickoff=fields.get('kickoff',{}).get('value') or ''
         local=db.execute('select local_date from matches where match_id=?',(mid,)).fetchone() if not kickoff else None
+        if fields.get('kickoff',{}).get('state')=='VERIFIED':dates[mid]=kickoff
         observed=kickoff[:10] or (local[0] if local else '')
         if observed and not calendar['first']<=observed<=calendar['as_of']:continue
         status=fields.get('match_status',{})
@@ -126,23 +171,33 @@ def compare(db,calendar):
         links[key].add(mid)
     for cid,source in calendar['clubs'].items():
         seen=set()
+        compared={}
+        today=[]
         verdicts={}
         for key,day,pair,competition,state in source['items']:
             bound=links.get(key,set())
             mid=next(iter(bound)) if len(bound)==1 else None
             if len(bound)>1:state='BINDING_CONFLICT'
+            if not bound and state in ('FT','STATUS_PENDING'):
+                mid=verified_calendar_match(reg[cid],day,competition,pair,source.get('times',{}).get(key),dates)
+                if mid:compared[key]=mid
             target=reg[cid].get(mid)
+            if state=='STATUS_PENDING' and target and target[1:]==[day,competition,pair] and target[0]!='STATUS_PENDING':
+                state=target[0]
+            elif state=='STATUS_PENDING' and day==calendar['as_of']:
+                today.append(key)
             if state=='FT':
                 if target:
                     state=target[0] if target[1:]==[day,competition,pair] else 'BINDING_CONFLICT'
                 elif mid:state='BINDING_CONFLICT'
                 elif any(v[1]==day for v in reg[cid].values()):state='UNBOUND'
                 else:state='UNREGISTERED_CANDIDATE'
-            if target:seen.add(mid)
+            if target and state!='BINDING_CONFLICT':seen.add(mid)
             verdicts['Sky:'+key]=state
         extra={mid:row[0] for mid,row in reg[cid].items() if mid not in seen}
         complete=bool(verdicts) and not source['unverified_months'] and not any(x in ('UNBOUND','STATUS_PENDING','DISPUTED') for x in verdicts.values())
-        result[cid]=dict(requests=source.get('requests',0),denominator=len(verdicts) if complete else None,observed=len(verdicts),
+        result[cid]=dict(matched_by_scope=compared,today_pending=today,explicit_empty=source.get('explicit_empty',[]),
+            requests=source.get('requests',0),denominator=len(verdicts) if complete else None,observed=len(verdicts),
             unbound_labels=source.get('unbound_labels',[]),counts=dict(Counter(verdicts.values())),unresolved={k:v for k,v in verdicts.items() if v!='COMPLETE'},
             complete_keys=sorted(k for k,v in verdicts.items() if v=='COMPLETE'),db_only_candidates=extra,
             unverified_months=source['unverified_months'])
