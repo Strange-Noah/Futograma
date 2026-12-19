@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-20T06:39:48+08:00",
+  "updated_at": "2026-12-20T06:58:44+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261220-001",
   "next_task": "HIST-20261220-001",
@@ -64,13 +64,13 @@
       "instruction_commit": "b565d034d81cfb3be0975c070355b18258835bd9",
       "status": "RUNNING",
       "supersedes": "HIST-20261219-002",
-      "latest_receipt": "receipts/HIST-20261220-001-v1-004.md",
+      "latest_receipt": "receipts/HIST-20261220-001-v1-005.md",
       "decision": "decisions/20261220-matrix-replay.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "已核对加拿大三地赛场时区，接续现有到期详情及独立赛历，最多两槽。天气延误场保持时钟核查。无待决授权。"
+      "next_action": "按有界两槽复核新年度赛历、同队七月重叠与双向差集，保留未证页末。若持续低收益按指令切换或停下。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261220-001-v1-004.md"
+  "latest_receipt": "receipts/HIST-20261220-001-v1-005.md"
 }
