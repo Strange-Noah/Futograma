@@ -68,12 +68,12 @@ def run(database,work,isolated=False,at=None):
         if reserved:
             paired_recovery.after_daily(db,club_client,recovery,end,work,allow_archive=not due)
         from squad_pipeline.club_calendar import collect, months
-        from ops.cloud.club_gap_review import review
+        from ops.cloud.club_history_supply import run as review
         day=end.date()
         before=club_client.calls
         try:
             recovery['discovery']=review(db,club_client,captures+list(club_client.records),
-                                         months(day)[0].isoformat(),day.isoformat())
+                                         months(day)[0].isoformat(),day.isoformat(),work,due,recovery,end)
         except (ValueError,RuntimeError,KeyError,TypeError,sqlite3.Error,OSError,AttributeError) as exc:
             recovery['discovery']=dict(status='UNAVAILABLE',reason=type(exc).__name__)
         try:

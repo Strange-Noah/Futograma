@@ -65,9 +65,9 @@ def targets(db,first,last):
             yield mid,club,f
 
 
-def review(db,client,captures,first,last,limit=4):
+def review(db,client,captures,first,last,limit=4,*,evaluate=None,supplied=None):
     before=client.calls
-    scope,_=discover(captures,db,first,last)
+    scope,_=discover(captures,db,first,last) if supplied is None else supplied
     cached={r['url']:(r,b.encode()) for r,b in records(captures)
             if r['url'].startswith('https://www.fotmob.com/matches/')}
     previous=db.execute("SELECT payload_json FROM live_runs WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1").fetchone()
@@ -114,7 +114,7 @@ def review(db,client,captures,first,last,limit=4):
             saved[0]['sha256'] if saved else None,[x[0] for x in existing]])
         row['fingerprint']=signature
         prev=old.get(row['side'],{})
-        if prev.get('fingerprint')==signature and prev['status'] not in ('DEFERRED','UNAVAILABLE'):
+        if prev.get('fingerprint')==signature and prev['status'] not in ('DEFERRED','UNAVAILABLE') and not prev.get('retry_evidence'):
             row.update(prev,reused=True)
             continue
         if (not row['primary'] or (links and links!=[fid]) or any(x[0]!=mid for x in existing)
@@ -140,6 +140,8 @@ def review(db,client,captures,first,last,limit=4):
             row.update(bound=sum(bool(v) for v in bound),players=len(players),minutes=sum(p['minutes'] or 0 for p in players),
                        unknown_minutes=sum(p['minutes'] is None for p in players),
                        status='REVIEW_CANDIDATE' if all(canon(c[k]['name'])==f[k+'_team'] for k in ('home','away')) else 'TEAM_ALIAS_REVIEW')
+            if evaluate:
+                evaluate(row,mid,club,f,claims,src,players)
         except (KeyError,ValueError,TypeError,IndexError,StopIteration) as exc:
             row.update(status='INVALID_EVIDENCE',reason=str(exc).split(';')[0].split(':')[0][:80])
         except (RuntimeError,OSError):
