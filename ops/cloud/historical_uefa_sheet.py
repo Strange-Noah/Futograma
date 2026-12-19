@@ -108,13 +108,30 @@ def timeline(roster,swaps,duration,cards=()):
     return result
 
 
+def separate_statistic(cells,y,parts):
+    """For narrow gaps require an aligned, regularly spaced statistics column."""
+    x,value=parts[0]
+    start=parts[1][0]
+    if start>=165:return True
+    # One and two digit counts share a right edge (about five points per digit).
+    edge=x+5*len(value)
+    if start-edge<4:return False
+    # Anchor the column to the actual count baseline, not the rounded clock.
+    anchors=[b for a,b,s in cells if a==x and s==value and abs(b-y)<=1.5]
+    if len(anchors)!=1:return False
+    offsets=[b-anchors[0] for a,b,s in cells
+             if 140<=a<=148 and re.fullmatch(r'\d{1,2}',s) and abs(a+5*len(s)-edge)<=1]
+    return any(all(sum(abs(d-step*10.5)<=1.5 for d in offsets)==1 for step in pair)
+               for pair in ((-2,-1),(-1,1),(1,2)))
+
+
 def event_name(cells,y,home,roster):
     parts=sorted((x,s) for x,b,s in cells if abs(b-y)<=1.5 and (141<x<260 if home else 336<x<438))
     # A standalone statistic in the left margin can share the event baseline.
     # Keep long labels starting at that margin. Never discard a second shirt
     # in the event column, or numbers embedded in a name.
     if (home and len(parts)>=2 and parts[0][0]<=148 and re.fullmatch(r'\d{1,2}',parts[0][1])
-            and parts[1][0]>=165 and re.match(r'^\d{1,2}(?:\s|$)',parts[1][1])):
+            and re.match(r'^\d{1,2}(?:\s|$)',parts[1][1]) and separate_statistic(cells,y,parts)):
         parts=parts[1:]
     name=' '.join(s for _,s in parts)
     m=re.fullmatch(r'(\d{1,2})\s*(\D+)',name)
