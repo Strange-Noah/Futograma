@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-19T21:46:35+08:00",
+  "updated_at": "2026-12-19T21:58:04+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261219-002",
   "next_task": "HIST-20261219-002",
@@ -51,13 +51,13 @@
       "instruction_commit": "f97c7391032eab7bc0d7b435005d46c1fb68172f",
       "status": "RUNNING",
       "supersedes": "HIST-20261219-001",
-      "latest_receipt": "receipts/HIST-20261219-002-v1-008.md",
+      "latest_receipt": "receipts/HIST-20261219-002-v1-009.md",
       "decision": "decisions/20261219-seventh-restore.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "仅登记执行选择，按全新父提交生成有界请求。先核对真实恢复及静态等价，再分组跟进未验收单元。"
+      "next_action": "核验第二槽七份审核复用，接续其余单元及来源分组。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261219-002-v1-008.md"
+  "latest_receipt": "receipts/HIST-20261219-002-v1-009.md"
 }
