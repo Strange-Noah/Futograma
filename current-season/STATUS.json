@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-20T02:42:36+08:00",
+  "updated_at": "2026-12-20T03:12:48+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261219-006",
   "next_task": "CUR-20261219-006",
@@ -86,18 +86,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261219-006.md",
       "instruction_commit": "f350c30d61c12dd12996902ad9f6917f8566cf14",
-      "status": "RUNNING",
+      "status": "CHECKPOINT",
       "supersedes": "CUR-20261219-005",
-      "latest_receipt": "receipts/CUR-20261219-006-v1-004.md",
+      "latest_receipt": "receipts/CUR-20261219-006-v1-005.md",
       "decision": "decisions/20261219-backfill-continuation.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "续核剩余身份和赛历，按普通规程跟进自然采集与独立部署，已安装版本不重复写入。"
+      "next_action": "逐组独立裁决 16 个超龄组和 3 个基线外侧，待缺失身份证明与正确比赛来源。跟进 08:17 自然更新和实际延迟，对新父版重验原键与 U52。正式发布与传输匹配且 stage_data 通过后再审 Pages 和公网，不重复安装或采集。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261219-006-v1-004.md",
+  "latest_receipt": "receipts/CUR-20261219-006-v1-005.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
