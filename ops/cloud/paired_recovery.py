@@ -311,7 +311,9 @@ def after_daily(db, client, report, at, work, *, allow_archive):
                 before = client.calls
                 old_hosts = client.hosts
                 try:
-                    client.hosts = old_hosts | {'www.inter.it'}
+                    from ops.cloud.club_identity_review import directory_host
+                    directories=json.loads((cross.ROOT/'ops/cloud/runtime.json').read_text())['club_recovery']['identity_directories']
+                    client.hosts = old_hosts | {directory_host(directories.get(str(first['club_id'])))}
                     proof = recover(db,path,cfg,at=at,client=client)
                 finally:
                     client.hosts = old_hosts

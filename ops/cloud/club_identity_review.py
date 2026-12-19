@@ -28,7 +28,7 @@ def known(db, provider, stable):
     return row[0] if row else None
 
 
-def profiles(client, directory, club):
+def club_cards(client, directory, club):
     """The directory is configured per club. Club IDs are never inferred from a name."""
     origin = urlsplit(directory)
     require(origin.scheme == 'https' and origin.netloc == 'www.inter.it'
@@ -79,6 +79,56 @@ def profiles(client, directory, club):
     return verify
 
 
+def directory_host(config):
+    if not isinstance(config,dict):
+        raise ValueError('UNCONFIGURED_OFFICIAL_SOURCE')
+    entry = (config.get('adapter'),config.get('namespace'),config.get('host'))
+    routes = {
+        ('club_card','Inter','www.inter.it'): r'https://www\.inter\.it/en/teams/[a-z0-9-]+',
+        ('uefa','UEFA','www.uefa.com'): r'https://www\.uefa\.com/uefachampionsleague/clubs/[0-9]+--[a-z0-9-]+/squad/',
+    }
+    require(entry in routes and re.fullmatch(routes[entry],config['url']), 'OFFICIAL_PATH_REJECTED')
+    return config['host']
+
+
+def profiles(client, config, club):
+    from squad_pipeline.identity_sources import uefa_squad, uefa_profile
+    host = directory_host(config)
+    directory = config['url']
+    if config['adapter']=='club_card':
+        return club_cards(client,directory,club)
+    def read(url,parser):
+        rec,body=fetch_public_redirects(client,url,'official_identity',allowed_hosts={host},
+            path_allowed=lambda path:path==urlsplit(url).path)
+        require(rec.get('status')=='SUCCESS' and rec['url']==url,'UNAVAILABLE_DIRECTORY')
+        return parser(body.decode(),rec),rec['sha256']
+    cards,digest=read(directory,uefa_squad)
+    def verify(full,fid):
+        require(re.fullmatch('[1-9][0-9]*',fid) and len(full.split())>=2,'UNBOUND_PERSON')
+        hits=[c for c in cards if key(full) in {key(n) for n in c.names}
+              and str(club) in c.official_clubs]
+        require(len(hits)==1,'UNIQUE_OFFICIAL_CARD_REQUIRED')
+        card=hits[0]
+        url=card.raw_fields['profile_url']
+        require(re.fullmatch(r'https://www\.uefa\.com/uefachampionsleague/clubs/players/[0-9]+--[a-z0-9-]+/',url),
+                'OFFICIAL_PATH_REJECTED')
+        [official],_=read(url,uefa_profile)
+        require(official.provider_ids==card.provider_ids and str(club) in official.official_clubs
+                and key(full) in {key(n) for n in official.names},'OFFICIAL_CARD_CONFLICT')
+        src,raw=fetch_fixture_discovery(client,'https://www.fotmob.com/players/'+fid,'identity_profile')
+        require(src.get('status')=='SUCCESS','PROFILE_NOT_AVAILABLE')
+        [record]=fotmob(raw.decode(),src)
+        require(record.provider_ids['FotMob']==fid and key(full) in {key(n) for n in record.names},
+                'PROVIDER_NAME_OR_ID_CONFLICT')
+        result=verify_identity(record,Candidate(int(fid),[full],[official]))
+        require(result['verified'] and any(v['method'].startswith('INDEPENDENT_DOB_NAME_')
+                and str(club) in v.get('clubs',v.get('historical_clubs',[])) for v in result['proof']),
+                'DOB_AND_CLUB_REQUIRED')
+        return record,official,dict(directory=digest,card=card.provider_ids['UEFA'],
+            scope=card.scope,proofs=result['proof'])
+    return verify
+
+
 def register_distinct(db, club, player, member, verify, day):
     """Never use ranking to admit or merge. Every near hit must independently separate."""
     fid = str(member['provider_player_id'])
@@ -86,7 +136,7 @@ def register_distinct(db, club, player, member, verify, day):
     full = player['name']
     require(key(full) == key(member['name']), 'UNBOUND_SECONDARY_NAME')
     record, official, proof = verify(full, fid)
-    require(known(db,'Inter',proof['card']) is None, 'EXISTING_OFFICIAL_BINDING')
+    require(known(db,official.provider,proof['card']) is None, 'EXISTING_OFFICIAL_BINDING')
     candidates = {pid:Candidate(pid,[n]) for pid,n in db.execute('SELECT player_id,display_name FROM players')}
     for pid, raw in db.execute('SELECT player_id,identity_json FROM validation_player_aliases'):
         if pid in candidates:
@@ -104,7 +154,7 @@ def register_distinct(db, club, player, member, verify, day):
         require(len(ids)==1,'PRIOR_IDENTITY_UNPROVEN')
         other, card, prior = verify(candidates[pid].names[0], str(ids[0][0]))
         require(distinct(record, other) and card.provider_ids != official.provider_ids
-                and known(db,'Inter',prior['card']) in (None,pid), 'PRIOR_IDENTITY_CONFLICT')
+                and known(db,card.provider,prior['card']) in (None,pid), 'PRIOR_IDENTITY_CONFLICT')
         rejected.append(dict(pid=str(pid), stable=other.provider_ids, sha=other.source_sha256,
                              dob=other.birth_date, official=prior))
     pid = int(fid)

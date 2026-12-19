@@ -9,7 +9,42 @@
   "club_recovery": {
     "max_requests": 65,
     "identity_directories": {
-      "8636": "https://www.inter.it/en/teams/under-23"
+      "8456": {
+        "adapter": "uefa",
+        "url": "https://www.uefa.com/uefachampionsleague/clubs/52919--man-city/squad/",
+        "namespace": "UEFA",
+        "host": "www.uefa.com"
+      },
+      "8634": {
+        "adapter": "uefa",
+        "url": "https://www.uefa.com/uefachampionsleague/clubs/50080--barcelona/squad/",
+        "namespace": "UEFA",
+        "host": "www.uefa.com"
+      },
+      "8636": {
+        "adapter": "club_card",
+        "url": "https://www.inter.it/en/teams/under-23",
+        "namespace": "Inter",
+        "host": "www.inter.it"
+      },
+      "9823": {
+        "adapter": "uefa",
+        "url": "https://www.uefa.com/uefachampionsleague/clubs/50037--bayern-munchen/squad/",
+        "namespace": "UEFA",
+        "host": "www.uefa.com"
+      },
+      "9825": {
+        "adapter": "uefa",
+        "url": "https://www.uefa.com/uefachampionsleague/clubs/52280--arsenal/squad/",
+        "namespace": "UEFA",
+        "host": "www.uefa.com"
+      },
+      "9847": {
+        "adapter": "uefa",
+        "url": "https://www.uefa.com/uefachampionsleague/clubs/52747--paris/squad/",
+        "namespace": "UEFA",
+        "host": "www.uefa.com"
+      }
     },
     "directories": {
       "8456": "https://www.uefa.com/uefachampionsleague/clubs/52919--man-city/squad/",

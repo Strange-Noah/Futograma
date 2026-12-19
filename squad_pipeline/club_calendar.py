@@ -1,0 +1,159 @@
+"""Season directory and canonical side audit. No mutation of football data."""
+from collections import Counter, defaultdict
+from contextlib import closing
+from datetime import date
+import hashlib
+import html
+import json
+import re
+import sqlite3
+
+from .live_parse import catalogs, canon, COMP, CLUBS
+from .live_sources import CLUB_FEEDS
+from .canonical_fixture import metadata
+
+
+def months(day):
+    year=day.year-int(day.month<7)
+    return [date(y,m,1) for y in (year,year+1) for m in range(1,13)
+            if date(year,7,1)<=date(y,m,1)<=day]
+
+
+def collect(client, primary, day):
+    """Reuse monthly responses. Only follow observed, exact same-club archive links."""
+    before=client.calls
+    result={}
+    for club,(_,slug) in CLUB_FEEDS.items():
+        start_calls=client.calls
+        base='https://www.skysports.com/'+slug+'-scores-fixtures'
+        problem=[]
+        items={}
+        links=set()
+        digests=[]
+        for idx,month in enumerate(reversed(months(day))):
+            path='/'+slug+'-scores-fixtures/'+month.isoformat()
+            try:
+                if idx==0:
+                    rec=next(x['source'] for x in primary if x.get('club_id')==club and
+                             x.get('provider')=='Sky' and x.get('status')=='SUCCESS')
+                    from .core import ROOT
+                    dest=(ROOT/rec['path']).resolve()
+                    if rec['url']!=base or not dest.is_relative_to(ROOT):
+                        raise ValueError('SCOPE')
+                    raw=dest.read_bytes()
+                else:
+                    if path not in links or client.calls>=client.budget:
+                        raise ValueError('LINK_OR_BUDGET')
+                    rec,raw=client.fetch('https://www.skysports.com'+path,'season_directory',conditional=False)
+                    if rec.get('status')!='SUCCESS' or rec['url']!='https://www.skysports.com'+path:
+                        raise ValueError('UNAVAILABLE')
+                if hashlib.sha256(raw).hexdigest()!=rec['sha256']:
+                    raise ValueError('DIGEST')
+                page=raw.decode()
+                links.update(html.unescape(x) for x in re.findall('href="([^"]+)"',page))
+                batch=catalogs(page,'Sky',club,month.isoformat())
+                digests.append([month.isoformat(),rec['sha256']])
+                valid=0
+                for item in batch:
+                    if item['date'][:7]!=month.isoformat()[:7]:
+                        continue
+                    valid+=1
+                    if item['date']>day.isoformat():
+                        continue
+                    key=item['catalog_provider_id']
+                    pair=[item['catalog_home'],item['catalog_away']]
+                    label=item['catalog_competition']
+                    if 'friendly' in label.lower():
+                        continue
+                    completed=item['catalog_completed']
+                    state='FT' if completed else 'STATUS_PENDING'
+                    if pair.count(CLUBS[club][1])!=1 or label not in COMP or not key.isdigit():
+                        state='UNBOUND'
+                    row=[key,item['date'],pair,str(COMP.get(label,'')),state]
+                    if key in items and items[key]!=row:
+                        row[-1]='DISPUTED'
+                    items[key]=row
+                if not valid:raise ValueError('MONTH_NOT_VERIFIED')
+            except (OSError, ValueError, TypeError, KeyError, StopIteration, RuntimeError) as exc:
+                problem.append([month.isoformat(),str(exc)[:65] or 'NO_CAPTURE'])
+        result[str(club)]=dict(requests=client.calls-start_calls,items=list(items.values()),unverified_months=problem,captures=digests)
+    return dict(as_of=day.isoformat(),first=months(day)[0].isoformat(),clubs=result,requests=client.calls-before)
+
+
+def roster(db,mid,club):
+    facts={x[0]:x[1:] for x in db.execute('select player_id,minutes,participation_status from player_match_minutes where match_id=? and club_id=?',(mid,club))}
+    if not facts:return 'ZERO'
+    sheets=list(db.execute('select payload_json from live_sheets where match_id=? and club_id=?',(mid,club)))
+    if not sheets:return 'UNVERIFIED_SHEET'
+    for raw, in sheets:
+        players=json.loads(raw)['players']
+        ids=[x.get('player_id') for x in players]
+        if None in ids or len(ids)!=len(set(ids)):return 'IDENTITY_CONFLICT'
+        if sum(x.get('status')=='STARTER' for x in players)!=11 or set(ids)-facts.keys():
+            return 'PARTIAL'
+        if any(x.get('derived_minutes') is None or tuple(facts[x['player_id']])!=(x.get('derived_minutes'),x.get('status')) for x in players):
+            return 'MINUTE_OR_STATUS_CONFLICT'
+        if any(facts[k][0] or facts[k][1] not in ('NOT_IN_SQUAD','NOT_IN_MATCHDAY_SQUAD','NOT_SELECTED','ABSENT') for k in facts.keys()-set(ids)):
+            return 'UNVERIFIED_EXTRA_ROWS'
+    return 'COMPLETE'
+
+
+def compare(db,calendar):
+    reg=defaultdict(dict)
+    for mid,home,away in db.execute("select match_id,home_key,away_key from canonical_fixtures where domain='CLUB'"):
+        data=metadata(db,mid)
+        fields=data['fields']
+        kickoff=fields.get('kickoff',{}).get('value') or ''
+        if kickoff and not calendar['first']<=kickoff[:10]<=calendar['as_of']:continue
+        status=fields.get('match_status',{})
+        if status.get('value') in ('CANCELLED','POSTPONED','SCHEDULED','NOT_STARTED'):continue
+        for team in {home,away}:
+            cid=team.removeprefix('club:')
+            if cid not in calendar['clubs']:continue
+            state='STATUS_PENDING'
+            if (status.get('state')=='VERIFIED' and status.get('value') in ('COMPLETED','FINISHED') and kickoff):
+                state=roster(db,mid,int(cid))
+            reg[cid][mid]=[state,kickoff[:10],str(data['competition_id']),[canon(data[x] or '') for x in ('home_team','away_team')]]
+    result={}
+    links=dict(db.execute("select provider_match_id,match_id from canonical_fixture_sources where domain='CLUB' and provider='Sky'"))
+    for cid,source in calendar['clubs'].items():
+        seen=set()
+        verdicts={}
+        for key,day,pair,competition,state in source['items']:
+            mid=links.get(key)
+            target=reg[cid].get(mid)
+            if state=='FT':
+                if target:
+                    state=target[0] if target[1:]==[day,competition,pair] else 'BINDING_CONFLICT'
+                elif mid:state='BINDING_CONFLICT'
+                elif any(v[1:3]==[day,competition] for v in reg[cid].values()):state='UNBOUND'
+                else:state='UNREGISTERED_CANDIDATE'
+            if target:seen.add(mid)
+            verdicts['Sky:'+key]=state
+        extra={mid:row[0] for mid,row in reg[cid].items() if mid not in seen}
+        complete=not source['unverified_months'] and not any(x in ('UNBOUND','STATUS_PENDING','DISPUTED') for x in verdicts.values())
+        result[cid]=dict(requests=source.get('requests',0),denominator=len(verdicts) if complete else None,observed=len(verdicts),
+            counts=dict(Counter(verdicts.values())),unresolved={k:v for k,v in verdicts.items() if v!='COMPLETE'},
+            complete_keys=sorted(k for k,v in verdicts.items() if v=='COMPLETE'),db_only_candidates=extra,
+            unverified_months=source['unverified_months'])
+    return dict(status='MEASURED' if all(v['denominator'] is not None for v in result.values()) else 'PARTIAL',
+                by_club=result,requests=calendar['requests'],as_of=calendar['as_of'],first=calendar['first'])
+
+
+def audit(path,verified,calendar):
+    if not calendar or verified.get('status')!='MEASURED':
+        return dict(status='UNAVAILABLE',reason='NO_VERIFIED_SNAPSHOT_OR_CALENDAR')
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as db:
+            return compare(db,calendar)
+    except (OSError,sqlite3.Error,TypeError,ValueError,KeyError,AttributeError) as e:
+        return dict(status='UNAVAILABLE',reason=type(e).__name__)
+
+
+def changes(now,prior):
+    for cid,current in now.get('by_club',{}).items():
+        old=prior.get('by_club',{}).get(cid)
+        if not old:continue
+        current['new_unresolved']=sorted(set(current['unresolved'])-set(old['unresolved']))
+        current['resolved']=sorted(set(old['unresolved']) & set(current['complete_keys']))
+        current['no_longer_observed']=sorted(set(old['unresolved'])-set(current['unresolved'])-set(current['complete_keys']))
