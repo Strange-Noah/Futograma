@@ -12,6 +12,8 @@ def replayable(row):
     if kind == 'UNSUPPORTED_OR_UNKNOWN_COMPETITION':
         return error.startswith(('ParseError:UNSUPPORTED_COMPETITION', 'UNSUPPORTED_COMPETITION'))
     if kind == 'ROSTER_IDENTITY_CONFLICT':
+        if error=='ValueError:POSSIBLE_EXISTING_CANONICAL_IDENTITY;VERIFY_PROVIDER_BRIDGE_BEFORE_CREATE' and row['provider']=='FotMob':
+            return True
         return error.startswith(('IdentityError:NEW_SOURCE_IDENTITY_UNRESOLVED:',
                                  'IdentityError:VERIFIED_REGISTRY_IDENTITY_REQUIRED:'))
     if kind == 'PARSER_OR_SCHEMA_REGRESSION':

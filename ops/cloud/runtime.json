@@ -8,6 +8,9 @@
   "catchup_policy": "NORMAL_72_HOURS;DURABLE_FAILED_TASKS;MISSED_CHECKPOINT_RECOVERY",
   "club_recovery": {
     "max_requests": 65,
+    "identity_directories": {
+      "8636": "https://www.inter.it/en/teams/under-23"
+    },
     "directories": {
       "8456": "https://www.uefa.com/uefachampionsleague/clubs/52919--man-city/squad/",
       "8634": "https://www.uefa.com/uefachampionsleague/clubs/50080--barcelona/squad/",

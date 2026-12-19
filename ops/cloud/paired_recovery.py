@@ -92,7 +92,15 @@ def pair(db, archive, cfg, *, prepared=None):
             require(abs(s['minutes']-p['derived_minutes'])<5,'MINUTE_CONFLICT')
     prior=db.execute("""SELECT COUNT(*) FROM player_match_minutes JOIN matches USING(match_id)
              WHERE club_id=? AND local_date=?""",(club,day)).fetchone()[0]
-    require(prior==0,'EXISTING_SIDE_REVIEW_REQUIRED')
+    registered = sky['canonical_match_id']
+    if prior:
+        require(registered and not db.execute("""SELECT 1 FROM player_match_minutes p JOIN matches m USING(match_id)
+            WHERE p.club_id=? AND m.local_date=? AND p.match_id!=?""",(club,day,registered)).fetchone(),
+            'EXISTING_SIDE_REVIEW_REQUIRED')
+    if registered:
+        require(db.execute("""SELECT 1 FROM canonical_fixture_sources WHERE provider='Sky'
+            AND provider_match_id=? AND match_id=?""",(sky['provider_match_id'],registered)).fetchone(),
+            'SOURCE_BINDING_CONFLICT')
     proof=dict(keys={k:v['match_key'] for k,v in selected.items()}, tag=tag,digest=digest,
                club=club,date=day,label=c['catalog_competition'],competition=str(f['competition_id']),
                raw_label_difference=context['identity_conflict'],detail=context['detail_label'],directory=c['catalog_source']['sha256'],
@@ -105,7 +113,7 @@ def pair(db, archive, cfg, *, prepared=None):
     return proof,c,x,cache
 
 
-def recover(db, archive, cfg, *, at=None):
+def recover(db, archive, cfg, *, at=None, client=None):
     """No intermediate PENDING or partial aliases survive an interrupted pair."""
     now = at or datetime.now(timezone.utc)
     data = {}
@@ -124,6 +132,12 @@ def recover(db, archive, cfg, *, at=None):
                  retry.dt(r['next_retry_at'])<=now} >= keys,'PAIR_NOT_DUE')
         sheet,fixture = data['sheet'],data['fixture']
         sheet['source']['retained_archive'] = cfg['tag']
+        bridge = 'VERIFY_PROVIDER_BRIDGE_BEFORE_CREATE' in (next(r for r in tasks if r['match_key']==proof['keys']['FotMob'])['last_error'] or '')
+        if bridge:
+            from ops.cloud.club_identity_review import prepare
+            settings = json.loads((cross.ROOT/'ops/cloud/runtime.json').read_text())['club_recovery']
+            directory = settings.get('identity_directories',{}).get(str(proof['club']))
+            proof['identity_checks'] = prepare(db,client,directory,sheet,data['secondary'],cfg['as_of'])
         links = cross.corroboration(db,tasks,data['sheets'],data['secondary'],fixture,proof['club'])
         for player in sheet['players']:
             pid = cross.lookup(db,proof['club'],player)
@@ -133,10 +147,23 @@ def recover(db, archive, cfg, *, at=None):
                 hit = db.execute("""SELECT player_id FROM verified_identity_links
                     WHERE provider='FotMob' AND provider_player_id=?""",(other['provider_player_id'],)).fetchone()
                 require(not hit or hit[0]==pid, 'INDEPENDENT_PLAYER_ID_CONFLICT')
+        from squad_pipeline.club_side import check
+        registered = next(r for r in tasks if r['match_key']==proof['keys']['Sky'])['canonical_match_id']
+        if registered:
+            observed = [(cross.lookup(db,proof['club'],p),p['status'],p['derived_minutes']) for p in sheet['players']]
+            state = check(db,registered,proof['club'],observed)
+            require(state not in ('COMPLETE','CONFLICT'), 'EXISTING_SIDE_'+state)
+            if bridge:
+                require(state in ('PARTIAL','MISSING_SIDE'), 'INSUFFICIENT_SIDE_EVIDENCE')
+            proof['side_before'] = state
         run = os.environ['GITHUB_RUN_ID']
         out = cross.reconcile(db,fixture,sheet,data['secondary'],data['source'],run,cfg['as_of'],
                               links,{},cross.official_fetcher(None,{},cache))
         require(out['repeat']=='UNCHANGED' and not out['updated_rows'], 'REPLAY_NOT_ACCEPTED')
+        if registered:
+            require(registered==out['match_id'],'CANONICAL_FIXTURE_CONFLICT')
+            if bridge:
+                require(check(db,registered,proof['club'],observed)=='COMPLETE','INCOMPLETE_SIDE')
         cross.track(db,x,dict(out),now,commit=False)
         task(db,c,dict(out),run,commit=False,at=now)
         for key in keys:
@@ -181,9 +208,10 @@ def reserve(db, at):
 def fingerprint(db, rows, candidates, asset):
     from squad_pipeline import (canonical_revalidation, live_parse, international_fotmob,
                                 identity_registry, live_ingest, identity_pipeline)
-    from ops.cloud import retained_scope
+    from ops.cloud import retained_scope, club_identity_review
+    from squad_pipeline import club_side
     files = [__file__] + [m.__file__ for m in (cross, canonical_revalidation, live_parse,
-             international_fotmob, identity_registry, identity_pipeline, live_ingest, retained_scope)]
+             international_fotmob, identity_registry, identity_pipeline, live_ingest, retained_scope, club_identity_review, club_side)]
     club,day = rows[0]['club_id'],rows[0]['match_date']
     label = candidates['Sky']['catalog_competition']
     def select(query, args=()):
@@ -193,6 +221,15 @@ def fingerprint(db, rows, candidates, asset):
     members = """SELECT player_id FROM player_affiliations WHERE club_id=?"""
     identity = [select('SELECT * FROM '+table+' WHERE player_id IN ('+members+') ORDER BY rowid',(club,))
                 for table in ('verified_identity_links','verified_name_aliases')]
+    settings = json.loads((cross.ROOT/'ops/cloud/runtime.json').read_text())['club_recovery']
+    if 'VERIFY_PROVIDER_BRIDGE_BEFORE_CREATE' in str(evidence):
+        identity.extend([select("SELECT provider,provider_player_id,player_id FROM verified_identity_links ORDER BY 1,2"),
+                         select("SELECT player_id,source_name FROM verified_name_aliases ORDER BY 1,2"),
+                         select("SELECT player_id,display_name FROM players ORDER BY 1"),
+                         select("SELECT * FROM canonical_provider_entities WHERE kind='TEAM' ORDER BY rowid"),
+                         select("""SELECT p.match_id,p.player_id,p.participation_status,p.minutes FROM player_match_minutes p
+                                JOIN matches m USING(match_id) WHERE p.club_id=? AND m.local_date=? ORDER BY 1,2""",(club,day)),
+                         settings.get('identity_directories',{}).get(str(club))])
     values = [label,COMP[label],[(Path(f).name,sha(Path(f))) for f in files],evidence,identity,
               asset['id'],asset['digest'],asset['size']]
     return sha256(json.dumps(values,default=str,sort_keys=True).encode()).hexdigest()
@@ -229,7 +266,7 @@ def checkpoint(db, row, inputs, action, reason):
 
 
 def after_daily(db, client, report, at, work, *, allow_archive):
-    """At most one retained archive. Permit no new provider or alternative search here."""
+    """At most one retained archive. Identity requests share the existing daily cap."""
     started = monotonic()
     stats = dict(requests=0,attempts=0,skipped=0,outcomes=[])
     report['paired'] = stats
@@ -270,11 +307,21 @@ def after_daily(db, client, report, at, work, *, allow_archive):
             path = retrieve(store,asset,work)
             cfg = dict(tag=tag,digest=digest,as_of=at.date().isoformat(),inputs=inputs,
                        club=first['club_id'],ids={r['provider']:r['provider_match_id'] for r in rows})
-            proof = recover(db,path,cfg,at=at)
+            if 'VERIFY_PROVIDER_BRIDGE_BEFORE_CREATE' in str([r['last_error'] for r in rows]):
+                before = client.calls
+                old_hosts = client.hosts
+                try:
+                    client.hosts = old_hosts | {'www.inter.it'}
+                    proof = recover(db,path,cfg,at=at,client=client)
+                finally:
+                    client.hosts = old_hosts
+                    stats['requests'] += client.calls-before
+            else:
+                proof = recover(db,path,cfg,at=at)
             stats['outcomes'].append('RESOLVED')
             stats['accepted'] = proof
         except (cross.ArchiveUnavailable,OSError,URLError,IncompleteRead,RuntimeError) as exc:
-            if isinstance(exc,RuntimeError) and not str(exc).startswith(('GITHUB_HTTP_','ASSET_DOWNLOAD_HTTP_')):
+            if isinstance(exc,RuntimeError) and str(exc)!='NETWORK_BUDGET_EXHAUSTED' and not str(exc).startswith(('GITHUB_HTTP_','ASSET_DOWNLOAD_HTTP_')):
                 raise
             stats['outcomes'].append('TEMPORARY_UNAVAILABLE')
             stats['reason'] = type(exc).__name__
@@ -285,7 +332,7 @@ def after_daily(db, client, report, at, work, *, allow_archive):
                       ('DISPUTED','AMBIGUOUS','CONFLICT','MISMATCH','CHANGED','UNBOUND')) else 'PAIR_INSUFFICIENT'
             stats['outcomes'].append(action)
             stats['reason'] = reason
-            if inputs and reason!='ARCHIVE_CHANGED':
+            if inputs and reason not in ('ARCHIVE_CHANGED','UNAVAILABLE_DIRECTORY','PROFILE_NOT_AVAILABLE'):
                 checkpoint(db,first,inputs,action,reason)
     stats['seconds'] = round(monotonic()-started,3)
     report['requests']+=stats['requests']
