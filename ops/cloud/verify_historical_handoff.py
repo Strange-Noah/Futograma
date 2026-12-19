@@ -123,16 +123,9 @@ def verify(store, handoff, root, code, *, stream_delivered=False):
     manifest = json.loads(manifest_file.read_text())
     archive = manifest['evidence_archive']
     if 'layers' in archive:
-        from ops.cloud.historical_layers import restore
-        streams=handoff.get('workstream_checkpoint',{})
-        done=streams.get('static',{}).get('units',[])
-        checked=streams.get('autonomous',{}).get('exclusion_review',{})
-        snapshots=handoff['accepted_snapshots']
-        if stream_delivered and set(checked)==set(snapshots) and all(
-                checked[k].get('snapshot')==v['sha256'] and checked[k].get('revision')==3
-                for k,v in snapshots.items()):
-            streamed={v['database']:v['sha256'] for k,v in snapshots.items() if k in done
-                      and v['database'].endswith('.sqlite') and v['database']!=manifest['candidate']}
+        from ops.cloud.historical_layers import restore, stream_plan
+        if stream_delivered:
+            streamed = stream_plan(handoff, manifest)
         evidence_sha, evidence_size = restore(store, root, manifest, handoff['evidence_assets'],streamed)
     elif 'evidence_assets' in handoff:
         parts = handoff['evidence_assets']

@@ -93,11 +93,28 @@ def finish_batch(queue,index,max_jobs,progress,deferred,children,reviewed,profil
     return state
 
 
+def refresh_exclusions(snapshots,static,prior,rows,store,work,report):
+    from ops.cloud.historical_layers import review_partition
+    from ops.cloud.historical_inspection import review_accepted
+    retained,pending=review_partition(snapshots,static.get('units',[]),prior)
+    if pending:
+        try:
+            fresh=review_accepted(pending,rows,store,work,static['releases'])
+            if set(fresh)!=set(pending):raise ValueError('INCOMPLETE_SNAPSHOT_REVIEW')
+            retained.update(fresh)
+        except (KeyError,ValueError,OSError,sqlite3.OperationalError) as exc:
+            report['review_hold']=str(exc)[:160]
+            report['pending_snapshot_review']=sorted(pending)
+    report['snapshot_review_counts']=dict(reused=len(snapshots)-len(pending),
+                                          reviewed=len(retained.keys() & pending.keys()))
+    return retained
+
+
 def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=False,max_jobs=4):
     import time
     started=time.monotonic()
     from pypdf.errors import PdfReadError
-    from ops.cloud.historical_acceptance import assess
+    from ops.cloud.historical_acceptance import assess,refresh_accepted_audit,sync_audit
     from ops.cloud.historical_delivery import retained_store
     if type(max_jobs)!=int or not 1<=max_jobs<=4:raise ValueError('INVALID_JOB_BOUND')
     run=os.environ['GITHUB_RUN_ID']
@@ -119,6 +136,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     config=dict(config,scope_work=str(work),dated_registrations={registered:
         dict(cohort=load(ROOT/proof['cohorts']),proof=proof['source'])})
     rows={unit_key(r):r for r in matrix['units']}
+    refresh_accepted_audit(rows,handoff)
     def all_dependencies(conn):
         from ops.cloud.historical_coverage import proof_rows
         summary,targets=dependents(conn,matrix['units'],freezes,{registered:roles})
@@ -678,6 +696,9 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         original=material[t['task_id']]
         if load(original)['source_sha256']!=current:return Result('BLOCKED',details=dict(reason='AUDIT_INPUT_CHANGED'))
         ok=independent(original,candidate,rows[key])
+        if ok:
+            sync_audit(rows[key],load(Path(rows[key]['acceptance_receipt'])),
+                       load(original.parent/'review.json')['audit'],action())
         return Result('DONE' if ok else 'BLOCKED',promoted=int(ok))
     def search(t):
         request,targets=material[t['task_id']]
@@ -1031,7 +1052,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         counts=counts,changes=changes,events=events,phase=state['phase'],progress=state['progress'],recovery=state['recovery'],
         executed=dict(Counter(v['type']for v in q.results)),ordinary_export='NOT_RUN',audit_followup=dict(rounds=len(review_log),reviews=review_log,requests=followups,task_ids=sorted(audit_tasks)),
         run=action(),input_sha256=initial,output_sha256=current)
-    from ops.cloud.historical_inspection import inspect_scope,review_accepted,reconcile_queue
+    from ops.cloud.historical_inspection import inspect_scope,reconcile_queue
     with closing(sqlite3.connect(candidate.as_uri()+'?mode=ro',uri=True)) as check_db:
         report['scope_review']=inspect_scope(check_db,comparisons)
     state['reviewed_sources']=reviewed_index
@@ -1095,13 +1116,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     report['reviewed_sources']=exceptional
     report['recovery_space']=__import__('shutil').disk_usage(work).free
     report['prior_queue']=reconcile_queue(prior.get('tasks',[]),state['tasks'],ledger)
-    old_review=prior.get('exclusion_review',{})
-    if (set(old_review)!=set(handoff['accepted_snapshots']) or any(old_review[k].get('revision')!=3 or old_review[k].get('snapshot')!=v['sha256']
-            for k,v in handoff['accepted_snapshots'].items())):
-        try:
-            old_review=review_accepted(handoff['accepted_snapshots'],rows,store,work,track['static']['releases'])
-        except (KeyError,ValueError,OSError,sqlite3.OperationalError) as exc:
-            report['review_hold']=str(exc)[:160]
+    old_review=refresh_exclusions(handoff['accepted_snapshots'],track['static'],
+                                  prior.get('exclusion_review',{}),rows,store,work,report)
     from ops.cloud.historical_inspection import audit_exclusion
     for group in old_review.values():
         for case in group['items']:

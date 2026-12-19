@@ -126,3 +126,38 @@ def independent(path,candidate,row):
         raise ValueError('VERDICT_BINDING')
     row.update(data_accepted=True,acceptance_receipt=str(receipt),accepted_candidate=details['candidate'])
     return True
+
+
+def sync_audit(row,verdict,audit,action):
+    """Only correct presentation after a bound independent verdict. Never grant acceptance."""
+    key=str(row['club_id'])+':'+row['unit']
+    if (row.get('data_accepted') is not True or verdict.get('data_accepted') is not True
+            or verdict.get('unit')!=key or not verdict.get('stable') or not verdict.get('review_sha256')
+            or audit.get('stages')!=['R1','R2','R5','R3_R4','R6']
+            or not verdict.get('metrics') or verdict['metrics']!=audit.get('metrics')):
+        raise ValueError('ACCEPTED_AUDIT_BINDING')
+    if 'audit_execution' in row:
+        row.setdefault('previous_audit_execution',row['audit_execution'])
+    row.update(R1_R6='PASS / VERIFIED: scoped disposition in acceptance receipt',
+               acceptance_assessment='DATA-ACCEPTED',
+               audit_execution=dict(status='EXECUTED',metrics=verdict['metrics'],action=action,
+                                    resolution_states=audit['resolution_states'],stages=audit['stages'],
+                                    review_sha256=verdict['review_sha256'],stable=verdict['stable']))
+    for field in ('next_action','next_action_priority'):
+        row.pop(field,None)
+
+
+def refresh_accepted_audit(rows,handoff):
+    """Repair stale pending labels using the promoted snapshot and its matching completed audit."""
+    latest=handoff.get('latest_delivery',{})
+    for entry in latest.get('audit_followup',{}).get('reviews',[]):
+        key=entry['unit']
+        row=rows[key]
+        snap=handoff['accepted_snapshots'].get(key)
+        if (not snap or not row.get('data_accepted') or entry.get('mode')=='DIAGNOSTIC_ONLY'
+                or entry.get('source')!=snap['sha256'] or not entry.get('audit')
+                or 'WHOLE-UNIT ACCEPTANCE PENDING' not in row.get('R1_R6','')):
+            continue
+        verdict=json.loads(local_path(snap['receipt']).read_bytes())
+        if verdict.get('sqlite_sha256')!=snap['sha256']:raise ValueError('ACCEPTED_SNAPSHOT_MISMATCH')
+        sync_audit(row,verdict,entry['audit'],latest['run'])

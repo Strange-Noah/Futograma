@@ -67,12 +67,38 @@ def transport_objects(files):
         and '..' not in x['path'].split('/')}
 
 
+def review_partition(snapshots, delivered, checked):
+    """Require a current, independently reviewed static copy for each reusable unit."""
+    reused, pending = {}, {}
+    for key, snapshot in snapshots.items():
+        review = checked.get(key)
+        if (key in delivered and isinstance(review, dict) and review.get('revision') == 3
+                and review.get('snapshot') == snapshot['sha256']
+                and review.get('static_equivalent') is True and isinstance(review.get('items'), list)):
+            reused[key] = review
+        else:
+            pending[key] = snapshot
+    return reused, pending
+
+
+def stream_plan(handoff, manifest):
+    streams = handoff.get('workstream_checkpoint', {})
+    snapshots = handoff['accepted_snapshots']
+    reusable, pending = review_partition(snapshots, streams.get('static', {}).get('units', []),
+                                         streams.get('autonomous', {}).get('exclusion_review', {}))
+    # If two units share a path, a single reader is enough to require materialization.
+    required = {manifest['candidate']} | {s['database'] for s in pending.values()}
+    plan = {**transport_objects(manifest['files']), **archived_trials(manifest)}
+    for key in reusable:
+        item = snapshots[key]
+        if item['database'].endswith('.sqlite'):
+            plan[item['database']] = item['sha256']
+    return {path: token for path, token in plan.items() if path not in required}
+
+
 def restore(store, root, manifest, assets, streamed=None):
     import hashlib
     streamed=streamed or {}
-    if streamed:
-        streamed.update(transport_objects(manifest['files']))
-        streamed.update(archived_trials(manifest))
     retained_files(manifest['files'],streamed,[])
     from ops.cloud.verify_historical_handoff import EvidenceArchiveReader, relative_path
     spec = manifest['evidence_archive']
@@ -87,12 +113,6 @@ def restore(store, root, manifest, assets, streamed=None):
         relative_path(f['member'])
         pending.setdefault((f['layer'], f['member']), []).append(f)
     for index, group in enumerate(layers):
-        needed=[k for k in pending if k[0]==index]
-        if streamed and needed and all(all(d['path'] in streamed for d in pending[k]) for k in needed):
-            # The parent manifest binds each streamed member, asset and digest.
-            # Full restore (no streamed members) always reads every byte.
-            for key in needed:pending.pop(key)
-            continue
         with closing(EvidenceArchiveReader(store, group['parts'], root)) as stream:
             with tarfile.open(fileobj=stream, mode='r|gz') as tar:
                 for member in tar:
