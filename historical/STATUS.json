@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-19T05:03:30+08:00",
+  "updated_at": "2026-12-19T18:18:16+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261219-001",
   "next_task": "HIST-20261219-001",
@@ -39,11 +39,11 @@
       "status": "CHECKPOINT",
       "supersedes": "HIST-20261218-002",
       "latest_receipt": "receipts/HIST-20261219-001-v1-004.md",
-      "decision": "decisions/20261219-round4-resume.md",
+      "decision": "decisions/20261219-round4-checkpoint-review.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "预算检查点已保存。由决策 Chat 复核工程问题。按新证据或修复版本和可用预算恢复，不重放已消费请求。"
+      "next_action": "阶段增量已核验，整单元待验收。所有者启动并确认既有预算可用后，按阶段验收记录核验修复版本，从最新真实检查点继续，不重复上批请求。"
     }
   },
   "latest_receipt": "receipts/HIST-20261219-001-v1-004.md"
