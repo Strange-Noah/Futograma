@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-19T20:16:15+08:00",
+  "updated_at": "2026-12-19T20:27:31+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261219-002",
   "next_task": "HIST-20261219-002",
@@ -52,11 +52,11 @@
       "status": "CHECKPOINT",
       "supersedes": "HIST-20261219-001",
       "latest_receipt": "receipts/HIST-20261219-002-v1-003.md",
-      "decision": "decisions/20261219-national-coverage-v4.md",
+      "decision": "decisions/20261219-v4-level-review.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "待决策 Chat 处理青年队层级判断后，核对精确 CI、在途写入者与可用预算，从最新父提交生成新请求。优先巴黎整单元独立验收与阿森纳赛历和阵容回放，不重复已消费请求。"
+      "next_action": "决策 Chat 已完成层级修复，读取 decisions/20261219-v4-level-review.md，按原授权核验预算与锁。先回放 8 个层级样本和十单元差分，再推进巴黎整单元交付、外租核对与阿森纳补证。不得重放已消费请求。"
     }
   },
   "latest_receipt": "receipts/HIST-20261219-002-v1-003.md"
