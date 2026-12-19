@@ -19,7 +19,7 @@ class Scheduler(unittest.TestCase):
           CREATE TABLE verified_identity_links(player_id,provider,provider_player_id);
           INSERT INTO verified_identity_links VALUES (3,'FotMob','303'),(4,'Other','404');
         """)
-        store=Mock()
+        store=Mock(base="https://example.org")
         store.api.return_value=[]
         service=SimpleNamespace(client=SimpleNamespace(calls=0),bytes=0,max_bytes=1)
         def lookup(db,group,*args):
@@ -30,6 +30,17 @@ class Scheduler(unittest.TestCase):
                 store,Path(tmp),service,dict(database_sha256='a'*64),1)
         self.assertEqual(set(result),{'3'})
         self.assertEqual(len(batches),1)
+
+    def test_ambiguous_native_profiles_stay_out_of_the_acquisition_queue(self):
+        from ops.cloud.historical_membership import linked_profiles
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""
+          CREATE TABLE verified_identity_links(player_id,provider,provider_player_id);
+          INSERT INTO verified_identity_links VALUES (1,'FotMob','101'),(2,'FotMob','101'),
+            (3,'FotMob','303'),(3,'FotMob','304'),(4,'FotMob','404'),(5,'Other','505');
+        """)
+        self.assertEqual(linked_profiles(db,{'1':[],'3':[],'4':[],'5':[]}),{'4':[]})
 
     def test_deferred_reports_can_continue_without_fabricating_queue_tasks(self):
         from ops.cloud import historical_controller as ctl
