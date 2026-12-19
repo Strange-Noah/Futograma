@@ -144,6 +144,30 @@ def check_frozen(db,groups,reports):
     return rows
 
 
+WCQ_UEFA = 'OFFICIAL_COMPETITION:FIFA_WCQ_UEFA'
+
+
+def european_group_day(day):
+    # UEFA 2026 group windows (not play-offs or finals).
+    # https://www.uefa.com/european-qualifiers/news/0294-1c916a81655d-47c1bac26fb9-1000--/
+    windows = {3: (21, 25), 6: (6, 10), 9: (4, 9), 10: (9, 14), 11: (13, 18)}
+    if day.year != 2025 or day.month not in windows:
+        return False
+    first, last = windows[day.month]
+    return first <= day.day <= last and (day.month, day.day) not in {(3, 23), (6, 8)}
+
+
+def group_competition(cup, day):
+    """Use the local match date for edition checks on both 11v11 routes."""
+    if cup == 'International Friendly':
+        return 'INTERNATIONAL_FRIENDLY'
+    if re.fullmatch(r'FIFA World Cup Europe group [A-L]', cup) and european_group_day(day):
+        return WCQ_UEFA
+    if re.fullmatch(r'FIFA World Cup (?:[A-Za-z ]+ \d+(?:st|nd|rd|th) round group [A-Z]|South America qualifying)', cup):
+        return 'FIFA_WORLD_CUP_QUALIFYING:' + cup
+    return None
+
+
 def euro_competition(year,day,heading):
     """EURO is also used for European qualifiers. Require dated PDF stage evidence."""
     stamp=datetime.strptime(day,'%Y-%m-%d')
@@ -152,6 +176,9 @@ def euro_competition(year,day,heading):
     require(sep and reported in {expected,expected.replace(' 0',' ')},'REPORT_STAGE_DATE')
     stage=normalized(label)
     if stage=='qualifyinground' and stamp.year==year-1:
+        if year == 2026:
+            require(european_group_day(stamp), 'UNVERIFIED_EURO_STAGE')
+            return WCQ_UEFA
         return CUPS['EURO']
     # Only the independently checked championship edition and knockout stages.
     if (year==2024 and '2024-06-29'<=day<='2024-07-14'
@@ -589,7 +616,12 @@ def career(row):
                 # the aggregate could not have been level at the end of 90.
                 require((b-a>v or a-b>u) and 'on aggregate' in field('Kick-off: ')
                         and 'extra time' not in field('Kick-off: ').lower(),'DURATION_NOT_ESTABLISHED')
-            else:require(cup=='International Friendly' or re.fullmatch(r'FIFA World Cup (?:[A-Za-z ]+ \d+(?:st|nd|rd|th) round group [A-Z]|South America qualifying)',cup),'REGULATION_GROUP_REQUIRED')
+                competition=CUPS['UNL']
+            else:
+                competition=group_competition(cup,day)
+                require(competition,'REGULATION_GROUP_REQUIRED')
+                if competition==WCQ_UEFA:
+                    require(re.fullmatch(r'\d\d?[.]\d\d[ap]m local',field('Kick-off: ')), 'DETAIL_CLOCK')
             venue=field('Venue ').split(', ')[-1]
             clock=datetime.strptime(field('Kick-off: ').split(' . ')[0],'%I.%M%p local')
             kickoff=local_kickoff(day.replace(hour=clock.hour,minute=clock.minute),row['zones'][venue])
@@ -624,7 +656,7 @@ def career(row):
                 swaps.append((m[1],m[2],int(m[3])))
             role,minutes=('NOT_IN_MATCHDAY_SQUAD',0) if exclude else ledger_time(label,any('†'+label+'】' in x for x in xi),swaps,len(bench)>=7 and 0<len(swaps)<=5)
             events.append(dict(provider='11v11',native=match[1],teams=teams,level='SENIOR',day=madrid(kickoff),
-                 kickoff=kickoff,competition=CUPS['UNL'] if cup.startswith('UEFA Nations League') else 'INTERNATIONAL_FRIENDLY' if cup=='International Friendly' else 'FIFA_WORLD_CUP_QUALIFYING:'+cup,duration=90,score=score,
+                 kickoff=kickoff,competition=competition,duration=90,score=score,
                  source=dict(row['source'],url=page['url'],asset=row['asset'],identity=who['url']),
                  provider_id=row['provider_id'],role=role,minutes=minutes,side=side,local_zone=row['zones'][venue]))
         except (ValueError,KeyError,IndexError) as exc:holds.append([page['url'],str(exc)])
@@ -1337,15 +1369,12 @@ def historical_detail(raw,item,zones):
             require(cols[0] not in rows,'DETAIL_DUPLICATE')
             rows[cols[0]]=' '.join(cols[1:])
     cup=rows.get('Competition','').rstrip(' -')
-    if cup == 'International Friendly':
-        competition = 'INTERNATIONAL_FRIENDLY'
-    elif cup == 'UEFA Nations League Play-off 1st leg' or re.fullmatch(
+    if cup == 'UEFA Nations League Play-off 1st leg' or re.fullmatch(
             r'UEFA Nations League (?:League )?([A-D]) [Gg]roup (?:\1)?[1-9]\d*', cup):
         competition = CUPS['UNL']
-    elif re.fullmatch(r'FIFA World Cup (?:[A-Za-z ]+ \d+(?:st|nd|rd|th) round group [A-Z]|South America qualifying)', cup):
-        competition = 'FIFA_WORLD_CUP_QUALIFYING:' + cup
     else:
-        raise ValueError('DETAIL_CUP')
+        competition = group_competition(cup, day)
+        require(competition, 'DETAIL_CUP')
     score=rows.get('Score','').split(' to ')
     a,b=map(int,item['score'].split('-'))
     if a==b:require(score==[item['score']],'DETAIL_DRAW')

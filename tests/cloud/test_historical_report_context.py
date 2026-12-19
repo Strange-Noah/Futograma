@@ -18,7 +18,7 @@ class TournamentScope(unittest.TestCase):
         record=self.report(2024,'2024-07-09','Semi- ﬁ nals')
         self.assertEqual(nt.itinerary(record)['competition'],'OFFICIAL_COMPETITION:UEFA_EURO')
         qualifier=self.report(2026,'2025-03-24','Qualifying round')
-        self.assertEqual(nt.itinerary(qualifier)['competition'],nt.CUPS['EURO'])
+        self.assertEqual(nt.itinerary(qualifier)['competition'],'OFFICIAL_COMPETITION:FIFA_WCQ_UEFA')
         for bad in (dict(record,report_heading=''),dict(record,date='2024-07-08'),
                     dict(record,source=qualifier['source']),self.report(2024,'2024-07-09','Qualifying round'),
                     self.report(2024,'2024-03-22','Final'),self.report(2024,'2024-07-01','Unknown')):

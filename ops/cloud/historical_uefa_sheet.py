@@ -58,8 +58,54 @@ def report_time(cells):
     return times[0]
 
 
+def image_rosters(page):
+    """Extract only the text layer. The central graphic contains the event ledger."""
+    cells = page['text']
+    coaches = sorted((x,y) for x,y,s in cells if s == 'Coach:' and 480 <= y <= 510)
+    layouts = {506: (172,230,41,529,249,[478,742]),
+               483: (188,243,35,534,257,[465,712])}
+    end = coaches[0][1]
+    require(end in layouts and coaches == [(44,end),(447,end)], 'TEAM_SHEET_END')
+    ty,sy,left,right,first,panels_y = layouts[end]
+    require(sorted(y for x,y,w,_ in page['marks'] if x == 164 and w == 266) == panels_y,
+            'EVENT_PANEL_LAYOUT')
+    require(sum(s == 'Full Time Report' for _,_,s in cells) == 1, 'REPORT_TITLE')
+    result = dict(status='ROSTER_ONLY_IMAGE_EVENTS', teams=[], score=[], sides={},
+                  duration=None, time=report_time(cells))
+    for side,score_x,number_x,name_x,limit in (
+            ('home',left,45,63,164), ('away',right,447,466,586)):
+        labels = [s for x,y,s in cells if y == ty and (x < 185 if side=='home' else x > 350)]
+        scores = [s for x,y,s in cells if (x,y) == (score_x,sy)]
+        require(len(labels)==len(scores)==1 and labels[0][0].isalpha()
+                and re.fullmatch(r'\d{1,2}',scores[0]), 'REPORT_HEADER')
+        result['teams'].append(labels[0])
+        result['score'].append(int(scores[0]))
+        region = [(x,y,s) for x,y,s in cells if sy+2 <= y < end and number_x-1 <= x < limit]
+        shirts = sorted((y,s) for x,y,s in region if number_x <= x <= number_x+4
+                        and re.fullmatch(r'[1-9]\d?',s))
+        require(20 <= len(shirts) <= 26 and shirts[0][0]==first and
+                len({s for _,s in shirts})==len(shirts), 'UNPARSED_SHIRT')
+        require(all(y - shirts[i-1][0] in ((14,) if i==11 else (9,10))
+                    for i,(y,_) in enumerate(shirts) if i), 'STARTER_BOUNDARY')
+        require(all(sum(abs(y-b)<=1 for b,_ in shirts)==1 for _,y,_ in region),
+                'UNALIGNED_ROSTER_TEXT')
+        roster = {}
+        for i,(y,shirt) in enumerate(shirts):
+            parts = sorted((x,s) for x,b,s in region if abs(y-b)<=1)
+            require(len(parts)>=2 and parts[0][1]==shirt and parts[1][0]==name_x,
+                    'UNPARSED_SHIRT')
+            name = ' '.join(s for _,s in parts[1:])
+            require(any(c.isalpha() for c in name) and not re.search(r'\d',name), 'ROSTER_NAME')
+            roster[shirt] = dict(name=name,role='starters' if i<11 else 'bench')
+        result['sides'][side] = roster
+    require(result['teams'][0]!=result['teams'][1], 'REPORT_HEADER')
+    return result
+
+
 def parse(pages):
     data=pages[0]['text']
+    if any(x==44 and 480<=y<=510 and s=='Coach:' for x,y,s in data):
+        return image_rosters(pages[0])
     labels=[s for x,y,s in sorted(data) if 130<y<200 and (x<183 or x>395) and s[0].isalpha()]
     text=' '.join(s for p in pages for x,y,s in p['text'])
     duration=120 if "120'" in text and 'extra time' in text.lower() else 90 if "90'" in text and len(pages)==1 else None
