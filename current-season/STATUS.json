@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-19T20:00:17+08:00",
+  "updated_at": "2026-12-19T20:06:00+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261219-005",
   "next_task": "CUR-20261219-005",
@@ -78,7 +78,8 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "从 INSTALL-2 阶段 5 接续下一次自然生产，按原键差集核入库和分队日报。匹配新快照与传输后单独切换并验收 Pages。超龄项保留逐组人工复核，不重复安装。"
+      "next_action": "按 003 复核意见继续超龄项逐组取证和普通入口发现补验，优先 U33、U09、U19、U23。并行跟踪首次自然生产、78 键差集、额外缺侧和独立 Pages 验收。保持人工复核门禁，不重复安装。",
+      "checkpoint_review": "decisions/20261219-club-coverage-checkpoint-review.md"
     }
   },
   "latest_receipt": "receipts/CUR-20261219-005-v1-003.md",
