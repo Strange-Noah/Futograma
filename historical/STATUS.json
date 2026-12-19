@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-19T20:07:38+08:00",
+  "updated_at": "2026-12-19T20:16:15+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261219-002",
   "next_task": "HIST-20261219-002",
@@ -49,15 +49,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261219-002.md",
       "instruction_commit": "f97c7391032eab7bc0d7b435005d46c1fb68172f",
-      "status": "RUNNING",
+      "status": "CHECKPOINT",
       "supersedes": "HIST-20261219-001",
-      "latest_receipt": "receipts/HIST-20261219-002-v1-002.md",
+      "latest_receipt": "receipts/HIST-20261219-002-v1-003.md",
       "decision": "decisions/20261219-national-coverage-v4.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "核对次作业、队列和差分，保存原生层级证据及反例，按未决项继续处理。"
+      "next_action": "待决策 Chat 处理青年队层级判断后，核对精确 CI、在途写入者与可用预算，从最新父提交生成新请求。优先巴黎整单元独立验收与阿森纳赛历和阵容回放，不重复已消费请求。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261219-002-v1-002.md"
+  "latest_receipt": "receipts/HIST-20261219-002-v1-003.md"
 }
