@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-19T19:58:18+08:00",
+  "updated_at": "2026-12-19T20:07:38+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261219-002",
   "next_task": "HIST-20261219-002",
@@ -51,13 +51,13 @@
       "instruction_commit": "f97c7391032eab7bc0d7b435005d46c1fb68172f",
       "status": "RUNNING",
       "supersedes": "HIST-20261219-001",
-      "latest_receipt": "receipts/HIST-20261219-002-v1-001.md",
+      "latest_receipt": "receipts/HIST-20261219-002-v1-002.md",
       "decision": "decisions/20261219-national-coverage-v4.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "登记经核实的友谊赛和青年范围材料，生成新的有界请求，分开核对政策重分类与事实增量。"
+      "next_action": "核对次作业、队列和差分，保存原生层级证据及反例，按未决项继续处理。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261219-002-v1-001.md"
+  "latest_receipt": "receipts/HIST-20261219-002-v1-002.md"
 }
