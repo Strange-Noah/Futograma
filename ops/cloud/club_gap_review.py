@@ -76,7 +76,17 @@ def review(db,client,captures,first,last,limit=4):
     old={x['side']:x for x in prior.get('items',[])}
     items=[]
     attempts=0
-    for mid,club,f in targets(db,first,last):
+    # Rotate the bounded discovery slots across sides, without touching retry ages.
+    # A permanently unavailable first URL must not starve the rest of the season.
+    def wait_rounds(side):
+        prior_item=old.get(side,{})
+        return prior_item.get('deferred_rounds',1) if prior_item.get('status')=='DEFERRED' else 0
+
+    def priority(target):
+        mid,club,_=target
+        return -wait_rounds(mid+'/'+str(club))
+
+    for mid,club,f in sorted(targets(db,first,last),key=priority):
         day=f['kickoff'][:10]
         known=list(db.execute("SELECT provider,provider_match_id FROM canonical_fixture_sources WHERE match_id=? ORDER BY provider,provider_match_id",(mid,)))
         links=[i for p,i in known if p=='FotMob']
@@ -97,8 +107,10 @@ def review(db,client,captures,first,last,limit=4):
         queued=db.execute("SELECT state FROM match_retry_queue WHERE provider='FotMob' AND provider_match_id=? AND club_id=?",(fid,club)).fetchall()
         saved=cached.get(url)
         row.update(queue=[r[0] for r in queued],archived=bool(saved))
-        signature=fingerprint([identities,f,[tuple(x) for x in known],sorted({x['player_provider_id'] for x in claims}),
-            [c[k] for k in ('home','away','competition_key','kickoff','url')],row,
+        signature=fingerprint([identities,f,[tuple(x) for x in known],
+            sorted(fingerprint([x.get(k) for k in ('provider_match_id','player_provider_id',
+                   'represented_team_provider_id','home','away','competition_key','kickoff','url')])
+                   for x in claims),row,
             saved[0]['sha256'] if saved else None,[x[0] for x in existing]])
         row['fingerprint']=signature
         prev=old.get(row['side'],{})
@@ -111,6 +123,7 @@ def review(db,client,captures,first,last,limit=4):
             continue
         if not saved and (attempts>=limit or client.calls>=client.budget):
             row['status']='DEFERRED'
+            row['deferred_rounds']=wait_rounds(row['side'])+1
             continue
         try:
             if not saved:attempts+=1
@@ -131,4 +144,4 @@ def review(db,client,captures,first,last,limit=4):
             row.update(status='INVALID_EVIDENCE',reason=str(exc).split(';')[0].split(':')[0][:80])
         except (RuntimeError,OSError):
             row['status']='UNAVAILABLE'
-    return dict(items=items,counts=dict(Counter(r['status'] for r in items)),requests=client.calls-before)
+    return dict(items=items,history_fixtures=len(scope),attempts=attempts,counts=dict(Counter(r['status'] for r in items)),requests=client.calls-before)
