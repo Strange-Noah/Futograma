@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-19T18:09:08+08:00",
+  "updated_at": "2026-12-19T18:18:52+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "CUR-20261219-002",
-  "next_task": "CUR-20261219-002",
+  "business_task": "CUR-20261219-004",
+  "next_task": "CUR-20261219-004",
   "tasks": {
     "CUR-20261218-001": {
       "version": 1,
@@ -39,15 +39,30 @@
       "version": 1,
       "instruction": "instructions/CUR-20261219-002.md",
       "instruction_commit": "62c45722790e0d33b2228568352b99124a81995e",
-      "status": "CHECKPOINT",
+      "status": "SUPERSEDED",
       "supersedes": "CUR-20261218-001",
       "latest_receipt": "receipts/CUR-20261219-002-v1-001.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "沿用 INSTALL-2 阶段 3。复用下一次有效自然 Pages 核对实际检出、制品、部署与公网，勿重复安装或采集。意甲修复另待批准。",
-      "checkpoint_review": "decisions/20261219-checkpoint-and-daily-review.md"
+      "next_action": "未完的独立 Pages 与公网验收由 CUR-20261219-004 继承，不单独重启。",
+      "checkpoint_review": "decisions/20261219-checkpoint-and-daily-review.md",
+      "superseded_by": "CUR-20261219-004"
+    },
+    "CUR-20261219-004": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261219-004.md",
+      "instruction_commit": "004d7fa25ed822f5b83bd47e53842badb0880744",
+      "status": "READY",
+      "supersedes": "CUR-20261219-002",
+      "latest_receipt": null,
+      "decision": "decisions/20261219-club-recovery.md",
+      "authority": [
+        "CURRENT",
+        "INSTALL-2"
+      ],
+      "next_action": "从阶段 3 继续。修复国米缺侧并常态化，按原 78 个俱乐部任务键核查，完成三例回归。隔离验收通过后按原门禁正式安装，核验生产与网站。国家队不处理。"
     }
   },
   "latest_receipt": "receipts/CUR-20261219-002-v1-001.md",
