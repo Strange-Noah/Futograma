@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-20T02:21:01+08:00",
+  "updated_at": "2026-12-20T02:42:36+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261219-006",
   "next_task": "CUR-20261219-006",
@@ -88,16 +88,16 @@
       "instruction_commit": "f350c30d61c12dd12996902ad9f6917f8566cf14",
       "status": "RUNNING",
       "supersedes": "CUR-20261219-005",
-      "latest_receipt": "receipts/CUR-20261219-006-v1-003.md",
+      "latest_receipt": "receipts/CUR-20261219-006-v1-004.md",
       "decision": "decisions/20261219-backfill-continuation.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "复核球队登记及异名，续验原始留存输入、双快照回放、导出、回滚与正式安装。超龄项须逐组独立裁决。"
+      "next_action": "续核剩余身份和赛历，按普通规程跟进自然采集与独立部署，已安装版本不重复写入。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261219-006-v1-003.md",
+  "latest_receipt": "receipts/CUR-20261219-006-v1-004.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
