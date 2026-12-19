@@ -26,7 +26,7 @@ from .club_identity_review import profiles
 
 
 def empty(db, club, day):
-    return not db.execute("SELECT 1 FROM player_match_minutes WHERE club_id=? AND local_date=?",
+    return not db.execute("SELECT 1 FROM player_match_minutes JOIN matches USING(match_id) WHERE club_id=? AND local_date=?",
                           (club, day)).fetchone()
 
 
