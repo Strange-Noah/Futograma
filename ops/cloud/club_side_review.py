@@ -36,11 +36,11 @@ def primary(db,mid,club,f):
     return row,candidate
 
 
-def inspect_sheet(db,mid,club,f,entry,record,body):
+def inspect_sheet(db,mid,club,f,entry,record,body,*,refresh=False):
     row,candidate=entry
     source=json.loads(row['evidence_json'])['source']
     require(record['status']=='SUCCESS' and record['url']==source['url']==candidate['url']
-            and sha256(body).hexdigest()==source['sha256']==record['sha256'],'ORIGINAL_CAPTURE_CHANGED')
+            and sha256(body).hexdigest()==record['sha256'] and (source['sha256']==record['sha256'] or refresh),'ORIGINAL_CAPTURE_CHANGED')
     data=body.decode()
     context=retry.sky_context(data,candidate)
     require(context['confirmed_full_time'] and context['fixture_identity_agrees'],'UNVERIFIED_PRIMARY')
@@ -89,6 +89,8 @@ def disposition(db,mid,fx,sheet,secondary,src,entry,at,report,trial=False):
     require(db.in_transaction if trial else not db.in_transaction,'CLEAN_TRANSACTION_REQUIRED')
     if trial:
         return apply_verified(db,mid,fx,sheet,secondary,src,at.date().isoformat())
+    require(not any(b.get('rule')=='ISOLATED_CROSS_MATCH_REVIEW'
+                    for b in sheet['source'].get('identity_bridges',[])),'MANUAL_ALIAS_REVIEW')
     proof=dict(keys={'Sky':row['match_key']},competition=str(fx['competition_id']),
                label=candidate['catalog_competition'],club=sheet['club_id'],date=row['match_date'],
                primary=sheet['source']['sha256'],secondary=src['sha256'],independent=report['candidates'][0],
@@ -107,7 +109,7 @@ def disposition(db,mid,fx,sheet,secondary,src,entry,at,report,trial=False):
     report.update(review='RESOLVED',inserted=out['inserted_rows'])
 
 
-def examiner(db,client,captures,archive,at):
+def examiner(db,client,captures,archive,at,read=None):
     index={}
     def evaluate(report,mid,club,f,claims,src,players):
         if report['status']!='REVIEW_CANDIDATE' or report['queue']:
@@ -116,6 +118,7 @@ def examiner(db,client,captures,archive,at):
         try:
             entry=primary(db,mid,club,f)
             row,candidate=entry
+            report['requires_age_review']=(at-retry.dt(row['match_completion_at'] or row['first_observed_at'])>=timedelta(hours=retry.policy()['escalate_after_hours']))
             url=row['url']
             if not index:
                 for bundle in ([captures,archive] if archive else [captures]):
@@ -125,6 +128,13 @@ def examiner(db,client,captures,archive,at):
                 index[None]=True
             digest=json.loads(row['evidence_json'])['source']['sha256']
             saved=index.get((url,digest))
+            if not saved and read:
+                retained=read(row)
+                if retained:
+                    for rec,raw in records(retained):
+                        if rec['url'].startswith('https://www.skysports.com/football/'):
+                            index[(rec['url'],rec['sha256'])]=(rec,raw.encode())
+                    saved=index.get((url,digest))
             if not saved and client.calls>=client.budget:
                 report.update(review='PRIMARY_DEFERRED',retry_evidence=True,status='DEFERRED')
                 return
@@ -132,14 +142,47 @@ def examiner(db,client,captures,archive,at):
             if record.get('status')!='SUCCESS':
                 report.update(review='NO_PRIMARY_CAPTURE',status='UNAVAILABLE',retry_evidence=True)
                 return
-            fx,sheet=inspect_sheet(db,mid,club,f,entry,record,body)
+            refreshed=digest!=record['sha256']
+            fx,sheet=inspect_sheet(db,mid,club,f,entry,record,body,refresh=refreshed)
+            report.update(original_sha=digest,primary_digest=record['sha256'],capture='REFRESHED' if refreshed else 'ORIGINAL')
+            if refreshed:
+                # A newly acquired display may be reviewed but cannot unlock the old failure.
+                report['review']='REFRESHED_REVIEW_ONLY'
             proof,blockers=prepare_bound(db,club,fx['match_date'],sheet['players'],players,claims)
-            report.update(primary_digest=digest,proof_count=len(proof),issues=blockers)
+            report.update(proof_count=len(proof),issues=blockers,proofs=proof)
             if blockers:
                 report['review']='IDENTITY_OR_MINUTE_REVIEW'
                 return
+            if refreshed:return
             sheet['source']['identity_bridges']=proof
             disposition(db,mid,fx,sheet,players,src,entry,at,report)
         except (ValueError,KeyError,TypeError,StopIteration,IndexError,cross.Conflict,cross.IdentityError) as exc:
             report.update(review='HOLD',reason=str(exc).split(':')[0][:85])
     return evaluate
+
+
+def isolated_scope(db,mid,club,fx,sheet,players,claims):
+    """Reconcile a fixture-specific spelling only. No global team aliases, no release authority."""
+    home=claims[0]['home']
+    away=claims[0]['away']
+    own='home' if str(home['id'])==str(club) else 'away'
+    other='away' if own=='home' else 'home'
+    require(str(claims[0][own]['id'])==str(club) and
+            canon(claims[0][own]['name'])==fx[own+'_team'] and
+            fx[own+'_id']==club and str(claims[0][other]['id']).isdigit() and
+            str(claims[0][other]['id'])!=str(club),'ORDERED_NATIVE_TEAM_CONFLICT')
+    rows=list(db.execute("""SELECT cf.match_id FROM canonical_fixtures cf JOIN matches m USING(match_id)
+        WHERE cf.domain='CLUB' AND m.local_date=? AND ? IN (cf.home_key,cf.away_key)""",
+        (fx['match_date'],'club:'+str(club))))
+    require(len(rows)==1 and rows[0][0]==mid,'AMBIGUOUS_CLUB_FIXTURE')
+    require(len({str(c['player_provider_id']) for c in claims
+                 if str(c['represented_team_provider_id'])==str(club)})>=2,
+            'INSUFFICIENT_PERSONAL_HISTORY')
+    # Neither the kit number nor the order of a published lineup supplies the identity.
+    starters={cross.lookup(db,club,p) for p in sheet['players'] if p['status']=='STARTER'}
+    native={m['provider_player_id'] for m in players if m['participation_status']=='STARTER'}
+    matches={r[0] for i in native for r in db.execute("SELECT player_id FROM verified_identity_links "
+        "WHERE provider='FotMob' AND provider_player_id=?",(i,))}
+    require(len(starters)==11 and None not in starters and starters==matches,'STARTER_SET_CONFLICT')
+    return dict(scope='REVIEW_ONLY',other_id=str(claims[0][other]['id']),label=claims[0][other]['name'],
+                registered=fx[other+'_team'],starters=len(starters))

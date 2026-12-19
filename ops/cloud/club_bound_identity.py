@@ -85,7 +85,8 @@ def certified_alias(db,club,pid,fid,player,member,day,claims,observed=()):
     require(names and len(primary.split())>=2,'NO_FULL_SOURCE_NAME')
     official=[s for s in sources if s.get('authority')=='OFFICIAL' and s.get('provider_ids')]
     birthdays=[s for s in sources if s.get('birth_date')]
-    require(official and len({s['provider'] for s in birthdays})>=2,'OFFICIAL_AND_INDEPENDENT_DOB_REQUIRED')
+    require(official and len({s['provider'] for s in birthdays})>=2 and
+            any(s['provider']=='FotMob' for s in birthdays),'OFFICIAL_AND_INDEPENDENT_DOB_REQUIRED')
     require(any(s['provider']=='FotMob' and key(member['name']) in {key(n) for n in s['names']} for s in sources),
             'UNCERTIFIED_SECONDARY_LABEL')
     proof=[]
@@ -111,7 +112,6 @@ def certified_alias(db,club,pid,fid,player,member,day,claims,observed=()):
         return dict(rule='ISOLATED_CROSS_MATCH_REVIEW',player_id=str(pid),fid=fid,club=club,
                     day=day,alias=primary,observations=pattern,
                     certificates=sorted({x['source_sha256'] for x in birthdays+official}))
-    require(proof,'DOCUMENTED_ALIAS_REQUIRED')
     return dict(rule='STABLE_PRIOR_ALIAS',player_id=str(pid),fid=fid,club=club,
                 day=day,alias=primary,hashes=sorted(set(proof)),
                 certificates=sorted({x['source_sha256'] for x in birthdays+official}))

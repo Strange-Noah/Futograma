@@ -62,6 +62,36 @@ def retained(db,client,work,due,recovery):
     return None,'NO_DIGEST_BOUND_ARCHIVE'
 
 
+def original_reader(client,work,available):
+    """One original daily release per invocation, fetched by actual run time, never by team or name."""
+    state={'available':available}
+    def read(row):
+        if not state['available'] or client.budget-client.calls<4:return None
+        state['available']=False
+        stamp=paired.retry.dt(row['first_observed_at'])
+        day=stamp.date().isoformat()
+        store=paired.cross.release.store('main')
+        client.calls+=1
+        try:
+            runs=store.api('GET',store.base+'/actions/workflows/data-platform.yml/runs?branch=main&created='+day+'&per_page=50')
+            options=[r for r in runs['workflow_runs'] if r['head_branch']=='main' and
+                     r['status']=='completed' and r['conclusion']=='success' and
+                     paired.retry.dt(r['run_started_at'])<=stamp<=paired.retry.dt(r['updated_at'])]
+            if len(options)!=1:return None
+            tag='daily-evidence-'+str(options[0]['id'])
+            client.calls+=1
+            meta=store.api('GET',store.base+'/releases/tags/'+tag)
+            assets=[x for x in meta['assets'] if x['name'] in ('daily-evidence.tar.gz','daily-with-audits.tar.gz')]
+            if (len(assets)!=1 or meta['draft'] or meta['tag_name']!=tag or
+                    not re.fullmatch('sha256:[0-9a-f]{64}',assets[0].get('digest') or '')
+                    or not 0<assets[0]['size']<1900000000):return None
+            client.calls+=2
+            return paired.retrieve(store,assets[0],work)
+        except (OSError,RuntimeError,ValueError,TypeError,KeyError):
+            return None
+    return read
+
+
 def run(db,client,captures,first,last,work,due,recovery,at):
     from .club_side_review import examiner
     before=client.calls
@@ -82,7 +112,8 @@ def run(db,client,captures,first,last,work,due,recovery,at):
     feed=dict(current_profiles=len(profiles),current_fixtures=current,source=reason,
               retained_sha256=sha(cached) if cached else None,
               status='SUPPLIED' if scope else 'NO_CLUB_CLAIMS' if profiles else 'NO_PROFILE_INPUT')
-    evaluate=examiner(db,client,captures,cached,at)
+    available=not (cached or due or recovery.get('paired',{}).get('requests') or reason!='CURRENT')
+    evaluate=examiner(db,client,captures,cached,at,original_reader(client,work,available))
     out=review(db,client,captures,first,last,evaluate=evaluate,supplied=(scope,{}))
     out['feed']=feed
     out['requests']=client.calls-before

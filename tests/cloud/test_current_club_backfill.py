@@ -54,3 +54,52 @@ class EvidenceChecks(unittest.TestCase):
         db.execute('insert into verified_identity_links values(?,?,?,?)',(1,'FotMob','100',json.dumps(cert)))
         with self.assertRaisesRegex(ValueError,'TRANSFER'):
             identity.roster_identity(db,1,1,'100','2026-08-23')
+
+    def test_digest_named_archive_requires_full_two_suffixes(self):
+        from pathlib import Path
+        from hashlib import sha256
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            work=Path(folder)
+            item=work/('retained-'+sha256(b'x').hexdigest()+'.tar.gz')
+            item.write_bytes(b'x')
+            source=dict(paired=dict(requests=3))
+            self.assertEqual(supply.retained(None,None,work,[],source),(item,'PAIRED_ARCHIVE'))
+            item.write_bytes(b'y')
+            self.assertIsNone(supply.retained(None,None,work,[],source)[0])
+
+    def test_signatures_need_unique_bidirectional_clocks(self):
+        def sample(i,mins):
+            players=[dict(name='Name '+chr(65+k),status='STARTER',derived_minutes=mins if k==0 else 90) for k in range(11)]
+            right=[dict(provider_player_id=str(k+1),participation_status='STARTER',minutes=p['derived_minutes']) for k,p in enumerate(players)]
+            return identity.observations(1,'2026-11-0'+str(i),players,right,[
+                dict(player_provider_id='1',represented_team_provider_id='1')],str(i),'b'+str(i))
+        def check(items):
+            return identity.independent_pattern(1,dict(name='Name A'),'1','2026-11-01',items)
+        items=[sample(1,90),sample(2,30),sample(3,45)]
+        self.assertTrue(check(items))
+        self.assertFalse(check(items[:2]))
+        self.assertFalse(check(items+[dict(items[-1],primary='different')]))
+        self.assertFalse(check([sample(i,90) for i in range(1,4)]))
+        items[1]['right'][0][2]=31
+        self.assertFalse(check(items))
+
+    def test_original_reader_never_spends_other_archive_budget(self):
+        client=SimpleNamespace(calls=0,budget=65)
+        self.assertIsNone(supply.original_reader(client,None,False)({}))
+        client.calls=62
+        self.assertIsNone(supply.original_reader(client,None,True)({}))
+        self.assertEqual(client.calls,62)
+
+    def test_no_binding_on_ambiguous_fixture_or_missing_task(self):
+        from ops.cloud import club_side_review as side
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""create table canonical_fixture_sources(provider,match_id,domain,provider_match_id);
+            create table match_retry_queue(provider,provider_match_id,club_id);
+            insert into canonical_fixture_sources values('Sky','m','CLUB','1');""")
+        with self.assertRaisesRegex(ValueError,'NO_UNIQUE_ORIGINAL_TASK'):
+            side.primary(db,'m',1,{})
+        db.execute("insert into canonical_fixture_sources values('Sky','m','CLUB','2')")
+        with self.assertRaisesRegex(ValueError,'AMBIGUOUS_PRIMARY'):
+            side.primary(db,'m',1,{})

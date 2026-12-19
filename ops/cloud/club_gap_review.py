@@ -73,6 +73,12 @@ def review(db,client,captures,first,last,limit=4,*,evaluate=None,supplied=None):
     previous=db.execute("SELECT payload_json FROM live_runs WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1").fetchone()
     prior=json.loads(previous[0]).get('club_recovery',{}).get('discovery',{}) if previous else {}
     identities=fingerprint([tuple(r) for r in db.execute("SELECT provider_player_id,player_id FROM verified_identity_links WHERE provider='FotMob' ORDER BY 1,2")])
+    if evaluate:
+        import inspect
+        from . import club_bound_identity, club_side_review
+        identities=fingerprint([identities,inspect.getsource(club_bound_identity),inspect.getsource(club_side_review),
+            [tuple(r) for r in db.execute("SELECT provider,provider_player_id,player_id,verified_at FROM verified_identity_links ORDER BY 1,2")],
+            [tuple(r) for r in db.execute("SELECT player_id,club_id,start_date,end_date,verification_status FROM player_affiliations ORDER BY 1,2,3,4,5")]])
     old={x['side']:x for x in prior.get('items',[])}
     items=[]
     attempts=0
@@ -107,7 +113,10 @@ def review(db,client,captures,first,last,limit=4,*,evaluate=None,supplied=None):
         queued=db.execute("SELECT state FROM match_retry_queue WHERE provider='FotMob' AND provider_match_id=? AND club_id=?",(fid,club)).fetchall()
         saved=cached.get(url)
         row.update(queue=[r[0] for r in queued],archived=bool(saved))
-        signature=fingerprint([identities,f,[tuple(x) for x in known],
+        dependencies=[]
+        if evaluate:
+            dependencies=[tuple(t) for t in db.execute("SELECT match_key,state,last_error,match_completion_at,evidence_json FROM match_retry_queue WHERE provider='Sky' AND canonical_match_id=? AND club_id=? ORDER BY match_key",(mid,club))]
+        signature=fingerprint([identities,dependencies,f,[tuple(x) for x in known],
             sorted(fingerprint([x.get(k) for k in ('provider_match_id','player_provider_id',
                    'represented_team_provider_id','home','away','competition_key','kickoff','url')])
                    for x in claims),row,
