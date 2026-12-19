@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-20T06:11:39+08:00",
+  "updated_at": "2026-12-20T06:18:35+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261220-002",
   "next_task": "CUR-20261220-002",
@@ -120,16 +120,16 @@
       "instruction_commit": "6b9df2a9c6cf212851b73a868cde1c825323ec47",
       "status": "RUNNING",
       "supersedes": "CUR-20261220-001",
-      "latest_receipt": "receipts/CUR-20261220-002-v1-001.md",
+      "latest_receipt": "receipts/CUR-20261220-002-v1-002.md",
       "decision": "decisions/20261220-automatic-club-backfill.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "完成真实增量集成验收，按普通更新规程安装，持续核实余项。"
+      "next_action": "核查余项和赛历，待现有自然生产后按实测验收。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261220-002-v1-001.md",
+  "latest_receipt": "receipts/CUR-20261220-002-v1-002.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
