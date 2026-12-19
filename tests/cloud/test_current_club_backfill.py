@@ -103,3 +103,15 @@ class EvidenceChecks(unittest.TestCase):
         db.execute("insert into canonical_fixture_sources values('Sky','m','CLUB','2')")
         with self.assertRaisesRegex(ValueError,'AMBIGUOUS_PRIMARY'):
             side.primary(db,'m',1,{})
+
+    def test_directory_spelling_requires_unique_ordered_utc_instant(self):
+        day='2026-08-16'
+        row=['ZERO',day,'207',['lens','other']]
+        dates={'x':day+'T18:45:00+00:00','y':day+'T18:45:00+00:00'}
+        def match(t='19:45',pair=('rclens','other'),reg=None):
+            return calendar.verified_calendar_match(reg or {'x':row},day,'207',list(pair),t,dates)
+        self.assertEqual(match(),'x')
+        self.assertIsNone(match('18:45'))
+        self.assertIsNone(match(pair=('other','rclens')))
+        self.assertIsNone(match(pair=('lensb','other')))
+        self.assertIsNone(match(reg={'x':row,'y':row}))

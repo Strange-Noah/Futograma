@@ -31,12 +31,26 @@ def listed_times(page):
     return result
 
 
+# Directional catalog spellings confirmed against ordered, timed fixtures.
+# Used only in the read-only directory comparison. Never rewrite team keys.
+DIRECTORY_SPELLINGS={
+    'brightonandhovealbion':'brightonhovealbion','schalke':'schalke04',
+    'skslovanbratislava':'slovanbratislava','rclens':'lens','alaves':'deportivoalaves',
+}
+
+
+def ordered_names(source,target):
+    return len(source)==len(target)==2 and all(
+        a and b and (a==b or DIRECTORY_SPELLINGS.get(a)==b)
+        for a,b in zip(source,target))
+
+
 def verified_calendar_match(reg,day,competition,pair,clock,dates):
     if not re.fullmatch(r'[0-2]?[0-9]:[0-5][0-9]',clock or ''):return None
     try:
         uk=datetime.strptime(day+' '+clock,'%Y-%m-%d %H:%M').replace(tzinfo=ZoneInfo('Europe/London'))
     except ValueError:return None
-    found=[mid for mid,row in reg.items() if row[1:]==[day,competition,pair]
+    found=[mid for mid,row in reg.items() if row[1:3]==[day,competition] and ordered_names(pair,row[3])
            and dates.get(mid) and datetime.fromisoformat(dates[mid])==uk.astimezone(timezone.utc)]
     return found[0] if len(found)==1 else None
 
@@ -182,20 +196,22 @@ def compare(db,calendar):
                 mid=verified_calendar_match(reg[cid],day,competition,pair,source.get('times',{}).get(key),dates)
                 if mid:compared[key]=mid
             target=reg[cid].get(mid)
-            if state=='STATUS_PENDING' and target and target[1:]==[day,competition,pair] and target[0]!='STATUS_PENDING':
+            aligned=target and (target[1:]==[day,competition,pair] or
+                      verified_calendar_match(reg[cid],day,competition,pair,source.get('times',{}).get(key),dates)==mid)
+            if state=='STATUS_PENDING' and aligned and target[0]!='STATUS_PENDING':
                 state=target[0]
             elif state=='STATUS_PENDING' and day==calendar['as_of']:
                 today.append(key)
             if state=='FT':
                 if target:
-                    state=target[0] if target[1:]==[day,competition,pair] else 'BINDING_CONFLICT'
+                    state=target[0] if aligned else 'BINDING_CONFLICT'
                 elif mid:state='BINDING_CONFLICT'
                 elif any(v[1]==day for v in reg[cid].values()):state='UNBOUND'
                 else:state='UNREGISTERED_CANDIDATE'
             if target and state!='BINDING_CONFLICT':seen.add(mid)
             verdicts['Sky:'+key]=state
         extra={mid:row[0] for mid,row in reg[cid].items() if mid not in seen}
-        complete=bool(verdicts) and not source['unverified_months'] and not any(x in ('UNBOUND','STATUS_PENDING','DISPUTED') for x in verdicts.values())
+        complete=bool(verdicts) and not source['unverified_months'] and not any(x in ('UNBOUND','STATUS_PENDING','DISPUTED','BINDING_CONFLICT') for x in verdicts.values())
         result[cid]=dict(matched_by_scope=compared,today_pending=today,explicit_empty=source.get('explicit_empty',[]),
             requests=source.get('requests',0),denominator=len(verdicts) if complete else None,observed=len(verdicts),
             unbound_labels=source.get('unbound_labels',[]),counts=dict(Counter(verdicts.values())),unresolved={k:v for k,v in verdicts.items() if v!='COMPLETE'},
