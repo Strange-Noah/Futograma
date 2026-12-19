@@ -46,7 +46,69 @@ def separate_names(name,other,number,side_name,day,reports):
     return None
 
 
-def bind(db,team,mid,pid,roster,side_name,day,reports):
+def dated_alias(db,pid,native,name,day,roster,opponent):
+    """A one-word absence needs a verified full name and two complete, disjoint panels."""
+    from datetime import date
+    require(len(normalized(name))>=3 and re.fullmatch('[1-9][0-9]*',str(native)) and
+            db.execute("""SELECT count(DISTINCT player_id) FROM verified_identity_links
+                WHERE provider='FotMob' AND provider_player_id=?""",(native,)).fetchone()[0]==1,'NONUNIQUE_ID')
+    require(db.execute("SELECT 1 FROM sqlite_master WHERE name='verified_name_aliases'").fetchone(),
+            'AMBIGUOUS_PLAYER_NAME')
+    certs={}
+    names={normalized(name)}
+    dob=set()
+    for label,raw in db.execute('SELECT source_name,evidence_json FROM verified_name_aliases WHERE player_id=?',(pid,)):
+        names.add(normalized(label))
+        if normalized(label)!=normalized(name):continue
+        obj=json.loads(raw)
+        src=obj.get('source_record') or {}
+        if not (obj.get('identity_status')=='VERIFIED' and str(obj.get('player_id'))==str(pid)
+                and src.get('retrieved') is True and src.get('authority')=='OFFICIAL'
+                and src.get('source_status')=='SUCCESS' and src.get('birth_date')
+                and src.get('effective_from') and src.get('end_exclusive')
+                and re.fullmatch(r'https://[^/\s]+/\S+',src.get('source_url') or '')
+                and re.fullmatch('[a-f0-9]{64}',src.get('source_sha256') or '')):continue
+        if not (date.fromisoformat(src['effective_from'])<=date.fromisoformat(day)<
+                date.fromisoformat(src['end_exclusive'])):continue
+        ids=src.get('provider_ids') or {}
+        require(ids and str(ids.get('FotMob',native))==str(native),'ALIAS_ID_CONFLICT')
+        for provider,external in ids.items():
+            owners={r[0] for r in db.execute("""SELECT player_id FROM verified_identity_links
+                    WHERE provider=? AND provider_player_id=?""",(provider,str(external)))}
+            require(owners=={pid},'ALIAS_ID_CONFLICT')
+        if not any((item.get('method')=='SHARED_STABLE_PROVIDER_ID' and
+                    str(item.get('ids',{}).get('FotMob'))==str(native) and str(ids.get('FotMob'))==str(native))
+                   or (item.get('method')=='INDEPENDENT_DOB_NAME_OFFICIAL_AFFILIATION'
+                       and item.get('date_of_birth')==src['birth_date'] and item.get('clubs')
+                       and re.fullmatch('[a-f0-9]{64}',item.get('other_sha256') or '')
+                       and item['other_sha256']!=src['source_sha256'])
+                   for item in obj.get('identity_proof',[])):continue
+        forms=src.get('names',[])
+        if not (normalized(name) in {normalized(x) for x in forms}
+                and any(len(x.split())>=2 for x in forms)):continue
+        dob.add(date.fromisoformat(src['birth_date']))
+        names.update(normalized(x) for x in forms)
+        names.update(normalized(x.split()[-1]) for x in forms if len(x.split())>=2)
+        certs[src['source_sha256']]=dict(alias_sha256=src['source_sha256'],url=src['source_url'],
+            identity=str(native),effective_from=src['effective_from'],end_exclusive=src['end_exclusive'],
+            certificate=digest(obj))
+    require(certs and len(dob)==1 and next(iter(dob))<date.fromisoformat(day),'AMBIGUOUS_PLAYER_NAME')
+    require(not any(other!=pid and normalized(label or '') in names for other,label in db.execute(
+        'SELECT player_id,display_name FROM players UNION ALL SELECT player_id,source_name FROM verified_name_aliases')),
+        'AMBIGUOUS_PLAYER_NAME')
+    seen=set()
+    for panel in (roster,opponent):
+        require(panel and len(panel) in (23,26) and sum(p['role']=='starters' for p in panel.values())==11
+                and all(p['role'] in ('starters','bench') for p in panel.values()),'INCOMPLETE_TEAM_SHEET')
+        for player in panel.values():
+            label=normalized(player['name'])
+            require(label and label not in seen,'AMBIGUOUS_SHEET_IDENTITY')
+            seen.add(label)
+            require(not any(alias in label or label in alias for alias in names),'POSSIBLE_SHEET_PLAYER')
+    return [certs[k] for k in sorted(certs)]
+
+
+def bind(db,team,mid,pid,roster,side_name,day,reports,*,opponent=None):
     labels={normalized(p['name']):p for p in roster.values()}
     require(len(labels)==len(roster),'DUPLICATE_PLAYER_NAME')
     links=list(db.execute("""SELECT DISTINCT i.provider_player_id,p.display_name
@@ -55,7 +117,15 @@ def bind(db,team,mid,pid,roster,side_name,day,reports):
     require(len(links)==1 and links[0][1],'UNPROVED_PLAYER_ID')
     native,name=links[0]
     words=name.split()
-    require(len(words)>=2,'AMBIGUOUS_PLAYER_NAME')
+    require(words,'AMBIGUOUS_PLAYER_NAME')
+    aliases=[]
+    if len(words)==1:
+        aliases=dated_alias(db,pid,native,name,day,roster,opponent)
+        require(db.execute("""SELECT 1 FROM international_appearances a JOIN international_fact_evidence e
+                ON a.player_id=e.player_id AND a.match_id=e.match_id WHERE e.accepted=1
+                AND a.player_id=? AND a.match_id<>? AND a.represented_team_key=?
+                AND a.participation_status IN ('STARTER','SUBSTITUTE_USED') AND a.minutes>0""",
+                (pid,mid,team)).fetchone(),'PLAYER_TEAM_SCOPE')
     # Require a separately accepted appearance for the represented side and
     # positive agreement with the matchday list for other known teammates.
     require(db.execute("""SELECT 1 FROM international_appearances WHERE player_id=? AND match_id<>?
@@ -70,7 +140,8 @@ def bind(db,team,mid,pid,roster,side_name,day,reports):
         require(player['status']==status and minutes is not None and abs(player['minutes']-minutes)<=5,
                 'TEAMMATE_CONTRADICTION')
         corroborated.add(normalized(label))
-    distinctions=[]
+    distinctions=aliases
+    if aliases:require(len(corroborated)>=2,'UNCONFIRMED_TEAMMATES')
     if len(corroborated)<2:
         # An official selection in the same window can identify this exact player
         # even when the other internationals are outside the club's frozen cohort.
@@ -108,7 +179,7 @@ def bind(db,team,mid,pid,roster,side_name,day,reports):
 
 
 def recover(db,requests,reports,body,dates=(),audit=None,verified=None):
-    from ops.cloud.historical_uefa_sheet import panels,parse
+    from ops.cloud.historical_uefa_sheet import panels,parse,report_heading
     from squad_pipeline.cloud.quality import sha
     from pypdf import PdfReader
     changes=[]
@@ -120,9 +191,19 @@ def recover(db,requests,reports,body,dates=(),audit=None,verified=None):
                 record.get('selection',{}).get('status')!='VERIFIED_LEDGER'):continue
         raw=body(record['source']['sha256'])
         require(raw and sha(raw)==record['source']['sha256'],'REPORT_DIGEST')
-        view=parse(panels(PdfReader(str(raw),strict=True)))
+        cells=panels(PdfReader(str(raw),strict=True))
+        view=parse(cells)
         require(digest(view)==digest({k:v for k,v in record['selection'].items() if k!='panels'}),'SHEET_REPLAY_CONFLICT')
-        checked.append(dict(record,selection=view))
+        replay=dict(record,selection=view)
+        try:
+            if '/newsfiles/EURO/' in record['source']['url']:
+                replay['report_heading']=report_heading(cells[0]['text'])
+            national.itinerary(replay)
+        except ValueError as exc:
+            holds.append(dict(date=record['date'],teams=view['teams'],reason=str(exc),
+                              provider='UEFA',evidence_refs=[record['source']['sha256']]))
+            continue
+        checked.append(replay)
     if verified is not None:verified.extend(checked)
     if audit is not None:
         for pid,team,day in sorted(set(dates)):
@@ -154,7 +235,8 @@ def recover(db,requests,reports,body,dates=(),audit=None,verified=None):
             try:
                 side=verify_match(db,team,mid,day,replay,national.itinerary(report)['competition'])
                 native,peers,distinctions=bind(db,team,mid,pid,replay['sides'][side],
-                    replay['teams'][int(side=='away')],day,checked)
+                    replay['teams'][int(side=='away')],day,checked,
+                    opponent=replay['sides']['away' if side=='home' else 'home'])
             except (KeyError,ValueError,TypeError) as exc:
                 holds.append([mid,pid,str(exc)[:90]])
                 continue

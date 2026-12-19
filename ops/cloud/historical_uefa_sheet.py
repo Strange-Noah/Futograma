@@ -42,6 +42,22 @@ def sheet(cells,home):
     return players
 
 
+def report_heading(cells):
+    """Read the competition stage and date immediately below the full-time heading."""
+    anchors=[y for x,y,s in cells if x<100 and s.strip()=='Full Time Report']
+    require(len(anchors)==1,'REPORT_TITLE')
+    line=sorted((x,s) for x,y,s in cells if 10<=y-anchors[0]<=20)
+    require(line,'REPORT_STAGE')
+    return ' '.join(s for _,s in line)
+
+
+def report_time(cells):
+    times=[s[:5].replace('.',':') for x,y,s in cells
+           if re.fullmatch(r'(?:[01]\d|2[0-3])[.:][0-5]\dCET',s)]
+    require(len(times)==1,'REPORT_HEADER')
+    return times[0]
+
+
 def parse(pages):
     data=pages[0]['text']
     labels=[s for x,y,s in sorted(data) if 130<y<200 and (x<183 or x>395) and s[0].isalpha()]
@@ -54,9 +70,8 @@ def parse(pages):
         result['sides'][side]=sheet(data,side=='home')
     teams=[s for x,y,s in sorted(data) if y==175 and (x<180 or x>395) and s[0].isalpha()]
     scores=[int(s) for x,y,s in sorted(data) if x in (24,547) and 210<=y<=244 and s.isdigit()]
-    times=[s[:5] for x,y,s in data if re.fullmatch(r'\d\d:\d\dCET',s)]
-    require(len(teams)==2 and len(scores)==2 and len(times)==1 and duration,'REPORT_HEADER')
-    result.update(teams=teams,score=scores,time=times[0],events={})
+    require(len(teams)==2 and len(scores)==2 and duration,'REPORT_HEADER')
+    result.update(teams=teams,score=scores,time=report_time(data),events={})
     for side,roster in result['sides'].items():
         swaps=substitutions(pages,side=='home',roster)
         result['events'][side]=swaps

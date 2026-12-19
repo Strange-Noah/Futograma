@@ -144,15 +144,33 @@ def check_frozen(db,groups,reports):
     return rows
 
 
+def euro_competition(year,day,heading):
+    """EURO is also used for European qualifiers. Require dated PDF stage evidence."""
+    stamp=datetime.strptime(day,'%Y-%m-%d')
+    label,sep,reported=heading.rpartition(' - ')
+    expected=stamp.strftime('%A %d %B %Y')
+    require(sep and reported in {expected,expected.replace(' 0',' ')},'REPORT_STAGE_DATE')
+    stage=normalized(label)
+    if stage=='qualifyinground' and stamp.year==year-1:
+        return CUPS['EURO']
+    # Only the independently checked championship edition and knockout stages.
+    if (year==2024 and '2024-06-29'<=day<='2024-07-14'
+            and stage in {'roundof16','quarterfinals','semifinals','final'}):
+        return 'OFFICIAL_COMPETITION:UEFA_EURO'
+    raise ValueError('UNVERIFIED_EURO_STAGE')
+
+
 def itinerary(record):
     link=record['source']['url']
-    m=re.fullmatch(r'https://www\.uefa\.com/newsfiles/(UNL|EURO)/\d{4}/(\d+)_FR\.pdf',link)
+    m=re.fullmatch(r'https://www\.uefa\.com/newsfiles/(UNL|EURO)/(\d{4})/(\d+)_FR\.pdf',link)
     require(m,'REPORT_ROUTE')
     v=record['selection']
     day=record['date']
     stamp=datetime.fromisoformat(day+'T'+v['time']).replace(tzinfo=ZoneInfo('Europe/Paris'))
-    return dict(provider='UEFA',native=m[2],teams=v['teams'],level='SENIOR',day=day,
-                kickoff=stamp.astimezone(timezone.utc).isoformat(),competition=CUPS[m[1]],duration=v['duration'],
+    cup=(euro_competition(int(m[2]),day,record.get('report_heading',''))
+         if m[1]=='EURO' else CUPS['UNL'])
+    return dict(provider='UEFA',native=m[3],teams=v['teams'],level='SENIOR',day=day,
+                kickoff=stamp.astimezone(timezone.utc).isoformat(),competition=cup,duration=v['duration'],
                 score='-'.join(map(str,v['score'])),source=record['source'],shootout=v.get('shootout'))
 
 
@@ -1322,7 +1340,7 @@ def historical_detail(raw,item,zones):
     if cup == 'International Friendly':
         competition = 'INTERNATIONAL_FRIENDLY'
     elif cup == 'UEFA Nations League Play-off 1st leg' or re.fullmatch(
-            r'UEFA Nations League (?:League )?[A-D] [Gg]roup [1-9]\d*', cup):
+            r'UEFA Nations League (?:League )?([A-D]) [Gg]roup (?:\1)?[1-9]\d*', cup):
         competition = CUPS['UNL']
     elif re.fullmatch(r'FIFA World Cup (?:[A-Za-z ]+ \d+(?:st|nd|rd|th) round group [A-Z]|South America qualifying)', cup):
         competition = 'FIFA_WORLD_CUP_QUALIFYING:' + cup
