@@ -1,0 +1,109 @@
+"""Incremental restore must not make the whole archive resident after one promotion."""
+import hashlib
+import io
+import json
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from ops.cloud import historical_layers as layers, verify_historical_handoff as verification
+from ops.cloud import historical_controller as controller, historical_acceptance as acceptance
+from squad_pipeline.international_store import digest
+
+
+class RollingRestore(unittest.TestCase):
+    def setUp(self):
+        self.snapshots={str(i):dict(database=f'.cloud/s{i}.sqlite',sha256=str(i)*64) for i in range(7)}
+        self.reviews={k:dict(snapshot=s['sha256'],revision=3,items=[],static_equivalent=True)
+                      for k,s in self.snapshots.items() if k!='6'}
+        self.streams=dict(static=dict(units=list(self.snapshots),releases=[]),
+                          autonomous=dict(exclusion_review=self.reviews))
+        self.handoff=dict(code_commit='a'*40,accepted_snapshots=self.snapshots,
+                          evidence_assets=[],workstream_checkpoint=self.streams)
+        self.manifest=dict(candidate='.cloud/live.sqlite',evidence_archive=dict(layers=[]),files=[])
+
+    def planned(self,automatic=True):
+        raw=json.dumps(self.manifest).encode()
+        self.handoff['manifest_asset']=dict(id=1,sha256=hashlib.sha256(raw).hexdigest())
+        store=Mock()
+        store.download.side_effect=lambda ident,path:path.write_bytes(raw)
+        with tempfile.TemporaryDirectory() as tmp,patch.object(verification.subprocess,'check_output',
+                return_value=self.handoff['code_commit']),patch.object(layers,'restore',side_effect=StopIteration) as restore:
+            with self.assertRaises(StopIteration):
+                verification.verify(store,self.handoff,Path(tmp)/'root',Path(tmp),stream_delivered=automatic)
+            return restore.call_args.args[4]
+
+    def test_six_old_and_one_new_then_reuse(self):
+        self.assertEqual(set(self.planned()),{s['database'] for k,s in self.snapshots.items() if k!='6'})
+        self.assertEqual(self.planned(False),{})
+        fresh=dict(snapshot='6'*64,revision=3,items=[],static_equivalent=True)
+        with patch('ops.cloud.historical_inspection.review_accepted',return_value={'6':fresh}) as fn:
+            result=controller.refresh_exclusions(self.snapshots,self.streams['static'],self.reviews,{},None,None,{})
+        self.assertEqual(list(fn.call_args.args[0]),['6'])
+        self.assertEqual(result,dict(self.reviews,**{'6':fresh}))
+        self.streams['autonomous']['exclusion_review']=result
+        self.assertEqual(len(self.planned()),7)
+
+    def test_stale_unpublished_candidate_and_shared_path(self):
+        self.reviews['0']['revision']=2
+        self.reviews['1']['snapshot']='b'*64
+        self.streams['static']['units'].remove('2')
+        self.manifest['candidate']=self.snapshots['3']['database']
+        self.snapshots['6']=dict(self.snapshots['4'])
+        self.reviews['retired']=self.reviews['5']
+        self.assertEqual(set(self.planned()),{'.cloud/s5.sqlite'})
+        report={}
+        with patch('ops.cloud.historical_inspection.review_accepted',side_effect=ValueError('TEST_HOLD')):
+            result=controller.refresh_exclusions(self.snapshots,self.streams['static'],self.reviews,{},None,None,report)
+        self.assertEqual(set(result),{'3','4','5'})
+        self.assertEqual(report['review_hold'],'TEST_HOLD')
+
+    def test_archives_independent_of_cached_reviews(self):
+        self.reviews.clear()
+        trial='.cloud/run/batch-1/minutes-1/candidate.sqlite'
+        archive='.cloud/run/delivery-1/full-reports.tar.gz'
+        self.manifest['files']=[dict(path=path,sha256='c'*64) for path in [trial,archive]]
+        self.assertEqual(set(self.planned()),{trial,archive})
+        self.snapshots['0']['database']=trial
+        self.assertEqual(set(self.planned()),{archive})
+        self.assertEqual(self.planned(False),{})
+
+    def test_streamed_only_layer_rejects_corruption(self):
+        path='.cloud/old.sqlite'
+        buf=io.BytesIO()
+        with tarfile.open(fileobj=buf,mode='w:gz') as tar:
+            member=tarfile.TarInfo(path)
+            member.size=3
+            tar.addfile(member,io.BytesIO(b'bad'))
+        data=buf.getvalue()
+        part=dict(id=1,name='historical-evidence-part-0001.gz',size=len(data),sha256=hashlib.sha256(data).hexdigest())
+        groups=[dict(size=len(data),sha256=part['sha256'],parts=[part])]
+        file=dict(path=path,member=path,layer=0,size=3,sha256='0'*64)
+        manifest=dict(files=[file],evidence_archive=dict(format='flat-v1',layers=groups,parts=[part],
+                      size=len(data),sha256=digest(groups)))
+        store=Mock()
+        store.download.side_effect=lambda ident,dest:dest.write_bytes(data)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(ValueError,'STREAMED_SNAPSHOT_HASH_MISMATCH'):
+                layers.restore(store,Path(tmp),manifest,[part],{path:file['sha256']})
+            self.assertFalse((Path(tmp)/path).exists())
+
+    def test_matrix_promoted_only_from_matching_audit(self):
+        old=dict(status='EXECUTED',metrics=dict(opportunities=1))
+        row=dict(data_accepted=True,club_id=1,unit='2024/25-H2',audit_execution=old,
+                 R1_R6='EXECUTED / WHOLE-UNIT ACCEPTANCE PENDING',next_action='verify',next_action_priority=1)
+        audit=dict(stages=['R1','R2','R5','R3_R4','R6'],metrics=dict(opportunities=30),resolution_states={})
+        verdict=dict(data_accepted=True,unit='1:2024/25-H2',metrics=audit['metrics'],stable={'status':'STABLE'},
+                     sqlite_sha256='a'*64,review_sha256='b'*64)
+        with self.assertRaises(ValueError):
+            acceptance.sync_audit(row,dict(verdict,metrics={}),audit,'run')
+        self.assertEqual(row['audit_execution'],old)
+        for _ in range(2):acceptance.sync_audit(row,verdict,audit,'run')
+        self.assertEqual(row['previous_audit_execution'],old)
+        self.assertEqual(row['audit_execution']['metrics'],audit['metrics'])
+        self.assertEqual(row['acceptance_assessment'],'DATA-ACCEPTED')
+        self.assertNotIn('next_action',row)
+        self.assertNotIn('next_action_priority',row)
+        self.assertTrue(row['R1_R6'].startswith('PASS'))
