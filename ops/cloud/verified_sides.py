@@ -166,11 +166,11 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show):
                 from urllib.parse import urlsplit
                 assert club==8636
                 catalog='https://www.inter.it/en/teams/first-team'
+                def get_card(url):
+                    r,b=fetch_public_redirects(cl,url,'official_identity',allowed_hosts={'www.inter.it'},path_allowed=lambda p:p==urlsplit(url).path)
+                    assert r['status']=='SUCCESS' and r['url']==url and hashlib.sha256(b).hexdigest()==r['sha256']
+                    return r,next_data(b.decode())
                 if 'catalog' not in directory:
-                    def get_card(url):
-                        r,b=fetch_public_redirects(cl,url,'official_identity',allowed_hosts={'www.inter.it'},path_allowed=lambda p:p==urlsplit(url).path)
-                        assert r['status']=='SUCCESS' and r['url']==url and hashlib.sha256(b).hexdigest()==r['sha256']
-                        return r,next_data(b.decode())
                     directory['catalog']=get_card(catalog)
                 origin,doc=directory['catalog']
                 assert doc['page']['slug']=='first-team'
