@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-20T05:17:48+08:00",
+  "updated_at": "2026-12-20T05:39:59+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261220-001",
   "next_task": "CUR-20261220-001",
@@ -102,18 +102,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261220-001.md",
       "instruction_commit": "16747a7d6571277196d9cc545fa7495bd62b7ecc",
-      "status": "RUNNING",
+      "status": "CHECKPOINT",
       "supersedes": "CUR-20261219-006",
-      "latest_receipt": "receipts/CUR-20261220-001-v1-003.md",
+      "latest_receipt": "receipts/CUR-20261220-001-v1-004.md",
       "decision": "decisions/20261220-verified-club-backfill.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "完成常规回归、应用安装及受控发布入口核查。"
+      "next_action": "复核实际父版、锁及独立发布授权后派发已验候选。父版变化须先重验，再接续正式差集、传输及 Pages。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261220-001-v1-003.md",
+  "latest_receipt": "receipts/CUR-20261220-001-v1-004.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
