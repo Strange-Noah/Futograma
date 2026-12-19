@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-19T21:22:58+08:00",
+  "updated_at": "2026-12-19T21:39:00+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261219-002",
   "next_task": "HIST-20261219-002",
@@ -49,14 +49,14 @@
       "version": 1,
       "instruction": "instructions/HIST-20261219-002.md",
       "instruction_commit": "f97c7391032eab7bc0d7b435005d46c1fb68172f",
-      "status": "BLOCKED",
+      "status": "CHECKPOINT",
       "supersedes": "HIST-20261219-001",
       "latest_receipt": "receipts/HIST-20261219-002-v1-007.md",
-      "decision": "decisions/20261219-continuation-review.md",
+      "decision": "decisions/20261219-seventh-restore.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "由决策端修复 006 所述按单元流式恢复与复核，精确 CI 通过后核对版本和批准，接续首槽已验证候选，按新父版本生成新请求。普通待办 4、报告 40、履历 93，禁止重放原请求。"
+      "next_action": "第七单元验收通过。先读 decisions/20261219-seventh-restore.md，核准执行候选后从唯一交接生成新请求，复核六旧一新恢复、静态等价与原审核，再接续未交付单元。真实恢复待验证。"
     }
   },
   "latest_receipt": "receipts/HIST-20261219-002-v1-007.md"
