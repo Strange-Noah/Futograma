@@ -323,8 +323,6 @@ def profile_batches(db,groups,archives,store,work,service,handoff,release_id):
     from ops.cloud.historical_batch import write
     from squad_pipeline.cloud.quality import sha
     import time
-    groups=linked_profiles(db,groups)
-    if not groups:return {},[]
     entries=list(groups)
     remaining=dict(groups)
     output={}
@@ -357,7 +355,10 @@ def profile_batches(db,groups,archives,store,work,service,handoff,release_id):
             directory=work/binding
             directory.mkdir()
             result=registered_profiles(db,requested,archives,store,directory,service)
-            if not result:break
+            if not result:
+                # No addressable profile in this pair. No attempt or closure is implied.
+                for pid in requested:remaining.pop(pid)
+                continue
             if any(v['status']=='FOUND'for v in result.values()):
                 write(path,dict(binding=binding,records=result))
                 item=store.upload(release_id,path)
