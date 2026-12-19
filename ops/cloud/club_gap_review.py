@@ -72,6 +72,7 @@ def review(db,client,captures,first,last,limit=4):
             if r['url'].startswith('https://www.fotmob.com/matches/')}
     previous=db.execute("SELECT payload_json FROM live_runs WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1").fetchone()
     prior=json.loads(previous[0]).get('club_recovery',{}).get('discovery',{}) if previous else {}
+    identities=fingerprint([tuple(r) for r in db.execute("SELECT provider_player_id,player_id FROM verified_identity_links WHERE provider='FotMob' ORDER BY 1,2")])
     old={x['side']:x for x in prior.get('items',[])}
     items=[]
     attempts=0
@@ -83,7 +84,9 @@ def review(db,client,captures,first,last,limit=4):
         row=dict(side=mid+'/'+str(club),binding=links,candidates=sorted(choices),
                  primary=any(p=='Sky' for p,i in known),status='NO_VALID_HISTORY')
         items.append(row)
-        if not choices:continue
+        if not choices:
+            row['status']='BOUND_WITHOUT_HISTORY' if links else 'NO_VALID_HISTORY'
+            continue
         if len(choices)!=1:
             row['status']='MULTIPLE_SAME_DAY'
             continue
@@ -94,7 +97,7 @@ def review(db,client,captures,first,last,limit=4):
         queued=db.execute("SELECT state FROM match_retry_queue WHERE provider='FotMob' AND provider_match_id=? AND club_id=?",(fid,club)).fetchall()
         saved=cached.get(url)
         row.update(queue=[r[0] for r in queued],archived=bool(saved))
-        signature=fingerprint([f,[tuple(x) for x in known],sorted({x['player_provider_id'] for x in claims}),
+        signature=fingerprint([identities,f,[tuple(x) for x in known],sorted({x['player_provider_id'] for x in claims}),
             [c[k] for k in ('home','away','competition_key','kickoff','url')],row,
             saved[0]['sha256'] if saved else None,[x[0] for x in existing]])
         row['fingerprint']=signature
@@ -117,11 +120,15 @@ def review(db,client,captures,first,last,limit=4):
                 continue
             row['digest']=src['sha256']
             players=verify(claims,club,f,src,raw)
-            row.update(players=len(players),minutes=sum(p['minutes'] or 0 for p in players),
+            ids=[str(p['provider_player_id']) for p in players]
+            bound=[db.execute("SELECT player_id FROM verified_identity_links WHERE provider='FotMob' AND provider_player_id=?",(i,)).fetchall() for i in ids]
+            if any(len(v)>1 for v in bound) or len({v[0][0] for v in bound if v})!=sum(bool(v) for v in bound):
+                raise ValueError('CONFLICTING_PLAYER_BINDINGS')
+            row.update(bound=sum(bool(v) for v in bound),players=len(players),minutes=sum(p['minutes'] or 0 for p in players),
                        unknown_minutes=sum(p['minutes'] is None for p in players),
                        status='REVIEW_CANDIDATE' if all(canon(c[k]['name'])==f[k+'_team'] for k in ('home','away')) else 'TEAM_ALIAS_REVIEW')
         except (KeyError,ValueError,TypeError,IndexError,StopIteration) as exc:
-            row.update(status='INVALID_EVIDENCE',reason=str(exc).split(':')[0][:80])
+            row.update(status='INVALID_EVIDENCE',reason=str(exc).split(';')[0].split(':')[0][:80])
         except (RuntimeError,OSError):
             row['status']='UNAVAILABLE'
     return dict(items=items,counts=dict(Counter(r['status'] for r in items)),requests=client.calls-before)

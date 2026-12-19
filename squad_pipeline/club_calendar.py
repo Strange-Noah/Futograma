@@ -30,6 +30,7 @@ def collect(client, primary, day):
         items={}
         links=set()
         digests=[]
+        unbound_labels=set()
         for idx,month in enumerate(reversed(months(day))):
             path='/'+slug+'-scores-fixtures/'+month.isoformat()
             try:
@@ -69,6 +70,7 @@ def collect(client, primary, day):
                     state='FT' if completed else 'STATUS_PENDING'
                     if pair.count(CLUBS[club][1])!=1 or label not in COMP or not key.isdigit():
                         state='UNBOUND'
+                        unbound_labels.add(label)
                     row=[key,item['date'],pair,str(COMP.get(label,'')),state]
                     if key in items and items[key]!=row:
                         row[-1]='DISPUTED'
@@ -76,7 +78,7 @@ def collect(client, primary, day):
                 if not valid:raise ValueError('MONTH_NOT_VERIFIED')
             except (OSError, ValueError, TypeError, KeyError, StopIteration, RuntimeError) as exc:
                 problem.append([month.isoformat(),str(exc)[:65] or 'NO_CAPTURE'])
-        result[str(club)]=dict(requests=client.calls-start_calls,items=list(items.values()),unverified_months=problem,captures=digests)
+        result[str(club)]=dict(requests=client.calls-start_calls,items=list(items.values()),unverified_months=problem,captures=digests,unbound_labels=sorted(unbound_labels))
     return dict(as_of=day.isoformat(),first=months(day)[0].isoformat(),clubs=result,requests=client.calls-before)
 
 
@@ -89,8 +91,10 @@ def roster(db,mid,club):
         players=json.loads(raw)['players']
         ids=[x.get('player_id') for x in players]
         if None in ids or len(ids)!=len(set(ids)):return 'IDENTITY_CONFLICT'
-        if sum(x.get('status')=='STARTER' for x in players)!=11 or set(ids)-facts.keys():
+        if len(ids)<11 or sum(x.get('status')=='STARTER' for x in players)!=11 or set(ids)-facts.keys():
             return 'PARTIAL'
+        if any(x.get('status') not in ('STARTER','SUBSTITUTE_USED','SUBSTITUTE_UNUSED','UNUSED_SUBSTITUTE') for x in players):
+            return 'UNVERIFIED_STATUS'
         if any(x.get('derived_minutes') is None or tuple(facts[x['player_id']])!=(x.get('derived_minutes'),x.get('status')) for x in players):
             return 'MINUTE_OR_STATUS_CONFLICT'
         if any(facts[k][0] or facts[k][1] not in ('NOT_IN_SQUAD','NOT_IN_MATCHDAY_SQUAD','NOT_SELECTED','ABSENT') for k in facts.keys()-set(ids)):
@@ -104,36 +108,42 @@ def compare(db,calendar):
         data=metadata(db,mid)
         fields=data['fields']
         kickoff=fields.get('kickoff',{}).get('value') or ''
-        if kickoff and not calendar['first']<=kickoff[:10]<=calendar['as_of']:continue
+        local=db.execute('select local_date from matches where match_id=?',(mid,)).fetchone() if not kickoff else None
+        observed=kickoff[:10] or (local[0] if local else '')
+        if observed and not calendar['first']<=observed<=calendar['as_of']:continue
         status=fields.get('match_status',{})
         if status.get('value') in ('CANCELLED','POSTPONED','SCHEDULED','NOT_STARTED'):continue
         for team in {home,away}:
             cid=team.removeprefix('club:')
             if cid not in calendar['clubs']:continue
             state='STATUS_PENDING'
-            if (status.get('state')=='VERIFIED' and status.get('value') in ('COMPLETED','FINISHED') and kickoff):
+            if (status.get('state')=='VERIFIED' and status.get('value') in ('COMPLETED','FINISHED') and kickoff and fields['kickoff'].get('state')=='VERIFIED'):
                 state=roster(db,mid,int(cid))
-            reg[cid][mid]=[state,kickoff[:10],str(data['competition_id']),[canon(data[x] or '') for x in ('home_team','away_team')]]
+            reg[cid][mid]=[state,observed,str(data['competition_id']),[canon(data[x] or '') for x in ('home_team','away_team')]]
     result={}
-    links=dict(db.execute("select provider_match_id,match_id from canonical_fixture_sources where domain='CLUB' and provider='Sky'"))
+    links=defaultdict(set)
+    for key,mid in db.execute("select provider_match_id,match_id from canonical_fixture_sources where domain='CLUB' and provider='Sky'"):
+        links[key].add(mid)
     for cid,source in calendar['clubs'].items():
         seen=set()
         verdicts={}
         for key,day,pair,competition,state in source['items']:
-            mid=links.get(key)
+            bound=links.get(key,set())
+            mid=next(iter(bound)) if len(bound)==1 else None
+            if len(bound)>1:state='BINDING_CONFLICT'
             target=reg[cid].get(mid)
             if state=='FT':
                 if target:
                     state=target[0] if target[1:]==[day,competition,pair] else 'BINDING_CONFLICT'
                 elif mid:state='BINDING_CONFLICT'
-                elif any(v[1:3]==[day,competition] for v in reg[cid].values()):state='UNBOUND'
+                elif any(v[1]==day for v in reg[cid].values()):state='UNBOUND'
                 else:state='UNREGISTERED_CANDIDATE'
             if target:seen.add(mid)
             verdicts['Sky:'+key]=state
         extra={mid:row[0] for mid,row in reg[cid].items() if mid not in seen}
-        complete=not source['unverified_months'] and not any(x in ('UNBOUND','STATUS_PENDING','DISPUTED') for x in verdicts.values())
+        complete=bool(verdicts) and not source['unverified_months'] and not any(x in ('UNBOUND','STATUS_PENDING','DISPUTED') for x in verdicts.values())
         result[cid]=dict(requests=source.get('requests',0),denominator=len(verdicts) if complete else None,observed=len(verdicts),
-            counts=dict(Counter(verdicts.values())),unresolved={k:v for k,v in verdicts.items() if v!='COMPLETE'},
+            unbound_labels=source.get('unbound_labels',[]),counts=dict(Counter(verdicts.values())),unresolved={k:v for k,v in verdicts.items() if v!='COMPLETE'},
             complete_keys=sorted(k for k,v in verdicts.items() if v=='COMPLETE'),db_only_candidates=extra,
             unverified_months=source['unverified_months'])
     return dict(status='MEASURED' if all(v['denominator'] is not None for v in result.values()) else 'PARTIAL',
@@ -153,7 +163,14 @@ def audit(path,verified,calendar):
 def changes(now,prior):
     for cid,current in now.get('by_club',{}).items():
         old=prior.get('by_club',{}).get(cid)
-        if not old:continue
+        if not old:
+            current['delta_status']='NO_BASELINE'
+            continue
+        current['delta_status']='OBSERVED'
+        extras=set(current['db_only_candidates']) if 'db_only_candidates' in current else set()
+        previous=set(old.get('db_only_candidates',{}))
+        current['new_db_only']=sorted(extras-previous)
+        current['no_longer_db_only']=sorted(previous-extras)
         current['new_unresolved']=sorted(set(current['unresolved'])-set(old['unresolved']))
         current['resolved']=sorted(set(old['unresolved']) & set(current['complete_keys']))
         current['no_longer_observed']=sorted(set(old['unresolved'])-set(current['unresolved'])-set(current['complete_keys']))
