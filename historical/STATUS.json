@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-20T05:57:38+08:00",
+  "updated_at": "2026-12-20T06:12:13+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261220-001",
   "next_task": "HIST-20261220-001",
@@ -64,13 +64,13 @@
       "instruction_commit": "b565d034d81cfb3be0975c070355b18258835bd9",
       "status": "RUNNING",
       "supersedes": "HIST-20261219-002",
-      "latest_receipt": "receipts/HIST-20261220-001-v1-001.md",
+      "latest_receipt": "receipts/HIST-20261220-001-v1-002.md",
       "decision": "decisions/20261220-matrix-replay.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "补齐末槽私有差分，保留恢复版本，登记开发版本后先执行一次定向回放。"
+      "next_action": "先用两槽处理 12 份有明确目标的世预赛报告，保留 38 份欧国联线索单独核算。先前请求已消费，不重跑。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261220-001-v1-001.md"
+  "latest_receipt": "receipts/HIST-20261220-001-v1-002.md"
 }
