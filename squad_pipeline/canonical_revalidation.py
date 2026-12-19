@@ -1,5 +1,6 @@
 """Versioned cause-specific revalidation; never clears identity conflicts wholesale."""
 import json
+import re
 from datetime import timedelta
 from . import canonical_fixture as c
 from .pending_matches import policy, clock, dt, iso
@@ -23,8 +24,31 @@ def replayable(row):
     return False
 
 
-def revalidate(db, at=None, *, verified_pairs=None, reserved=()):
+def _check_club_backfill(db, key, pairs):
+    """Check one pre-verified Sky side in the caller's atomic apply transaction."""
+    if not db.in_transaction or not isinstance(key, str) or not pairs or set(pairs) != {key}:
+        raise ValueError('BACKFILL_SCOPE_REQUIRED')
+    proof = pairs[key]
+    row = db.execute("SELECT * FROM match_retry_queue WHERE match_key=?", (key,)).fetchone()
+    if (not row or row['provider'] != 'Sky' or row['state'] != 'QUARANTINED'
+            or row['failure_classification'] != 'ROSTER_IDENTITY_CONFLICT'
+            or not replayable(row) or not row['canonical_match_id']
+            or row['canonical_match_id'] != proof.get('match_id')
+            or proof.get('keys') != {'Sky': key}):
+        raise ValueError('BACKFILL_ROW_MISMATCH')
+    original = json.loads(row['evidence_json']).get('source') or {}
+    if (not all(re.fullmatch('[0-9a-f]{64}', proof.get(k) or '')
+                for k in ('primary', 'secondary', 'inputs'))
+            or original.get('sha256') != proof['primary']
+            or proof['primary'] == proof['secondary']
+            or not str(proof.get('independent') or '').isdigit()):
+        raise ValueError('BACKFILL_EVIDENCE_REQUIRED')
+
+
+def revalidate(db, at=None, *, verified_pairs=None, reserved=(), club_backfill_key=None):
     """Optional replay scope maps previously paired keys to archive-bound proof."""
+    if club_backfill_key is not None:
+        _check_club_backfill(db, club_backfill_key, verified_pairs)
     if verified_pairs is not None and not verified_pairs:
         return []
     c.migrate(db);at=at or clock();out=[];p=policy()
@@ -32,7 +56,12 @@ def revalidate(db, at=None, *, verified_pairs=None, reserved=()):
     for table,keycol in tables:
         if verified_pairs is not None and table!='match_retry_queue':continue
         if not c.exists(db,table):continue
-        for raw in db.execute("SELECT * FROM "+table+" WHERE state='QUARANTINED'").fetchall():
+        sql = "SELECT * FROM "+table+" WHERE state='QUARANTINED'"
+        args = ()
+        if club_backfill_key is not None:
+            sql += " AND match_key=?"
+            args = (club_backfill_key,)
+        for raw in db.execute(sql, args).fetchall():
             r=dict(raw);task=r[keycol];error=r.get('last_error') or '';candidate=json.loads(r.get('candidate_json') or r.get('payload_json') or '{}')
             if task in reserved or (verified_pairs is not None and task not in verified_pairs):continue
             if table=='international_acquisition_queue':
@@ -75,11 +104,15 @@ def revalidate(db, at=None, *, verified_pairs=None, reserved=()):
             elif r.get('entity_type')=='NATIONAL_TEAM_FIXTURES' and any(x in error for x in ('HTTP_429','HTTP_500','HTTP_502','HTTP_503','HTTP_504')):
                 reason='TRANSIENT_TEAM_DIRECTORY_RESPONSE';classification='TEMPORARY_SOURCE_UNAVAILABLE'
             if not reason:continue
-            if at-dt(r.get('match_completion_at') or r.get('completion_at') or r['first_observed_at'])>=timedelta(hours=p['escalate_after_hours']):
+            expired = at-dt(r.get('match_completion_at') or r.get('completion_at') or r['first_observed_at']) >= timedelta(hours=p['escalate_after_hours'])
+            if expired and club_backfill_key is None:
                 action='REQUIRES_REVIEW_RETRY_AGE_EXHAUSTED'
                 state='HUMAN_REVIEW';next_at=None
             else:action='PENDING_RETRY';state='PENDING';next_at=iso(at)
             evidence=dict(rule=c.VERSION,reason=reason,original_error=error,original_state=r['state'],first_observed_at=r['first_observed_at'],window_policy=p)
+            if club_backfill_key is not None:
+                evidence['mode']='VERIFIED_CLUB_BACKFILL'
+                evidence['age_exempted']=expired
             if proof is not None:evidence['competition_pair']=proof
             event=c.digest([table,task,classification,action]+([proof] if proof is not None else []))
             if db.execute('SELECT 1 FROM canonical_revalidation_events WHERE event_id=?',(event,)).fetchone():continue

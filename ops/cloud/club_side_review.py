@@ -75,13 +75,21 @@ def apply_verified(db,mid,fx,sheet,secondary,source,day):
     return out
 
 
-def disposition(db,mid,fx,sheet,secondary,src,entry,at,report,trial=False):
+def disposition(db,mid,fx,sheet,secondary,src,entry,at,report,trial=False,*,club_backfill_key=None):
     row,candidate=entry
     age=at-retry.dt(row['match_completion_at'] or row['first_observed_at'])
     report['age_hours']=int(age.total_seconds()//3600)
     expired=age>=timedelta(hours=retry.policy()['escalate_after_hours'])
     report['clock']=row['match_completion_at'] or row['first_observed_at']
-    if expired or row['state']=='HUMAN_REVIEW':
+    if club_backfill_key is not None:
+        require(not trial and club_backfill_key==row['match_key']==retry.key(candidate)
+                and mid==row['canonical_match_id'] and report.get('capture')=='ORIGINAL'
+                and report.get('status')=='REVIEW_CANDIDATE' and report.get('issues')==[]
+                and report.get('queue')==[] and len(report.get('candidates',[]))==1
+                and report.get('primary_digest')==sheet['source']['sha256']
+                and report.get('digest')==src['sha256'],
+                'BACKFILL_NOT_VERIFIED')
+    if (expired and club_backfill_key is None) or row['state']=='HUMAN_REVIEW':
         report['review']='HUMAN_REVIEW'
         if not trial:return
     require(trial or (row['state']=='QUARANTINED' and age>=timedelta(0) and
@@ -95,11 +103,14 @@ def disposition(db,mid,fx,sheet,secondary,src,entry,at,report,trial=False):
                label=candidate['catalog_competition'],club=sheet['club_id'],date=row['match_date'],
                primary=sheet['source']['sha256'],secondary=src['sha256'],independent=report['candidates'][0],
                inputs=report['fingerprint'])
+    if club_backfill_key is not None:
+        proof['match_id']=mid
     with db:
         db.execute('BEGIN IMMEDIATE')
         fresh=db.execute('SELECT * FROM match_retry_queue WHERE match_key=?',(row['match_key'],)).fetchone()
         require(dict(fresh)==row,'RETRY_ROW_CHANGED')
-        changed=revalidate(db,at,verified_pairs={row['match_key']:proof})
+        changed=revalidate(db,at,verified_pairs={row['match_key']:proof},
+                           club_backfill_key=club_backfill_key)
         require(len(changed)==1 and changed[0]['action']=='PENDING_RETRY','NOT_REVALIDATED')
         out=apply_verified(db,mid,fx,sheet,secondary,src,at.date().isoformat())
         task(db,candidate,dict(out),os.environ['GITHUB_RUN_ID'],commit=False,at=at)

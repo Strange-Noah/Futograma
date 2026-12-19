@@ -1,0 +1,115 @@
+"""An explicit verified club backfill may pass the retry clock, never a conflict."""
+from datetime import datetime, timedelta, timezone
+import json
+import os
+import sqlite3
+import unittest
+from unittest.mock import patch
+
+from ops.cloud import club_side_review as side
+from squad_pipeline import pending_matches as queue
+from squad_pipeline.canonical_revalidation import revalidate
+
+
+class ScopedBackfill(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(':memory:')
+        self.addCleanup(self.db.close)
+        self.db.row_factory = sqlite3.Row
+        queue.migrate(self.db)
+        self.db.execute("""CREATE TABLE live_tasks(url TEXT PRIMARY KEY,club_id,date,provider,
+            status,attempts,next_retry,last_error,last_run,payload_json)""")
+        start = datetime(2025, 1, 2, tzinfo=timezone.utc)
+        self.at = start + timedelta(hours=168)
+        self.primary = {'sha256': 'a'*64}
+        self.secondary = {'sha256': 'b'*64}
+        for native in ('8', '7'):
+            self.candidate = dict(club_id=1, provider='Sky', date='2025-01-01',
+                                  catalog_competition='Spanish Copa del Rey',
+                                  catalog_provider_id=native, url='https://example.org/'+native)
+            queue.observe(self.db, self.candidate, dict(status='VALIDATION_FAILED',
+                          match_id='m'+native, source=self.primary,
+                          error='IdentityError:NEW_SOURCE_IDENTITY_UNRESOLVED:test'), 'test', start)
+        self.db.commit()
+        self.key = queue.key(self.candidate)
+        self.row = self.read()
+        self.report = dict(capture='ORIGINAL', status='REVIEW_CANDIDATE', issues=[],
+                           candidates=['22'], queue=[], fingerprint='f'*64,
+                           primary_digest='a'*64, digest='b'*64)
+        self.sheet = dict(club_id=1, source=self.primary)
+
+    def read(self):
+        return dict(self.db.execute('SELECT * FROM match_retry_queue WHERE match_key=?',
+                                    (self.key,)).fetchone())
+
+    def apply(self, key=None, failure=None):
+        with patch.dict(os.environ, GITHUB_RUN_ID='1'), patch.object(
+                side, 'apply_verified', side_effect=failure, return_value=dict(
+                    status='UPDATED_MATCH', match_id='m7', inserted_rows=1)):
+            side.disposition(self.db, 'm7', {'competition_id': 138}, self.sheet, [],
+                             self.secondary, (self.row, self.candidate), self.at, self.report,
+                             club_backfill_key=key)
+
+    def test_daily_still_stops_at_168(self):
+        self.apply()
+        self.assertEqual(self.report['review'], 'HUMAN_REVIEW')
+        self.assertEqual(self.read(), self.row)
+
+    def test_backfill_commits_only_addressed_side_and_preserves_history(self):
+        self.apply(self.key)
+        after = self.read()
+        self.assertEqual(after['state'], 'RESOLVED')
+        self.assertEqual(after['first_observed_at'], self.row['first_observed_at'])
+        self.assertEqual(self.db.execute('SELECT count(*) FROM match_retry_history').fetchone()[0], 3)
+        self.assertEqual(self.db.execute('SELECT state FROM match_retry_queue WHERE match_key<>?',
+                                        (self.key,)).fetchone()[0], 'QUARANTINED')
+        evidence, = self.db.execute('SELECT evidence_json FROM canonical_revalidation_events').fetchone()
+        self.assertTrue(json.loads(evidence)['age_exempted'])
+        self.assertFalse(queue.due_candidates(self.db, self.at))
+
+    def test_stale_or_wrong_key_never_writes(self):
+        with self.assertRaisesRegex(ValueError, 'BACKFILL_NOT_VERIFIED'):
+            self.apply('other')
+        self.db.execute('UPDATE match_retry_queue SET attempt_count=19')
+        self.db.commit()
+        with self.assertRaisesRegex(ValueError, 'RETRY_ROW_CHANGED'):
+            self.apply(self.key)
+        self.assertEqual(self.read()['state'], 'QUARANTINED')
+
+    def test_disputed_and_isolated_aliases_stay_held(self):
+        self.report['issues'] = ['PLAYER_LINK_CONFLICT']
+        with self.assertRaisesRegex(ValueError, 'BACKFILL_NOT_VERIFIED'):
+            self.apply(self.key)
+        self.report['issues'] = []
+        self.primary['identity_bridges'] = [{'rule': 'ISOLATED_CROSS_MATCH_REVIEW'}]
+        with self.assertRaisesRegex(ValueError, 'MANUAL_ALIAS_REVIEW'):
+            self.apply(self.key)
+        self.assertEqual(self.read(), self.row)
+
+    def test_no_unscoped_or_bulk_exception(self):
+        with self.assertRaisesRegex(ValueError, 'BACKFILL_SCOPE_REQUIRED'):
+            revalidate(self.db, self.at, club_backfill_key=self.key)
+        self.db.execute('BEGIN')
+        with self.assertRaisesRegex(ValueError, 'BACKFILL_SCOPE_REQUIRED'):
+            revalidate(self.db, self.at, verified_pairs={self.key: {}, 'other': {}},
+                       club_backfill_key=self.key)
+
+    def test_original_digest_is_mandatory(self):
+        self.report['primary_digest'] = self.primary['sha256'] = 'c'*64
+        with self.assertRaisesRegex(ValueError, 'BACKFILL_EVIDENCE_REQUIRED'):
+            self.apply(self.key)
+        self.assertEqual(self.read(), self.row)
+
+    def test_manual_hold_survives(self):
+        self.db.execute("UPDATE match_retry_queue SET state='HUMAN_REVIEW'")
+        self.db.commit()
+        self.row = self.read()
+        self.apply(self.key)
+        self.assertEqual(self.read(), self.row)
+        self.assertEqual(self.report['review'], 'HUMAN_REVIEW')
+
+    def test_failed_apply_rolls_back_retry_state(self):
+        with self.assertRaisesRegex(ValueError, 'injected'):
+            self.apply(self.key, ValueError('injected'))
+        self.assertEqual(self.read(), self.row)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM match_retry_history').fetchone()[0], 2)
