@@ -16,11 +16,13 @@ def youth_level(level):
 
 def loan_scope(db,cid,pid,day,value):
     """Effective receiving club takes precedence over an ownership profile."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='club_management_events'").fetchone():
+        return value
     loans = db.execute("""SELECT club_id,effective_from,end_exclusive,source_json
         FROM club_management_events WHERE player_id=? AND status='LOAN_IN'
         AND verification_status='VERIFIED' AND effective_from<=?
         AND date_precision IN ('DAY','EXPLICIT_SIGNING_DAY','EXPLICIT_RETURN_DAY')
-        ORDER BY effective_from,event_id""",(pid,day))
+        ORDER BY effective_from,club_id,end_exclusive,source_json""",(pid,day))
     active = {}
     ended = []
     for club,begin,end,sources in loans:
