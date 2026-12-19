@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-19T18:35:55+08:00",
+  "updated_at": "2026-12-19T18:48:09+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261219-004",
   "next_task": "CUR-20261219-004",
@@ -62,7 +62,8 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "下一步先查迟到及自然采集，复核实际版本、78 键差异和目标事实。正式快照与传输通过后再切换匹配的 Pages 固定版本，复核部署及公网。保留本任务入口，勿重复安装。"
+      "next_action": "先查最新生产与在途作业。按复核记录补验完整普通增量入口和适用范围，继续正式入库、78 键差集及独立 Pages 公网验收，不重复安装或采集。",
+      "checkpoint_review": "decisions/20261219-club-recovery-checkpoint-review.md"
     }
   },
   "latest_receipt": "receipts/CUR-20261219-004-v1-002.md",
