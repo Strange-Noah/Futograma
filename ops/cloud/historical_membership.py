@@ -304,12 +304,27 @@ def registered_profiles(db,groups,assets,store,work,service):
     return result
 
 
+def linked_profiles(db,groups):
+    """Only addressable players compete for a batch slot. Leave other obligations open."""
+    owners={}
+    ids={}
+    for pid,native in db.execute("""SELECT player_id,provider_player_id
+            FROM verified_identity_links WHERE provider='FotMob'"""):
+        key=str(pid)
+        owners.setdefault(str(native),set()).add(key)
+        if key in groups:ids.setdefault(key,set()).add(str(native))
+    return {pid:rows for pid,rows in groups.items() if len(ids.get(pid,()))==1
+            and all(re.fullmatch('[1-9][0-9]*',n) and len(owners[n])==1 for n in ids[pid])}
+
+
 def profile_batches(db,groups,archives,store,work,service,handoff,release_id):
     """Acquire small reusable batches. No candidate writes before origin and body readback."""
     from ops.cloud.historical_delivery import download
     from ops.cloud.historical_batch import write
     from squad_pipeline.cloud.quality import sha
     import time
+    groups=linked_profiles(db,groups)
+    if not groups:return {},[]
     entries=list(groups)
     remaining=dict(groups)
     output={}

@@ -1946,11 +1946,13 @@ def run_delivery(request_path, entry_path, base_checkout):
     parent = os.environ['GITHUB_SHA']
     follow_head = os.environ.get('HISTORICAL_VERIFIED_HEAD')
     automatic=request.get('matrix_mode')=='AUTONOMOUS'
+    if automatic:
+        from ops.cloud.historical_controller import has_pending
     if follow_head and automatic:
         marker=read(entry_path.parent/'HANDOFF_READY')
         state=handoff['workstream_checkpoint']['autonomous']
         prev=subprocess.check_output(['git','rev-parse','HEAD^'],cwd=entry_path.parent,text=True).strip()
-        if (state['epoch']!=os.environ['GITHUB_RUN_ID'] or not state['pending']
+        if (state['epoch']!=os.environ['GITHUB_RUN_ID'] or not has_pending(state)
                 or marker['expected_parent']!=prev or marker['actions_url'].split('/')[-1]!=state['epoch']
                 or state['source_sha256']!=handoff['database_sha256']):
             raise StaleWriter('AUTONOMOUS_PARENT_CHANGED')
@@ -2443,7 +2445,7 @@ def run_delivery(request_path, entry_path, base_checkout):
     head, published = store.publish(candidate, compressed, parent, code,
                                     evidence=evidence, companion=companion)
     if (automatic and handoff['workstream_checkpoint'].get('autonomous',{}).get('epoch')==os.environ['GITHUB_RUN_ID']
-            and report['phase']=='RESOURCE_CHECKPOINT' and handoff['workstream_checkpoint']['autonomous']['pending']):
+            and report['phase']=='RESOURCE_CHECKPOINT' and has_pending(handoff['workstream_checkpoint']['autonomous'])):
         with open(os.environ['GITHUB_OUTPUT'],'a') as output:
             print('verified_head='+head,file=output)
     print('HISTORICAL_DELIVERY=' + json.dumps(dict(report, data_commit=head,

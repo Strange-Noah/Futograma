@@ -70,6 +70,29 @@ def dimensions(db):
     return tuple(db.execute('SELECT count(*),count(minutes),sum(minutes) FROM player_match_minutes').fetchone())
 
 
+def has_pending(state):
+    """Report and profile adapters reconstruct work from their own retained inputs."""
+    sources=state.get('pending_sources',{})
+    return bool(state['pending'] or sources.get('reports') or sources.get('profiles'))
+
+
+def finish_batch(queue,index,max_jobs,progress,deferred,children,reviewed,profiles,paused,now):
+    from ops.cloud.historical_reviewed_sources import request_due
+    more=bool(progress and index+1<max_jobs)
+    queue.finish_window(index,more)
+    state=queue.snapshot()
+    urls=set(deferred)
+    urls.update(item['url'] for item in children)
+    state['pending_sources']=dict(
+        reports=[] if paused else sorted(u for u in urls if request_due(reviewed.get(u),now)),
+        profiles=[] if paused else sorted(set(profiles)))
+    if has_pending(state):
+        state['phase']='RESOURCE_CHECKPOINT' if more else 'BUDGET_DEFERRED'
+    elif state['phase'] in ('CONTINUE','RESOURCE_CHECKPOINT'):
+        state['phase']='WAITING_FOR_EVIDENCE'
+    return state
+
+
 def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=False,max_jobs=4):
     import time
     started=time.monotonic()
@@ -154,7 +177,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     team_refs=catalogues.team_index([ROOT/'.cloud'])
     comparisons={}
     ledger=[]
-    from ops.cloud.historical_membership import profile_batches
+    from ops.cloud.historical_membership import profile_batches,linked_profiles
     batches=[]
     prior_profiles={}
     for path in sorted((ROOT/'.cloud').glob('**/senior-directory.json')):
@@ -187,10 +210,12 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                     WHERE m.madrid_date>=? AND m.madrid_date<? AND a.player_id IN ("""+','.join('?' for _ in ids)+')',
                     [w['start'],w['end_exclusive'],*ids]):
                 sources.setdefault('national',{}).setdefault('seasons',[]).extend(nt.calendar_work(label,level,w['start'],w['end_exclusive']))
-    remaining_profiles=nt.due_profiles(profile_work,prior_profiles,time.time())
+        addressable=linked_profiles(scan,profile_work)
+    remaining_profiles=nt.due_profiles(addressable,prior_profiles,time.time())
     national_requests=nt.discover(sources.get('national',{}),sources)
     report_only=[u for u in national_requests if not u.startswith('extract:')]
     report_urls=set(report_only)|{x['url'] for x in sources.get('sheets',[])}|set(sources.get('single_finals',[]))
+    report_urls.update(sources.get('club_profiles',[]))
     report_urls.update(x[role] for x in sources.get('fixtures',[]) for role in ('result','clock'))
     waiting=prior.get('report_windows',0)
     previous_reports={url:retry_record(r) for url,r in prior.get('reviewed_sources',{}).items()}
@@ -966,11 +991,12 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     changed=bool(national_matches or any(x.get('sha256') and url not in prior.get('reviewed_sources',{})
                    for url,x in exceptional['by_url'].items()) or dated_audit['verified'] or national_delta or additions or last[1]-first[1] or events or any(b['verified_responses'] and b['requests'] for b in batches) or q.progress['evidence_progress'] or q.progress['delivery_progress'])
     index=int(os.environ.get('HIST_BATCH','0'))
-    q.finish_window(index,(changed or new_audit_work) and index+1<max_jobs)
-    state=q.snapshot()
-    if state['phase'] in ('CONTINUE','RESOURCE_CHECKPOINT'):
-        state['phase']=('RESOURCE_CHECKPOINT' if (changed or new_audit_work) and index+1<max_jobs and state['pending']
-                        else 'BUDGET_DEFERRED' if state['pending'] else 'WAITING_FOR_EVIDENCE')
+    reviewed_index={**previous_reports,**exceptional['by_url']}
+    children=nt.calendar_children(directory_diff,reviewed_index,observed['fixtures'])
+    now=time.time()
+    due_profiles=nt.due_profiles(addressable,prior_profiles,now)
+    state=finish_batch(q,index,max_jobs,changed or new_audit_work,exceptional.get('deferred',[]),
+                       children,reviewed_index,due_profiles,stage.get('paused'),now)
     state['directory_units']=sorted(comparisons)
     # Never erase an unconsumed reservation if the unit drops out of scope.
     retained={**prior.get('pending_directory_recovery',{}),**{key:t for key,t in dormant.items()
@@ -1008,10 +1034,12 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     from ops.cloud.historical_inspection import inspect_scope,review_accepted,reconcile_queue
     with closing(sqlite3.connect(candidate.as_uri()+'?mode=ro',uri=True)) as check_db:
         report['scope_review']=inspect_scope(check_db,comparisons)
-    state['reviewed_sources']={**previous_reports,**exceptional['by_url']}
+    state['reviewed_sources']=reviewed_index
     report['retry_history_required']=sorted(url for url,r in state['reviewed_sources'].items()
                                             if r.get('retry_state')=='HISTORY_REQUIRED')
-    state['calendar_children']=nt.calendar_children(directory_diff,state['reviewed_sources'],observed['fixtures'])
+    state['calendar_children']=children
+    report['pending_sources']={kind:len(items) for kind,items in state['pending_sources'].items()}
+    report['profiles_without_unique_link']=len(profile_work)-len(addressable)
     report['dated_selections']=dated_audit
     track['foundations']['status']=f"SOURCE_READY_{report['source_ready']}_OF_{len(rows)}"
     report['allocation']=slots
