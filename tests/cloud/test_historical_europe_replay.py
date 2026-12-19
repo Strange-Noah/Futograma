@@ -59,10 +59,10 @@ class EuropeanReplay(unittest.TestCase):
         cy,ty,sy,sx,ax,start=(483,188,243,35,534,257) if league else (506,172,230,41,529,249)
         cells=[(44,cy,'Coach:'),(447,cy,'Coach:'),(133,ty,'Alpha'),(369,ty,'Beta'),
                (sx,sy,'1'),(ax,sy,'0'),(268,210,'20.45CET'),(29,120,'Full Time Report')]
-        for x in (45,447):
+        for x,nx in ((45,63),(447,466)):
             for i in range(23):
                 y=start+9*i+(5 if i>=11 else 0)
-                cells.extend([(x+4*(i<9),y,str(i+1)),(x+18,y-1,'Sample Player')])
+                cells.extend([(x+4*(i<9),y,str(i+1)),(nx,y-1,'Sample Player')])
         return dict(text=cells,marks=[(164,712 if league else 742,266,'/Panel'),
                                       (164,465 if league else 478,266,'/Events')])
 
@@ -90,3 +90,57 @@ class EuropeanReplay(unittest.TestCase):
         p=self.panel()
         p['marks']=[]
         with self.assertRaises(ValueError):uefa.parse([p])
+
+    def test_displaced_away_name_is_not_a_shirt(self):
+        p=self.panel()
+        p['text']=[(465 if x==466 else x,y,s) for x,y,s in p['text']]
+        with self.assertRaisesRegex(ValueError,'UNPARSED_SHIRT'):uefa.parse([p])
+
+
+class SeasonalJoin(unittest.TestCase):
+    def test_adjacent_sources_must_replay_and_reconcile(self):
+        import sqlite3
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from squad_pipeline.cloud.quality import sha
+        window=dict(start='2024-07-01',end_exclusive='2025-01-01')
+        def page(year,dates):
+            body=f"<h1>Alpha national football team 'A' international record: {year}</h1>"
+            for i,date in enumerate(dates):
+                body+=f'<tr><td>{date}</td><td><a href="/matches/alpha-v-beta-{year}{i}/">Alpha v Beta</a></td><td>W</td><td>1-0</td></tr>'
+            return body.encode()
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE football_teams(team_key,display_name,team_type,level);
+            INSERT INTO football_teams VALUES('a','Alpha','NATIONAL','SENIOR'),('b','Beta','NATIONAL','SENIOR');
+            CREATE TABLE international_match_provider_ids(match_id,provider,provider_match_id,evidence_id);
+            CREATE TABLE international_matches(match_id,madrid_date,home_team_key,away_team_key,score,kickoff_utc,match_state,metadata_json);
+        """)
+        for day in ('2024-07-05','2024-09-09'):
+            db.execute("INSERT INTO international_matches VALUES(?,?,'a','b','1-0',?,'FINISHED','{}')",
+                       (day,day,day+'T18:00:00+00:00'))
+        with tempfile.TemporaryDirectory() as folder, patch('ops.cloud.historical_batch.local_path',side_effect=Path):
+            requests,by_url,paths={},{},{}
+            for year,dates in [(2024,['01 Jun 2024','05 Jul 2024']), (2025,['09 Sep 2024','05 Mar 2025'])]:
+                path=Path(folder)/str(year)
+                path.write_bytes(page(year,dates))
+                paths[sha(path)]=path
+                url=nt.routes('Alpha',year)[0]
+                requests[url]=dict(window,kind='annual',label='Alpha',year=year)
+                by_url[url]=dict(url=url,sha256=sha(path),status='FOUND')
+            refs=nt.annual_refs(db,requests,by_url,paths.get)['a']
+            self.assertEqual(len(refs),1)
+            ref=refs[0]
+            self.assertEqual(ref['year'],2025)
+            raw=Path(ref['path']).read_bytes()
+            self.assertEqual(nt.annual_binding(db,'a',window,ref,raw),['2024-07-05','2024-09-09'])
+            with self.assertRaisesRegex(ValueError,'SEASON_CONFLICT'):
+                nt.annual_binding(db,'a',window,ref,page(2025,['05 Jul 2024','09 Sep 2024','05 Mar 2025']).replace(b'1-0',b'2-0'))
+            db.execute("DELETE FROM international_matches WHERE madrid_date='2024-07-05'")
+            with self.assertRaisesRegex(ValueError,'UNBOUND_ANNUAL_FIXTURES'):
+                nt.annual_binding(db,'a',window,ref,raw)
+            Path(ref['adjacent'][0]['path']).write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError,'SEASON_ADJACENT'):
+                nt.annual_binding(db,'a',window,ref,raw)
