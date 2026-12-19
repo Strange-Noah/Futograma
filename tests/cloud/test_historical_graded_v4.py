@@ -69,6 +69,64 @@ class GradedCoverage(unittest.TestCase):
         self.db.execute("""INSERT INTO international_matches VALUES
           ('m','2025-06-05','A','B','COMPLETED','INTERNATIONAL_FRIENDLY','1-0')""")
 
+    def career(self):
+        return dict(player=7,provider_id='750',sha256='f'*64,reviewed_empty=False,national=[
+            dict(participantId=750,teamId=81,teamName=None,hasUncertainData=False,
+                 startDate='2025-03-15T00:00:00',endDate='2025-06-03T00:00:00',appearances='1'),
+            dict(participantId=750,teamId=82,startDate='2025-07-01',endDate=None,active=True)])
+
+    def level(self):
+        return dict(kind='TEAM_LEVEL',method=self.review['method'],unit=self.review['unit'],
+                    provider='FotMob',team_id='81',level='U18',display='Alpha U18',
+                    excerpt='Alpha U18',source='https://www.fotmob.com/teams/81/overview/alpha-u18',
+                    valid_from='2025-03-15',end_exclusive='2025-06-04',observed='2025-08-01')
+
+    def test_null_name_career_bound_by_team_and_clipped_interval(self):
+        career=self.career()
+        with patch.object(nt,'survey',return_value=career):
+            self.assertIn(['PLAYER_HISTORY_REQUIRED',7],self.proof(self.youth)['missing'])
+            p=self.proof(self.level())
+            self.assertEqual((p['missing'],p['conflicts'],p['sets']['appearances']),([],[],[]))
+            self.assertEqual(p['coverage']['player_search'][0][1],'SUPPLEMENTARY_OBSERVATION')
+            self.assertEqual(p['coverage']['team_levels'][0][:4],[7,'FotMob','81','U18'])
+            self.assertEqual(p,self.proof(self.level()))
+
+    def test_alternate_survey_obeys_same_level_rule_and_mixed_history_blocks(self):
+        from ops.cloud import historical_scope_policy as policy
+        record=self.career()
+        levels={('FotMob','81'):dict(self.level(),sha256='a'*64)}
+        investigation=dict(unit=self.review['unit'],surveys={'7':{ 'ref':'alternate' }})
+        def run():
+            with patch.object(policy,'reviews',return_value=levels), patch.object(nt,'survey',return_value=record), \
+                    patch.object(nt,'targeted_survey',return_value=dict(player=7,reviewed_empty=True)):
+                return cv.proof_rows(self.db,self.freeze,investigation=investigation)
+        p=run()
+        self.assertEqual(p['coverage']['player_search'][0][1],'SUPPLEMENTARY_OBSERVATION')
+        record['national'][1]['startDate']='2025-06-30'
+        p=run()
+        self.assertIn(['PLAYER_HISTORY_REQUIRED',7],p['missing'])
+        self.assertEqual(p['coverage']['player_search'][0][2]['reason'],'SENIOR_SIGNAL_REVIEW')
+
+    def test_team_evidence_must_agree_with_identity_dates_and_canonical_level(self):
+        record=self.career()
+        with patch.object(nt,'survey',return_value=record):
+            for bad in [dict(provider='Other'),dict(source='https://www.fotmob.com/teams/82/overview'),
+                        dict(level='U19'),dict(excerpt='Alpha'),dict(valid_from='2025-03-16'),
+                        dict(end_exclusive='2025-06-03'),dict(observed='2025-05-01')]:
+                with self.subTest(change=bad):
+                    self.assertIn(['PLAYER_HISTORY_REQUIRED',7],self.proof(self.youth,dict(self.level(),**bad))['missing'])
+            for bad in [dict(participantId=751),dict(teamName='Alpha'),dict(startDate='bad'),
+                        dict(hasUncertainData=True),dict(teamId=82),dict(endDate='2025-03-14')]:
+                with self.subTest(change=bad):
+                    record['national'][0]=dict(self.career()['national'][0],**bad)
+                    self.assertIn(['PLAYER_HISTORY_REQUIRED',7],self.proof(self.youth,self.level())['missing'])
+            record['national']=self.career()['national']
+            self.db.executescript("""
+                CREATE TABLE football_team_provider_ids(provider,provider_team_id,team_key,evidence_id,valid_from,end_exclusive);
+                INSERT INTO football_team_provider_ids VALUES ('FotMob','81','A',1,NULL,NULL);
+            """)
+            self.assertIn(['PLAYER_HISTORY_REQUIRED',7],self.proof(self.youth,self.level())['missing'])
+
     def test_youth_history_is_supplementary_without_fabricated_absence(self):
         self.assertIn(['PLAYER_HISTORY_REQUIRED',7],self.proof()['missing'])
         p=self.proof(self.youth)
