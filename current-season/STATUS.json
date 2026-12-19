@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-20T05:39:59+08:00",
+  "updated_at": "2026-12-20T05:46:59+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261220-001",
   "next_task": "CUR-20261220-001",
@@ -110,7 +110,8 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "复核实际父版、锁及独立发布授权后派发已验候选。父版变化须先重验，再接续正式差集、传输及 Pages。"
+      "next_action": "复核实际父版、锁及独立发布授权后派发已验候选。父版变化须先重验，再接续正式差集、传输及 Pages。",
+      "checkpoint_review": "decisions/20261220-merged-club-sides-review.md"
     }
   },
   "latest_receipt": "receipts/CUR-20261220-001-v1-004.md",
