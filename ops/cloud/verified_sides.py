@@ -127,7 +127,7 @@ def retained_pair(db,club,fx,sheet,claims,record,body,row):
                 history_match=c['provider_match_id'],history_support=sorted(native),
                 roster_keys=[x['torlytics'] for x in result]),result
 
-def batch(db,cl,units,plan,inputs,scope,retained,first,last,show):
+def batch(db,cl,units,plan,inputs,scope,retained,first,last,show,*,active=None,save=None):
     if not __debug__ or db.in_transaction:raise RuntimeError('REVIEW_RUNTIME')
     def rows(sql,args=()):return [tuple(x) for x in db.execute(sql,args)]
     target={(mid,club):f for mid,club,f in targets(db,first,last)}
@@ -260,7 +260,7 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show):
         digest=sheet['source']['sha256']
         if not aliases and not mapping:
             observation[club,day]=observations(club,day,sheet['players'],players,claims,digest,src['sha256'])
-        if n in plan['observations'] or n is None:return
+        if n in plan['observations'] or n is None or (active is not None and n not in active):return
         if entry is None:assert not aliases and not mapping
         issue=dict(n=n,club=club,day=day,fid=fid,primary=digest,secondary=src['sha256'],
                    mapping=mapping,aliases=aliases,retained=bool(detail or alternate),secondary_provider='Torlytics' if alternate else 'FotMob')
@@ -272,6 +272,18 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show):
     for n in plan['targets']+plan['observations']:
         try:
             u=units[n-1];club=u['club'];mid=u['fixture'];day=u['date']
+            if active is not None and n not in active:
+                # Other missing sides can depend on an already admitted match.
+                # Reparse source bytes for observation only, never read its facts as evidence.
+                rec,b,row=inputs['original',n]
+                candidate=json.loads(row['candidate_json'])
+                if rec['url']!=candidate['url'] or rec['sha256']!=hashlib.sha256(b).hexdigest():
+                    raise ValueError('OBSERVATION_SCOPE')
+                fx,sheets=sky_detail(b.decode(),dict(rec,catalog_candidate=candidate))
+                [sheet]=[x for x in sheets if x['club_id']==club]
+                assert fx['match_date']==day and str(fx['home_id'] if fx['home_id']==club else fx['away_id'])==str(club)
+                obtain(n,club,day,mid,fx,sheet,None,fx)
+                continue
             if not empty(db,club,day):
                 show('PRESENT',n=n)
                 continue
@@ -280,13 +292,14 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show):
             rec,b=inputs[n]
             fx,sheet=side.inspect_sheet(db,mid,club,f,entry,rec,b)
             obtain(n,club,day,mid,fx,sheet,entry,f)
-        except (ValueError,AssertionError,LookupError,RuntimeError,OSError) as err:problem(n,err)
+        except (ValueError,AssertionError,LookupError,RuntimeError,OSError,TypeError,AttributeError) as err:problem(n,err)
 
     extra={(u['club'],u['day']):u for u in plan['calendar']}
     for club,day in sorted(set(extra)|set(map(tuple,plan['samples']))):
         n=extra.get((club,day),{}).get('id')
         try:
             mid=extra.get((club,day),{}).get('fixture')
+            if active is not None and n not in active:n=None
             if n is not None and not empty(db,club,day):
                 show('PRESENT',n=n)
                 continue
@@ -311,7 +324,7 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show):
                     assert all(f[k]==fx[k] for k in ('home_team','away_team','score'))
                     assert str(f['competition_id'])==str(fx['competition_id']) and cross.instant(f['kickoff'])==cross.instant(fx['kickoff'])
             obtain(n,club,day,mid,fx,sheet,None,fx)
-        except (ValueError,AssertionError,KeyError,LookupError,RuntimeError,OSError) as err:problem(n or day,err)
+        except (ValueError,AssertionError,LookupError,RuntimeError,OSError,TypeError,AttributeError) as err:problem(n or day,err)
 
     for n in plan.get('support',[]):
         try:
@@ -352,6 +365,7 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show):
                 issue['scope']=side.isolated_scope(db,mid,club,fx,sheet,players,claims)
             sheet['source']['identity_bridges']=proof+bridges
             sheet['source']['fixture_check']=dict(issue)
+            if active is not None:sheet['source']['reviewed_bundle']=cl.digest
             fid=issue['fid']
             q=rows("SELECT state FROM match_retry_queue WHERE provider='FotMob' AND provider_match_id=? AND club_id=?",(fid,club))
             if q:raise ValueError('INDEPENDENT_QUEUE_REVIEW')
@@ -398,10 +412,11 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show):
             assert not roster and len(facts)==out['inserted_rows']
             issue.update(mid=mid,rows=len(facts),minutes=sum(x[1] for x in facts),squad=len(players),
                          outside=len(facts)-len(players),repeat=out['repeat'],certificates=proof+bridges)
+            if save:save(issue)
             db.commit()
             accepted.append(issue)
             show('ACCEPT',**{k:v for k,v in issue.items() if k!='certificates'})
-        except (ValueError,AssertionError,KeyError,LookupError,RuntimeError,OSError,sqlite3.IntegrityError) as err:
+        except (ValueError,AssertionError,LookupError,RuntimeError,OSError,TypeError,AttributeError) as err:
             db.rollback()
             problem(n,err)
     return accepted

@@ -90,6 +90,9 @@ def run(database,work,isolated=False,at=None):
     finally:live_ingest.DB=previous
     from ..canonical_adapters import reconcile_failed_sources
     db=sqlite3.connect(database);db.row_factory=sqlite3.Row;reconcile_failed_sources(db);db.commit();db.close()
+    if settings.get('club_recovery'):
+        from ops.cloud.automatic_club_backfill import after_daily
+        recovery['verified_backfill']=after_daily(database,work,end.date().isoformat())
     if client.records or recovery:
         from ..live_sources import OUT
         log=OUT/'http_requests.jsonl'
@@ -100,6 +103,10 @@ def run(database,work,isolated=False,at=None):
     archive=work/'daily-evidence.tar.gz'
     with tarfile.open(archive,'w:gz') as t:
         packed=set()
+        if 'verified_backfill' in recovery:
+            report=work/'verified-club-backfill.json'
+            report.write_text(json.dumps(recovery['verified_backfill'],ensure_ascii=False))
+            t.add(report,arcname=report.name)
         for item in captures:
             if not item.get('path'):continue
             if item['path'] in packed:continue
