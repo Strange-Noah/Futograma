@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-19T18:30:22+08:00",
+  "updated_at": "2026-12-19T18:35:55+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261219-004",
   "next_task": "CUR-20261219-004",
@@ -54,18 +54,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261219-004.md",
       "instruction_commit": "004d7fa25ed822f5b83bd47e53842badb0880744",
-      "status": "RUNNING",
+      "status": "CHECKPOINT",
       "supersedes": "CUR-20261219-002",
-      "latest_receipt": "receipts/CUR-20261219-004-v1-001.md",
+      "latest_receipt": "receipts/CUR-20261219-004-v1-002.md",
       "decision": "decisions/20261219-club-recovery.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "继续隔离三例回归和验收。满足门禁后按已批准范围安装。"
+      "next_action": "下一步先查迟到及自然采集，复核实际版本、78 键差异和目标事实。正式快照与传输通过后再切换匹配的 Pages 固定版本，复核部署及公网。保留本任务入口，勿重复安装。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261219-004-v1-001.md",
+  "latest_receipt": "receipts/CUR-20261219-004-v1-002.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
