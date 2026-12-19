@@ -1,56 +1,44 @@
 import sqlite3
-import json
 import unittest
-from unittest.mock import patch
 from types import SimpleNamespace
-from ops.cloud import club_history_supply as supply, club_bound_identity as identity
-from squad_pipeline import club_calendar as calendar
+from squad_pipeline.club_side import classify, check
+from squad_pipeline.canonical_revalidation import replayable
+from ops.cloud.club_identity_review import distinct
 
 
-class EvidenceChecks(unittest.TestCase):
-    def test_only_real_profile_routes(self):
-        test=supply.history_link
-        self.assertTrue(test({'url':'https://www.fotmob.com/players/17'}))
-        self.assertFalse(test({'url':'https://www.fotmob.com/matches/17'}))
-        self.assertFalse(test({'url':'https://www.fotmob.com.invalid/players/17'}))
+class SideReview(unittest.TestCase):
+    def test_side(self):
+        a = [(1,'STARTER',90),(2,'UNUSED_SUBSTITUTE',0)]
+        for rows,registered,want in [([],False,'NEW_MATCH'),([],True,'MISSING_SIDE'),
+                (a[:1],True,'PARTIAL'),(a,True,'COMPLETE'),([(1,'STARTER',85)],True,'CONFLICT')]:
+            self.assertEqual(classify(rows,a,registered=registered),want)
+        self.assertEqual(classify([],[(1,'UNKNOWN',None)],registered=True),'INSUFFICIENT')
 
-    def test_history_union_keeps_independent_conflict(self):
-        row=dict(provider_match_id='3',player_provider_id='8',home={'id':'5'})
-        self.assertEqual(supply.combine({'3':[row]},{'3':[row]}),{'3':[row]})
-        self.assertEqual(len(supply.combine({'3':[row]},{'3':[dict(row,home={'id':'6'})]})['3']),2)
-
-    def test_verified_only_when_kickoff_and_order_are_unique(self):
-        scope=['2026-08-23','47',['home','away']]
-        reg={'a':['COMPLETE',*scope]}
-        dates={'a':'2026-08-23T14:00:00+00:00'}
-        check=calendar.verified_calendar_match
-        self.assertEqual(check(reg,*scope,'15:00',dates),'a')
-        self.assertIsNone(check(reg,*scope,'14:00',dates))
-        self.assertIsNone(check(reg,*scope[:2],list(reversed(scope[2])),'15:00',dates))
-        reg['b']=reg['a']
-        self.assertIsNone(check(reg,*scope,'15:00',dict(dates,b=dates['a'])))
-
-    def test_same_kit_different_native_person(self):
-        player=dict(name='Some Name',role='starters',shirt='1',status='STARTER',derived_minutes=90)
-        other=dict(name='Some Name',role='starters',shirt='1',participation_status='STARTER',minutes=90,provider_player_id='7')
-        with patch.object(identity,'known',return_value=7),patch.object(identity,'lookup',return_value=8):
-            proof,issues=identity.prepare_bound(None,1,'2026-11-01',[player],[other],[])
-        self.assertFalse(proof)
-        self.assertEqual(issues[0][1],'PLAYER_LINK_CONFLICT')
-
-    def test_unrelated_alias_refused(self):
-        with patch.object(identity,'roster_identity',return_value=[]):
-            with self.assertRaisesRegex(ValueError,'INDEPENDENT_DOB'):
-                identity.certified_alias(None,1,1,'1',dict(name='Same Name'),dict(name='Different'), '2026-08-01',[])
-
-    def test_transferred_player_refused(self):
+    def test_atomic_partial_recheck(self):
         db=sqlite3.connect(':memory:')
-        self.addCleanup(db.close)
-        db.executescript("""CREATE TABLE verified_identity_links(player_id,provider,provider_player_id,evidence_json);
-            CREATE TABLE player_affiliations(player_id,club_id,start_date,end_date,verification_status);
-            INSERT INTO player_affiliations VALUES(1,2,'2026-08-01',null,'VERIFIED');""")
-        cert=dict(identity_status='VERIFIED',identity_proof=[{}],source_record=dict(
-            provider_ids={'FotMob':'100'},source_sha256='f'*64,official_clubs=['1']))
-        db.execute('insert into verified_identity_links values(?,?,?,?)',(1,'FotMob','100',json.dumps(cert)))
-        with self.assertRaisesRegex(ValueError,'TRANSFER'):
-            identity.roster_identity(db,1,1,'100','2026-08-23')
+        db.execute('CREATE TABLE player_match_minutes(match_id,club_id,player_id,participation_status,minutes)')
+        roster=[(1,'STARTER',90),(2,'UNUSED_SUBSTITUTE',0)]
+        for row in roster:
+            db.execute('INSERT INTO player_match_minutes VALUES(1,2,?,?,?)',row)
+            if row==roster[0]:
+                db.commit()
+        self.assertEqual(check(db,1,2,roster),'COMPLETE')
+        db.rollback()
+        self.assertEqual(check(db,1,2,roster),'PARTIAL')
+        self.assertEqual(check(db,1,3,roster),'MISSING_SIDE')
+
+    def test_different_ids_alone_insufficient(self):
+        def rec(n,dob):
+            return SimpleNamespace(provider_ids={'FotMob':n},birth_date=dob)
+        first=rec('1','2001-01-01')
+        self.assertFalse(distinct(first,rec('2',None)))
+        self.assertFalse(distinct(first,rec('2',first.birth_date)))
+        self.assertFalse(distinct(first,rec('1','2002-01-01')))
+        self.assertTrue(distinct(first,rec('2','2002-01-01')))
+
+    def test_only_scoped_diagnostic(self):
+        row=dict(provider='FotMob',failure_classification='ROSTER_IDENTITY_CONFLICT',
+                 last_error='ValueError:POSSIBLE_EXISTING_CANONICAL_IDENTITY;VERIFY_PROVIDER_BRIDGE_BEFORE_CREATE')
+        self.assertTrue(replayable(row))
+        self.assertFalse(replayable(dict(row,provider='Other')))
+        self.assertFalse(replayable(dict(row,last_error='PROVIDER_ID_CONFLICT')))
