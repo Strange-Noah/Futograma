@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-20T05:52:27+08:00",
+  "updated_at": "2026-12-20T05:56:51+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261220-002",
   "next_task": "CUR-20261220-002",
@@ -118,7 +118,7 @@
       "version": 1,
       "instruction": "instructions/CUR-20261220-002.md",
       "instruction_commit": "6b9df2a9c6cf212851b73a868cde1c825323ec47",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "CUR-20261220-001",
       "latest_receipt": null,
       "decision": "decisions/20261220-automatic-club-backfill.md",
@@ -126,7 +126,7 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "接入自动生产，真实副本隔离验收通过后直接正式安装。并行推进剩余缺口，独立核验正式净减少、传输与公网。"
+      "next_action": "方案 B 已接收，核第 30 代及在途作业，冻结私仓来源证据后接入增量生产。"
     }
   },
   "latest_receipt": "receipts/CUR-20261220-001-v1-004.md",
