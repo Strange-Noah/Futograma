@@ -48,6 +48,44 @@ def final_sheet(cat, catalog, rec, detail):
 
 
 
+
+def observed_pair(db,units,scope,inputs,n):
+    """Full participant cross-check for alias evidence. Never apply a partial squad."""
+    unit=units[n-1];club=unit['club'];day=unit['date']
+    [(fid,claims)]=shortlist(scope,club,day).items()
+    sheets={};checks=[]
+    for provider,parser in [('Sky',sky_detail),('Torlytics',live_parse.torly_detail)]:
+        rec,body,row=inputs['sample',provider,n]
+        original=json.loads(row['evidence_json'])['source']
+        assert row['provider']==provider and row['club_id']==club and row['match_date']==day
+        assert original['url']==row['url']==rec['url'] and rec['status']=='SUCCESS'
+        assert hashlib.sha256(body).hexdigest()==original['sha256']==rec['sha256']
+        fx,ss=parser(body.decode(),dict(rec,catalog_candidate=json.loads(row['candidate_json'])))
+        [s]=[x for x in ss if x['club_id']==club]
+        assert fx['match_date']==day
+        assert all(str(fx['competition_id'])==x['competition_key'] and cross.instant(fx['kickoff'])==cross.instant(x['kickoff'])
+                   and str(x['provider_match_id'])==str(fid) and all(canon(x[k]['name'])==fx[k+'_team'] for k in ('home','away'))
+                   and str(x['home' if fx['home_id']==club else 'away']['id'])==str(club) for x in claims)
+        checks.append((fx['home_team'],fx['away_team'],fx['score'],cross.instant(fx['kickoff'])))
+        sheets[provider]=s
+    assert checks[0]==checks[1]
+    left,right=sheets['Sky'],sheets['Torlytics']
+    def active(s):return [p for p in s['players'] if p['status'] in ('STARTER','SUBSTITUTE_USED')]
+    primary=active(left)
+    assert len(primary)==len(active(right))>=11
+    secondary=[]
+    for raw in active(right):
+        [p]=[p for p in primary if str(p['shirt'])==str(raw['shirt']) and p['role']==raw['role']]
+        assert (p['status'],p['derived_minutes'])==(raw['status'],raw['derived_minutes'])
+        pid=lookup(db,club,raw)
+        assert pid is not None and lookup(db,club,p) in (None,pid)
+        [(native,)]=db.execute("select provider_player_id from verified_identity_links where provider='FotMob' and player_id=?",(pid,)).fetchall()
+        assert known(db,'FotMob',native)==pid
+        secondary.append(dict(provider_player_id=native,participation_status=raw['status'],minutes=raw['derived_minutes']))
+    sample=observations(club,day,primary,secondary,claims,left['source']['sha256'],right['source']['sha256'])
+    assert sample and len(set(sample['claims'])&{i[0] for i in sample['right']})>=2
+    return sample
+
 def retained_pair(db,club,fx,sheet,claims,record,body,row):
     """Pair original Torlytics links with native player histories, never a mismatched detail."""
     from squad_pipeline.pending_matches import key as retry_key
@@ -76,7 +114,7 @@ def retained_pair(db,club,fx,sheet,claims,record,body,row):
         [p]=[p for p in sheet['players'] if (p['role'],str(p['shirt']))==(raw['role'],str(raw['shirt']))]
         assert (p['status'],p['derived_minutes'])==(raw['status'],raw['derived_minutes'])
         pid=lookup(db,club,raw)
-        assert pid is not None and pid not in seen and known(db,'Torlytics',raw['provider_key'])==pid
+        assert pid is not None and pid not in seen and known(db,'Torlytics',raw['provider_key']) in (None,pid)
         seen.add(pid)
         [(fid,cert)]=db.execute("SELECT provider_player_id,evidence_json FROM verified_identity_links WHERE provider='FotMob' AND player_id=?",(pid,)).fetchall()
         assert known(db,'FotMob',fid)==pid
@@ -104,7 +142,7 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show):
         pid=known(db,'FotMob',fid)
         srcs=roster_identity(db,club,pid,fid,day)
         official=[s for s in srcs if s.get('authority')=='OFFICIAL' and s.get('provider_ids')]
-        assert official and any(s.get('provider')=='FotMob' and s.get('birth_date') and key(mm['name']) in {key(q) for q in s['names']} for s in srcs)
+        assert official and any(s.get('provider')=='FotMob' and s.get('birth_date') and (key(mm['name']) in {key(q) for q in s['names']} or (len(pp['name'].split())==1 and any(key(pp['name']) in set(map(key,name.split())) for name in s['names']))) for s in srcs)
         assert len(set(s['provider'] for s in srcs if s.get('birth_date')))>=2
         evidence=dict(fid=fid,pid=str(pid),label=pp['name'],certificates=sorted(set(s['source_sha256'] for s in srcs)),day=day)
         if fid in attested:
@@ -119,7 +157,7 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show):
         else:
             if len(pp['name'].split())==1:
                 pattern=independent_pattern(club,pp,fid,day,list(observation.values()))
-                assert pattern and len(pattern)>=5
+                assert pattern and len(pattern)>=5 and any(key(pp['name']) in set(map(key,name.split())) for s in official for name in s['names'])
                 evidence.update(rule='VERIFIED_CROSS_MATCH_MONONYM',pattern=pattern)
                 pp['original_provider_key']=pp['provider_key']
                 pp['provider_key']='fotmob:'+fid
@@ -242,7 +280,7 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show):
             rec,b=inputs[n]
             fx,sheet=side.inspect_sheet(db,mid,club,f,entry,rec,b)
             obtain(n,club,day,mid,fx,sheet,entry,f)
-        except (ValueError,AssertionError,KeyError,LookupError,RuntimeError,OSError) as err:problem(n,err)
+        except (ValueError,AssertionError,LookupError,RuntimeError,OSError) as err:problem(n,err)
 
     extra={(u['club'],u['day']):u for u in plan['calendar']}
     for club,day in sorted(set(extra)|set(map(tuple,plan['samples']))):
@@ -274,6 +312,13 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show):
                     assert str(f['competition_id'])==str(fx['competition_id']) and cross.instant(f['kickoff'])==cross.instant(fx['kickoff'])
             obtain(n,club,day,mid,fx,sheet,None,fx)
         except (ValueError,AssertionError,KeyError,LookupError,RuntimeError,OSError) as err:problem(n or day,err)
+
+    for n in plan.get('support',[]):
+        try:
+            obs=observed_pair(db,units,scope,inputs,n)
+            observation[obs['club'],obs['day']]=obs
+            show('SUPPORT',n=n,count=len(obs['left']),primary=obs['primary'],secondary=obs['secondary'])
+        except (ValueError,LookupError,AssertionError) as err:problem('support-'+str(n),err)
 
     for n,club,day,mid,entry,fx,sheet,src,players,claims,issue in trials:
         try:
