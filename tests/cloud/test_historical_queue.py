@@ -6,6 +6,58 @@ from ops.cloud.historical_controller import dimensions
 import sqlite3
 
 class Scheduler(unittest.TestCase):
+
+    def test_two_unbound_profiles_cannot_hide_the_next_verified_player(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import Mock,patch
+        from ops.cloud import historical_membership as membership
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""
+          CREATE TABLE verified_identity_links(player_id,provider,provider_player_id);
+          INSERT INTO verified_identity_links VALUES (3,'FotMob','303'),(4,'Other','404');
+        """)
+        store=Mock()
+        store.api.return_value=[]
+        service=SimpleNamespace(client=SimpleNamespace(calls=0),bytes=0,max_bytes=1)
+        def lookup(db,group,*args):
+            if '3' not in group:return {}
+            return {'3':dict(task=dict(player=3),status='EXHAUSTED')}
+        with TemporaryDirectory() as tmp,patch.object(membership,'registered_profiles',side_effect=lookup):
+            result,batches=membership.profile_batches(db,{str(i):[] for i in range(1,5)}, {},
+                store,Path(tmp),service,dict(database_sha256='a'*64),1)
+        self.assertEqual(set(result),{'3'})
+        self.assertEqual(len(batches),1)
+
+    def test_deferred_reports_can_continue_without_fabricating_queue_tasks(self):
+        from ops.cloud import historical_controller as ctl
+        reports={'done':dict(status='FOUND'), 'cooling':dict(status='TEMPORARILY_FAILED',attempts=1,retry_after=500),
+                 'spent':dict(status='TEMPORARILY_FAILED',attempts=3,retry_after=0)}
+        children=[dict(url=u) for u in ['next','done','cooling','spent']]
+        state=ctl.finish_batch(Queue(),0,4,True,['next','annual','annual'],children,reports,[],False,100)
+        self.assertEqual((state['phase'],state['pending']),('RESOURCE_CHECKPOINT',[]))
+        self.assertEqual(state['pending_sources'],dict(reports=['annual','next'],profiles=[]))
+        self.assertTrue(ctl.has_pending(state))
+        self.assertTrue(ctl.has_pending(dict(pending=['legacy'])))
+        self.assertFalse(ctl.has_pending(dict(pending=[])))
+        for index,limit,progress in [(1,2,True),(3,4,True),(0,4,False)]:
+            state=ctl.finish_batch(Queue(),index,limit,progress,['annual'],[],{},[],False,100)
+            self.assertEqual(state['phase'],'BUDGET_DEFERRED')
+
+    def test_pause_and_retry_history_cannot_create_a_continuation(self):
+        from ops.cloud import historical_controller as ctl
+        reports={'old':dict(status='TEMPORARILY_FAILED'),'later':dict(status='TEMPORARILY_FAILED',
+                 attempts=1,retry_after=201)}
+        for paused,urls,profiles in [(True,['new'],['1']),(False,['old','later'],[])]:
+            state=ctl.finish_batch(Queue(),0,4,True,urls,[],reports,profiles,paused,200)
+            self.assertFalse(ctl.has_pending(state))
+            self.assertNotEqual(state['phase'],'RESOURCE_CHECKPOINT')
+        state=ctl.finish_batch(Queue(),0,4,True,[],[],reports,['2'],False,200)
+        self.assertEqual(state['phase'],'RESOURCE_CHECKPOINT')
+        self.assertEqual(state['pending_sources']['profiles'],['2'])
+
     def drive(self,items,old=None,limit=240):
         q=Queue(old,limit)
         handlers={t['task_type']:lambda x:Result('BLOCKED' if x['entity']=='blocked' else 'DONE')for t in items}
