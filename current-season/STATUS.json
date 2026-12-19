@@ -1,16 +1,16 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-19T04:15:54+08:00",
+  "updated_at": "2026-12-19T17:00:15+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "CUR-20261218-001",
-  "next_task": "CUR-20261218-001",
+  "business_task": "CUR-20261219-002",
+  "next_task": "CUR-20261219-002",
   "tasks": {
     "CUR-20261218-001": {
       "version": 1,
       "instruction": "instructions/CUR-20261218-001.md",
       "instruction_commit": "2f28efa43950177a5daff602c9a965fb0461bdcc",
-      "status": "CHECKPOINT",
+      "status": "SUPERSEDED",
       "supersedes": null,
       "latest_receipt": null,
       "decision": "decisions/20261218-communication.md",
@@ -18,7 +18,8 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "软件及调度已安装。复核新版正式采集、补录与传输，达标后续办独立 Pages 切换和公网验收。"
+      "next_action": "从新指令继续同一检查点，不再单独领取。",
+      "superseded_by": "CUR-20261219-002"
     },
     "CUR-20261218-002": {
       "version": 1,
@@ -33,6 +34,19 @@
         "INSTALL-2"
       ],
       "next_action": "已验收，无须重复接入。"
+    },
+    "CUR-20261219-002": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261219-002.md",
+      "instruction_commit": "62c45722790e0d33b2228568352b99124a81995e",
+      "status": "READY",
+      "supersedes": "CUR-20261218-001",
+      "latest_receipt": null,
+      "authority": [
+        "CURRENT",
+        "INSTALL-2"
+      ],
+      "next_action": "复核已完成的正式采集，按已批准门禁完成 Pages 切换，区分新增来源异常与真实缺口。"
     }
   },
   "latest_receipt": "receipts/CUR-20261218-002-v1-001.md",
@@ -49,6 +63,17 @@
     "scope": "仅限原监测任务。接入回执与日报各按键追加，其他路径只读。",
     "onboarding": "ACCEPTED",
     "acceptance": "decisions/20261219-CUR-20261219-001-monitoring-acceptance.md",
-    "test_receipt_commit": "271f68356ca982c528405a1d199f625e858ee068"
+    "test_receipt_commit": "271f68356ca982c528405a1d199f625e858ee068",
+    "follow_up": {
+      "task_id": "CUR-20261219-003",
+      "version": 1,
+      "instruction": "instructions/CUR-20261219-003.md",
+      "instruction_commit": "62c45722790e0d33b2228568352b99124a81995e",
+      "status": "READY",
+      "supersedes": null,
+      "plan_date": "2026-12-19",
+      "scope": "仅供原监测 Agent 人工核查缺报、待处理事项和任务状态。仍以原日报键为准，不得重复执行或自行解除暂停。",
+      "expected_receipt": "receipts/daily/2026-12-19.md"
+    }
   }
 }
