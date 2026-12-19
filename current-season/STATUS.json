@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-19T17:00:15+08:00",
+  "updated_at": "2026-12-19T18:00:15+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261219-002",
   "next_task": "CUR-20261219-002",
@@ -39,17 +39,17 @@
       "version": 1,
       "instruction": "instructions/CUR-20261219-002.md",
       "instruction_commit": "62c45722790e0d33b2228568352b99124a81995e",
-      "status": "READY",
+      "status": "CHECKPOINT",
       "supersedes": "CUR-20261218-001",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/CUR-20261219-002-v1-001.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "复核已完成的正式采集，按已批准门禁完成 Pages 切换，区分新增来源异常与真实缺口。"
+      "next_action": "沿用 INSTALL-2 阶段 3。复用下一次有效自然 Pages 核对实际检出、制品、部署与公网，勿重复安装或采集。意甲修复另待批准。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261218-002-v1-001.md",
+  "latest_receipt": "receipts/CUR-20261219-002-v1-001.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
