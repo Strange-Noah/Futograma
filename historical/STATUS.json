@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-19T18:49:10+08:00",
+  "updated_at": "2026-12-19T19:34:10+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261219-001",
-  "next_task": "HIST-20261219-001",
+  "business_task": "HIST-20261219-002",
+  "next_task": "HIST-20261219-002",
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -36,14 +36,27 @@
       "version": 1,
       "instruction": "instructions/HIST-20261219-001.md",
       "instruction_commit": "5ef065a0006b97a783a00e7a4b802229590e2d5b",
-      "status": "CHECKPOINT",
+      "status": "SUPERSEDED",
       "supersedes": "HIST-20261218-002",
       "latest_receipt": "receipts/HIST-20261219-001-v1-006.md",
       "decision": "decisions/20261219-round4-replay-review.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "沿用原任务及预算边界，恢复时先读第六份回执复核，核实修复版本和检查点，不重放已消费请求。"
+      "next_action": "由 HIST-20261219-002 承接原检查点，禁止重复领取。"
+    },
+    "HIST-20261219-002": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261219-002.md",
+      "instruction_commit": "f97c7391032eab7bc0d7b435005d46c1fb68172f",
+      "status": "READY",
+      "supersedes": "HIST-20261219-001",
+      "latest_receipt": null,
+      "decision": "decisions/20261219-national-coverage-v4.md",
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "由所有者启动历史 Agent 后，核对版本及预算，从真实检查点按 v4 批量复验和交付。"
     }
   },
   "latest_receipt": "receipts/HIST-20261219-001-v1-006.md"
