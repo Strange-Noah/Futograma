@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-19T19:41:55+08:00",
+  "updated_at": "2026-12-19T19:57:23+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261219-005",
   "next_task": "CUR-20261219-005",
@@ -72,16 +72,16 @@
       "instruction_commit": "30893668a969bde8576d440e803851cf4daec4c4",
       "status": "RUNNING",
       "supersedes": "CUR-20261219-004",
-      "latest_receipt": "receipts/CUR-20261219-005-v1-001.md",
+      "latest_receipt": "receipts/CUR-20261219-005-v1-002.md",
       "decision": "decisions/20261219-club-coverage.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "继续实测候选、六队身份、窗口与全赛历回执，门禁通过后再安装。"
+      "next_action": "核 main 精确 push CI、双工作流渲染、父版和写队列，安装后回读，再接续自然发布与独立 Pages。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261219-005-v1-001.md",
+  "latest_receipt": "receipts/CUR-20261219-005-v1-002.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
