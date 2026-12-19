@@ -171,10 +171,8 @@ def isolated_scope(db,mid,club,fx,sheet,players,claims):
             canon(claims[0][own]['name'])==fx[own+'_team'] and
             fx[own+'_id']==club and str(claims[0][other]['id']).isdigit() and
             str(claims[0][other]['id'])!=str(club),'ORDERED_NATIVE_TEAM_CONFLICT')
-    rows=list(db.execute("""SELECT cf.match_id FROM canonical_fixtures cf JOIN matches m USING(match_id)
-        WHERE cf.domain='CLUB' AND m.local_date=? AND ? IN (cf.home_key,cf.away_key)""",
-        (fx['match_date'],'club:'+str(club))))
-    require(len(rows)==1 and rows[0][0]==mid,'AMBIGUOUS_CLUB_FIXTURE')
+    same_day=registered_on(db,club,fx['match_date'])
+    require(same_day=={mid},'AMBIGUOUS_CLUB_FIXTURE')
     require(len({str(c['player_provider_id']) for c in claims
                  if str(c['represented_team_provider_id'])==str(club)})>=2,
             'INSUFFICIENT_PERSONAL_HISTORY')
@@ -186,3 +184,15 @@ def isolated_scope(db,mid,club,fx,sheet,players,claims):
     require(len(starters)==11 and None not in starters and starters==matches,'STARTER_SET_CONFLICT')
     return dict(scope='REVIEW_ONLY',other_id=str(claims[0][other]['id']),label=claims[0][other]['name'],
                 registered=fx[other+'_team'],starters=len(starters))
+
+
+def registered_on(db,club,day):
+    """Include registered fixtures with no materialized match yet. Keep disputed dates blocking."""
+    team='club:'+str(club)
+    return {mid for mid,local,raw in db.execute("""
+        SELECT cf.match_id,m.local_date,v.value_json
+        FROM canonical_fixtures cf
+        LEFT JOIN matches m USING(match_id)
+        LEFT JOIN canonical_field_values v ON v.match_id=cf.match_id AND v.field='kickoff'
+        WHERE cf.domain='CLUB' AND ? IN (cf.home_key,cf.away_key)
+        """,(team,)) if local==day or (raw and (json.loads(raw) or '')[:10]==day)}

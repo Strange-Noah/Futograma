@@ -115,3 +115,20 @@ class EvidenceChecks(unittest.TestCase):
         self.assertIsNone(match(pair=('other','rclens')))
         self.assertIsNone(match(pair=('lensb','other')))
         self.assertIsNone(match(reg={'x':row,'y':row}))
+
+    def test_registered_day_before_materialization(self):
+        from ops.cloud.club_side_review import registered_on
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""create table matches(match_id,local_date);
+            create table canonical_fixtures(match_id,domain,home_key,away_key);
+            create table canonical_field_values(match_id,field,value_json);
+            insert into canonical_fixtures values('a','CLUB','opponent','club:42'),
+                ('b','CLUB','club:42','opponent'),('c','CLUB','club:421','opponent');
+            insert into matches values('b','2026-09-14'),('c','2026-09-13');""")
+        db.execute("insert into canonical_field_values values(?,?,?)",
+                   ('a','kickoff',json.dumps('2026-09-13T13:00:00+00:00')))
+        self.assertEqual(registered_on(db,42,'2026-09-13'),{'a'})
+        db.execute("update matches set local_date='2026-09-13' where match_id='b'")
+        self.assertEqual(registered_on(db,42,'2026-09-13'),{'a','b'})
+        self.assertFalse(registered_on(db,42,'2026-09-14'))
