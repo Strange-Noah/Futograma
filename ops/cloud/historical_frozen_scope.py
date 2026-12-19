@@ -59,12 +59,8 @@ def international_scope(db, freeze, window, registrations=None):
         from ops.cloud import historical_national as nt
         decision = nt.management(db,window['club_id'],pid,day,dossiers,registrations)
         cohort = decision['cohort']
-        evidence = (registrations or {}).get(pid)
-        if (cohort == 'UNKNOWN' and evidence and evidence['effective_from'] <= day < evidence['end_exclusive']
-                and decision.get('status') != 'RETURN_UNVERIFIED'):
-            cohort = 'FIRST_TEAM_RETAINED_REGISTRATION'
         counts[cohort] += 1
-        if nt.load_class(level,cohort,minutes) in ('UNINVESTIGATED','MATERIAL_FACT_MISSING'):
+        if decision.get('status')=='LOAN_CONFLICT' or nt.load_class(level,cohort,minutes) in ('UNINVESTIGATED','MATERIAL_FACT_MISSING'):
             unresolved.append(dict(match=mid,date=day,player=pid,team=team,level=level,
                                    membership=cohort,minutes_unknown=minutes is None))
     return dict(scope='OBSERVED_ROWS_ONLY', cohorts=dict(counts), pending=unresolved)
@@ -112,7 +108,7 @@ class FrozenAdapter(RetainedAdapter):
                 if any(m.player==player and m.managed() and m.covers(f) for m in members):continue
                 if (player,mid,f.team) not in known:raise ValueError('FROZEN_STATUS_NOT_OBSERVED')
                 decision=management(self.db,self.club_id,int(player),f.on,self.dossiers,None)
-                if decision['cohort']=='EXCLUDED' or decision.get('status')=='RETURN_UNVERIFIED':
+                if decision['cohort']=='EXCLUDED' or decision.get('status') in ('RETURN_UNVERIFIED','LOAN_CONFLICT'):
                     raise ValueError('MATCHDAY_AND_MANAGEMENT_CONFLICT:'+mid+':'+player)
                 # Selection proves representation for this audit date only. Never
                 # create a management event or extend the player's tenure.

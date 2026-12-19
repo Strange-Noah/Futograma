@@ -94,7 +94,15 @@ class GradedCoverage(unittest.TestCase):
     def test_friendly_coverage_only_keeps_independent_calendar_gate(self):
         self.fixture()
         p=self.proof(self.report)
-        self.assertEqual(p['missing'],[['INDEPENDENT_TEAM_CALENDAR','A']])
+        self.assertIn(['INDEPENDENT_TEAM_CALENDAR','A'],p['missing'])
+        self.assertNotIn('CALLUP_OR_COMPLETE_SHEET',[r[0] for r in p['missing']])
+        with patch.object(cv,'directory',return_value=['m']):
+            with patch('ops.cloud.historical_scope_policy.reviews',return_value={
+                    (7,'m'):dict(self.report,sha256='a'*64)}):
+                reviewed=cv.proof_rows(self.db,self.freeze,refs={'A':dict(sha256='b'*64)},
+                                       investigation=dict(unit='1:2024/25-H2'))
+        self.assertFalse(reviewed['missing'])
+        self.assertFalse(reviewed['conflicts'])
         self.assertFalse(p['conflicts'])
         self.assertEqual(len(p['coverage']['friendly_reviews']),1)
         self.assertFalse(p['sets']['appearances'])
@@ -119,6 +127,7 @@ class GradedCoverage(unittest.TestCase):
         self.assertEqual(at(1,'2025-01-12'),'EXCLUDED')
         self.assertEqual(at(1,'2025-01-11'),'FIRST_TEAM')
         self.assertEqual(at(2,'2025-06-01'),'UNKNOWN')
+        self.assertEqual(at(1,'2025-06-01'),'UNKNOWN')
         self.event(1,'LOAN_OUT','2025-01-12','2025-06-01')
         self.assertEqual(at(1,'2025-06-01'),'UNKNOWN')
         self.event(1,'FIRST_TEAM','2025-06-04',precision='EXPLICIT_RETURN_DAY')

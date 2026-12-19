@@ -158,7 +158,7 @@ def publish_static(store, handoff, config, matrix, work, receipt, selected=(), r
         if 'national_coverage' in verdict:
             scope=verdict['national_coverage']
             payload['national_coverage']=scope
-            if scope.get('version')=='national-graded-v3':
+            if scope.get('version') in ('national-graded-v3','national-graded-v4'):
                 payload.pop('retained_evidence_release')
                 payload['immutable_evidence']=snapshot_evidence(verdict,sha(database))
                 by_key={(r[0],r[1]):r for r in scope['dispositions']}

@@ -1,6 +1,21 @@
 # Historical national evidence policy
 
-## national-graded-v3
+## national-graded-v4
+
+Applies only to newly evaluated historical units. Preserve previous acceptances, retained evidence, frozen club populations and original static bundles. Recompute preflight, review dependencies, independent verdict and projection with the same version. Record coverage separately from workload.
+
+* For senior friendlies prefer verified official evidence. Where it is unavailable, one reliable reviewed final matchday report may support partial coverage. Reconcile the fixture, represented side, score, provider identity, complete starter and bench lists and aliases. Never derive a zero, non-selection or unused status from this exception. Uncertain participation, a possible name hit, conflicting facts and missing required minutes remain open. Competitive fixtures retain their full requirements.
+* Youth-only history gaps, missing youth calendars and incomplete youth selection evidence are supplementary. A verified age-level scope does not require a complete career or a new external identity mapping. Retain uncertainty and known positive facts. No automatic downgrade based on age alone, no effect on senior signals, verified first-team workload, conflicts or the frozen club population.
+* Attribute loans to the effective playing club. Treat incoming loans as ordinary players and exclude the nominal owner over the same interval. Require verified dated playing registration or equivalent evidence. A match proves representation for that date. A scheduled end alone does not prove return. Preserve conflicts between receiving clubs. Recompute on early return and do not duplicate workload.
+
+### Private review input
+
+Use the existing historical-reviewed-reports.json national.extract_folder and optional national.scope_reviews list of SHA-256 tokens. Each token names a private UTF-8 JSON extract with the existing PUBLIC_RENDERED_FACT_LINES_V1 method, unit (club:YYYY/YY-Hn), exact decimal player string, canonical display name, observed ISO day, source URL and kind. Preserve original source lines and citations privately. Never round player IDs through floating point.
+
+* YOUTH_SCOPE includes the unit start and end_exclusive, representative level and source excerpt identifying the player and level. Use an applicable federation or team record. The extract bounds missing coverage only.
+* FRIENDLY_MATCHDAY uses a reviewed WorldFootball match report. Include target_match, team_key, side, date, home, away, score, provider, native FotMob player ID, aliases, official_gap, scope FINAL_MATCHDAY, xi and bench. Preserve the name and one-based source_position within each group. Keep secondary corroboration when available. An announcement or a list of used substitutes cannot stand in for the final roster.
+
+## Archived national-graded-v3
 
 Effective on new isolated historical candidates and future acceptances only. The six earlier acceptances and static snapshots retain their own rules. Never use a coverage grade to establish a football fact.
 

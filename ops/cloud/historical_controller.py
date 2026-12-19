@@ -439,6 +439,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             check(base.is_relative_to((root/'reports/historical').resolve()),'EXTRACT_LOCATION')
             history.extend(nt.extract_profiles(base,work,national_requests))
             config['survey_refs']=nt.survey_archive(sources['national'],base,work)
+            from ops.cloud.historical_scope_policy import review_index
+            config['scope_reviews']=review_index(sources['national'],base,work)
         scope={key:freeze for key,freeze in freezes.items() if key in rows and not rows[key]['data_accepted']}
         observed=nt.produce(db,verified,scope,history)
         routed={**prior.get('reviewed_sources',{}),**exceptional['by_url']}

@@ -5,7 +5,7 @@ from datetime import date, timedelta,datetime
 import json,re
 from urllib.parse import urlsplit
 from squad_pipeline.international_store import digest
-from squad_pipeline.roster_policy import dated_roster_decision,latest
+from squad_pipeline.roster_policy import latest
 from squad_pipeline.cloud.quality import sha
 from squad_pipeline.international_discovery import team_payload
 from ops.cloud.historical_batch import local_path
@@ -73,6 +73,12 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
     coverage=dict(version=nt.VERSION,limited=[],excluded=[],investigations=[],empty_proof=False)
     coverage.update(dispositions=[],interval_review=[],player_search=[],holds=(investigation or {}).get('holds',[]))
     if not people:raise ValueError('EMPTY_POPULATION')
+    from ops.cloud import historical_scope_policy as policy
+    refs_v4=(investigation or {}).get('scope_reviews',[])
+    unit=freeze.get('unit_key','').replace(':H','-H')
+    if refs_v4 and unit!=investigation.get('unit'):raise ValueError('REVIEW_UNIT')
+    scoped=policy.reviews(refs_v4,unit,people)
+    coverage.update(youth_gaps=[],friendly_reviews=[])
     keys=','.join('?' for _ in people)
     links=defaultdict(list)
     open_items=[]
@@ -179,9 +185,14 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
             coverage['r5']=dict(sha256=sha(archive),windows=[list(x) for x in opportunities])
         except ValueError as exc:open_items.append(['R5_WINDOW_EVIDENCE',str(exc)[:100]])
     senior={r[0] for r in db.execute("SELECT team_key FROM football_teams WHERE level='SENIOR' AND team_type='NATIONAL'")}
+    youth_teams={r[0] for r in db.execute("SELECT team_key,level FROM football_teams WHERE team_type='NATIONAL'")
+                 if policy.youth_level(r[1])}
     for issue in coverage['holds']:
         if issue['resolution']!='OPEN':continue
         if issue['severity']=='CONFLICT':conflicts.append(['OBSERVATION_CONFLICT',issue['issue_id']])
+        elif (policy.youth_level(issue.get('level')) and issue['severity'] in ('IDENTITY','REVIEW')
+              and 'CONFLICT' not in issue['reason'] and 'MISMATCH' not in issue['reason']):
+            coverage['youth_gaps'].append(['SUPPLEMENTARY_OBSERVATION',issue['issue_id']])
         elif issue['severity'] in ('IDENTITY','REVIEW'):open_items.append(['OBSERVATION_REVIEW',issue['issue_id']])
     for pid in people:
         periods=[(lo,hi) for (person,team),timeframes in links.items() if person==pid
@@ -220,18 +231,32 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
             history=list(db.execute("""SELECT DISTINCT t.team_key FROM football_teams t JOIN international_appearances a
                  ON t.team_key=a.represented_team_key JOIN international_matches m USING(match_id)
                  WHERE a.player_id=? AND t.level='SENIOR' AND m.madrid_date<?""",(pid,end)))
-            if youth and not history:
-                conclusion='VERIFIED_FACTS_PARTIAL_COVERAGE'
-            elif record and record.get('reviewed_empty') and not history:
+            review=scoped.get((pid,None))
+            youth_links=sorted(t for p,t in links if p==pid and t in youth_teams)
+            marker=None
+            if review:
+                name=db.execute('SELECT display_name FROM players WHERE player_id=?',(pid,)).fetchone()
+                if name and policy.youth_review(review,name[0],start,end):marker=review['sha256']
+                else:conflicts.append(['YOUTH_REVIEW_BINDING',pid])
+            if history or policy.senior_signal(record,start,end):
+                conclusion=None
+            elif record and record.get('reviewed_empty'):
                 conclusion='NO_RECORD_FOUND'
+            elif youth or youth_links or marker or any(
+                    nt.management(db,cid,pid,d,dossiers,registrations)['cohort']=='YOUTH'
+                    for d in freeze.get('players',{}).get(str(pid),{}).get('observed_dates',[]) if start<=d<end):
+                conclusion='SUPPLEMENTARY_OBSERVATION' if not youth else policy.PARTIAL
+                coverage['youth_gaps'].append(['PLAYER_HISTORY_REQUIRED',pid,conclusion,marker,youth_links])
             coverage['player_search'].append([pid,conclusion or 'UNINVESTIGATED',record,sorted(x[0] for x in history)])
         # An exclusion must survive all management event boundaries, including early returns.
         for lo,hi in gaps:
             dates={lo}
             for event in db.execute("""SELECT effective_from,end_exclusive,observed_on FROM club_management_events
-                                     WHERE club_id=? AND player_id=? AND verification_status='VERIFIED'""",(cid,pid)):
+                                     WHERE player_id=? AND verification_status='VERIFIED'""",(pid,)):
                 dates.update(v[:10] for v in event if v and lo<=v[:10]<hi)
-            proof=[dated_roster_decision(db,cid,pid,d,dossiers) for d in sorted(dates)]
+            proof=[nt.management(db,cid,pid,d,dossiers,registrations) for d in sorted(dates)]
+            if any(x.get('status')=='LOAN_CONFLICT' for x in proof):
+                conflicts.append(['LOAN_CONFLICT',pid,lo,hi])
             if all(x['cohort']=='EXCLUDED' and x.get('sources') and x.get('effective_from')
                    and x.get('date_precision')=='DAY' for x in proof) and not any(
                        p==pid and lo<=value[3]<hi for (_,p),value in facts.items()):
@@ -287,6 +312,12 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
             if len(checked)==len(matches) and all(any(lo<=d<hi for mid,d in checked) for lo,hi in opportunities):
                 open_items.pop()
                 coverage['investigations'].append([team,digest(checked),nt.classify('SENIOR',True,False,len(checked),False,False)])
+        if investigation and team in youth_teams and len(open_items)>first_open:
+            gaps=open_items[first_open:]
+            if all(g[0]=='INDEPENDENT_TEAM_CALENDAR' and
+                   (len(g)==2 or g[2] in ('PAGE_END_UNPROVEN','WINDOW_NOT_COVERED')) for g in gaps):
+                coverage['youth_gaps'].extend(gaps)
+                del open_items[first_open:]
         for mid,day,home,away,state,competition in matches:
             calendar.append([team,mid,day,home,away,state,competition,ref and ref['sha256']])
             if state not in ('COMPLETED','FINISHED') or not competition:open_items.append(['MATCH_SCOPE',mid])
@@ -300,11 +331,24 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
                 level=db.execute('SELECT level FROM football_teams WHERE team_key=?',(team,)).fetchone()[0]
                 category=nt.load_class(level,cohort,fact[2] if fact else None)
                 if fact:coverage['dispositions'].append([mid,pid,category,fact[2],cohort])
+                if decision.get('status')=='LOAN_CONFLICT':conflicts.append(['LOAN_CONFLICT',key])
                 if cohort=='EXCLUDED' or (cohort=='YOUTH' and not fact):
                     exclusions.append([key,cohort,digest(decision)])
                     continue
+                if not fact and investigation and team in youth_teams:
+                    coverage['youth_gaps'].append(['CALLUP_OR_COMPLETE_SHEET',key])
+                    continue
                 if cohort!='FIRST_TEAM' and category!='SUPPLEMENTARY_OBSERVATION':open_items.append(['MANAGEMENT_INTERVAL',key])
                 if not fact:
+                    review=scoped.get((pid,mid))
+                    if review and team in senior and cohort=='FIRST_TEAM':
+                        try:
+                            record=policy.friendly_review(db,review,key)
+                        except (ValueError,KeyError,TypeError,AttributeError) as exc:
+                            conflicts.append(['FRIENDLY_REVIEW',key,str(exc)[:80]])
+                        else:
+                            coverage['friendly_reviews'].append(record)
+                            continue
                     open_items.append(['CALLUP_OR_COMPLETE_SHEET',key])
                     continue
                 if fact[0]!=team or fact[3]!=day:
@@ -341,7 +385,8 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
     sets=dict(membership=membership,calendar=calendar,callups=callups,appearances=appearances)
     coverage['empty_proof']=not links and not facts and not open_items and not conflicts and nt.confirmed_empty(people,coverage['excluded'])
     if investigation and not all(sets.values()) and not open_items and not conflicts:
-        coverage['empty_proof']=bool(coverage['excluded'] or coverage['investigations'] or coverage['player_search'] or exclusions)
+        coverage['empty_proof']=bool(coverage['excluded'] or coverage['investigations'] or coverage['player_search'] or exclusions
+                                     or coverage['friendly_reviews'] or coverage['youth_gaps'])
     for kind,rows in sets.items():
         if not rows and not coverage['empty_proof']:open_items.append(['EMPTY_SET',kind])
     # One team sheet can address many players, with separate per-player verdicts.

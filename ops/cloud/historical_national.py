@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 from squad_pipeline.international_store import digest
 from ops.cloud.historical_uefa_sheet import normalized,require
 
-VERSION='national-graded-v3'
+VERSION='national-graded-v4'
 CLOSED={'SUPPLEMENTARY_OBSERVATION','COMPLETE','NOT_APPLICABLE','VERIFIED_FACTS_PARTIAL_COVERAGE','NO_RECORD_FOUND'}
 
 
@@ -368,7 +368,7 @@ def produce(db,checked,freezes,profiles):
                 # manage the player. Coverage adjudicates that right separately.
                 proof=dict(f['source'],provider=f['provider'],location=f['native']+'/'+str(pid),
                            player=pid,team=keys[side],day=day,units=sorted(eligible),second_sheet=witness,
-                           management={k:dated_roster_decision(db,c,pid,day,dossiers)['cohort'] for k,c in eligible.items()})
+                           management={k:management(db,c,pid,day,dossiers,None)['cohort'] for k,c in eligible.items()})
                 if clock:proof['entry_clock']=clock
                 if f.get('player_url'):proof.update(player_url=f['player_url'],club_interval=f['club_interval'],
                         profile=f['profile'],athlete_id=native)
@@ -927,8 +927,10 @@ def management(db,cid,pid,day,dossiers,registrations):
         SELECT 1 FROM club_management_events WHERE club_id=? AND player_id=? AND observed_on=?
         AND verification_status='VERIFIED'""",(cid,pid,day)).fetchone():
         value=dict(value,cohort='UNKNOWN')
+    from ops.cloud.historical_scope_policy import loan_scope
+    value=loan_scope(db,cid,pid,day,value)
     role=(registrations or {}).get(pid)
-    if (value['cohort']=='UNKNOWN' and value.get('status')!='RETURN_UNVERIFIED' and role
+    if (value['cohort']=='UNKNOWN' and value.get('status') not in ('RETURN_UNVERIFIED','LOAN_CONFLICT') and role
         and role['effective_from']<=day<role['end_exclusive']):
         return dict(role,cohort='FIRST_TEAM')
     return value
