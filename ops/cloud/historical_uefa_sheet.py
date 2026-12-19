@@ -110,8 +110,14 @@ def timeline(roster,swaps,duration,cards=()):
 
 def event_name(cells,y,home,roster):
     parts=sorted((x,s) for x,b,s in cells if abs(b-y)<=1.5 and (141<x<260 if home else 336<x<438))
+    # A standalone statistic in the left margin can share the event baseline.
+    # Keep long labels starting at that margin. Never discard a second shirt
+    # in the event column, or numbers embedded in a name.
+    if (home and len(parts)>=2 and parts[0][0]<=148 and re.fullmatch(r'\d{1,2}',parts[0][1])
+            and parts[1][0]>=165 and re.match(r'^\d{1,2}(?:\s|$)',parts[1][1])):
+        parts=parts[1:]
     name=' '.join(s for _,s in parts)
-    m=re.fullmatch(r'(\d{1,2})\s*(\D.*)',name)
+    m=re.fullmatch(r'(\d{1,2})\s*(\D+)',name)
     require(m and m[1] in roster and normalized(m[2])==normalized(roster[m[1]]['name']),'SWAP_IDENTITY:'+name)
     return m[1]
 

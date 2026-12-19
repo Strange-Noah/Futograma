@@ -52,6 +52,16 @@ def official_rows(ref,path,club,season):
     return values
 
 
+def owns_calendar(provider,url,cid,season):
+    """Check the native request identity before deduplication or archive I/O."""
+    routes={'PSG':('9847','/en/mens-football/fixtures/season/'),
+            'Mancity':('8456','/results/mens/season-')}
+    if provider not in routes or not re.fullmatch(r'20\d{2}-\d{2}',season):return False
+    owner,prefix=routes[provider]
+    return (str(cid)==owner and int(season[-2:])==(int(season[:4])+1)%100
+            and url=='https://'+ADAPTERS[provider][0]+prefix+season)
+
+
 def reference(db,cid,season,body):
     seen={}
     for provider,e in db.execute("""SELECT DISTINCT s.provider,s.evidence_json FROM canonical_fixture_sources s
@@ -59,7 +69,7 @@ def reference(db,cid,season,body):
         if provider not in ADAPTERS:continue
         item=json.loads(e)
         url=item.get('url','')
-        if not urlsplit(url).path.rstrip('/').endswith(season) or not item.get('sha256'):continue
+        if not owns_calendar(provider,url,cid,season) or not item.get('sha256'):continue
         token=item['sha256']
         if token in seen:continue
         path=body(token)

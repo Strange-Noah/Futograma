@@ -27,6 +27,47 @@ def task(kind,entity,dependencies,unit=None,priority=None,refs=()):
                 priority=priority if priority is not None else TYPES.index(kind),evidence_refs=list(refs))
 
 
+def audit_sources(followups,plans,previous=()):
+    """One exact Sky capture per URL. Keep claim links separate from transport."""
+    import re
+    from datetime import date
+    from squad_pipeline.source_interface import SourceRequest
+    groups={}
+    def add(url,link):
+        if not isinstance(url,str) or not re.fullmatch(
+                r'https://www\.skysports\.com/football/[a-z0-9-]+/teams/[0-9]+',url):
+            raise ValueError('INVALID_AUDIT_SOURCE')
+        if not link['claims'] or not link['fixtures'] or not date.fromisoformat(link['date']):
+            raise ValueError('UNBOUND_AUDIT_SOURCE')
+        groups.setdefault(url,{})[digest(link)]=link
+    for old in previous:
+        if not old.get('audit_links'):continue
+        links=old['audit_links']
+        if (old['task_type']!='ACQUIRE_SOURCE' or old['dependency_fingerprint']!=digest(links)
+                or old['task_id']!=task('ACQUIRE_SOURCE',old['entity'],links)['task_id']):
+            raise ValueError('AUDIT_TASK_CHANGED')
+        for link in links:
+            key=link['unit']
+            if key not in followups and key in plans and plans[key]['dependency']==link['dependency']:
+                add(old['entity'],link)
+    for key,requests in followups.items():
+        for item in requests:
+            add(item['url'],dict(unit=key,dependency=plans[key]['dependency'],date=item['date'],
+                worker=item['worker'],claims=sorted(set(item['claims'])),
+                fixtures=sorted([list(pair) for pair in item['fixtures']])))
+    output=[]
+    for url,group in sorted(groups.items()):
+        links=[group[k] for k in sorted(group)]
+        if len({link['date'] for link in links})!=1:
+            raise ValueError('AUDIT_SOURCE_DATE_CONFLICT')
+        job=task('ACQUIRE_SOURCE',url,links,priority=0,refs=[url])
+        job.update(audit_links=links,reuse=len(links),distance=0)
+        request=SourceRequest('Sky','match',url,'Retained audit fixture',
+                              expected_ids={'match':url.rsplit('/',1)[1]},policy='LIVE_ALLOWED')
+        output.append((job,request))
+    return output
+
+
 def eligible(t,now):
     return t['status'] in ('READY','RETRY','RUNNING') and t['attempts']<3 and t['retry_after']<=now
 

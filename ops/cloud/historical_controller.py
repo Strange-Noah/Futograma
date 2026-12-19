@@ -145,7 +145,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     cache={}
     routes={}
     hopstore=EvidenceStore(work/'hops')
-    from ops.cloud.historical_reviewed_sources import HOSTS,collect
+    from ops.cloud.historical_reviewed_sources import HOSTS,collect,retry_record,request_due
     service=SourceService(hopstore,'foundation-hops',{'www.fotmob.com','www.skysports.com'}|HOSTS,max_calls=12,max_bytes=32000000)
     from ops.cloud import historical_catalogue as catalogues, historical_inputs
     prior_sets=prior.get('source_sets',[])
@@ -193,10 +193,9 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     report_urls=set(report_only)|{x['url'] for x in sources.get('sheets',[])}|set(sources.get('single_finals',[]))
     report_urls.update(x[role] for x in sources.get('fixtures',[]) for role in ('result','clock'))
     waiting=prior.get('report_windows',0)
-    previous_reports=prior.get('reviewed_sources',{})
-    pending_reports=report_urls-set(previous_reports)
-    pending_reports.update(d['url'] for d in prior.get('calendar_children',[])
-                           if previous_reports.get(d['url'],{}).get('retry_after',0)<=time.time())
+    previous_reports={url:retry_record(r) for url,r in prior.get('reviewed_sources',{}).items()}
+    report_urls.update(d['url'] for d in prior.get('calendar_children',[]))
+    pending_reports={url for url in report_urls if request_due(previous_reports.get(url),time.time())}
     slots=pool.distribute(q.tasks.values(),service.client.budget-1,waiting,remaining_profiles,pending_reports)
     if remaining_profiles and not stage.get('paused'):
         with closing(sqlite3.connect(candidate))as conn:
@@ -797,6 +796,11 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         offer(child,data)
     for child,data in rehydrate_children(dormant,stage['parser'],active_units,active_pairs):
         offer(child,data)
+    # Replay mapped requests through the ordinary shared budget before review.
+    # Audit evidence alone never authorizes a roster or minute write.
+    from ops.cloud.historical_queue import audit_sources
+    for child,req in audit_sources({},plans,dormant.values()):
+        offer(child,(req,[]))
     q.run(discover,dict(DISCOVER_SOURCE=search,ACQUIRE_SOURCE=search,PARSE_EVIDENCE=live_side),persist)
     if any(item['via']=='DIRECTORY' for item in changes):
         inspect(candidate)
@@ -932,6 +936,24 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         except (ValueError,sqlite3.Error,KeyError,TypeError,OSError) as exc:
             item['error']=str(exc)[:180]
         item['seconds']=round(time.monotonic()-clock,3)
+    # Reconcile fresh mappings with saved claims. Fresh empty results retire
+    # that unit's prior obligations. A newly scheduled task is not a fact.
+    audit_tasks={}
+    prior_sources={**dormant,**q.tasks}
+    for child,req in audit_sources(followups,plans,q.tasks.values()):
+        tid=child['task_id']
+        active_job=q.tasks.get(tid)
+        if active_job and active_job['dependency_fingerprint']==child['dependency_fingerprint']:
+            audit_tasks[tid]=active_job
+        else:
+            audit_tasks[tid]=resume(child,prior_sources)
+    for tid in list(q.tasks):
+        if q.tasks[tid].get('audit_links') and tid not in audit_tasks:
+            q.tasks[tid]['status']='RETIRED'
+            q.tasks[tid].pop('audit_links')
+    q.tasks.update(audit_tasks)
+    new_audit_work=any(t['status']=='READY' and prior_sources.get(tid,{}).get('dependency_fingerprint')!=t['dependency_fingerprint']
+                       for tid,t in audit_tasks.items())
     write(work/'foundation-hop-receipt.json',dict(rows=ledger))
     write(work/'coverage-obligations.json',{key:load(work/('scope-'+rec['national']['fingerprint']+'.json'))
                                         for key,rec in plans.items()})
@@ -942,10 +964,10 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     changed=bool(national_matches or any(x.get('sha256') and url not in prior.get('reviewed_sources',{})
                    for url,x in exceptional['by_url'].items()) or dated_audit['verified'] or national_delta or additions or last[1]-first[1] or events or any(b['verified_responses'] and b['requests'] for b in batches) or q.progress['evidence_progress'] or q.progress['delivery_progress'])
     index=int(os.environ.get('HIST_BATCH','0'))
-    q.finish_window(index,changed and index+1<max_jobs)
+    q.finish_window(index,(changed or new_audit_work) and index+1<max_jobs)
     state=q.snapshot()
     if state['phase'] in ('CONTINUE','RESOURCE_CHECKPOINT'):
-        state['phase']=('RESOURCE_CHECKPOINT' if changed and index+1<max_jobs and state['pending']
+        state['phase']=('RESOURCE_CHECKPOINT' if (changed or new_audit_work) and index+1<max_jobs and state['pending']
                         else 'BUDGET_DEFERRED' if state['pending'] else 'WAITING_FOR_EVIDENCE')
     state['directory_units']=sorted(comparisons)
     # Never erase an unconsumed reservation if the unit drops out of scope.
@@ -979,12 +1001,14 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         source_requests=calls+transfer_service.client.calls+service.client.calls+(prior.get('calls',0)if prior.get('fault_run')==run else 0),
         batches=batches,source_results=dict(Counter(v['outcome']for v in ledger)),profiles=dict(Counter(v['status']for v in profiles.values())),
         counts=counts,changes=changes,events=events,phase=state['phase'],progress=state['progress'],recovery=state['recovery'],
-        executed=dict(Counter(v['type']for v in q.results)),ordinary_export='NOT_RUN',audit_followup=dict(rounds=len(review_log),reviews=review_log,requests=followups),
+        executed=dict(Counter(v['type']for v in q.results)),ordinary_export='NOT_RUN',audit_followup=dict(rounds=len(review_log),reviews=review_log,requests=followups,task_ids=sorted(audit_tasks)),
         run=action(),input_sha256=initial,output_sha256=current)
     from ops.cloud.historical_inspection import inspect_scope,review_accepted,reconcile_queue
     with closing(sqlite3.connect(candidate.as_uri()+'?mode=ro',uri=True)) as check_db:
         report['scope_review']=inspect_scope(check_db,comparisons)
-    state['reviewed_sources']={**prior.get('reviewed_sources',{}),**exceptional['by_url']}
+    state['reviewed_sources']={**previous_reports,**exceptional['by_url']}
+    report['retry_history_required']=sorted(url for url,r in state['reviewed_sources'].items()
+                                            if r.get('retry_state')=='HISTORY_REQUIRED')
     state['calendar_children']=nt.calendar_children(directory_diff,state['reviewed_sources'],observed['fixtures'])
     report['dated_selections']=dated_audit
     track['foundations']['status']=f"SOURCE_READY_{report['source_ready']}_OF_{len(rows)}"

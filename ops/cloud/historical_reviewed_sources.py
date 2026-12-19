@@ -3,7 +3,7 @@ from dataclasses import asdict
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from urllib.parse import urlsplit
-import html,json,re,io
+import html,json,re,io,time
 from squad_pipeline.cloud.quality import sha
 from squad_pipeline.source_interface import SourceRequest
 from squad_pipeline.canonical_fixture import score_fields,instant
@@ -122,10 +122,42 @@ def result_pair(f,refs,body):
     return (home,away),instant(f['kickoff']),scores
 
 
+def retry_record(record):
+    """Recover bounded retries only when both the count and clock can be proved."""
+    if not record or record.get('status')!='TEMPORARILY_FAILED':return record
+    count=record.get('attempts')
+    deadline=record.get('retry_after')
+    def valid_clock(value):
+        return type(value) in (int,float) and 0<=value<float('inf')
+    history=record.get('history')
+    if (isinstance(history,list) and history and
+            all(isinstance(r,dict) and r.get('outcome')=='TEMPORARILY_FAILED' and
+                valid_clock(r.get('at')) for r in history) and
+            all(a['at']<b['at'] for a,b in zip(history,history[1:]))):
+        if count is None:count=len(history)
+        if type(count) is int and count==len(history) and 0<count<3:
+            earliest=history[-1]['at']+3600*2**(count-1)
+            if deadline is None:deadline=earliest
+            elif valid_clock(deadline):deadline=max(deadline,earliest)
+    if type(count) is int and count>=3:
+        return dict(record,attempts=count,retry_state='EXHAUSTED')
+    if type(count) is not int or count<1 or not valid_clock(deadline):
+        return dict(record,retry_state='HISTORY_REQUIRED')
+    result=dict(record,attempts=count,retry_after=deadline)
+    result.pop('retry_state',None)
+    return result
+
+
+def request_due(record,now):
+    saved=retry_record(record)
+    return not saved or (saved.get('status')=='TEMPORARILY_FAILED'
+                         and not saved.get('retry_state') and saved['retry_after']<=now)
+
+
 def collect(source,service,root,prior,ledger,work,ceiling=None):
     if not source:return {},dict(by_url={},reports=[])
     if source.get('role')!='DISCOVERY_ONLY' or source.get('schema')!=1:raise ValueError('UNTRUSTED_LEADS')
-    previous=prior.get('reviewed_sources',{})
+    previous={url:retry_record(record) for url,record in prior.get('reviewed_sources',{}).items()}
     by_url={}
     deferred=[]
     selected={}
@@ -134,10 +166,7 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
         host=approved_url(url)
         if url in by_url:return by_url[url]
         old=previous.get(url)
-        if old and old.get('status')=='TEMPORARILY_FAILED':
-            import time
-            if old.get('retry_after',0)<=time.time() and 0<old.get('attempts',0)<3:
-                old=None
+        if old and request_due(old,time.time()):old=None
         if old:
             if old.get('sha256'):
                 path=next(root.rglob(old['sha256']+'.response'),None)
@@ -150,7 +179,6 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
         req=SourceRequest('UEFA' if host=='www.uefa.com' else 'Official','historical_report',url,
                           'Reviewed public report',policy='LIVE_ALLOWED')
         acq=service.acquire(req)
-        import time
         attempts=previous.get(url,{}).get('attempts',0)+1
         ref=dict(url=url,status=acq.outcome,attempts=attempts)
         if acq.outcome=='TEMPORARILY_FAILED':
@@ -190,9 +218,8 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
         if item.get('day'):fetch(item['url'])
     for url in source.get('club_profiles',[]):fetch(url)
     # A cooling-down child must not occupy a slot ahead of a ready source.
-    import time
-    due = (d['url'] for d in prior.get('calendar_children', [])
-           if previous.get(d['url'], {}).get('retry_after', 0) <= time.time())
+    due = dict.fromkeys(d['url'] for d in prior.get('calendar_children', [])
+                        if d['url'] not in by_url and request_due(previous.get(d['url']),time.time()))
     from itertools import islice
     for url in islice(due, 3):
         fetch(url)
