@@ -112,7 +112,7 @@ def compare(db,calendar):
         observed=kickoff[:10] or (local[0] if local else '')
         if observed and not calendar['first']<=observed<=calendar['as_of']:continue
         status=fields.get('match_status',{})
-        if status.get('value') in ('CANCELLED','POSTPONED','SCHEDULED','NOT_STARTED'):continue
+        if status.get('value') in ('CANCELLED','POSTPONED'):continue
         for team in {home,away}:
             cid=team.removeprefix('club:')
             if cid not in calendar['clubs']:continue
@@ -155,6 +155,7 @@ def audit(path,verified,calendar):
         return dict(status='UNAVAILABLE',reason='NO_VERIFIED_SNAPSHOT_OR_CALENDAR')
     try:
         with closing(sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True)) as db:
+            db.row_factory=sqlite3.Row
             return compare(db,calendar)
     except (OSError,sqlite3.Error,TypeError,ValueError,KeyError,AttributeError) as e:
         return dict(status='UNAVAILABLE',reason=type(e).__name__)

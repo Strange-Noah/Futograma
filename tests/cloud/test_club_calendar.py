@@ -119,3 +119,26 @@ class CoverageTests(unittest.TestCase):
                 gap.cross,'bind',return_value=[member,dict(member,provider_player_id='2')]):
             with self.assertRaisesRegex(ValueError,'AMBIGUOUS_SECONDARY_ROSTER'):
                 gap.verify([c,dict(c,player_provider_id='2')],1,{},src,b'x')
+
+    def test_real_snapshot_connection_supports_named_columns(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as folder:
+            path=Path(folder)/'copy.db'
+            with sqlite3.connect(path) as out:
+                self.db.backup(out)
+            out.close()
+            def meta(db,mid):
+                row=db.execute('select * from canonical_fixtures where match_id=?',(mid,)).fetchone()
+                self.assertEqual(dict(row)['match_id'],'m')
+                return self.fixture
+            with patch.object(audit,'metadata',side_effect=meta):
+                result=audit.audit(path,{'status':'MEASURED'},self.season)
+                self.assertEqual(result['by_club']['9825']['counts'],{'ZERO':1})
+
+    def test_old_schedule_needs_status_verification(self):
+        self.fixture['fields']['match_status']['value']='SCHEDULED'
+        self.db.execute('delete from canonical_fixture_sources')
+        result=self.result()['8456']
+        self.assertEqual(result['counts'],{'UNBOUND':1})
+        self.assertEqual(result['db_only_candidates'],{'m':'STATUS_PENDING'})
