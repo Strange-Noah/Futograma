@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-19T21:00:54+08:00",
+  "updated_at": "2026-12-19T21:22:58+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261219-002",
   "next_task": "HIST-20261219-002",
@@ -49,15 +49,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261219-002.md",
       "instruction_commit": "f97c7391032eab7bc0d7b435005d46c1fb68172f",
-      "status": "RUNNING",
+      "status": "BLOCKED",
       "supersedes": "HIST-20261219-001",
-      "latest_receipt": "receipts/HIST-20261219-002-v1-006.md",
+      "latest_receipt": "receipts/HIST-20261219-002-v1-007.md",
       "decision": "decisions/20261219-continuation-review.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "准备下一组私有证据和已验证任务清单。等待决策端修复并通过精确 CI 后，从已验收的第七单元恢复，不重放成功作业。"
+      "next_action": "由决策端修复 006 所述按单元流式恢复与复核，精确 CI 通过后核对版本和批准，接续首槽已验证候选，按新父版本生成新请求。普通待办 4、报告 40、履历 93，禁止重放原请求。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261219-002-v1-006.md"
+  "latest_receipt": "receipts/HIST-20261219-002-v1-007.md"
 }
