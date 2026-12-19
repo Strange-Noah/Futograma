@@ -190,3 +190,19 @@ class EvidenceChecks(unittest.TestCase):
             self.assertEqual(run(prior,'15:00')['a']['items'][0][-1],'FT')
             run(prior,'16:00')
             self.assertEqual(check.call_count,2)
+
+    def test_calendar_preserves_disputed_day_when_other_rows_rotate(self):
+        from datetime import date
+        client=SimpleNamespace(calls=0,budget=2,fetch=lambda *a,**k:({},b''))
+        entries={'9':dict(url='https://www.skysports.com/football/a-b/teams/9',catalog_competition='Ligue 1')}
+        def run(prior,day):
+            clubs={'a':dict(requests=0,times={'9':'15:00'},items=[['9',day,['a','b'],'53','STATUS_PENDING']])}
+            calendar.confirm_pending(client,clubs,{'a':entries},date(2026,10,12),prior)
+            return clubs
+        result=dict(status='DISPUTED',sha256='a'*64,kickoff='2026-10-11T14:00:00+00:00')
+        with patch.object(calendar,'checked_result',return_value=result) as check:
+            prior=run({},'2026-10-10')
+            client.budget=0
+            self.assertEqual(run(prior,'2026-10-10')['a']['items'][0][-1],'DISPUTED')
+            self.assertEqual(run(prior,'2026-10-11')['a']['items'][0][-1],'STATUS_PENDING')
+            self.assertEqual(check.call_count,1)

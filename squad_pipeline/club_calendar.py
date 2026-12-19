@@ -106,11 +106,12 @@ def confirm_pending(client,clubs,pending,day,previous=None):
             data=[row,item['url'],item['catalog_competition'],source['times'].get(native)]
             dependency=hashlib.sha256(json.dumps(data,sort_keys=True).encode()).hexdigest()
             prior=old.get(native,{})
-            if (prior.get('input')==dependency and prior.get('status')=='FT'
+            if (prior.get('input')==dependency and prior.get('status') in ('FT','DISPUTED')
                     and re.fullmatch('[0-9a-f]{64}',prior.get('sha256',''))
-                    and prior.get('kickoff','')[:10]==observed):
+                    and re.fullmatch(r'\d{4}-\d{2}-\d{2}T.+',prior.get('kickoff',''))
+                    and (prior['kickoff'][:10]==observed)==(prior['status']=='FT')):
                 proofs[native]=prior
-                row[-1]='FT'
+                row[-1]=prior['status']
                 continue
             queue.append((prior.get('checked',''),observed,cid,native,item,dependency,row))
     for index,(checked,_,cid,native,item,dependency,row) in enumerate(sorted(queue)):
