@@ -113,3 +113,27 @@ class ScopedBackfill(unittest.TestCase):
             self.apply(self.key, ValueError('injected'))
         self.assertEqual(self.read(), self.row)
         self.assertEqual(self.db.execute('SELECT count(*) FROM match_retry_history').fetchone()[0], 2)
+
+    def test_outer_rollback_restores_both_identity_and_closure(self):
+        self.db.execute('CREATE TABLE binding (id INTEGER PRIMARY KEY)')
+        self.db.execute('BEGIN IMMEDIATE')
+        self.db.execute('INSERT INTO binding VALUES(1)')
+        self.apply(self.key)
+        self.assertTrue(self.db.in_transaction)
+        self.assertEqual(self.read()['state'], 'RESOLVED')
+        self.db.rollback()
+        self.assertEqual(self.read(), self.row)
+        self.assertEqual(self.db.execute('SELECT * FROM binding').fetchall(), [])
+
+    def test_daily_does_not_inherit_scoped_transaction(self):
+        self.db.execute('BEGIN IMMEDIATE')
+        self.apply()
+        self.assertTrue(self.db.in_transaction)
+        self.assertEqual(self.read(), self.row)
+        self.db.rollback()
+
+    def test_second_attempt_with_original_record_is_stale(self):
+        self.apply(self.key)
+        with self.assertRaisesRegex(ValueError, 'RETRY_ROW_CHANGED'):
+            self.apply(self.key)
+        self.assertEqual(self.read()['state'], 'RESOLVED')

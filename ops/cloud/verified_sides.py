@@ -39,12 +39,55 @@ def final_sheet(cat, catalog, rec, detail):
     def scoped(func,ns):
         return FunctionType(func.__code__,ns,func.__name__,func.__defaults__,func.__closure__)
     ns=dict(vars(live_parse),COMP={**live_parse.COMP,label:SKY_LABELS[label]})
+    ns['fixture']=scoped(live_parse.fixture,ns)
     ns['sky_competition']=scoped(live_parse.sky_competition,ns)
     fx,sheets=scoped(sky_detail,ns)(detail.decode(),dict(rec,catalog_candidate=dict(cat,catalog_source=catalog)))
     assert fx['match_date']==cat['date'] and fx['kickoff']==result['kickoff']
     assert [fx[k+'_team'] for k in ('home','away')]==[cat['catalog_home'],cat['catalog_away']]
     return fx,sheets
 
+
+
+def retained_pair(db,club,fx,sheet,claims,record,body,row):
+    """Pair original Torlytics links with native player histories, never a mismatched detail."""
+    from squad_pipeline.pending_matches import key as retry_key
+    cand=json.loads(row['candidate_json'])
+    original=json.loads(row['evidence_json'])['source']
+    assert row['provider']=='Torlytics' and row['club_id']==club and row['match_key']==retry_key(cand)
+    assert row['state']=='QUARANTINED' and row['match_date']==fx['match_date']
+    assert record['url']==row['url']==original['url'] and record['status']=='SUCCESS'
+    assert record['sha256']==hashlib.sha256(body).hexdigest()==original['sha256']
+    assert record['sha256']!=sheet['source']['sha256']
+    match,sides=live_parse.torly_detail(body.decode(),dict(record,catalog_candidate=cand))
+    [other]=[s for s in sides if s['club_id']==club]
+    assert all(fx[k]==match[k] for k in ('home_team','away_team','score','match_date'))
+    assert str(fx['competition_id'])==str(match['competition_id'])
+    assert cross.instant(fx['kickoff'])==cross.instant(match['kickoff'])
+    assert len(other['players'])==len(sheet['players'])>=11
+    c=claims[0]
+    assert all(str(fx['competition_id'])==x['competition_key'] and cross.instant(x['kickoff'])==cross.instant(fx['kickoff'])
+               and x['provider_match_id']==c['provider_match_id'] and x['home']==c['home'] and x['away']==c['away']
+               for x in claims)
+    assert all(canon(c[k]['name'])==fx[k+'_team'] for k in ('home','away'))
+    assert str(c['home' if fx['home_id']==club else 'away']['id'])==str(club)
+    native={str(x['player_provider_id']) for x in claims if str(x['represented_team_provider_id'])==str(club)}
+    result=[];seen=set()
+    for raw in other['players']:
+        [p]=[p for p in sheet['players'] if (p['role'],str(p['shirt']))==(raw['role'],str(raw['shirt']))]
+        assert (p['status'],p['derived_minutes'])==(raw['status'],raw['derived_minutes'])
+        pid=lookup(db,club,raw)
+        assert pid is not None and pid not in seen and known(db,'Torlytics',raw['provider_key'])==pid
+        seen.add(pid)
+        [(fid,cert)]=db.execute("SELECT provider_player_id,evidence_json FROM verified_identity_links WHERE provider='FotMob' AND player_id=?",(pid,)).fetchall()
+        assert known(db,'FotMob',fid)==pid
+        names=json.loads(cert)['source_record']['names']
+        assert names and str(fid).isdigit()
+        result.append(dict(name=names[0],provider_player_id=str(fid),role=raw['role'],shirt=raw['shirt'],
+                           participation_status=raw['status'],minutes=raw['derived_minutes'],torlytics=raw['provider_key']))
+    assert len(native & {r['provider_player_id'] for r in result if r['minutes']})>=2
+    return dict(record,provider='Torlytics',provider_match_id=row['provider_match_id'],
+                history_match=c['provider_match_id'],history_support=sorted(native),
+                roster_keys=[x['torlytics'] for x in result]),result
 
 def batch(db,cl,units,plan,inputs,scope,retained,first,last,show):
     if not __debug__ or db.in_transaction:raise RuntimeError('REVIEW_RUNTIME')
@@ -69,11 +112,18 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show):
             assert known(db,'Torlytics',url)==pid
             if url not in seen_profiles:seen_profiles[url]=cl.fetch(url,'identity_profile',conditional=False)
             rec,b=seen_profiles[url]
-            assert rec['status']=='SUCCESS' and rec['url']==url and re.fullmatch('https://torlytics.de/spieler/[a-z0-9-]+',url) and rec['sha256']==hashlib.sha256(b).hexdigest()
+            assert rec['status']=='SUCCESS' and rec['url']==url and re.fullmatch('https://torlytics[.]de/spieler/[a-z0-9-]+',url) and rec['sha256']==hashlib.sha256(b).hexdigest()
             page=html.unescape(re.sub('<[^>]+>',' ',b.decode()))
             assert key(pp['name']) in key(page) and len(pp['name'].split())>=2
             evidence.update(rule='VERIFIED_PROVIDER_FULL_NAME',url=url,digest=rec['sha256'],prior=prior)
         else:
+            if len(pp['name'].split())==1:
+                pattern=independent_pattern(club,pp,fid,day,list(observation.values()))
+                assert pattern and len(pattern)>=5
+                evidence.update(rule='VERIFIED_CROSS_MATCH_MONONYM',pattern=pattern)
+                pp['original_provider_key']=pp['provider_key']
+                pp['provider_key']='fotmob:'+fid
+                return evidence
             if not any(s.get('birth_date') for s in official):
                 from urllib.parse import urlsplit
                 assert club==8636
@@ -133,7 +183,7 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show):
         assert key(pp['name'])==key(mm['name']) and person.birth_date and str(club) in map(str,card.official_clubs)
         [(pid,url)]=rows("select p.player_id,v.provider_player_id from players p join verified_identity_links v using(player_id) where p.display_name=? and v.provider='Torlytics'",(pp['name'],))
         assert known(db,card.provider,proof['card']) in (None,pid)
-        assert re.fullmatch('https://torlytics.de/spieler/[a-z0-9-]+',url) and known(db,'Torlytics',url)==pid
+        assert re.fullmatch('https://torlytics[.]de/spieler/[a-z0-9-]+',url) and known(db,'Torlytics',url)==pid
         if url not in cache:cache[url]=cl.fetch(url,'identity_profile',conditional=False)
         rec,b=cache[url]
         assert rec['status']=='SUCCESS' and rec['url']==url and rec['sha256']==hashlib.sha256(b).hexdigest()
@@ -152,9 +202,11 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show):
         [(fid,claims)]=shortlist(scope,club,day).items()
         claim=claims[0]
         detail=retained.get((claim['url'],str(fid)))
-        src,raw=detail or fetch_fixture_discovery(cl,claim['url'],'independent_club_directory')
+        alternate=inputs.get(('Torlytics',n))
+        if not alternate:src,raw=detail or fetch_fixture_discovery(cl,claim['url'],'independent_club_directory')
         mapping=None
         if str(f['competition_id'])!=claim['competition_key']:
+            assert not alternate
             from squad_pipeline.international_fotmob import payload
             general=payload(raw.decode())['general']
             comp=str(general.get('parentLeagueId') or general.get('leagueId'))
@@ -162,7 +214,10 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show):
             assert mapping in plan['namespace'] and comp==claim['competition_key']
             assert fx['competition']==general.get('leagueName')
             f=dict(f,competition_id=comp)
-        players=verify(claims,club,f,src,raw)
+        if alternate:
+            src,players=retained_pair(db,club,fx,sheet,claims,*alternate)
+            sheet['source']['retained_support']=src
+        else:players=verify(claims,club,f,src,raw)
         aliases=[k for k in ('home','away') if f[k+'_team']!=canon(claim[k]['name'])]
         digest=sheet['source']['sha256']
         if not aliases and not mapping:
@@ -170,7 +225,7 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show):
         if n in plan['observations'] or n is None:return
         if entry is None:assert not aliases and not mapping
         issue=dict(n=n,club=club,day=day,fid=fid,primary=digest,secondary=src['sha256'],
-                   mapping=mapping,aliases=aliases,retained=bool(detail))
+                   mapping=mapping,aliases=aliases,retained=bool(detail or alternate),secondary_provider='Torlytics' if alternate else 'FotMob')
         trials.append((n,club,day,mid,entry,fx,sheet,src,players,claims,issue))
 
     def problem(n,err):
@@ -233,10 +288,10 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show):
                     def proof_for(name,fid):
                         if (club,fid) not in verified:verified[club,fid]=directory[club](name,fid)
                         return verified[club,fid]
-                    if lookup(db,club,pp) is not None:
-                        bridges.append(recover_binding(db,club,pp,mm,proof_for,day))
-                    else:
+                    if lookup(db,club,pp) is None and rows("select 1 from players p join verified_identity_links v using(player_id) where p.display_name=? and v.provider='Torlytics'",(pp['name'],)):
                         bridges.append(prior_person(club,day,pp,mm,native))
+                    else:
+                        bridges.append(recover_binding(db,club,pp,mm,proof_for,day))
             proof,issues=prepare_bound(db,club,day,sheet['players'],players,claims)
             if issues:
                 for pp in sheet['players']:
