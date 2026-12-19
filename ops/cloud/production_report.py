@@ -98,6 +98,17 @@ def publish(s,record,ref=REPORT_REF):
     record=enrich_timing(s,record)
     if not re.fullmatch('[0-9]+',rid) or not re.fullmatch('[0-9]+',attempt):raise ValueError('NUMERIC_GITHUB_RUN_REQUIRED')
     existing=s.api('GET',s.base+'/git/ref/heads/'+ref,allow404=True);head=existing['object']['sha'] if existing else None
+    if head and 'club_calendar' in record:
+        from squad_pipeline.club_calendar import changes
+        current=record['club_calendar']
+        try:
+            item=s.api('GET',s.base+'/contents/reports/production/latest.json?ref='+head,allow404=True)
+            prev=json.loads(base64.b64decode(item['content'])) if item else {}
+            if str(prev.get('run_id'))!=rid:
+                changes(current,prev.get('club_calendar',{}))
+                current['previous_run']=prev.get('run_id')
+        except (ValueError,KeyError,RuntimeError,OSError,TypeError,AttributeError):
+            current['delta_status']='UNAVAILABLE'
     text=(json.dumps(record,ensure_ascii=False,sort_keys=True,indent=2)+'\n').encode()
     paths={'reports/production/latest.json':text,'reports/production/runs/'+rid+'.json':text,'reports/production/attempts/'+rid+'-'+attempt+'.json':text}
     if not head:paths['README.md']=b'# Production reports only\n\nAuthoritative SQLite is on main, never this branch. Durable reports/production/latest.json and runs/<run-id>.json describe actual operations. Historical attempts are retained. No cleanup is scheduled here.\n'
@@ -153,6 +164,9 @@ def main():
     if complete:
         report['registered_club_sides'] = snapshot_audit(
             new, pointer['current']['database']['sha256'], ROOT/'ops/cloud/clubs.json')
+        from squad_pipeline.club_calendar import audit
+        report['club_calendar']=audit(new,report['registered_club_sides'],
+                                      club.get('club_recovery',{}).get('calendar'))
     if os.environ.get('SOFTWARE_GATE')=='failure':
         report.update(failure_phase='SOFTWARE_VERIFICATION_FAILED',collection_completed=False,
                       remaining_unresolved_count=None)

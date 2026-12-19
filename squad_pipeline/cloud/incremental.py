@@ -67,6 +67,20 @@ def run(database,work,isolated=False,at=None):
         recovery.update(daily(db,club_client,report,captures,settings['club_recovery'],start,end,asset_ref,due,work))
         if reserved:
             paired_recovery.after_daily(db,club_client,recovery,end,work,allow_archive=not due)
+        from squad_pipeline.club_calendar import collect, months
+        from ops.cloud.club_gap_review import review
+        day=end.date()
+        before=club_client.calls
+        try:
+            recovery['discovery']=review(db,club_client,captures+list(club_client.records),
+                                         months(day)[0].isoformat(),day.isoformat())
+        except (ValueError,RuntimeError,KeyError,TypeError,sqlite3.Error,OSError,AttributeError) as exc:
+            recovery['discovery']=dict(status='UNAVAILABLE',reason=type(exc).__name__)
+        try:
+            recovery['calendar']=collect(club_client,report['catalogs'],day)
+        except (ValueError,RuntimeError,KeyError,TypeError,sqlite3.Error,OSError,AttributeError) as exc:
+            recovery['calendar_error']=type(exc).__name__
+        recovery['requests']+=club_client.calls-before
         return recovery
     previous=live_ingest.DB;live_ingest.DB=Path(database)
     try:club_code=live_ingest.run(types.SimpleNamespace(preflight=False,recheck=False,budget=160,max_details=72 if isolated and settings["lookback_hours"]>72 else 36,isolated_prelaunch=isolated,
