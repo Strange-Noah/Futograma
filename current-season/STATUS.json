@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-20T04:53:02+08:00",
+  "updated_at": "2026-12-20T05:02:29+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261220-001",
   "next_task": "CUR-20261220-001",
@@ -104,16 +104,16 @@
       "instruction_commit": "16747a7d6571277196d9cc545fa7495bd62b7ecc",
       "status": "RUNNING",
       "supersedes": "CUR-20261219-006",
-      "latest_receipt": "receipts/CUR-20261220-001-v1-001.md",
+      "latest_receipt": "receipts/CUR-20261220-001-v1-002.md",
       "decision": "decisions/20261220-verified-club-backfill.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "继续核验未入选球队侧，固化扩大后的合并候选，复核独立发布入口。"
+      "next_action": "继续核验跨场身份和留存替代证据，取得可恢复的私有候选。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261220-001-v1-001.md",
+  "latest_receipt": "receipts/CUR-20261220-001-v1-002.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
