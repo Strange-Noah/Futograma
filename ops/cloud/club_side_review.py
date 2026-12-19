@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sqlite3
+from contextlib import nullcontext
 
 from squad_pipeline.canonical_revalidation import replayable, revalidate
 from squad_pipeline.live_ingest import task
@@ -94,7 +95,8 @@ def disposition(db,mid,fx,sheet,secondary,src,entry,at,report,trial=False,*,club
         if not trial:return
     require(trial or (row['state']=='QUARANTINED' and age>=timedelta(0) and
                       row['failure_classification']=='ROSTER_IDENTITY_CONFLICT'),'REVIEW_REQUIRED')
-    require(db.in_transaction if trial else not db.in_transaction,'CLEAN_TRANSACTION_REQUIRED')
+    nested=club_backfill_key is not None and db.in_transaction
+    require(db.in_transaction if trial else nested or not db.in_transaction,'CLEAN_TRANSACTION_REQUIRED')
     if trial:
         return apply_verified(db,mid,fx,sheet,secondary,src,at.date().isoformat())
     require(not any(b.get('rule')=='ISOLATED_CROSS_MATCH_REVIEW'
@@ -105,8 +107,8 @@ def disposition(db,mid,fx,sheet,secondary,src,entry,at,report,trial=False,*,club
                inputs=report['fingerprint'])
     if club_backfill_key is not None:
         proof['match_id']=mid
-    with db:
-        db.execute('BEGIN IMMEDIATE')
+    with nullcontext(db) if nested else db:
+        if not nested:db.execute('BEGIN IMMEDIATE')
         fresh=db.execute('SELECT * FROM match_retry_queue WHERE match_key=?',(row['match_key'],)).fetchone()
         require(dict(fresh)==row,'RETRY_ROW_CHANGED')
         changed=revalidate(db,at,verified_pairs={row['match_key']:proof},
@@ -118,6 +120,7 @@ def disposition(db,mid,fx,sheet,secondary,src,entry,at,report,trial=False,*,club
                           'WHERE match_key=?',(row['match_key'],)).fetchone()
         require(tuple(status)==('RESOLVED',mid,None),'SOURCE_CLOSURE_FAILED')
     report.update(review='RESOLVED',inserted=out['inserted_rows'])
+    if club_backfill_key is not None:return out
 
 
 def examiner(db,client,captures,archive,at,read=None):
