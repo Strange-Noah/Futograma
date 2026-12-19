@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-19T20:29:24+08:00",
+  "updated_at": "2026-12-19T20:44:45+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261219-006",
   "next_task": "CUR-20261219-006",
@@ -88,16 +88,16 @@
       "instruction_commit": "f350c30d61c12dd12996902ad9f6917f8566cf14",
       "status": "RUNNING",
       "supersedes": "CUR-20261219-005",
-      "latest_receipt": "receipts/CUR-20261219-006-v1-001.md",
+      "latest_receipt": "receipts/CUR-20261219-006-v1-002.md",
       "decision": "decisions/20261219-backfill-continuation.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "继续普通入口履历供给、限额多轮、身份复用和逐组隔离验收。"
+      "next_action": "继续剩余身份、赛历和原始归档验证，按实际验收安装并复核正式状态。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261219-006-v1-001.md",
+  "latest_receipt": "receipts/CUR-20261219-006-v1-002.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
