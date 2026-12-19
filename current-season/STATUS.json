@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-20T04:16:55+08:00",
+  "updated_at": "2026-12-20T04:40:48+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261220-001",
   "next_task": "CUR-20261220-001",
@@ -102,7 +102,7 @@
       "version": 1,
       "instruction": "instructions/CUR-20261220-001.md",
       "instruction_commit": "16747a7d6571277196d9cc545fa7495bd62b7ecc",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "CUR-20261219-006",
       "latest_receipt": null,
       "decision": "decisions/20261220-verified-club-backfill.md",
@@ -110,7 +110,7 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "先核父版、锁及在途作业，按统一准入标准推进首批 19 组的合并、正式补录和真实差集，单列 U52。个案无新证据时转下一组，不拖延整批。"
+      "next_action": "已核正式父版和前序检查点，验证单键准入并构建合并候选。"
     }
   },
   "latest_receipt": "receipts/CUR-20261219-006-v1-005.md",
