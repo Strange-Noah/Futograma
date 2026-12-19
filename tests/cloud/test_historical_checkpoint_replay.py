@@ -36,6 +36,26 @@ class CheckpointReplay(unittest.TestCase):
                                               573,True,roster),'10')
         self.assertEqual(sheet.event_name([(144,573,'19 Long Display Name')],573,True,roster),'19')
 
+    def test_long_swap_label_next_to_right_aligned_statistics(self):
+        roster = {'19':dict(name='Example Łongname')}
+        for x in (155,159,164):
+            cells = [(146,564,'4'),(141,574,'12'),(146,585,'0'),
+                     (x,585,'19 Example'),(201,585,'Ł'),(205,585,'ongname')]
+            self.assertEqual(sheet.event_name(cells,584.5,True,roster),'19')
+
+    def test_close_swap_requires_column_evidence_and_unambiguous_identity(self):
+        roster = {'7':dict(name='Other'), '19':dict(name='Long Name')}
+        stats = [(141,564,'11'),(146,574,'2')]
+        for cells in [
+            [(146,585,'7'),(159,585,'19 Long Name')],
+            [(146,585,'7'),(159,585,'19 Long Name'),(160,574,'4'),(154,564,'12')],
+            stats+[(146,585,'7'),(150,585,'19 Long Name')],
+            stats+[(146,585,'0'),(159,585,'7 Long Name')],
+            stats+[(146,585,'0'),(159,585,'7'),(175,585,'19 Long Name')],
+            stats+[(146,585,'7 Other'),(159,585,'19 Long Name')]]:
+            with self.assertRaisesRegex(ValueError,'SWAP_IDENTITY'):
+                sheet.event_name(cells,584.5,True,roster)
+
     def test_ambiguous_or_wrong_shirt_is_not_salvaged(self):
         for parts in [[(175,500,'7'),(190,500,'10 A')],[(145,500,'7 B'),(195,500,'10 A')],
                       [(146,500,'0'),(180,500,'7 A')],[(180,500,'10 7 A')]]:
