@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-19T19:30:08+08:00",
+  "updated_at": "2026-12-19T19:41:55+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261219-005",
   "next_task": "CUR-20261219-005",
@@ -70,18 +70,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261219-005.md",
       "instruction_commit": "30893668a969bde8576d440e803851cf4daec4c4",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "CUR-20261219-004",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/CUR-20261219-005-v1-001.md",
       "decision": "decisions/20261219-club-coverage.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "先查实际运行与旧检查点，补验国米普通入口，逐组处理余下缺侧、配对发现、六队身份、争议和每日赛历差集。"
+      "next_action": "继续实测候选、六队身份、窗口与全赛历回执，门禁通过后再安装。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261219-004-v1-002.md",
+  "latest_receipt": "receipts/CUR-20261219-005-v1-001.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
