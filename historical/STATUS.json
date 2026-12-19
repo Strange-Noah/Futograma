@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-19T21:39:00+08:00",
+  "updated_at": "2026-12-19T21:46:35+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261219-002",
   "next_task": "HIST-20261219-002",
@@ -49,15 +49,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261219-002.md",
       "instruction_commit": "f97c7391032eab7bc0d7b435005d46c1fb68172f",
-      "status": "CHECKPOINT",
+      "status": "RUNNING",
       "supersedes": "HIST-20261219-001",
-      "latest_receipt": "receipts/HIST-20261219-002-v1-007.md",
+      "latest_receipt": "receipts/HIST-20261219-002-v1-008.md",
       "decision": "decisions/20261219-seventh-restore.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "第七单元验收通过。先读 decisions/20261219-seventh-restore.md，核准执行候选后从唯一交接生成新请求，复核六旧一新恢复、静态等价与原审核，再接续未交付单元。真实恢复待验证。"
+      "next_action": "仅登记执行选择，按全新父提交生成有界请求。先核对真实恢复及静态等价，再分组跟进未验收单元。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261219-002-v1-007.md"
+  "latest_receipt": "receipts/HIST-20261219-002-v1-008.md"
 }
