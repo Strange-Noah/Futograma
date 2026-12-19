@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-20T05:06:03+08:00",
+  "updated_at": "2026-12-20T05:50:55+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261219-002",
-  "next_task": "HIST-20261219-002",
+  "business_task": "HIST-20261220-001",
+  "next_task": "HIST-20261220-001",
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -49,14 +49,27 @@
       "version": 1,
       "instruction": "instructions/HIST-20261219-002.md",
       "instruction_commit": "f97c7391032eab7bc0d7b435005d46c1fb68172f",
-      "status": "RUNNING",
+      "status": "SUPERSEDED",
       "supersedes": "HIST-20261219-001",
       "latest_receipt": "receipts/HIST-20261219-002-v1-015.md",
-      "decision": "decisions/20261219-seventh-restore.md",
+      "decision": "decisions/20261220-matrix-replay.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "接续已启动的第五组，从独立赛历和履历继续处理。"
+      "next_action": "阶段增量已复核，末次单槽重放已成功。由 HIST-20261220-001 接续，禁止重跑。"
+    },
+    "HIST-20261220-001": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261220-001.md",
+      "instruction_commit": "b565d034d81cfb3be0975c070355b18258835bd9",
+      "status": "READY",
+      "supersedes": "HIST-20261219-002",
+      "latest_receipt": null,
+      "decision": "decisions/20261220-matrix-replay.md",
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "由所有者启动。核对唯一交接、末次交付及实际锁和作业。按通过 811 项测试的历史开发版先做定向回放，再按真实收益继续全矩阵。"
     }
   },
   "latest_receipt": "receipts/HIST-20261219-002-v1-015.md"
