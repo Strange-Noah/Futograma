@@ -222,10 +222,6 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
             if alternate and not (record or {}).get('reviewed_empty'):
                 bounded=nt.targeted_survey(db,alternate,pid,window,opportunities)
                 if record:bounded['provider_review']=record
-                # A known, overlapping senior career needs investigation, including sparse histories.
-                if record and record.get('national') and any((x.get('startDate') or '')[:10]<end and
-                        (x.get('endDate') or '9999-01-01')[:10]>=start for x in record['national']):
-                    bounded.update(reviewed_empty=False,reason='SENIOR_SIGNAL_REVIEW')
                 record=bounded
             youth=[x for x in coverage['limited'] if x[0]==pid]
             history=list(db.execute("""SELECT DISTINCT t.team_key FROM football_teams t JOIN international_appearances a
@@ -238,11 +234,17 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
                 name=db.execute('SELECT display_name FROM players WHERE player_id=?',(pid,)).fetchone()
                 if name and policy.youth_review(review,name[0],start,end):marker=review['sha256']
                 else:conflicts.append(['YOUTH_REVIEW_BINDING',pid])
-            if history or policy.senior_signal(record,start,end):
+            level_proofs=[]
+            signal=policy.senior_signal(record,start,end,db=db,levels=scoped,proofs=level_proofs)
+            if level_proofs:
+                coverage.setdefault('team_levels',[]).extend(level_proofs)
+            if history or signal:
+                if signal and record.get('provider_review'):
+                    record.update(reviewed_empty=False,reason='SENIOR_SIGNAL_REVIEW')
                 conclusion=None
-            elif record and record.get('reviewed_empty'):
+            elif record and record.get('reviewed_empty') and not level_proofs:
                 conclusion='NO_RECORD_FOUND'
-            elif youth or youth_links or marker or any(
+            elif youth or youth_links or marker or level_proofs or any(
                     nt.management(db,cid,pid,d,dossiers,registrations)['cohort']=='YOUTH'
                     for d in freeze.get('players',{}).get(str(pid),{}).get('observed_dates',[]) if start<=d<end):
                 conclusion='SUPPLEMENTARY_OBSERVATION' if not youth else policy.PARTIAL

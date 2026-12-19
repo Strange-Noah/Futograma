@@ -2,7 +2,7 @@
 import hashlib
 import json
 import re
-from datetime import date
+from datetime import date, timedelta
 
 from ops.cloud.historical_uefa_sheet import normalized, require
 from squad_pipeline.managed_roster import decision
@@ -79,6 +79,13 @@ def reviews(refs,unit,people):
         raw = local_path(ref['asset']).read_bytes()
         require(hashlib.sha256(raw).hexdigest()==ref['sha256'],'REVIEW_CHANGED')
         r = json.loads(raw)
+        if r['kind']=='TEAM_LEVEL':
+            require(r['method']=='PUBLIC_RENDERED_FACT_LINES_V1' and r['unit']==unit and
+                    re.fullmatch('[1-9][0-9]*',r['team_id']),'TEAM_REVIEW_BINDING')
+            key = (r['provider'],r['team_id'])
+            require(key not in result,'DUPLICATE_TEAM_REVIEW')
+            result[key] = dict(r,sha256=ref['sha256'])
+            continue
         pid = int(r['player'])
         require(r['method']=='PUBLIC_RENDERED_FACT_LINES_V1' and pid in people and str(pid)==r['player']
                 and r['unit']==unit and r['kind'] in ('FRIENDLY_MATCHDAY','YOUTH_SCOPE'),'REVIEW_BINDING')
@@ -100,12 +107,55 @@ def youth_review(row,name,start,end):
             re.fullmatch(r'https://[a-z0-9.-]+/[^\s]+',row['source']) is not None)
 
 
-def senior_signal(record,start,end):
+def _youth_binding(db,row,team,entry,lo,hi):
+    """Require an archived provider team heading covering the entire clipped spell."""
+    if not row or row['provider']!='FotMob' or row['team_id']!=team:return False
+    level,title = row['level'],row['display']
+    if not (youth_level(level) and re.fullmatch(r'[^\r\n]+ '+level,title)
+            and title in row['excerpt'].splitlines()
+            and re.fullmatch(r'https://www[.]fotmob[.]com/teams/'+team+r'/overview(?:/[a-z0-9-]+)?/?',row['source'])
+            and (not entry.get('teamName') or normalized(entry['teamName'])==normalized(title))
+            and date.fromisoformat(row['valid_from'])<=lo<hi<=date.fromisoformat(row['end_exclusive'])
+            and date.fromisoformat(row['observed'])>=hi):return False
+    # A scope extract cannot overrule a different applicable canonical binding.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='football_team_provider_ids'").fetchone():
+        bindings = db.execute("""SELECT t.team_type,t.level FROM football_team_provider_ids i
+            LEFT JOIN football_teams t USING(team_key)
+            WHERE i.provider='FotMob' AND i.provider_team_id=?
+              AND (i.valid_from IS NULL OR i.valid_from<?)
+              AND (i.end_exclusive IS NULL OR i.end_exclusive>?)""",(team,hi.isoformat(),lo.isoformat()))
+        if any(kind!='NATIONAL' or bound!=level for kind,bound in bindings):return False
+    return True
+
+
+def senior_signal(record,start,end,*,db=None,levels=None,proofs=None):
+    """Unknown overlaps stay open. Only survey() supplies a FotMob career section."""
     if not record:return False
     if record.get('reason')=='SENIOR_SIGNAL_REVIEW':return True
-    if record.get('provider_review') and senior_signal(record['provider_review'],start,end):return True
-    return any((x.get('startDate') or '')[:10]<end and
-               (x.get('endDate') or '9999-01-01')[:10]>=start for x in record.get('national') or [])
+    used = []
+    if senior_signal(record.get('provider_review'),start,end,db=db,levels=levels,proofs=used):return True
+    begin,stop = date.fromisoformat(start),date.fromisoformat(end)
+    try:
+        for entry in record.get('national') or []:
+            lo = date.fromisoformat(entry['startDate'][:10])
+            last = entry.get('endDate')
+            through = date.fromisoformat(last[:10]) if last is not None else date.max
+            if through<lo:return True
+            if lo>=stop or through<begin:continue
+            # Provider end day is inclusive. A unit and a team binding are half open.
+            lo = max(begin,lo)
+            hi = stop if through>=stop else through+timedelta(days=1)
+            team = str(entry['teamId'])
+            row = (levels or {}).get(('FotMob',team))
+            if (db is None or entry.get('hasUncertainData') is not False
+                    or str(entry['participantId'])!=record['provider_id']
+                    or record.get('provider','FotMob')!='FotMob'
+                    or not _youth_binding(db,row,team,entry,lo,hi)):return True
+            used.append([record['player'],'FotMob',team,row['level'],lo.isoformat(),hi.isoformat(),
+                         row['sha256'],record['sha256']])
+    except (AttributeError,KeyError,TypeError,ValueError):return True
+    if proofs is not None:proofs.extend(used)
+    return False
 
 
 def friendly_review(db,row,key):
