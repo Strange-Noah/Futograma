@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-19T20:39:06+08:00",
+  "updated_at": "2026-12-19T20:45:41+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261219-002",
   "next_task": "HIST-20261219-002",
@@ -49,15 +49,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261219-002.md",
       "instruction_commit": "f97c7391032eab7bc0d7b435005d46c1fb68172f",
-      "status": "CHECKPOINT",
+      "status": "RUNNING",
       "supersedes": "HIST-20261219-001",
-      "latest_receipt": "receipts/HIST-20261219-002-v1-003.md",
+      "latest_receipt": "receipts/HIST-20261219-002-v1-004.md",
       "decision": "decisions/20261219-continuation-review.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "读取 decisions/20261219-continuation-review.md 和前次层级复核。核准新开发版本，在已有授权内连续处理全矩阵可执行项，优先巴黎完整验收和跨单元批量补证。"
+      "next_action": "核验八例代表队证据并按新父版本开始有界自动接续。分开核对普通队列、适配器顺延和实际验收。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261219-002-v1-003.md"
+  "latest_receipt": "receipts/HIST-20261219-002-v1-004.md"
 }
