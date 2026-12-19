@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-19T18:43:36+08:00",
+  "updated_at": "2026-12-19T18:49:10+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261219-001",
   "next_task": "HIST-20261219-001",
@@ -39,11 +39,11 @@
       "status": "CHECKPOINT",
       "supersedes": "HIST-20261218-002",
       "latest_receipt": "receipts/HIST-20261219-001-v1-006.md",
-      "decision": "decisions/20261219-round4-checkpoint-review.md",
+      "decision": "decisions/20261219-round4-replay-review.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "在既有预算可用时基于新父提交回放已核实的场地映射，推进巴黎友谊赛终版名单与履历绑定、阿森纳独立完整赛历和阵容回放。保留身份歧义与非空补查待验证项，不重放已消费请求。"
+      "next_action": "沿用原任务及预算边界，恢复时先读第六份回执复核，核实修复版本和检查点，不重放已消费请求。"
     }
   },
   "latest_receipt": "receipts/HIST-20261219-001-v1-006.md"
