@@ -132,3 +132,61 @@ class EvidenceChecks(unittest.TestCase):
         db.execute("update matches set local_date='2026-09-13' where match_id='b'")
         self.assertEqual(registered_on(db,42,'2026-09-13'),{'a','b'})
         self.assertFalse(registered_on(db,42,'2026-09-14'))
+
+    def test_calendar_confirmation_requires_exact_header_and_provider_scope(self):
+        from hashlib import sha256
+        url='https://www.skysports.com/football/alpha-vs-beta/teams/123'
+        item=dict(url=url,catalog_provider_id='123',catalog_home='alpha',catalog_away='beta',
+                  catalog_competition='French Ligue 1',date='2026-10-17')
+        def verify(status='4',label='French Ligue 1',day='17',team='Beta',loc=url):
+            raw=f"""<div class="sdc-site-match-header" data-status="{status}">
+              <span class="sdc-site-match-header__detail-fixture">Alpha vs Beta. {label}.</span>
+              <span class="sdc-site-match-header__detail-time">4:00pm, Saturday {day} October 2026</span>
+              <span class="sdc-site-match-header__team-name-block-target">Alpha</span>
+              <span class="sdc-site-match-header__team-name-block-target">{team}</span>
+              <span class="sdc-site-match-header__team-score-block">1</span>
+              <span class="sdc-site-match-header__team-score-block">0</span></div>""".encode()
+            rec=dict(url=loc,status='SUCCESS',sha256=sha256(raw).hexdigest())
+            return calendar.checked_result(item,rec,raw)
+        self.assertEqual(verify()['status'],'FT')
+        self.assertEqual(verify(day='18')['status'],'DISPUTED')
+        for kw in (dict(status='1'),dict(label='French Ligue 2'),dict(team='Different'),dict(loc=url+'4')):
+            with self.assertRaises(ValueError):verify(**kw)
+
+    def test_calendar_rotates_failures_after_catalogs_and_keeps_daily_cap(self):
+        from datetime import date
+        client=SimpleNamespace(calls=63,budget=65)
+        calls=[]
+        def fetch(url,*args,**kwargs):
+            calls.append(url[-1])
+            client.calls+=1
+            raise OSError()
+        client.fetch=fetch
+        rows=[[str(i),'2026-10-10',['a','b'],'53','STATUS_PENDING'] for i in range(1,7)]
+        entries={v[0]:dict(url='https://www.skysports.com/football/a-b/teams/'+v[0],
+                           catalog_competition='Ligue 1') for v in rows}
+        def run(prior):
+            clubs={'a':dict(requests=0,times={},items=rows)}
+            calendar.confirm_pending(client,clubs,{'a':entries},date(2026,10,11),prior)
+            return clubs
+        prev=run({})
+        self.assertEqual(calls,['1','2'])
+        client.calls=0
+        run(prev)
+        self.assertEqual(calls,list('123456'))
+        self.assertTrue(all(v[-1]=='STATUS_PENDING' for v in rows))
+
+    def test_calendar_reuses_verified_entries_only_while_inputs_agree(self):
+        from datetime import date
+        client=SimpleNamespace(calls=0,budget=5,fetch=lambda *a,**k:({},b''))
+        def run(prior,clock):
+            clubs={'a':dict(requests=0,times={'9':clock},items=[['9','2026-10-10',['a','b'],'53','STATUS_PENDING']])}
+            entries={'9':dict(url='https://www.skysports.com/football/a-b/teams/9',catalog_competition='Ligue 1')}
+            calendar.confirm_pending(client,clubs,{'a':entries},date(2026,10,11),prior)
+            return clubs
+        result=dict(status='FT',sha256='f'*64,kickoff='2026-10-10T14:00:00+00:00')
+        with patch.object(calendar,'checked_result',return_value=result) as check:
+            prior=run({},'15:00')
+            self.assertEqual(run(prior,'15:00')['a']['items'][0][-1],'FT')
+            run(prior,'16:00')
+            self.assertEqual(check.call_count,2)

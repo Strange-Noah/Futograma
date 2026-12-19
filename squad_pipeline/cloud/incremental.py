@@ -77,7 +77,9 @@ def run(database,work,isolated=False,at=None):
         except (ValueError,RuntimeError,KeyError,TypeError,sqlite3.Error,OSError,AttributeError) as exc:
             recovery['discovery']=dict(status='UNAVAILABLE',reason=type(exc).__name__)
         try:
-            recovery['calendar']=collect(club_client,report['catalogs'],day)
+            previous=db.execute("SELECT payload_json FROM live_runs WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1").fetchone()
+            prior=json.loads(previous[0]).get('club_recovery',{}).get('calendar',{}).get('clubs',{}) if previous else {}
+            recovery['calendar']=collect(club_client,report['catalogs'],day,prior)
         except (ValueError,RuntimeError,KeyError,TypeError,sqlite3.Error,OSError,AttributeError) as exc:
             recovery['calendar_error']=type(exc).__name__
         recovery['requests']+=club_client.calls-before

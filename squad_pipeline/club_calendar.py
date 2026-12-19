@@ -61,12 +61,87 @@ def months(day):
             if date(year,7,1)<=date(y,m,1)<=day]
 
 
-def collect(client, primary, day):
+
+def checked_result(item,record,body):
+    """Verify only the final header, without admitting a squad or editing canonical dates."""
+    from .live_parse import Tree, uk_datetime, sky_competition
+    key=item['catalog_provider_id']
+    url=item['url']
+    if not (key.isdigit() and re.fullmatch(
+            r'https://www[.]skysports[.]com/football/[\w-]+/teams/'+key,url)
+            and record.get('status')=='SUCCESS' and record.get('url')==url
+            and hashlib.sha256(body).hexdigest()==record.get('sha256')):
+        raise ValueError('DETAIL_SCOPE')
+    [header]=Tree(body.decode()).root.all('sdc-site-match-header')
+    if header.attrs.get('data-status')!='4':raise ValueError('NO_FINAL_HEADER')
+    label=header.one('sdc-site-match-header__detail-fixture').txt()
+    competition=item['catalog_competition']
+    if competition not in COMP:
+        if (competition not in SKY_LABELS or
+                not re.search(r'\.\s*'+re.escape(competition)+r'(?: Final)?\.?\s*$',label)):
+            raise ValueError('UNVERIFIED_LABEL')
+    elif sky_competition(label,competition) is None:
+        raise ValueError('UNVERIFIED_LABEL')
+    teams=[canon(x.txt()) for x in header.all('sdc-site-match-header__team-name-block-target')]
+    scores=[x.txt().strip() for x in header.all('sdc-site-match-header__team-score-block')]
+    if (teams!=[item['catalog_home'],item['catalog_away']] or
+            len(scores)!=2 or not all(re.fullmatch('[0-9]{1,2}',x) for x in scores)):
+        raise ValueError('DETAIL_PAIR_OR_SCORE')
+    utc=uk_datetime(header.one('sdc-site-match-header__detail-time').txt())
+    return dict(status='FT' if utc[:10]==item['date'] else 'DISPUTED',kickoff=utc,
+                sha256=record['sha256'],score=scores)
+
+
+def confirm_pending(client,clubs,pending,day,previous=None):
+    """Use remaining read budget after all six catalogs. Cache only exact scoped observations."""
+    queue=[]
+    for cid,items in pending.items():
+        source=clubs[cid]
+        proofs=source['details']={}
+        old=(previous or {}).get(cid,{}).get('details',{})
+        for row in source['items']:
+            native,observed,_,_,state=row
+            if state!='STATUS_PENDING' or observed>=day.isoformat() or native not in items:continue
+            item=items[native]
+            data=[row,item['url'],item['catalog_competition'],source['times'].get(native)]
+            dependency=hashlib.sha256(json.dumps(data,sort_keys=True).encode()).hexdigest()
+            prior=old.get(native,{})
+            if (prior.get('input')==dependency and prior.get('status')=='FT'
+                    and re.fullmatch('[0-9a-f]{64}',prior.get('sha256',''))
+                    and prior.get('kickoff','')[:10]==observed):
+                proofs[native]=prior
+                row[-1]='FT'
+                continue
+            queue.append((prior.get('checked',''),observed,cid,native,item,dependency,row))
+    for index,(checked,_,cid,native,item,dependency,row) in enumerate(sorted(queue)):
+        target=clubs[cid]
+        record=dict(input=dependency,checked=checked,status='DEFERRED')
+        target['details'][native]=record
+        if index>=4 or client.calls>=client.budget:continue
+        if not re.fullmatch(r'https://www[.]skysports[.]com/football/[\w-]+/teams/'+native,item['url']):
+            record['status']='BAD_LINK'
+            continue
+        before=client.calls
+        try:
+            rec,raw=client.fetch(item['url'],'season_directory',conditional=False)
+            result=checked_result(item,rec,raw)
+            record.update(result)
+            row[-1]=result['status']
+        except (ValueError,KeyError,TypeError,AttributeError,OSError,RuntimeError,IndexError,StopIteration) as exc:
+            record.update(status='PENDING',reason=type(exc).__name__)
+        finally:
+            record['checked']=day.isoformat()
+            target['requests']+=client.calls-before
+
+
+def collect(client, primary, day,previous=None):
     """Reuse monthly responses. Only follow observed, exact same-club archive links."""
     before=client.calls
     result={}
+    pending={}
     for club,(_,slug) in CLUB_FEEDS.items():
         start_calls=client.calls
+        pending[str(club)]={}
         base='https://www.skysports.com/'+slug+'-scores-fixtures'
         problem=[]
         items={}
@@ -132,10 +207,12 @@ def collect(client, primary, day):
                     if key in items and items[key]!=row:
                         row[-1]='DISPUTED'
                     items[key]=row
+                    if row[-1]=='STATUS_PENDING':pending[str(club)][key]=item
                 if not valid:raise ValueError('MONTH_NOT_VERIFIED')
             except (OSError, ValueError, TypeError, KeyError, StopIteration, RuntimeError) as exc:
                 problem.append([month.isoformat(),str(exc)[:65] or 'NO_CAPTURE'])
         result[str(club)]=dict(explicit_empty=empty,times=times,requests=client.calls-start_calls,items=list(items.values()),unverified_months=problem,captures=digests,unbound_labels=sorted(unbound_labels))
+    confirm_pending(client,result,pending,day,previous)
     return dict(as_of=day.isoformat(),first=months(day)[0].isoformat(),clubs=result,requests=client.calls-before)
 
 
@@ -189,6 +266,9 @@ def compare(db,calendar):
         today=[]
         verdicts={}
         for key,day,pair,competition,state in source['items']:
+            if state=='DISPUTED':
+                verdicts['Sky:'+key]=state
+                continue
             bound=links.get(key,set())
             mid=next(iter(bound)) if len(bound)==1 else None
             if len(bound)>1:state='BINDING_CONFLICT'
@@ -212,7 +292,7 @@ def compare(db,calendar):
             verdicts['Sky:'+key]=state
         extra={mid:row[0] for mid,row in reg[cid].items() if mid not in seen}
         complete=bool(verdicts) and not source['unverified_months'] and not any(x in ('UNBOUND','STATUS_PENDING','DISPUTED','BINDING_CONFLICT') for x in verdicts.values())
-        result[cid]=dict(matched_by_scope=compared,today_pending=today,explicit_empty=source.get('explicit_empty',[]),
+        result[cid]=dict(details=source.get('details',{}),matched_by_scope=compared,today_pending=today,explicit_empty=source.get('explicit_empty',[]),
             requests=source.get('requests',0),denominator=len(verdicts) if complete else None,observed=len(verdicts),
             unbound_labels=source.get('unbound_labels',[]),counts=dict(Counter(verdicts.values())),unresolved={k:v for k,v in verdicts.items() if v!='COMPLETE'},
             complete_keys=sorted(k for k,v in verdicts.items() if v=='COMPLETE'),db_only_candidates=extra,
