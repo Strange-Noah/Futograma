@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-19T19:57:23+08:00",
+  "updated_at": "2026-12-19T20:00:17+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261219-005",
   "next_task": "CUR-20261219-005",
@@ -70,18 +70,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261219-005.md",
       "instruction_commit": "30893668a969bde8576d440e803851cf4daec4c4",
-      "status": "RUNNING",
+      "status": "CHECKPOINT",
       "supersedes": "CUR-20261219-004",
-      "latest_receipt": "receipts/CUR-20261219-005-v1-002.md",
+      "latest_receipt": "receipts/CUR-20261219-005-v1-003.md",
       "decision": "decisions/20261219-club-coverage.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "核 main 精确 push CI、双工作流渲染、父版和写队列，安装后回读，再接续自然发布与独立 Pages。"
+      "next_action": "从 INSTALL-2 阶段 5 接续下一次自然生产，按原键差集核入库和分队日报。匹配新快照与传输后单独切换并验收 Pages。超龄项保留逐组人工复核，不重复安装。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261219-005-v1-002.md",
+  "latest_receipt": "receipts/CUR-20261219-005-v1-003.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
