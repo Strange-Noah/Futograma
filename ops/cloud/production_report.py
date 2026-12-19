@@ -3,6 +3,7 @@ import argparse,base64,hashlib,json,os,re,sqlite3,subprocess
 from pathlib import Path
 from datetime import datetime,timezone
 from squad_pipeline.core import ROOT,BASE
+from squad_pipeline.registered_sides import snapshot_audit
 from squad_pipeline.production_schedule import cron, ZONE
 from squad_pipeline.cloud.hosted_guard import require_hosted
 from squad_pipeline.cloud.github_store import GitHubStore
@@ -149,6 +150,9 @@ def main():
         db.close()
     status='WAITING_FOR_FIRST_FORMAL_RUN' if waiting else ('COMPLETED_WITH_SOURCE_ISSUES' if detail.get('network_exit') else 'COMPLETED') if complete else 'OPERATION_SUCCEEDED' if args.job_conclusion=='success' and operation else 'FAILED_OR_INCOMPLETE'
     report=dict(schema_version=1,run_id=run,run_attempt=attempt,workflow_url='https://github.com/Strange-Noah/Futograma-data/actions/runs/'+run,event=os.environ.get('GITHUB_EVENT_NAME'),mode=args.mode,started_at=start.get('started_at'),finished_at=utc(),workflow_conclusion=args.job_conclusion,status=status,collection_completed=complete,formal_ingestion=complete,application_code_commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),reporting_code_commit=os.environ.get('REPORTING_CODE_SHA'),before=start.get('current'),after=pointer['current'],data_commit=head,match_counts=counts,unchanged_definition='Existing accepted matches with identical facts; separately see actually checked club status counts',checked_club_status_counts=club.get('status_counts',{}) if args.mode=='update' else {},catalog_results=club.get('catalogs',[]) if args.mode=='update' else [],unresolved_source_issues=unresolved,remaining_unresolved_count=len(unresolved),snapshot_publication=dict(published=published,result=detail.get('status'),version=pointer['current']['version'],sha256=pointer['current']['database']['sha256']),recovery_or_retry_actions=dict(club_recovery=club.get('club_recovery',{}) if args.mode=='update' else {},policy='72-hour lookback + checkpoint catchup + durable due retries; quarantines not silently retried',missed_window_catchup=club.get('missed_window_catchup',[]),source_results=club.get('results',[]) if args.mode=='update' else []),next_scheduled_update_enabled=os.environ.get('SCHEDULER_ENABLED')=='true' and os.environ.get('FUTBOL_CLOUD_ENABLED')=='true' and os.environ.get('FUTBOL_AUTHORITY_HANDOVER')=='CONFIRMED',schedule=cron(),first_formal_run=os.environ.get('FUTOGRAMA_FIRST_FORMAL_RUN') or json.loads((ROOT/'ops/cloud/runtime.json').read_text())['first_formal_run'],site_publication=operation.get('site'),failure_phase='No successful cloud controller result' if not operation else None)
+    if complete:
+        report['registered_club_sides'] = snapshot_audit(
+            new, pointer['current']['database']['sha256'], ROOT/'ops/cloud/clubs.json')
     if os.environ.get('SOFTWARE_GATE')=='failure':
         report.update(failure_phase='SOFTWARE_VERIFICATION_FAILED',collection_completed=False,
                       remaining_unresolved_count=None)
