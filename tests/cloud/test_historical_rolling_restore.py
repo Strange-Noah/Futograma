@@ -90,6 +90,56 @@ class RollingRestore(unittest.TestCase):
                 layers.restore(store,Path(tmp),manifest,[part],{path:file['sha256']})
             self.assertFalse((Path(tmp)/path).exists())
 
+    def test_mixed_layer_restores_only_pending_database_and_rebundles_all_paths(self):
+        from ops.cloud.historical_delivery import EvidenceArchiveWriter
+        from squad_pipeline.cloud.quality import sha
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            source=root/'source'
+            (source/'.cloud').mkdir(parents=True)
+            for key,snap in self.snapshots.items():
+                db=source/snap['database']
+                db.write_bytes(('verified-'+key).encode())
+                snap['sha256']=sha(db)
+                if key in self.reviews:self.reviews[key]['snapshot']=snap['sha256']
+            # A materialized alias of a streamed member must still be extracted once.
+            alias='.cloud/copy.bin'
+            (source/alias).write_bytes((source/'.cloud/s0.sqlite').read_bytes())
+            parts={}
+            def retain(file):
+                index=len(parts)+1
+                parts[index]=file.read_bytes()
+                return dict(name=file.name,id=index,size=len(parts[index]),sha256=sha(file))
+            writer=EvidenceArchiveWriter(root,limit=96,retain=retain)
+            with tarfile.open(fileobj=writer,mode='w|gz') as tar:
+                for snap in self.snapshots.values():
+                    tar.add(source/snap['database'],arcname=snap['database'])
+            writer.close()
+            parent=dict(files=[dict(path=s['database'],size=(source/s['database']).stat().st_size,
+                                   sha256=s['sha256']) for s in self.snapshots.values()],
+                        evidence_archive=dict(size=writer.size,sha256=writer.digest.hexdigest()))
+            files,spec=layers.bundle(source,None,parent,writer.bound_parts,EvidenceArchiveWriter(root,limit=96,retain=retain))
+            manifest=dict(candidate='.cloud/live.sqlite',files=files,evidence_archive=spec)
+            store=Mock()
+            store.download.side_effect=lambda index,dest:dest.write_bytes(parts[index])
+            for mode in ('incremental','reviewed','full'):
+                out=root/mode
+                out.mkdir()
+                plan=layers.stream_plan(self.handoff,manifest) if mode!='full' else {}
+                self.assertEqual(layers.restore(store,out,manifest,spec['parts'],plan),
+                                 (spec['sha256'],spec['size']))
+                actual={str(x.relative_to(out)) for x in out.rglob('*') if x.is_file()}
+                self.assertEqual(actual,{r['path'] for r in files}-set(plan))
+                self.assertEqual((out/alias).read_bytes(),b'verified-0')
+                expected={'incremental':1,'reviewed':0,'full':7}
+                self.assertEqual(len(list(out.rglob('*.sqlite'))),expected[mode])
+                rebound,new=layers.bundle(out,None,manifest,spec['parts'],
+                    EvidenceArchiveWriter(root,limit=96,retain=retain),plan)
+                self.assertEqual(new['new_objects'],0)
+                self.assertEqual({x['path']:x['sha256'] for x in rebound},{x['path']:x['sha256'] for x in files})
+                self.reviews['6']=dict(snapshot=self.snapshots['6']['sha256'],revision=3,items=[],static_equivalent=True)
+
     def test_matrix_promoted_only_from_matching_audit(self):
         old=dict(status='EXECUTED',metrics=dict(opportunities=1))
         row=dict(data_accepted=True,club_id=1,unit='2024/25-H2',audit_execution=old,
