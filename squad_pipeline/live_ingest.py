@@ -104,11 +104,16 @@ def apply_sheet(db,f,s,runid,asof,dry=False):
  # Store latest provider snapshots separately, preserving every source version.
  prior=[json.loads(x[0]) for x in db.execute('SELECT payload_json FROM validation_match_sheets WHERE club_id=? AND match_id=?',(tid,mid)) if json.loads(x[0])['provider']!=s['provider']]
  other={}
- for x in db.execute('SELECT provider,payload_json FROM live_sheets WHERE club_id=? AND match_id=? ORDER BY verified_at',(tid,mid)):
-  if x[0]!=s['provider']:other[x[0]]=json.loads(x[1])
- for staged in db.execute('SELECT provider,payload_json FROM live_pending_sheets WHERE club_id=? AND match_id=? ORDER BY staged_at',(tid,mid)):
+ from .club_calendar import effective_sheets
+ for x in effective_sheets(db.execute('SELECT provider,payload_json FROM live_sheets WHERE club_id=? AND match_id=? ORDER BY verified_at',(tid,mid))):
+  if x[0]!=s['provider']:
+   if x[0] in other and other[x[0]]['players']!=json.loads(x[1])['players']:
+    raise Conflict('UNORDERED_PROVIDER_VERSIONS')
+   other[x[0]]=json.loads(x[1])
+ for staged in effective_sheets(db.execute('SELECT provider,payload_json FROM live_pending_sheets WHERE club_id=? AND match_id=? ORDER BY staged_at',(tid,mid))):
   if staged[0]==s['provider']:continue
   candidate=json.loads(staged[1])
+  if staged[0] in other and candidate['source']['acquired_at']<other[staged[0]]['source']['acquired_at']:continue
   for p in candidate['players']:p['player_id']=resolve_player(db,tid,p)
   if staged[0] not in other or candidate['source']['acquired_at']>=other[staged[0]]['source']['acquired_at']:other[staged[0]]=candidate
  prior=[x for x in prior if x['provider'] not in other];combined=prior+list(other.values())+[s]

@@ -243,7 +243,7 @@ class PathTests(unittest.TestCase):
 
     def test_transport_only_retry(self):
         from unittest.mock import Mock
-        client=Mock()
+        client=Mock(base='/test')
         client.head.return_value=('parent',{})
         client.api.return_value={'object':{'sha':'prior'}}
         with patch.object(entry,'transport',side_effect=[TimeoutError(),{'commit':'sent'}]) as publish:

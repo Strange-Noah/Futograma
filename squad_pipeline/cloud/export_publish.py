@@ -14,8 +14,8 @@ def validate_export(database,out,pointer,head):
     finally:db.close()
     if sum(r.get('match_type')=='NATIONAL' and not r.get('pending') for rows in data['records'].values() for r in rows)!=count:raise ValueError('EXPORTED_INTERNATIONAL_FACT_COUNT_MISMATCH')
     if not data.get('acceptance_dataset'):
-        from .pages_contract import validate,decode
-        validate(decode(body),manifest)
+        from .release_gate import verify_frontend
+        verify_frontend(manifest,pointer,head,current['code_commit'],body)
     return manifest
 
 def publish_with_export_preflight(store,snapshot,compressed,expected_head,code_commit,out,as_of,acceptance=True):

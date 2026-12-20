@@ -69,6 +69,13 @@ def snapshot(path):
         canonical={(k,m) for k,m in db.execute('SELECT domain,match_id FROM canonical_fixtures')}
         sides={(m,c):roster(db,m,c) for m,c in db.execute(
             'SELECT DISTINCT match_id,club_id FROM player_match_minutes')}
+        if 'club_source_checks' in tables:
+            from .independent_sheet import certified,RULE
+            for raw, in db.execute("SELECT detail FROM club_source_checks WHERE scope=? AND state='VERIFIED'",(RULE,)):
+                proof=json.loads(raw)
+                side=proof.get('mid'),proof.get('club')
+                if sides.get(side)=='UNVERIFIED_SHEET' and certified(db,str(side[1]),proof['native'],side[0]):
+                    sides[side]='COMPLETE'
         tasks={}
         for table,key in [('match_retry_queue','match_key'),('international_acquisition_queue','task_key')]:
             if table in tables:
@@ -94,8 +101,12 @@ def compare(old,new,counts,before,after):
         entered=sum(s==state and x.get(k)!=state for k,s in y.items()),
         left=sum(s==state and y.get(k)!=state for k,s in x.items()))
         for state in sorted(set(x.values())|set(y.values()))}
-    pending={k for k,s in r.items() if s!='RESOLVED'}
-    counts['tasks']=dict(new=len(pending-q.keys()),reopened=sum(q.get(k)=='RESOLVED' for k in pending),
-        closed=sum(s!='RESOLVED' and r.get(k)=='RESOLVED' for k,s in q.items()),
-        missing=len(q.keys()-r.keys()),remaining=len(pending))
+    def tasks(a,b):
+        pending={k for k,s in b.items() if s!='RESOLVED'}
+        return dict(new=len(pending-a.keys()),reopened=sum(a.get(k)=='RESOLVED' for k in pending),
+            closed=sum(s!='RESOLVED' and b.get(k)=='RESOLVED' for k,s in a.items()),
+            missing=len(a.keys()-b.keys()),remaining=len(pending))
+    counts['tasks']=tasks(q,r)
+    counts['queues']={t:tasks({k:s for k,s in q.items() if k[0]==t},{k:s for k,s in r.items() if k[0]==t})
+                      for t in ('match_retry_queue','international_acquisition_queue')}
     return counts

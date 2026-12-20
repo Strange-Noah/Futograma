@@ -103,7 +103,7 @@ def publish(s,record,ref=REPORT_REF):
         current=record['club_calendar']
         try:
             item=s.api('GET',s.base+'/contents/reports/production/latest.json?ref='+head,allow404=True)
-            prev=json.loads(base64.b64decode(item['content'])) if item else {}
+            prev=contents(s,item)
             if str(prev.get('run_id'))!=rid:
                 changes(current,prev.get('club_calendar',{}))
                 current['previous_run']=prev.get('run_id')
@@ -129,6 +129,7 @@ def supplement(report,old,new,terminal):
     from .daily_outcome import compare
     before,after=match_state(old),match_state(new)
     report['match_counts']=compare(old,new,delta(before,after),before,after)
+    report['remaining_unresolved_count']=report['match_counts']['tasks']['remaining']
     report['terminal']={k:v for k,v in terminal.items() if k not in ('club_recovery','audits')}
     report['recovery_or_retry_actions']['club_recovery']=terminal.get('club_recovery',{})
     report['audits']=terminal.get('audits',{})
@@ -158,6 +159,13 @@ def restore_missing(s,folder,prior,head,pointer):
     supplement(prior,old,new,outcome)
 
 
+def contents(s,item):
+    if not item:return {}
+    if not item.get('content') and item.get('sha'):
+        item=s.api('GET',s.base+'/git/blobs/'+item['sha'])
+    return json.loads(base64.b64decode(item['content']))
+
+
 def main():
     require_hosted();a=argparse.ArgumentParser();a.add_argument('--capture',action='store_true');a.add_argument('--finalize',action='store_true');a.add_argument('--job-conclusion',default='failure');a.add_argument('--mode',required=True);args=a.parse_args()
     s=GitHubStore('Strange-Noah/Futograma-data',os.environ['GITHUB_TOKEN']);run=os.environ['GITHUB_RUN_ID'];attempt=os.environ['GITHUB_RUN_ATTEMPT'];folder=ROOT/'.cloud'/('receipt-'+run+'-'+attempt);folder.mkdir(parents=True,exist_ok=True);context=folder/'start.json'
@@ -167,7 +175,7 @@ def main():
         return
     if args.finalize:
         item=s.api('GET',s.base+'/contents/reports/production/runs/'+run+'.json?ref='+REPORT_REF,allow404=True)
-        prior=json.loads(base64.b64decode(item['content'])) if item and item.get('content') else {}
+        prior=contents(s,item)
         if prior.get('run_attempt')!=attempt:prior={}
         if not prior:
             prior=dict(schema_version=1,run_id=run,run_attempt=attempt,mode=args.mode,started_at=os.environ.get('WORKFLOW_STARTED_AT'),status='FAILED_OR_INCOMPLETE',collection_completed=False,formal_ingestion=False,match_counts=None,unresolved_source_issues=[],unresolved_state='Unavailable because controller receipt was not produced',snapshot_publication=dict(published=None,result='UNCONFIRMED'),recovery_or_retry_actions=[],application_code_commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),reporting_code_commit=os.environ.get('REPORTING_CODE_SHA'))
