@@ -50,6 +50,19 @@ class HistoryIntervals(unittest.TestCase):
 
 
 class SharedScope(unittest.TestCase):
+    def test_walk_only_observed_older_same_team_calendars(self):
+        root='https://www.skysports.com/alpha-scores-fixtures'
+        def links(*urls):
+            return ''.join('<a href="'+x+'"></a>' for x in urls)
+        parent=root+'/2026-03-01'
+        ignored=root.replace('alpha','other')+'/2024-09-01'
+        months={'2024-09','2026-05'}
+        target=root+'/2026-05-01'
+        self.assertEqual(sky.month_navigation(links(parent,ignored,target),root,months,set()),[target,parent])
+        final=root+'/2024-09-01'
+        self.assertEqual(sky.month_navigation(links(ignored,parent,final),parent,months,{'2026-03','2026-05'}),[final])
+        self.assertFalse(sky.month_navigation(links(ignored,parent),parent,months,{'2026-03'}))
+
     def test_calendar_matches_only_current_exact_team_obligations(self):
         from ops.cloud.historical_national import calendar_witnesses,competition_agrees
         scope={'u':dict(missing=[['INDEPENDENT_TEAM_CALENDAR','home'],['MANAGEMENT_INTERVAL','away']])}

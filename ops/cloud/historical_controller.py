@@ -1339,6 +1339,9 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     report['sheet_targets']=match_targets(report['graded_scope'])
     report['national_replay']=dict(recovered=recovered_national,held=held_national,
         sky=dict(matches=len(sky_jobs),admitted=sky_rows,review=sky_review,
+                 navigation={k:dict(pages=sorted(set(j.get('observed_directories',[]))),
+                        ready=sum(bool(r.get('token')) for r in j['refs'].values()),refs=len(j['refs']))
+                        for k,j in sky_jobs.items()},
                  missing_routes=sorted(k for k,j in sky_jobs.items() if not j['refs'])))
     report['squad_replay']=replay_stats
     report['panel_routes']=panel_review

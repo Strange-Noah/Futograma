@@ -98,10 +98,30 @@ def routes(db,targets,index,hints):
     return jobs
 
 
+def month_navigation(raw,actual,months,seen):
+    """Walk only observed links on this team's calendar. Do not guess month URLs."""
+    from squad_pipeline.international_sky_fallback import month_links
+    root=DIRECTORY.fullmatch(actual)
+    if not months or not root:return []
+    available=set(re.findall(r'/(20[0-9]{2}-(?:0[1-9]|1[0-2]))-01(?=["\'])',raw))
+    todo={}
+    for url in month_links(raw,actual,available):
+        m=DIRECTORY.fullmatch(url)
+        if not m or m[1]!=root[1] or not m[2] or m[2][1:8] in seen:continue
+        todo.setdefault(m[2][1:8],url)
+    direct=sorted(months & todo.keys())
+    missing=months-set(direct)-seen
+    # For past months beyond the navigation window the oldest linked month
+    # can expose a new set of earlier links on the next page.
+    bridge=[m for m in todo if missing and min(missing)<m<(root[2][1:8] if root[2] else '9999-12') and m not in direct]
+    if bridge and not any(m<min(bridge) for m in seen|set(direct)):direct.append(min(bridge))
+    return [todo[m] for m in direct]
+
+
 def discover(jobs,fetch,read):
     """Fetch once per URL using the shared review budget, existing cooldowns and saved bytes."""
     if not jobs:return
-    from squad_pipeline.international_sky_fallback import month_links,directory_team_labels
+    from squad_pipeline.international_sky_fallback import directory_team_labels
     from squad_pipeline.identity_pipeline import variants
     pending=defaultdict(list)
     for mid,job in jobs.items():
@@ -116,15 +136,19 @@ def discover(jobs,fetch,read):
         if all(not needs_directory(jobs[mid]) for mid in mids):continue
         months={jobs[mid]['ctx']['madrid_date'][:7] for mid in mids}
         pages=[url]
+        seen=set()
         for page in pages:
             ref=fetch(page)
             if not ref or not ref.get('sha256'):continue
             raw=read(ref['sha256']).decode('utf-8','replace')
             actual=ref.get('url',page)
             if actual!=page and directory_redirect(page,actual)!=actual:continue
-            if page==url:
-                pages.extend(u for u in month_links(raw,actual,months) if DIRECTORY.fullmatch(u)
-                             and DIRECTORY.fullmatch(u)[1]==DIRECTORY.fullmatch(url)[1] and u!=actual)
+            page_month=(DIRECTORY.fullmatch(actual)[2] or '')[1:8]
+            if page_month:seen.add(page_month)
+            for mid in mids:
+                jobs[mid].setdefault('observed_directories',[]).append(actual)
+            for u in month_navigation(raw,actual,months,seen):
+                if u not in pages:pages.append(u)
             try:
                 labels=directory_team_labels(raw)
                 fixtures=catalogs(raw,'Sky',None,max(months)+'-28')
