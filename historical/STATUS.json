@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-20T17:56:25+08:00",
+  "updated_at": "2026-12-20T18:15:04+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261220-001",
   "next_task": "HIST-20261220-001",
@@ -65,11 +65,11 @@
       "status": "CHECKPOINT",
       "supersedes": "HIST-20261219-002",
       "latest_receipt": "receipts/HIST-20261220-001-v1-008.md",
-      "decision": "decisions/20261220-targeted-replay.md",
+      "decision": "decisions/20261220-pipeline-review.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "优先核查历史控制器的来源枚举、德甲比赛事件、巴黎换人差集、国家队 Sky 接纳和代表队键冲突。待适配器或独立证据变化再生成新请求。仍按现有分工，禁止重复低收益采集。"
+      "next_action": "回执 8 阶段复核通过。按最新决定从唯一交接恢复，先核全单元缺项与真实可消费证据，验证目录、分钟路径和预算修复。保留 CHECKPOINT，禁止照旧请求盲目扩批。"
     }
   },
   "latest_receipt": "receipts/HIST-20261220-001-v1-008.md"
