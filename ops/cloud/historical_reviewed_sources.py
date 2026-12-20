@@ -171,8 +171,12 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
     deferred=[]
     selected={}
     report=[]
-    def fetch(url):
-        host=approved_url(url)
+    def fetch(url,sky=False):
+        if sky:
+            from ops.cloud.historical_sky_replay import DIRECTORY,SKY
+            if not (DIRECTORY.fullmatch(url) or SKY.fullmatch(url)):raise ValueError('SKY_DISCOVERY_URL')
+            host='www.skysports.com'
+        else:host=approved_url(url)
         if url in by_url:return by_url[url]
         old=previous.get(url)
         if old and request_due(old,time.time()):old=None
@@ -185,7 +189,7 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
         if service.client.calls>=(service.client.budget-1 if ceiling is None else ceiling) or service.bytes>=service.max_bytes:
             if url not in deferred:deferred.append(url)
             return None
-        req=SourceRequest('UEFA' if host=='www.uefa.com' else 'Official','historical_report',url,
+        req=SourceRequest('Sky' if sky else 'UEFA' if host=='www.uefa.com' else 'Official','historical_report',url,
                           'Reviewed public report',policy='LIVE_ALLOWED')
         acq=service.acquire(req)
         attempts=previous.get(url,{}).get('attempts',0)+1
@@ -202,6 +206,14 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
             outcome=acq.outcome,artifact=asdict(acq.artifact) if acq.artifact else None,observation=None))
         by_url[url]=ref
         return ref
+    if source.get('sky_jobs'):
+        from ops.cloud.historical_sky_replay import discover
+        def sky_body(token):
+            path=next(root.rglob(token+'.response'),None)
+            if not path or not path.resolve().is_relative_to(root.resolve()) or sha(path)!=token:
+                raise ValueError('SKY_DISCOVERY_DIGEST')
+            return path.read_bytes()
+        discover(source['sky_jobs'],lambda url:fetch(url,True),sky_body)
     # Share the same transport cap. Reuse all saved captures even after the cap.
     for url in source.get('discovery',[])[:1]:fetch(url)
     from ops.cloud.historical_national import children

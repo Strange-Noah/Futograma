@@ -1,0 +1,201 @@
+"""Turn open senior obligations into shared directory, match and replay work."""
+from collections import defaultdict
+from datetime import datetime
+import hashlib,json,re
+from zoneinfo import ZoneInfo
+from ops.cloud.historical_squad_material import SKY
+from ops.cloud.historical_national_sheet import bind,normalized,require
+from squad_pipeline.international_parse import parse_sky
+from squad_pipeline.international_store import digest,evidence,put_appearance
+from squad_pipeline.live_parse import Tree,canon,catalogs
+from squad_pipeline.quality_pipeline import verify_participation
+from squad_pipeline.minute_policy import select
+
+LABELS={
+    **{k:('UEFA Nations League',) for k in ('9806','9807','9808','9809','OFFICIAL_COMPETITION:UEFA_NATIONS_LEAGUE')},
+    **{k:('International Match','International Friendly') for k in ('114','OFFICIAL_COMPETITION:SENIOR_FRIENDLY',
+        'INTERNATIONAL_FRIENDLY','OFFICIAL_COMPETITION:INTERNATIONAL_FRIENDLY')},
+    'OFFICIAL_COMPETITION:UEFA_EURO':('European Championships',),
+    'OFFICIAL_COMPETITION:FIFA_WORLD_CUP':('World Cup Group','World Cup Round','World Cup Quarter','World Cup Semi','World Cup Final'),
+    'OFFICIAL_COMPETITION:FIFA_WCQ_UEFA':('World Cup European Qualifying','World Cup Qualifying - European'),
+    'OFFICIAL_COMPETITION:FIFA_WCQ_CONMEBOL':('World Cup South American Qualifying','World Cup Qualifying - South American')}
+DIRECTORY=re.compile(r'https://www\.skysports\.com/[a-z0-9-]+-results(?:/\d{4}-\d{2}-01)?')
+
+
+def context(db,mid):
+    row=db.execute("""SELECT m.*,h.display_name home,a.display_name away
+        FROM international_matches m JOIN football_teams h ON h.team_key=m.home_team_key
+        JOIN football_teams a ON a.team_key=m.away_team_key WHERE m.match_id=?
+        AND h.team_type='NATIONAL' AND a.team_type='NATIONAL' AND h.level='SENIOR' AND a.level='SENIOR'
+        AND m.match_state IN ('COMPLETED','FINISHED')""",(mid,)).fetchone()
+    if not row or row['duration_minutes'] not in (90,120) or row['competition_key'] not in LABELS:return
+    return dict(row)
+
+
+def routes(db,targets,index,hints):
+    """Never synthesize a provider match id or derive a football result from a URL."""
+    jobs={}
+    for task in targets:
+        mid=task['match']
+        ctx=context(db,mid)
+        if not ctx:continue
+        bound=list(db.execute("""SELECT b.provider_match_id,p.source_url,p.body_sha256,p.payload_json
+            FROM international_match_provider_ids b LEFT JOIN persistent_source_evidence p USING(evidence_id)
+            WHERE b.match_id=? AND b.provider='Sky'""",(mid,)))
+        ids={str(x[0]) for x in bound}
+        if len(ids)>1:continue
+        refs={}
+        for native,url,token,payload in bound:
+            if not url or not SKY.fullmatch(url) or SKY.fullmatch(url)[1]!=str(native):continue
+            refs[url]=dict(url=url,token=token if token in index[0] else None,
+                           certificates=json.loads(payload or '{}').get('team_label_certificates') or {})
+        for item in hints.get(mid,[]):
+            url=item['url']
+            if SKY.fullmatch(url) and SKY.fullmatch(url)[1] in ids and str(item['native']) in ids:
+                refs.setdefault(url,dict(url=url))['token']=item['sha256']
+        for token,records in index[1].items():
+            for url in records:
+                if SKY.fullmatch(url) and SKY.fullmatch(url)[1] in ids and token in index[0]:
+                    refs.setdefault(url,dict(url=url,token=token))
+        jobs[mid]=dict(ctx=ctx,refs=refs,ids=sorted(ids),requests=task['requests'])
+    return jobs
+
+
+def discover(jobs,fetch,read):
+    """Fetch once per URL using the shared review budget, existing cooldowns and saved bytes."""
+    if not jobs:return
+    from squad_pipeline.international_sky_fallback import month_links,directory_team_labels
+    from squad_pipeline.identity_pipeline import variants
+    pending=defaultdict(list)
+    for mid,job in jobs.items():
+        if not job['refs']:
+            for side in ('home','away'):
+                slug=variants(job['ctx'][side])['forms'].get('LATIN_TRANSLITERATION','').replace(' ','-')
+                url='https://www.skysports.com/'+slug+'-results'
+                if slug and DIRECTORY.fullmatch(url):pending[url].append(mid)
+        for url,r in job['refs'].items():
+            if not r.get('token'):r['token']=(fetch(url) or {}).get('sha256')
+    for url,mids in sorted(pending.items(),key=lambda a:-sum(len(jobs[k]['requests']) for k in a[1])):
+        if all(jobs[mid]['refs'] for mid in mids):continue
+        months={jobs[mid]['ctx']['madrid_date'][:7] for mid in mids}
+        pages=[url]
+        for page in pages:
+            ref=fetch(page)
+            if not ref or not ref.get('sha256'):continue
+            raw=read(ref['sha256']).decode('utf-8','replace')
+            if page==url:
+                pages.extend(u for u in month_links(raw,url,months) if DIRECTORY.fullmatch(u) and u!=url)
+            try:
+                labels=directory_team_labels(raw)
+                fixtures=catalogs(raw,'Sky',None,max(months)+'-28')
+            except (ValueError,KeyError,IndexError,TypeError):continue
+            for f in fixtures:
+                dest=f['url']
+                native=f['catalog_provider_id']
+                if not f['catalog_completed'] or not SKY.fullmatch(dest) or SKY.fullmatch(dest)[1]!=native:continue
+                pair=labels.get(native,{})
+                if not all(k in pair for k in ('home','away')):continue
+                for mid in mids:
+                    job=jobs[mid]
+                    ctx=job['ctx']
+                    if job['ids'] and native not in job['ids']:continue
+                    if [canon(ctx[s]) for s in ('home','away')]!=[f['catalog_home'],f['catalog_away']]:continue
+                    if not any(x.casefold() in f['catalog_competition'].casefold() for x in LABELS[ctx['competition_key']]):continue
+                    # Directory years can roll. Require exact year and instant on the match page.
+                    if f['date'][5:] not in {ctx['madrid_date'][5:],ctx['kickoff_utc'][5:10]}:continue
+                    certs={s:dict(pair[s],side=s,provider='Sky',provider_match_id=native,
+                            directory_source_url=page,directory_source_sha256=ref['sha256'],
+                            source_locator='match/'+native+'/'+s) for s in ('home','away')}
+                    job['refs'][dest]=dict(url=dest,token=(fetch(dest) or {}).get('sha256'),certificates=certs)
+
+
+def panel(ctx,ref,raw):
+    token=ref['token']
+    if hashlib.sha256(raw).hexdigest()!=token:raise RuntimeError('SKY_RAW_DIGEST')
+    url=ref['url']
+    native=SKY.fullmatch(url)[1]
+    text=raw.decode()
+    header=Tree(text).root.one('sdc-site-match-header')
+    label=header.one('sdc-site-match-header__detail-fixture').txt()
+    candidates=[x for x in LABELS[ctx['competition_key']] if x.casefold() in label.casefold()]
+    require(len(candidates)==1,'SKY_COMPETITION')
+    score=[s.txt().strip() for s in header.all('sdc-site-match-header__team-score-block')]
+    require(len(score)==2 and all(s.isdigit() for s in score)
+            and '-'.join(score)==re.sub(r'\s+','',ctx['score'] or '').replace(':','-'),'SKY_SCORE')
+    require(header.attrs.get('data-status')=='4' and ctx['duration_minutes']==90
+            and 'extra time' not in label.lower(),'SKY_DURATION_REVIEW')
+    source=dict(provider='Sky',url=url,sha256=token,provider_match_id=native)
+    fixture=dict(ctx,kickoff=ctx['kickoff_utc'],competition_label=candidates[0],level='SENIOR',
+        evidence=dict(match_id=ctx['match_id'],native=native),team_label_certificates=ref.get('certificates',{}))
+    parsed=parse_sky(text,source,fixture)
+    require(parsed['madrid_date']==ctx['madrid_date'] and parsed['duration_minutes']==ctx['duration_minutes'],'SKY_DAY')
+    sides={}
+    for sheet in parsed['sheets']:
+        players=sheet['players']
+        roster={str(p['shirt']):dict(name=p['name'],status=p['participation_status'],minutes=p['derived_minutes']) for p in players}
+        require(sheet['complete_squad'] and len(roster)==len(players) and all(k.isdigit() and int(k)>0 for k in roster)
+                and len({normalized(p['name']) for p in players})==len(players)
+                and all(p['derived_minutes'] is not None for p in players),'SKY_INCOMPLETE_PANEL')
+        sides[sheet['side']]=roster
+    require(set(sides)=={'home','away'},'SKY_SIDES')
+    return source,sides
+
+
+def exclude(db,ctx,source,sides,team,pid,reports):
+    mid=ctx['match_id']
+    day=ctx['madrid_date']
+    require(team in (ctx['home_team_key'],ctx['away_team_key']),'SKY_SIDE')
+    side='home' if team==ctx['home_team_key'] else 'away'
+    # The subject must not be listed on either panel, including known aliases.
+    names={normalized(db.execute('SELECT display_name FROM players WHERE player_id=?',(pid,)).fetchone()[0])}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='verified_name_aliases'").fetchone():
+        names.update(normalized(x[0]) for x in db.execute("SELECT source_name FROM verified_name_aliases WHERE player_id=?",(pid,)))
+    require(not names.intersection(normalized(p['name']) for r in sides.values() for p in r.values()),'POSSIBLE_SHEET_PLAYER')
+    native,peers,distinct=bind(db,team,mid,pid,sides[side],ctx[side],day,reports,
+                              opponent=sides['away' if side=='home' else 'home'])
+    require(db.execute("""SELECT count(DISTINCT player_id) FROM verified_identity_links
+           WHERE provider='FotMob' AND provider_player_id=?""",(native,)).fetchone()[0]==1,'NONUNIQUE_ID')
+    proof=dict(source,location='Final teams/'+side,match_id=mid,team=team,selection=digest(sides),
+               teammates=peers,distinctions=distinct)
+    claim=dict(match_id=mid,player_id=pid,represented_team_key=team,minutes=0,
+               participation_status='NOT_IN_MATCHDAY_SQUAD',evidence_scope='COMPLETE_MATCHDAY_SQUAD',
+               minutes_precision='EXPLICIT_NONPARTICIPATION',verification_status='VERIFIED_FULL_REPORT',
+               revision=1,metadata_json=json.dumps(dict(source_provider='Sky',source=proof),sort_keys=True))
+    require(select([dict(status=claim['participation_status'],minutes=0,provider='Sky')])['accepted'],'MINUTE_POLICY')
+    require(verify_participation(db,mid,dict(claim,provider_player_id=native),proof,day,'BACKFILL')['decision']=='ACCEPT','NATIONAL_QUALITY')
+    eid=evidence(db,proof,'COMPLETE_MATCHDAY_SQUAD','RAW_RESPONSE_VERIFIED')
+    require(put_appearance(db,claim),'UNEXPECTED_EXISTING_APPEARANCE')
+    db.execute('INSERT INTO international_fact_evidence VALUES(?,?,?,?,?,?,?)',
+               (mid,pid,eid,'lineup_and_minutes',json.dumps(claim,sort_keys=True),1,'VERIFIED_SKY_MATCHDAY_EXCLUSION'))
+    require(not put_appearance(db,claim),'NON_IDEMPOTENT_EXCLUSION')
+    return [mid,pid,eid]
+
+
+def replay(db,jobs,requested,held,reports,read):
+    result=[]
+    review=[]
+    reasons={(x[0],x[1]):x[2] for x in held if isinstance(x,(tuple,list)) and len(x)==3 and isinstance(x[1],int)}
+    for mid,job in jobs.items():
+        people=[(team,pid) for (team,m,day),ids in requested.items() if m==mid and day==job['ctx']['madrid_date']
+                for pid in sorted(ids) if reasons.get((m,pid),'').startswith('NO_REPORT_BINDING:')]
+        if not people:continue
+        try:
+            refs=[r for r in job['refs'].values() if r.get('token')]
+            require(len(refs)==1,'SKY_NOT_UNIQUE' if refs else 'SKY_NO_BODY')
+            ref=refs[0]
+            native=SKY.fullmatch(ref['url'])[1]
+            require(not db.execute("""SELECT 1 FROM international_match_provider_ids WHERE provider='Sky'
+                        AND provider_match_id=? AND match_id<>?""",(native,mid)).fetchone(),'SKY_NATIVE_CONFLICT')
+            source,sides=panel(job['ctx'],ref,read(ref['token']))
+        except (ValueError,TypeError,KeyError,IndexError,AttributeError) as exc:
+            review.append([mid,None,str(exc)[:120]])
+            continue
+        for team,pid in people:
+            if db.execute('SELECT 1 FROM international_appearances WHERE match_id=? AND player_id=?',(mid,pid)).fetchone():continue
+            db.execute('SAVEPOINT sky_appearance')
+            try:result.append(exclude(db,job['ctx'],source,sides,team,pid,reports))
+            except (ValueError,TypeError,KeyError,IndexError,AttributeError) as exc:
+                db.execute('ROLLBACK TO sky_appearance')
+                review.append([mid,pid,str(exc)[:120]])
+            finally:db.execute('RELEASE sky_appearance')
+    return result,review
