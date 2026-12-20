@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-20T18:33:09+08:00",
+  "updated_at": "2026-12-20T18:38:07+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261220-002",
   "next_task": "HIST-20261220-002",
@@ -75,15 +75,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261220-002.md",
       "instruction_commit": "eff31d43fcbcdab29fa87ce6a8570efb1c729ca5",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "HIST-20261220-001",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/HIST-20261220-002-v1-001.md",
       "decision": "decisions/20261220-pipeline-review.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "所有者启动后领取。按最新交接核对实际状态，使用精确 CI 通过的修复版单槽验证。拜仁 2024/25 H1 主攻、曼城 2024/25 H2 对照，优先完成第八个单元验收和静态交付，跑通后直接向 24/24 推广。"
+      "next_action": "原版恢复，新版单槽核对完整缺口与已有证据。拜仁 24/25 H1 主攻，曼城 24/25 H2 对照。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261220-001-v1-008.md"
+  "latest_receipt": "receipts/HIST-20261220-002-v1-001.md"
 }
