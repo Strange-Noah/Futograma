@@ -105,8 +105,10 @@ def apply_periods(db,record,obligations):
     result=[]
     for cid in sorted({int(x['unit'].split(':')[0])for x in obligations}):
         provider=record['task']['provider']
-        proofs=list({'DFB':dfb,'FotMob':senior_periods}[provider](db,record,cid))
-        for day in sorted({x['date'] for x in obligations if int(x['unit'].split(':')[0])==cid}):
+        days=sorted({x['date'] for x in obligations if int(x['unit'].split(':')[0])==cid})
+        adapter={'DFB':dfb,'FotMob':senior_periods}[provider]
+        proofs=list(adapter(db,record,cid,days) if provider=='FotMob' else adapter(db,record,cid))
+        for day in days:
             matches=[p for p in proofs if p.effective_from<=day<p.end_exclusive]
             if not matches:continue
             require(len(matches)==1,'OVERLAPPING_REGISTRATION')
@@ -191,7 +193,7 @@ def profile_label(db,pid,native,label,canonical):
                    for other,name in db.execute('SELECT player_id,display_name FROM players'))
 
 
-def senior_periods(db,record,cid):
+def senior_periods(db,record,cid,days=None):
     """Retrospective senior-team intervals only. Never infer a return or a departure."""
     import gzip,base64
     from ops.cloud.historical_match_report import require,Hold
@@ -224,8 +226,13 @@ def senior_periods(db,record,cid):
             end=datetime.datetime.fromisoformat(row['endDate']).date() if row.get('endDate') else None
         except ValueError as e:raise Hold('AMBIGUOUS_SENIOR_PERIOD')from e
         periods.append((start,end,row))
+    targets=None if days is None else {datetime.date.fromisoformat(d) for d in days}
     for start,end,row in periods:
         if row.get('teamId')!=cid:continue
+        # Filter only the tenure being proved. Every competing interval below
+        # still participates, including open loans and the two boundary days.
+        if targets is not None and not any(start<d and (end is None or d<end) for d in targets):
+            continue
         current=end is None
         if current:
             primary=data.get('primaryTeam') or {}

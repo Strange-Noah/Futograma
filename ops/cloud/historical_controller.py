@@ -196,6 +196,26 @@ def dimensions(db):
     return tuple(db.execute('SELECT count(*),count(minutes),sum(minutes) FROM player_match_minutes').fetchone())
 
 
+def admit_fresh_details(candidate,additions,consume_details,fresh_details,available):
+    """Keep club row counters local to the transaction, separate from graded scope."""
+    prior_n=len(additions)
+    with closing(sqlite3.connect(candidate)) as db,db:
+        db.row_factory=sqlite3.Row
+        db.execute('PRAGMA foreign_keys=ON')
+        db.execute('BEGIN')
+        pre_admission_counts=dimensions(db)
+        size=db.execute('SELECT COUNT(*) FROM matches').fetchone()[0]
+        consume_details(db,{k:v for k,v in fresh_details.items() if k not in available})
+        new=additions[prior_n:]
+        delta=[sum(v['new_player_match_rows'] for v in new),
+               sum(v['numeric_rows']+v['unused_verified'] for v in new),sum(v['minutes'] for v in new)]
+        last=dimensions(db)
+        check(db.execute('SELECT COUNT(*) FROM matches').fetchone()[0]==size+len(new)
+              and [last[i]-pre_admission_counts[i] for i in range(3)]==delta,'IMMEDIATE_ADMISSION_DIFFERENCE')
+        check(not db.execute('PRAGMA foreign_key_check').fetchone(),'ADMISSION_FOREIGN_KEY')
+    return new,delta,last
+
+
 def has_pending(state):
     """Report and profile adapters reconstruct work from their own retained inputs."""
     sources=state.get('pending_sources',{})
@@ -448,18 +468,25 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         if not evidence:return Result('BLOCKED',details=dict(reason='NO_VERIFIED_DIRECTORY_LINK'))
         additions=[]
         errors=[]
+        held=[]
         for v in evidence:
             if v['status']!='FOUND':continue
-            db.execute('SAVEPOINT adapter')
-            try:additions.extend(apply_periods(db,v,items))
-            except Hold as e:
-                db.execute('ROLLBACK TO adapter')
-                if 'CONFLICT' in str(e) or 'OVERLAPPING' in str(e):raise
-                errors.append(str(e))
-            finally:db.execute('RELEASE adapter')
+            # A held date must not roll back verified facts on unrelated dates.
+            for unit,day in sorted({(x['unit'],x['date']) for x in items}):
+                db.execute('SAVEPOINT adapter')
+                try:additions.extend(apply_periods(db,v,[dict(unit=unit,date=day)]))
+                except Hold as e:
+                    db.execute('ROLLBACK TO adapter')
+                    errors.append(str(e))
+                    held.append(dict(unit=unit,date=day,reason=str(e),source=v.get('sha256')))
+                finally:db.execute('RELEASE adapter')
         events.extend(additions)
-        return Result('DONE' if additions else 'RETRY' if any(v['status']=='RETRY'for v in evidence)else 'EXHAUSTED',
-                      facts=len(additions),details=dict(events=additions,holds=errors,records=[v['status']for v in evidence]))
+        severe=next((e for e in errors if 'CONFLICT' in e),None)
+        blocker=severe or next((e for e in errors if 'OVERLAPPING' in e),None)
+        status=('CONFLICT' if severe else 'BLOCKED' if blocker else 'DONE' if additions else
+                'RETRY' if any(v['status']=='RETRY'for v in evidence) else 'EXHAUSTED')
+        return Result(status,facts=len(additions),details=dict(events=additions,holds=errors,
+            held_dates=held,reason=blocker,records=[v['status']for v in evidence]))
     def transfer(t):
         from ops.cloud.historical_membership import close_exact
         hold=material[t['task_id']]
@@ -1031,21 +1058,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     # Do not promote a changed row on its pre-insert counts or old audit inputs.
     fresh_details=catalogues.retained_details(work/'hops')
     if fresh_details:
-        prior_n=len(additions)
-        with closing(sqlite3.connect(candidate)) as db,db:
-            db.row_factory=sqlite3.Row
-            db.execute('PRAGMA foreign_keys=ON')
-            db.execute('BEGIN')
-            baseline=dimensions(db)
-            size=db.execute('SELECT COUNT(*) FROM matches').fetchone()[0]
-            consume_details(db,{k:v for k,v in fresh_details.items() if k not in available})
-            new=additions[prior_n:]
-            delta=[sum(v['new_player_match_rows'] for v in new),
-                   sum(v['numeric_rows']+v['unused_verified'] for v in new),sum(v['minutes'] for v in new)]
-            last=dimensions(db)
-            check(db.execute('SELECT COUNT(*) FROM matches').fetchone()[0]==size+len(new)
-                  and [last[i]-baseline[i] for i in range(3)]==delta,'IMMEDIATE_ADMISSION_DIFFERENCE')
-            check(not db.execute('PRAGMA foreign_key_check').fetchone(),'ADMISSION_FOREIGN_KEY')
+        new,delta,last=admit_fresh_details(candidate,additions,consume_details,fresh_details,available)
         if new:
             first=tuple(first[i]+delta[i] for i in range(3))
             inspect(candidate)

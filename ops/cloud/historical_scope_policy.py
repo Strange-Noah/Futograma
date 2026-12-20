@@ -166,7 +166,8 @@ def friendly_review(db,row,key):
         m.home_team_key,m.away_team_key,h.display_name,a.display_name,h.level,a.level
         FROM international_matches m JOIN football_teams h ON m.home_team_key=h.team_key
         JOIN football_teams a ON m.away_team_key=a.team_key WHERE m.match_id=?""",(mid,)).fetchone()
-    require(match and match[0]==day and match[1] in ('INTERNATIONAL_FRIENDLY','OFFICIAL_COMPETITION:INTERNATIONAL_FRIENDLY')
+    require(match and match[0]==day and match[1] in ('INTERNATIONAL_FRIENDLY','OFFICIAL_COMPETITION:INTERNATIONAL_FRIENDLY',
+            'OFFICIAL_COMPETITION:SENIOR_FRIENDLY')
             and match[2] in ('FINISHED','COMPLETED') and list(match[8:])==['SENIOR','SENIOR']
             and row['date']==day and row['target_match']==mid and str(pid)==row['player']
             and row['team_key']==team and team in match[4:6] and row['side']==('home' if team==match[4] else 'away')

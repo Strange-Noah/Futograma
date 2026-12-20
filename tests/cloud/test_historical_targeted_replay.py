@@ -146,6 +146,23 @@ class CareerWindows(unittest.TestCase):
 
 
 class OperationalReceipts(unittest.TestCase):
+    def test_scope_baseline_survives_club_detail_admission(self):
+        prior={'unit':dict(missing=[['MANAGEMENT_INTERVAL',1]],conflicts=[])}
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'test.sqlite'
+            db=sqlite3.connect(path)
+            db.executescript('CREATE TABLE matches(id);CREATE TABLE player_match_minutes(minutes);'
+                             'INSERT INTO player_match_minutes VALUES(10);')
+            db.close()
+            additions=[]
+            def consume(conn,items):
+                self.assertEqual(items,{'fresh':True})
+                conn.executescript('INSERT INTO matches VALUES(1);INSERT INTO player_match_minutes VALUES(80);')
+                additions.append(dict(new_player_match_rows=1,numeric_rows=1,unused_verified=0,minutes=80))
+            _,delta,counts=ctl.admit_fresh_details(path,additions,consume,{'fresh':True,'old':True},{'old':True})
+            self.assertEqual((delta,counts),([1,1,80],(2,2,90)))
+            self.assertEqual(ctl.workload_delta(prior,prior)['missing']['before'],1)
+
     def test_exact_delta_preserves_multiplicity_and_retired_units(self):
         old=dict(a=dict(missing=[['X',1],['X',1],['Y',2]],conflicts=[['Z',3]]),
                  archived=dict(missing=[['X',4]],conflicts=[]))
