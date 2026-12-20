@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-21T02:13:48+08:00",
+  "updated_at": "2026-12-21T02:31:25+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261221-001",
   "next_task": "HIST-20261221-001",
@@ -103,13 +103,13 @@
       "instruction_commit": "ee3f8e9c52daedc3d78aee62af17dc9e9dcd7250",
       "status": "RUNNING",
       "supersedes": "HIST-20261220-003",
-      "latest_receipt": "receipts/HIST-20261221-001-v1-002.md",
+      "latest_receipt": "receipts/HIST-20261221-001-v1-003.md",
       "decision": "decisions/20261221-matrix-production.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "跟进已发批次，完成后再按实际头登记修复版并全矩阵回放。"
+      "next_action": "后两槽零增量。登记已通过 878 项测试的修复版并接续全矩阵，原请求已消费。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261221-001-v1-002.md"
+  "latest_receipt": "receipts/HIST-20261221-001-v1-003.md"
 }
