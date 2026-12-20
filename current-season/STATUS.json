@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-20T06:18:35+08:00",
+  "updated_at": "2026-12-20T16:17:12+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261220-002",
   "next_task": "CUR-20261220-002",
@@ -126,7 +126,8 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "核查余项和赛历，待现有自然生产后按实测验收。"
+      "next_action": "首次自然补录已核，按 002 原范围复核正式差集及恢复、传输字节，推进 Pages 匹配版本和公网验收，继续余项。",
+      "checkpoint_review": "decisions/20261220-natural-backfill-review.md"
     }
   },
   "latest_receipt": "receipts/CUR-20261220-002-v1-002.md",
