@@ -31,18 +31,61 @@ def action():
     return 'https://github.com/'+os.environ['GITHUB_REPOSITORY']+'/actions/runs/'+os.environ['GITHUB_RUN_ID']
 
 
+def partition_profiles(history,rows,snapshots):
+    """Archived inputs remain in evidence but cannot create undated holds in other units."""
+    retired=Counter()
+    active=[]
+    for profile in history:
+        k=profile.get('unit')
+        if (k and rows.get(k,{}).get('data_accepted') and snapshots.get(k,{}).get('sha256')):
+            retired[k]+=1
+        else:active.append(profile)
+    return active,dict(retired)
+
+
+def directory_cache(root,prior):
+    if prior.get('control_folder') and prior.get('sidecars',{}).get('directory.json'):
+        base=root.resolve()
+        path=(base/prior['control_folder']/'directory.json').resolve()
+        token=prior['sidecars']['directory.json']
+    elif prior.get('dfb_directory'):
+        base=(ROOT/'.cloud').resolve()
+        ref=prior['dfb_directory']
+        path=(ROOT/ref['path']).resolve()
+        token=ref['sha256']
+    else:
+        return {}
+    check(path.is_relative_to(base) and path.name=='directory.json' and sha(path)==token,
+          'DFB_DIRECTORY_CHANGED')
+    return load(path)
+
+
 def acquire(db,groups,source,work,root,prior):
+    import time
     cache={}
     for ref in [source.get('profiles'),prior.get('profiles')]:
         if not ref:continue
         path=(root/ref['path']).resolve()
         check(path.is_relative_to(root.resolve()) and sha(path)==ref['sha256'],'PROFILE_ARCHIVE_CORRUPT')
         cache.update(load(path))
+    cache.update(directory_cache(root,prior))
     service=SourceService(EvidenceStore(work/'profiles'),'federation-directory',{'datencenter.dfb.de'},max_calls=6,max_bytes=4000000)
     for entry in profile_tasks(db,groups):
-        if entry['native'] in cache and cache[entry['native']]['status']!='RETRY':continue
+        old=cache.get(entry['native'])
+        if old:
+            check(old['task']['player']==entry['player'] and old['task']['native']==entry['native'],
+                  'DFB_DIRECTORY_IDENTITY')
+            if old['status']!='RETRY':continue
+            if old.get('attempts',0)>=3 or old.get('retry_after',0)>time.time():continue
         if service.client.calls>=5 or prior.get('fault_run')==os.environ['GITHUB_RUN_ID']:break
+        before=len(service.client.records)
         item=fetch_profile(service,entry)
+        from ops.cloud.historical_queue import transport_count
+        sent=transport_count(service.client.records[before:])
+        item['attempts']=(old or {}).get('attempts',0)+int(bool(sent))
+        if item['status']=='RETRY':
+            if item['attempts']>=3:item['status']='EXHAUSTED'
+            elif sent:item['retry_after']=int(time.time())+3600
         cache[entry['native']]=item
         if item.get('reason') in ('ROBOTS_DISALLOWED','403','429','BYTE_BUDGET'):break
     return cache,service.client.calls
@@ -245,12 +288,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             # Put the nearest eligible unit first, sharing its profiles across dates.
             from ops.cloud import historical_allocation as pool
             distances={k:sum(v['national']['missing'].values()) for k,v in prior.get('plans',{}).items()}
-            def profile_priority(pid):
-                demand=remaining_profiles[pid]
-                units={x['unit'] for x in demand}
-                distance=min((distances.get(k,10000) for k in units),default=10000)
-                return (distance,-sum(distances.get(x['unit'])==distance for x in demand),-len(units),-len(demand),pid)
-            ordered_profiles=sorted(remaining_profiles,key=profile_priority)
+            ordered_profiles=pool.profile_order(remaining_profiles,distances)
             service.profile_limit=slots['profile']
             limited={pid:remaining_profiles[pid] for pid in ordered_profiles[:10]}
             recovered,batches=profile_batches(conn,limited,source.get('directory_archives',{}),
@@ -485,7 +523,9 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             from ops.cloud.historical_scope_policy import review_index
             config['scope_reviews']=review_index(sources['national'],base,work)
         scope={key:freeze for key,freeze in freezes.items() if key in rows and not rows[key]['data_accepted']}
-        observed=nt.produce(db,verified,scope,history)
+        active_history,retired=partition_profiles(history,rows,handoff['accepted_snapshots'])
+        observed=nt.produce(db,verified,scope,active_history)
+        observed['archived_profile_inputs']=retired
         routed={**prior.get('reviewed_sources',{}),**exceptional['by_url']}
         zones=sources.get('national',{}).get('venue_zones',{})
         careers=[record for record in history if record.get('kind')=='career']
@@ -503,7 +543,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         config['annual_refs']=nt.annual_refs(db,national_requests,exceptional['by_url'],capture)
         national_matches,national_delta,national_minutes=nt.increment(db,prior_national)
         check(national_delta==len(recovered_national)+len(observed['accepted']),'NATIONAL_ROW_DIFFERENCE')
-        replay=nt.produce(db,verified,scope,history)
+        replay=nt.produce(db,verified,scope,active_history)
         again=nt.consume_children(db,directory_diff,routed,capture,zones,scope,careers)
         check(not any(x['status']=='BOUND' for x in again) and not replay['accepted'] and nt.increment(db,prior_national)==[national_matches,national_delta,national_minutes],
               'NON_IDEMPOTENT_NATIONAL_REPLAY')
@@ -1172,6 +1212,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     if current!=initial:
         # All bodies now accompany the candidate. Retain earlier independently addressable source sets as well.
         state['source_sets']=prior_sets
+        state['dfb_directory']=dict(path=str((work/'directory.json').relative_to(ROOT)),
+                                    sha256=sha(work/'directory.json'))
     if current==initial:
         extra=historical_inputs.retain(store,receipt.release_id,work,ledger,hopstore)
         state['source_sets']=prior_sets+([extra] if extra and extra not in prior_sets else [])

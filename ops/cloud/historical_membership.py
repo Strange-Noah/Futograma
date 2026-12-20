@@ -234,10 +234,25 @@ def senior_periods(db,record,cid):
         require(str(row.get('participantId'))==native and row.get('teamGender')=='male' and row.get('hasUncertainData')is False
                 and row.get('active') is current and str(row.get('appearances','')).isdigit() and int(row['appearances'])>0
                 and start<end<=datetime.date.fromisoformat(record['observed'][:10]),'AMBIGUOUS_SENIOR_PERIOD')
-        require(not any(a<end and (not b or b>start)and x is not row for a,b,x in periods),'OVERLAPPING_CLUB_PERIOD')
-        # Exclude the transition dates, including an ambiguous contract end.
-        yield MembershipEvidence(pid,cid,'FIRST_TEAM',(start+datetime.timedelta(days=1)).isoformat(),
-                                 end.isoformat(),record['url'],record['sha256'])
+        # Retain only dates strictly inside the documented spell and outside
+        # every competing spell, including both of its transition days.
+        step=datetime.timedelta(days=1)
+        spans=[(start+step,end)] if start+step<end else []
+        for a,b,other in periods:
+            if other is row:continue
+            require(b is None or b>=a,'AMBIGUOUS_SENIOR_PERIOD')
+            keep=[]
+            for lo,hi in spans:
+                if a>=hi or (b is not None and b<lo):
+                    keep.append((lo,hi))
+                    continue
+                if lo<a:keep.append((lo,a))
+                if b is not None and b<hi-step:keep.append((b+step,hi))
+            spans=keep
+        require(spans,'OVERLAPPING_CLUB_PERIOD')
+        for lo,hi in spans:
+            yield MembershipEvidence(pid,cid,'FIRST_TEAM',lo.isoformat(),hi.isoformat(),
+                                     record['url'],record['sha256'])
 
 
 def registered_profiles(db,groups,assets,store,work,service):

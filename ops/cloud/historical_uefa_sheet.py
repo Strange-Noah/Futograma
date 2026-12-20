@@ -29,6 +29,16 @@ def sheet(cells,home):
             anchors=[z for z,_ in numbers if abs(z-y)<=1]
             if re.match(r'^\d{1,2}(?:\s|$)',s) and (30<=x<=49 if home else 435<=x<=463):
                 require(len(anchors)==1,'UNPARSED_SHIRT')
+            if (home and 170<=x<180 and re.fullmatch(r'\d{1,2}\s+\D+',s)
+                    and sum(265<=a<=275 and b==y and t=='Y' for a,b,t in cells)==1):
+                # A yellow-card caption can extend into the team column.
+                # Require a separate name on this row and an exact roster witness.
+                shirt,name=s.split(None,1)
+                if (len(anchors)==1 and any(50<=a<160 and abs(b-anchors[0])<=1 and t[0].isalpha()
+                       for a,b,t in cells) and sum(n==shirt for _,n in numbers)==1):
+                    line=next(b for b,n in numbers if n==shirt)
+                    witness=' '.join(t for a,b,t in sorted(cells) if 50<=a<170 and abs(b-line)<=1)
+                    if line!=anchors[0] and normalized(name)==normalized(witness):continue
             if len(anchors)==1:rows[anchors[0]].append((x,s))
     players={}
     for y,parts in sorted(rows.items()):
@@ -102,6 +112,28 @@ def image_rosters(page):
     return result
 
 
+def ordered_header(data):
+    teams=[]
+    scores=[]
+    for home,score_x in ((True,24),(False,547)):
+        region=[(x,y,s) for x,y,s in data if (x<190 if home else x>350)]
+        names=sorted((x,s) for x,y,s in region if y==175 and s[0].isalpha())
+        marks=[x for x,y,s in region if y==172 and s=='\u0307']
+        # The combining dot is emitted as a separate glyph at the start of
+        # the second run. Never join independent names or cross the centre.
+        if (len(names)==2 and marks==[names[1][0]] and names[0][1].endswith('i')
+                and names[1][1].islower() and 0<names[1][0]-names[0][0]<=60):
+            names=[(names[0][0],names[0][1]+names[1][1])]
+        else:
+            require(not marks,'REPORT_HEADER')
+        values=[(y,int(s)) for x,y,s in data if x==score_x and 210<=y<=244 and s.isdigit()]
+        require(len(names)==len(values)==1,'REPORT_HEADER')
+        teams.append(names[0][1])
+        scores.extend(values)
+    require(abs(scores[0][0]-scores[1][0])<=2 and normalized(teams[0])!=normalized(teams[1]),'REPORT_HEADER')
+    return teams,[value for _,value in scores]
+
+
 def parse(pages):
     data=pages[0]['text']
     if any(x==44 and 480<=y<=510 and s=='Coach:' for x,y,s in data):
@@ -114,9 +146,8 @@ def parse(pages):
                 sides={},status='REVIEW_EVENT_LAYOUT')
     for side in ('home','away'):
         result['sides'][side]=sheet(data,side=='home')
-    teams=[s for x,y,s in sorted(data) if y==175 and (x<180 or x>395) and s[0].isalpha()]
-    scores=[int(s) for x,y,s in sorted(data) if x in (24,547) and 210<=y<=244 and s.isdigit()]
-    require(len(teams)==2 and len(scores)==2 and duration,'REPORT_HEADER')
+    teams,scores=ordered_header(data)
+    require(duration,'REPORT_HEADER')
     result.update(teams=teams,score=scores,time=report_time(data),events={})
     for side,roster in result['sides'].items():
         swaps=substitutions(pages,side=='home',roster)

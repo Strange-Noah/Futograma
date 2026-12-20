@@ -84,6 +84,11 @@ def distribute(previous,limit,windows,profiles,reports):
     available=limit-floor
     official=min(available,2+min(windows,3)) if reports else 0
     people=min(available-official,3 if reports else 5) if profiles else 0
+    # Split only the unclaimed part of the existing shared ceiling. A typical
+    # redirected profile needs two hops in addition to the first robots lookup.
+    if not due:
+        if profiles:people=available-official
+        elif reports:official=available
     return dict(profile=people,review=people+official,routine=limit-people-official,
                 total=limit,waiting=len(due),windows=windows)
 
@@ -91,3 +96,14 @@ def distribute(previous,limit,windows,profiles,reports):
 def detail_priority(base,kind,windows):
     # Cap the adjustment. Ordinary age and retry rules remain in force.
     return base-(min(18,2*windows) if kind=='ACQUIRE_SOURCE' else 0)
+
+
+def profile_order(work, distances):
+    """Prioritize distinct dated management gaps before speculative surveys."""
+    def priority(pid):
+        demand=work[pid]
+        dates={(x['unit'],x['date']) for x in demand if x.get('player') is not None}
+        units={x['unit'] for x in demand}
+        distance=min((distances.get(k,10000) for k in units),default=10000)
+        return (-len(dates),distance,-len(units),pid)
+    return sorted(work,key=priority)

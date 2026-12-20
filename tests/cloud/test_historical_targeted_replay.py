@@ -64,13 +64,19 @@ class TextSheet(unittest.TestCase):
                  patch.object(sheets,'substitutions',return_value=[]),patch.object(sheets,'dismissals',return_value=[]):
                 parsed=sheets.parse([dict(text=data)])
                 self.assertEqual(parsed['teams'],['Türkiye','Beta Club'])
+                self.assertEqual(sheets.ordered_header(data[:5]+[(547,221,'2')])[1],[1,2])
                 for wrong in (data[1:],data+[(412,175,'Another')],data[:-4]+data[-3:],
                               data+[(24,220,'0')], [v for v in data if v[0]!=away]):
                     with self.assertRaises(ValueError):sheets.parse([dict(text=wrong)])
 
     def test_card_annotation_does_not_erase_roster(self):
         cells=[(30,490,'Coach:')]+[(32,240+i*10,str(i+1)+' Player') for i in range(12)]
-        note=(179,280,'5 Other Player')
+        cells.remove((32,280,'5 Player'))
+        cells.extend([(32,280,'5'),(56,280,'Player')])
+        cells.remove((32,250,'2 Player'))
+        cells.extend([(32,250,'2'),(56,250,'Other Player')])
+        note=(179,280,'2 Other Player')
+        with self.assertRaises(ValueError):sheets.sheet(cells+[(179,280,'2 Unknown'),(271,280,'Y')],True)
         with self.assertRaises(ValueError):sheets.sheet(cells+[note],True)
         self.assertEqual(sheets.sheet(cells+[note,(271,280,'Y')],True),sheets.sheet(cells,True))
 
