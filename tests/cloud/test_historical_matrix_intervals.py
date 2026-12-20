@@ -30,6 +30,20 @@ class HistoryIntervals(unittest.TestCase):
         db.execute("INSERT INTO player_match_minutes VALUES(3,33,12,90,'STARTER')")
         self.assertFalse(member.club_anchors(db,33,11,'2025-03-15'))
 
+    def test_only_separable_bench_rows_can_remain_outside_a_full_ledger(self):
+        from ops.cloud.historical_match_report import project_panel
+        panel=[dict(name='Player '+str(n),shirt=str(n),role='starters' if n<=11 else 'bench',
+                    status='STARTER' if n<=11 else 'SUBSTITUTE_USED',derived_minutes=75 if n==1 else
+                    90 if n<=11 else 15) for n in range(1,13)]
+        observed=[(int(p['shirt']),p['role'],p['name'],int(p['shirt'])) for p in panel]
+        proof={}
+        self.assertEqual(project_panel(panel,observed[:-1],proof),panel[:-1])
+        self.assertEqual(proof['panel_exception']['total'],990)
+        self.assertEqual(proof['panel_exception']['entries'][0]['derived_minutes'],15)
+        for bad in [observed[1:],observed+[observed[0]],observed[:-1]+[observed[0]],
+                    observed[:-1]+[(12,'bench','Player 12',9)]]:
+            with self.assertRaises(Hold):project_panel(panel,bad,{})
+
     def test_long_gap_requires_an_unbroken_career_interval_and_distinct_matches(self):
         from datetime import date
         db=sqlite3.connect(':memory:')
@@ -317,6 +331,14 @@ class SpecialClocks(unittest.TestCase):
                                  derived_minutes=7,provider_key=77)],events=[])
         with self.assertRaisesRegex(Hold,'DFL_EXTRA_IDENTITY'):official.bind_roster(db,'m',1,src,sheet)
         sheet['events'].append(dict(type='sub',provider_key=77))
+        from copy import deepcopy
+        wider=deepcopy(sheet)
+        wider['players'].append(dict(name='Third Player',role='bench',status='UNUSED_SUBSTITUTE',
+                                     shirt=9,derived_minutes=0,provider_key=78))
+        expanded=dict(src)
+        official.bind_roster(db,'m',1,expanded,wider)
+        self.assertEqual([p['provider_key'] for p in expanded['unlinked_unused_panel']],[78])
+        self.assertEqual([p['provider_key'] for p in expanded['panel_exception']['entries']],[77])
         official.bind_roster(db,'m',1,src,sheet)
         self.assertEqual(src['panel_exception']['total'],90)
         self.assertEqual(src['panel_exception']['entry']['derived_minutes'],7)

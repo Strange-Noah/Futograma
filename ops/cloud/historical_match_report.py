@@ -122,6 +122,32 @@ def ledger(cells,icons,side,match,roster):
     return sorted(events,key=lambda x:x['clock']['base'])
 
 
+def project_panel(players,observed,proof):
+    """Project a complete checked ledger onto the stored side. Never infer a missing row."""
+    require(len(players)>=len(observed) and sum(p['role']=='starters' for p in players)==11,
+            'PANEL_OBSERVATION_COUNT')
+    by_shirt={str(p['shirt']):p for p in players}
+    require(len(by_shirt)==len(players) and all(k.isdigit() and int(k)>0 for k in by_shirt),'PANEL_SHIRTS')
+    require(len({normalized(p['name']) for p in players})==len(players),'PANEL_NAMES')
+    used=set()
+    for pid,role,name,number in observed:
+        require(pid is not None and name,'PANEL_ID_REQUIRED')
+        entry=only((p for p in players if p['role']==role and normalized(p['name'])==normalized(name)
+                    and (number in (None,'') or str(number)==str(p['shirt']))),'PANEL_ROLE_NAME_NUMBER')
+        key=str(entry['shirt'])
+        require(key not in used,'PANEL_DUPLICATE')
+        used.add(key)
+    outside=[p for k,p in by_shirt.items() if k not in used]
+    if outside:
+        require(all(p['role']=='bench' and p['status'] in ('UNUSED_SUBSTITUTE','SUBSTITUTE_USED')
+                    and type(p['derived_minutes']) is int and p['derived_minutes']>=0 for p in outside),
+                'PANEL_STARTER_OR_UNKNOWN_OUTSIDE')
+        proof['panel_exception']=dict(reason='BENCH_OUTSIDE_OBSERVATIONS',
+            total=sum(p['derived_minutes'] for p in players),
+            entries=[{k:p[k] for k in ('shirt','name','status','derived_minutes')} for p in outside])
+    return [p for p in players if str(p['shirt']) in used]
+
+
 def read_side(db,mid,club,proof,raw):
     if hashlib.sha256(raw).hexdigest()!=proof['report_sha256']:
         raise ValueError('RETAINED_REPORT_DIGEST_CONFLICT')
@@ -143,10 +169,19 @@ def read_side(db,mid,club,proof,raw):
             require(any('Full Time Report' in s for x,y,s in pages[0]['text'] if y<131),'REPORT_HEADER')
             parsed=parse(pages)
             require(parsed['duration']==120 and parsed['score']==list(score_fields(match['result']).values()),'MATCH_RESULT')
-            players=club_side(parsed['sides'][side],roster)
+            ledger=parsed['sides'][side]
+            by_number={str(k):v for k,v in roster.items()}
+            require(len(by_number)==len(roster),'ROSTER_SHIRT_COLLISION')
+            if set(ledger)!=set(by_number):
+                panel=[dict(v,shirt=k,derived_minutes=v['minutes']) for k,v in ledger.items()]
+                selected=project_panel(panel,[(r['player_id'],r['role'],r['source_name'],r['shirt_number'])
+                                              for r in observed],proof)
+                ledger={p['shirt']:ledger[p['shirt']] for p in selected}
+            players=club_side(ledger,by_number)
             source=dict(provider='UEFA',url=proof['report_url'],sha256=proof['report_sha256'],duration=120,
                 provider_match_id=key,side=side,events=parsed['events'][side],complete_events=True,
                 minute_convention='REGULATION_AND_EXTRA_TIME_EXCLUDING_SHOOTOUT',scope='EXISTING_IDENTITY_BOUND_ROWS_ONLY')
+            if proof.get('panel_exception'):source['panel_exception']=proof['panel_exception']
             return dict(players=players),source
         except (ValueError,KeyError,IndexError) as exc:raise Hold('FULL_REPORT:'+str(exc)) from exc
     if len(pdf.pages)==1 and round(pdf.pages[0].mediabox.width)==595:

@@ -519,7 +519,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         if p.get('panel_exception') and delta:
             item['panel_exception']=p['panel_exception']
             track.setdefault('panel_exceptions',{}).setdefault(mid,{})[str(club)]=dict(
-                source=p['sha256'],issue=p['panel_exception'],state='OPEN')
+                source=p.get('report_sha256') or p['sha256'],issue=p['panel_exception'],state='OPEN')
         if delta:
             item['player_facts']=[[str(pid),minutes,db.execute(
                 'SELECT participation_status FROM player_match_minutes WHERE match_id=? AND club_id=? AND player_id=?',
@@ -1059,6 +1059,10 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 return Result('CONFLICT' if 'CONFLICT' in str(e) else 'BLOCKED',details=dict(reason=str(e)))
         changes.append(dict(match=mid,club=cid,provider=src['provider'],via='DIRECTORY',proof=src['sha256'],
                             rows=len(delta),minutes=sum(v for _,v in delta)))
+        if delta and src.get('panel_exception'):
+            changes[-1]['panel_exception']=src['panel_exception']
+            track.setdefault('panel_exceptions',{}).setdefault(mid,{})[str(cid)]=dict(
+                source=src['sha256'],issue=src['panel_exception'],state='OPEN')
         return Result(facts=len(delta),details=changes[-1])
     with closing(sqlite3.connect(candidate))as scan:
         from squad_pipeline.source_interface import SourceRequest

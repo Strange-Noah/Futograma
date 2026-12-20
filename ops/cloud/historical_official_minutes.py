@@ -202,12 +202,13 @@ def bind_roster(db,mid,club,source,sheet):
             source['unlinked_unused_panel']=[p for p in extras if not p['derived_minutes']]
             active=[p for p in extras if p['derived_minutes']]
             if active:
-                require(len(active)==1 and len(extras)==1 and
-                        len({str(p['shirt']) for p in sheet['players']})==len(sheet['players'])
-                        and len({normalized(p['name']) for p in sheet['players']})==len(sheet['players'])
-                        and any(e['type']=='sub' and e['provider_key']==active[0]['provider_key']
-                                for e in sheet['events']),'DFL_EXTRA_IDENTITY')
-                source['panel_exception']=dict(reason='DFL_ACTIVE_OUTSIDE_ROSTER',entry=active[0],
+                require(all(sum(e['type']=='sub' and e['provider_key']==p['provider_key']
+                                for e in sheet['events'])==1 for p in active),'DFL_EXTRA_IDENTITY')
+                require(len({str(p['shirt']) for p in sheet['players']})==len(sheet['players']),
+                        'DFL_DUPLICATE_SHIRT')
+                require(len({normalized(p['name']) for p in sheet['players']})==len(sheet['players']),
+                        'DFL_DUPLICATE_NAME')
+                source['panel_exception']=dict(reason='DFL_ACTIVE_OUTSIDE_ROSTER',entry=active[0],entries=active,
                     total=sum(p['derived_minutes'] for p in sheet['players']))
             sheet['players']=[p for p in sheet['players'] if p not in extras]
     require(len(rows)==len(sheet['players']),'OFFICIAL_PANEL_SIZE')

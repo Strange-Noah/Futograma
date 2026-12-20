@@ -73,6 +73,7 @@ def match_side(db,mid,club,source,body):
                 and instant(uk_datetime(header.one('sdc-site-match-header__detail-time').txt()))==instant(match['kickoff']),'HEADER_CONFLICT')
         bound=any(json.loads(x[0]).get('sha256')==source['sha256'] and json.loads(x[0]).get('source_identity_verified')
                     for x in db.execute("select evidence_json from canonical_fixture_sources where match_id=? and domain='CLUB' and provider='Sky'",(mid,)))
+        request=source
         meta=dict(source,path=source.get('path'),response_timestamp=source.get('acquired_at'),http_status=source.get('http_status'))
         if not bound:
             from ops.cloud.historical_squad_material import SKY,ordered
@@ -93,8 +94,13 @@ def match_side(db,mid,club,source,body):
         selected=only((s for s in sheets if s['club_id']==club),'SHEET_SCOPE')
         require(selected['complete_events'] and not selected['issues'] and any(e['type']=='sub-on' for e in selected['events']),'INCOMPLETE_EVENTS')
         roster=list(db.execute('SELECT player_id,role,source_name,shirt_number FROM squad_observations WHERE club_id=? AND match_id=?',(club,mid)))
-        players=bound_panel(selected['players'],roster)
-        require(sum(x['derived_minutes']for x in players)==990,'TEAM_TOTAL_REVIEW')
+        full=selected['players']
+        require(sum(x['derived_minutes']for x in full)==990,'TEAM_TOTAL_REVIEW')
+        if len(full)!=len(roster):
+            from ops.cloud.historical_match_report import project_panel
+            full=project_panel(full,roster,request)
+            if request.get('panel_exception'):source['panel_exception']=request['panel_exception']
+        players=bound_panel(full,roster)
         source=dict(source,events=selected['events'],complete_events=True)
     else:
         raise Hold('NO_SUPPORTED_RETAINED_ADAPTER')
