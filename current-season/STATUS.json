@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-20T17:41:21+08:00",
+  "updated_at": "2026-12-20T17:53:21+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261220-004",
   "next_task": "CUR-20261220-004",
@@ -151,16 +151,16 @@
       "instruction_commit": "e69ea460466e6dc94c57144e5e9260b06e7fb25b",
       "status": "RUNNING",
       "supersedes": "CUR-20261220-003",
-      "latest_receipt": "receipts/CUR-20261220-004-v1-001.md",
+      "latest_receipt": "receipts/CUR-20261220-004-v1-002.md",
       "decision": "decisions/20261220-pages-interface-compatibility.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "隔离重验当前与前版、传输字节、前端兼容规则及 A–D 证据。"
+      "next_action": "继续旧阵容原件、来源关联、共享身份和赛历复核。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261220-004-v1-001.md",
+  "latest_receipt": "receipts/CUR-20261220-004-v1-002.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
