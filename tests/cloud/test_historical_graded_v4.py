@@ -167,6 +167,19 @@ class GradedCoverage(unittest.TestCase):
         self.assertFalse(p['sets']['callups'])
         self.assertEqual(self.db.execute('SELECT count(*) FROM international_appearances').fetchone()[0],0)
 
+    def test_verified_senior_friendly_label_keeps_all_matchday_gates(self):
+        self.fixture()
+        self.db.execute("UPDATE international_matches SET competition_key='OFFICIAL_COMPETITION:SENIOR_FRIENDLY'")
+        reviewed=self.proof(self.report)
+        self.assertEqual(len(reviewed['coverage']['friendly_reviews']),1)
+        self.assertFalse(reviewed['conflicts'])
+        self.assertIn(['INDEPENDENT_TEAM_CALENDAR','A'],reviewed['missing'])
+        for change in (dict(side='away'),dict(score='1-1'),dict(scope='PRELIMINARY')):
+            self.assertTrue(self.proof(dict(self.report,**change))['conflicts'])
+        self.db.execute("UPDATE football_teams SET level='U21' WHERE team_key='B'")
+        self.assertTrue(self.proof(self.report)['conflicts'])
+        self.assertEqual(self.db.execute('SELECT count(*) FROM international_appearances').fetchone()[0],0)
+
     def test_friendly_cannot_hide_selection_or_ambiguity(self):
         self.fixture()
         for change in (dict(bench=[]),dict(xi=self.report['xi'][:-1]),dict(scope='PRELIMINARY'),

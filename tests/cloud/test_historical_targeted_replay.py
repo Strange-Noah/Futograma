@@ -112,6 +112,39 @@ class CareerWindows(unittest.TestCase):
         with self.assertRaisesRegex(Hold,'OVERLAPPING_CLUB_PERIOD'):run()
 
 
+    def test_unrelated_overlapping_spell_does_not_hide_an_independent_later_registration(self):
+        from squad_pipeline import managed_roster
+        from ops.cloud.historical_match_report import Hold
+        db=sqlite3.connect(':memory:')
+        db.row_factory=sqlite3.Row
+        self.addCleanup(db.close)
+        managed_roster.migrate(db)
+        db.executescript("""CREATE TABLE verified_identity_links(player_id,provider,provider_player_id);
+            INSERT INTO verified_identity_links VALUES(1,'FotMob','21');
+            CREATE TABLE players(player_id,display_name);
+            INSERT INTO players VALUES(1,'Test Name');""")
+        club=next(iter(CLUBS))
+        first=dict(participantId=21,teamId=club,teamGender='male',hasUncertainData=False,active=False,
+                   appearances='1',startDate='2022-01-01',endDate='2022-06-01')
+        other=dict(first,teamId=99,startDate='2021-12-01',endDate='2022-12-01')
+        later=dict(first,startDate='2024-01-01',endDate='2024-12-31')
+        def apply(day):
+            data=dict(id=21,name='Test Name',gender='male',careerHistory=dict(
+                careerItems=dict(senior=dict(teamEntries=[first,other,later]))))
+            raw=('<script id="__NEXT_DATA__">'+json.dumps(dict(props=dict(pageProps=dict(data=data))))+'</script>').encode()
+            record=dict(task=dict(native='21',player=1,provider='FotMob'),url='https://www.fotmob.com/players/21',
+                        observed='2025-01-01',body=base64.b64encode(gzip.compress(raw)).decode(),
+                        sha256=hashlib.sha256(raw).hexdigest())
+            return membership.apply_periods(db,record,[dict(unit=str(club)+':window',date=day)])
+        with self.assertRaisesRegex(Hold,'OVERLAPPING_CLUB_PERIOD'):apply('2022-05-01')
+        self.assertEqual([v['day'] for v in apply('2024-06-01')],['2024-06-01'])
+        self.assertEqual(apply('2024-06-01'),[])
+        self.assertFalse(managed_roster.decision(db,club,1,'2024-06-02')['included'])
+        other['endDate']=None
+        with self.assertRaisesRegex(Hold,'OVERLAPPING_CLUB_PERIOD'):apply('2024-07-01')
+        self.assertEqual(db.execute('SELECT count(*) FROM club_management_events').fetchone()[0],1)
+
+
 class OperationalReceipts(unittest.TestCase):
     def test_exact_delta_preserves_multiplicity_and_retired_units(self):
         old=dict(a=dict(missing=[['X',1],['X',1],['Y',2]],conflicts=[['Z',3]]),
