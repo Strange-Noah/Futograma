@@ -95,6 +95,31 @@
           }
         },
         {
+          "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+          "with": {
+            "repository": "Strange-Noah/Futograma-data",
+            "ref": "${{ vars.FUTOGRAMA_SITE_BRANCH || 'site' }}",
+            "path": "transport-before",
+            "ssh-key": "${{ secrets.FUTOGRAMA_DATA_READ_KEY }}",
+            "persist-credentials": false
+          }
+        },
+        {
+          "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+          "with": {
+            "repository": "Strange-Noah/Futograma-data",
+            "ref": "${{ vars.FUTOGRAMA_SITE_DATA_REF || 'main' }}",
+            "path": "pointer-before",
+            "fetch-depth": 0,
+            "ssh-key": "${{ secrets.FUTOGRAMA_DATA_READ_KEY }}",
+            "persist-credentials": false
+          }
+        },
+        {
+          "name": "Compare latest pointer, transport and staged bytes before deployment",
+          "run": "python -m ops.cloud.pages_generation before"
+        },
+        {
           "uses": "actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e",
           "id": "deployment"
         },
@@ -106,6 +131,31 @@
             "DATA_HEAD": "${{ steps.build.outputs.data_commit }}",
             "SQLITE_SHA": "${{ steps.build.outputs.sqlite_sha256 }}"
           }
+        },
+        {
+          "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+          "with": {
+            "repository": "Strange-Noah/Futograma-data",
+            "ref": "${{ vars.FUTOGRAMA_SITE_BRANCH || 'site' }}",
+            "path": "transport-after",
+            "ssh-key": "${{ secrets.FUTOGRAMA_DATA_READ_KEY }}",
+            "persist-credentials": false
+          }
+        },
+        {
+          "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+          "with": {
+            "repository": "Strange-Noah/Futograma-data",
+            "ref": "${{ vars.FUTOGRAMA_SITE_DATA_REF || 'main' }}",
+            "path": "pointer-after",
+            "fetch-depth": 0,
+            "ssh-key": "${{ secrets.FUTOGRAMA_DATA_READ_KEY }}",
+            "persist-credentials": false
+          }
+        },
+        {
+          "name": "Compare latest pointer, transport and staged bytes after deployment",
+          "run": "python -m ops.cloud.pages_generation after"
         }
       ],
       "outputs": {
@@ -154,6 +204,6 @@
     }
   },
   "env": {
-    "APPROVED_PAGES_SHA": "8d1802e44aeb42548b4fe9836b611ec30452f702"
+    "APPROVED_PAGES_SHA": "644fd46d53a223ceeaa12beb0e1cad6f0c47365c"
   }
 }
