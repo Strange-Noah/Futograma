@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-20T19:16:12+08:00",
+  "updated_at": "2026-12-20T19:48:35+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261220-005",
   "next_task": "CUR-20261220-005",
@@ -167,16 +167,16 @@
       "instruction_commit": "a3d77a95607cce52394d3676da73f5b3e94157cd",
       "status": "RUNNING",
       "supersedes": "CUR-20261220-004",
-      "latest_receipt": "receipts/CUR-20261220-005-v1-001.md",
+      "latest_receipt": "receipts/CUR-20261220-005-v1-002.md",
       "decision": "decisions/20261220-concentrated-club-recovery.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "全量核对 A–D，分批隔离验证、保留原始证据并接入已批准的正式入口。"
+      "next_action": "继续普通控制器实际副本验证、余项对账及受控安装，随后回读正式指针与独立 Pages。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261220-005-v1-001.md",
+  "latest_receipt": "receipts/CUR-20261220-005-v1-002.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
