@@ -201,6 +201,30 @@ def itinerary(record):
                 score='-'.join(map(str,v['score'])),source=record['source'],shootout=v.get('shootout'))
 
 
+def check_fixture_columns(row,keys,f,compatible):
+    """Expose exact column disagreements without changing the identity gate."""
+    fields=[]
+    if row['home_team_key']!=keys[0]:fields.append('home_team_key')
+    if row['away_team_key']!=keys[1]:fields.append('away_team_key')
+    if not compatible:fields.append('competition_key')
+    if row['match_state'] not in ('FINISHED','COMPLETED'):fields.append('match_state')
+    if re.sub(r'\s+','',row['score'] or '').replace(':','-')!=f['score']:fields.append('score')
+    physical=bool(fields)
+    if f['kickoff']:
+        try:
+            if datetime.fromisoformat(row['kickoff_utc'])!=datetime.fromisoformat(f['kickoff']):
+                fields.append('kickoff_utc')
+        except (ValueError,TypeError):
+            fields.append('kickoff_utc')
+        if row['duration_minutes'] not in (None,f['duration']):fields.append('duration_minutes')
+    if fields:
+        error=ValueError('PHYSICAL_MATCH_CONFLICT' if physical else 'TIME_OR_DURATION_CONFLICT')
+        error.differences=dict(match=row['match_id'],fields=fields,
+            existing_keys=[row['home_team_key'],row['away_team_key']],incoming_keys=list(keys),
+            existing_competition=row['competition_key'],incoming_competition=f['competition'])
+        raise error
+
+
 def fixture(db,f):
     source=dict(f['source'],provider=f['provider'],location='match/'+f['native'])
     eid=evidence(db,source,'OFFICIAL_FIXTURE','RENDERED_FACT_LINES_VERIFIED' if source.get('method') else 'RAW_RESPONSE_VERIFIED')
@@ -240,12 +264,7 @@ def fixture(db,f):
         competition=row['competition_key']
         compatible=competition==f['competition'] or (f['provider']=='11v11' and f['competition'].startswith('FIFA_WORLD_CUP_QUALIFYING:')
             and re.fullmatch(r'(?:OFFICIAL_COMPETITION:)?(?:FIFA_)?WORLD_CUP_QUALIF(?:YING|IERS)(?::[A-Z_]+)?',competition or ''))
-        require([row['home_team_key'],row['away_team_key']]==keys and compatible
-            and row['match_state'] in ('FINISHED','COMPLETED') and
-            re.sub(r'\s+','',row['score'] or '').replace(':','-')==f['score'],'PHYSICAL_MATCH_CONFLICT')
-        if f['kickoff']:
-            require(datetime.fromisoformat(row['kickoff_utc'])==datetime.fromisoformat(f['kickoff'])
-                    and row['duration_minutes'] in (None,f['duration']),'TIME_OR_DURATION_CONFLICT')
+        check_fixture_columns(row,keys,f,compatible)
         mid=row['match_id']
         require(not prior or prior[0]==mid,'PROVIDER_CONFLICT')
         if not prior:
@@ -435,6 +454,7 @@ def produce(db,checked,freezes,profiles):
             db.execute('ROLLBACK TO national_fixture')
             if str(exc) in ('TEAM_IDENTITY_CONFLICT','PHYSICAL_MATCH_CONFLICT','MULTIPLE_SAME_TEAM_FIXTURES','TIME_OR_DURATION_CONFLICT'):
                 out.setdefault('identity_review',[]).append(dict(day=day,teams=f['teams'],source=f['native'],reason=str(exc),
+                   differences=getattr(exc,'differences',None),
                    candidates=[list(x) for x in db.execute("""SELECT t.display_name,t.team_key,i.provider,i.provider_team_id,
                    m.match_id,m.kickoff_utc,m.competition_key,m.score FROM football_teams t
                    LEFT JOIN football_team_provider_ids i ON t.team_key=i.team_key
@@ -1454,6 +1474,8 @@ def consume_children(db,directories,refs,capture,zones,freezes,careers=()):
                 outcomes.append(dict(url=url,status='BOUND',match=mid))
             except (KeyError,ValueError,TypeError,sqlite3.IntegrityError) as exc:
                 db.execute('ROLLBACK TO calendar_child')
-                outcomes.append(dict(url=url,status='HELD',reason=str(exc)[:120]))
+                hold=dict(url=url,status='HELD',reason=str(exc)[:120])
+                if hasattr(exc,'differences'):hold['differences']=exc.differences
+                outcomes.append(hold)
             finally:db.execute('RELEASE calendar_child')
     return outcomes

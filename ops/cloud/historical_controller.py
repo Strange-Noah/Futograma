@@ -31,6 +31,47 @@ def action():
     return 'https://github.com/'+os.environ['GITHUB_REPOSITORY']+'/actions/runs/'+os.environ['GITHUB_RUN_ID']
 
 
+def workload_delta(previous,current):
+    """Compare the same open units only. Never count a retired unit as resolved rows."""
+    common=sorted(previous.keys() & current.keys())
+    result=dict(compared=common,entered=sorted(current.keys()-previous.keys()),
+                left=sorted(previous.keys()-current.keys()))
+    for field in ('missing','conflicts'):
+        def inventory(scope):
+            return Counter((key,item[0],digest(item)) for key in common for item in scope[key][field])
+        before,after=inventory(previous),inventory(current)
+        def groups(diff):
+            counts=Counter()
+            for (_,kind,_),n in diff.items():counts[kind]+=n
+            return dict(sorted(counts.items()))
+        result[field]=dict(before=sum(before.values()),after=sum(after.values()),
+                           removed=groups(before-after),added=groups(after-before))
+    return result
+
+
+def match_targets(scope):
+    # These are lookup keys, not verified provider bindings or lineup evidence.
+    by_match={}
+    for unit,detail in scope.items():
+        for item in detail['missing']:
+            if item[0]!='CALLUP_OR_COMPLETE_SHEET':continue
+            pid,team,mid,day=item[1]
+            by_match.setdefault(mid,set()).add((day,team,str(pid),unit))
+    return [dict(match=mid,requests=sorted(items)) for mid,items in
+            sorted(by_match.items(),key=lambda pair:(-len(pair[1]),pair[0]))]
+
+
+def previous_scope(handoff,prior,root,initial):
+    if prior.get('control_folder'):
+        path=(root/'historical-autonomous-receipt.json')
+        if not path.is_file():return {}
+        receipt=load(path)
+    else:receipt=handoff.get('latest_delivery') or {}
+    if (receipt.get('output_sha256')!=initial or not prior.get('epoch')
+            or str(receipt.get('run','')).split('/')[-1]!=str(prior['epoch'])):return {}
+    return receipt.get('graded_scope') or {}
+
+
 def partition_profiles(history,rows,snapshots):
     """Archived inputs remain in evidence but cannot create undated holds in other units."""
     retired=Counter()
@@ -1112,6 +1153,10 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         detail=load(work/('scope-'+v['national']['fingerprint']+'.json'))
         report['graded_scope'][k]=dict(missing=detail['missing'],conflicts=detail['conflicts'],counts=v['national']['counts'],
            summary=v['national']['missing'],status=v['status'],obligations=v['missing'],coverage=detail['coverage'])
+    baseline=previous_scope(handoff,prior,root,initial)
+    delta=workload_delta(baseline,report['graded_scope']) if baseline else None
+    report['graded_delta']=delta
+    report['sheet_targets']=match_targets(report['graded_scope'])
     report['national_replay']=dict(recovered=recovered_national,held=held_national)
     report['squad_replay']=replay_stats
     from collections import defaultdict
@@ -1200,6 +1245,12 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     state['binding_inventory']=sorted(previous_bindings|bindings)
     state['yield_metrics']=report['yield_metrics']=dict(
         controller_seconds=round(elapsed,3),facts=data_facts,
+        registration_calls=calls,transfer_calls=transfer_service.client.calls,
+        graded_net_removed=(delta['missing']['before']-delta['missing']['after']) if delta else None,
+        conflict_net_removed=(delta['conflicts']['before']-delta['conflicts']['after']) if delta else None,
+        national_sheet_exclusions=len(recovered_national),
+        national_positive_rows=sum(x[4] is not None and x[4]>0 for x in observed['accepted']),
+        sheet_matches=len(report['sheet_targets']),
         facts_per_request=rate(data_facts,calls_total),closed_per_request=rate(counts['scope_rows_closed'],calls_total),
         facts_per_minute=rate(60*data_facts,elapsed),new_bindings=len(bindings-previous_bindings) if 'binding_inventory' in prior else None,
         bindings_observed=len(bindings),new_ready=len(promotions),new_accepted=report['accepted']-handoff['accepted'],

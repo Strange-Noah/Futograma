@@ -105,3 +105,55 @@ class CareerWindows(unittest.TestCase):
         other['startDate']='2023-01-01'
         from ops.cloud.historical_match_report import Hold
         with self.assertRaisesRegex(Hold,'OVERLAPPING_CLUB_PERIOD'):run()
+
+
+class OperationalReceipts(unittest.TestCase):
+    def test_exact_delta_preserves_multiplicity_and_retired_units(self):
+        old=dict(a=dict(missing=[['X',1],['X',1],['Y',2]],conflicts=[['Z',3]]),
+                 archived=dict(missing=[['X',4]],conflicts=[]))
+        new=dict(a=dict(missing=[['X',1],['Y',5]],conflicts=[]),
+                 discovered=dict(missing=[['X',7]],conflicts=[]))
+        delta=ctl.workload_delta(old,new)
+        self.assertEqual(delta['missing'],dict(before=3,after=2,removed={'X':1,'Y':1},added={'Y':1}))
+        self.assertEqual(delta['left'],['archived'])
+        self.assertEqual(delta['entered'],['discovered'])
+        self.assertEqual(delta['conflicts']['removed'],{'Z':1})
+
+    def test_skip_stale_comparison(self):
+        from pathlib import Path
+        h=dict(latest_delivery=dict(run='runs/5',output_sha256='a',graded_scope={'k':1}))
+        self.assertEqual(ctl.previous_scope(h,{'epoch':'5'},Path('.'),'a'),{'k':1})
+        self.assertEqual(ctl.previous_scope(h,{'epoch':'5'},Path('.'),'b'),{})
+        self.assertEqual(ctl.previous_scope(h,{'epoch':'6'},Path('.'),'a'),{})
+
+    def test_same_match_target_both_sides(self):
+        def row(pid,team,mid):
+            return ['CALLUP_OR_COMPLETE_SHEET',[pid,team,mid,'2025-01-01']]
+        a=row(-123456789012345678,'home','x')
+        targets=ctl.match_targets({'u':dict(missing=[a,a,row(2,'away','x'),row(3,'home','a')])})
+        self.assertEqual([x['match'] for x in targets],['x','a'])
+        self.assertEqual(len(targets[0]['requests']),2)
+        self.assertIn(('2025-01-01','home','-123456789012345678','u'),targets[0]['requests'])
+
+    def test_conflict_columns_preserve_rejection(self):
+        from ops.cloud.historical_national import check_fixture_columns
+        data=dict(match_id='m',home_team_key='a',away_team_key='b',duration_minutes=90,
+                  kickoff_utc='2025-06-01T18:15:00+00:00',score='1 : 1',match_state='FINISHED',competition_key='cup')
+        event=dict(score='1-1',competition='cup',duration=90,kickoff='2025-06-01T20:15:00+02:00')
+        check_fixture_columns(data,['a','b'],event,True)
+        with self.assertRaisesRegex(ValueError,'PHYSICAL_MATCH_CONFLICT') as ctx:
+            check_fixture_columns(data,['a','c'],event,False)
+        self.assertEqual(ctx.exception.differences['fields'],['away_team_key','competition_key'])
+        with self.assertRaisesRegex(ValueError,'TIME_OR_DURATION_CONFLICT') as ctx:
+            check_fixture_columns(data,['a','b'],dict(event,duration=120),True)
+        self.assertEqual(ctx.exception.differences['fields'],['duration_minutes'])
+
+    def test_verified_payload_reused_after_data_delivery(self):
+        with tempfile.TemporaryDirectory() as td,patch.object(ctl,'ROOT',Path(td)):
+            path=Path(td)/'.cloud'/'previous'/'directory.json'
+            path.parent.mkdir(parents=True)
+            ctl.write(path,{'key':1})
+            ref=dict(path=str(path.relative_to(td)),sha256=ctl.sha(path))
+            self.assertEqual(ctl.directory_cache(Path(td),dict(dfb_directory=ref)),{'key':1})
+            path.write_bytes(b'changed')
+            with self.assertRaises(ValueError):ctl.directory_cache(Path(td),dict(dfb_directory=ref))
