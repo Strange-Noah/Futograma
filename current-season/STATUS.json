@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-20T18:37:57+08:00",
+  "updated_at": "2026-12-20T19:12:22+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "CUR-20261220-004",
-  "next_task": "CUR-20261220-004",
+  "business_task": "CUR-20261220-005",
+  "next_task": "CUR-20261220-005",
   "tasks": {
     "CUR-20261218-001": {
       "version": 1,
@@ -149,7 +149,7 @@
       "version": 1,
       "instruction": "instructions/CUR-20261220-004.md",
       "instruction_commit": "e69ea460466e6dc94c57144e5e9260b06e7fb25b",
-      "status": "CHECKPOINT",
+      "status": "SUPERSEDED",
       "supersedes": "CUR-20261220-003",
       "latest_receipt": "receipts/CUR-20261220-004-v1-003.md",
       "decision": "decisions/20261220-pages-interface-compatibility.md",
@@ -157,8 +157,23 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "按 INSTALL-2 最新安装交接接续 004。自然运行后核对 U07、U52、来源键及 A 跨轮进展，验证恢复、传输与独立 Pages 公网交付。未变证据不重扫。",
-      "checkpoint_review": "decisions/20261220-pages-closure-checkpoint-review.md"
+      "next_action": "由 CUR-20261220-005 接续未完成的正式恢复和 Pages 验收，不重复执行 004。",
+      "checkpoint_review": "decisions/20261220-pages-closure-checkpoint-review.md",
+      "superseded_by": "CUR-20261220-005"
+    },
+    "CUR-20261220-005": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261220-005.md",
+      "instruction_commit": "a3d77a95607cce52394d3676da73f5b3e94157cd",
+      "status": "READY",
+      "supersedes": "CUR-20261220-004",
+      "latest_receipt": null,
+      "decision": "decisions/20261220-concentrated-club-recovery.md",
+      "authority": [
+        "CURRENT",
+        "INSTALL-2"
+      ],
+      "next_action": "立即集中执行 A–D，复用已验批次，按实际生产净增验收。分批交付并继续处理余项，承接 004 上线核验。"
     }
   },
   "latest_receipt": "receipts/CUR-20261220-004-v1-003.md",
