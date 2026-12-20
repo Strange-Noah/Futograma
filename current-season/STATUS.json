@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-20T19:48:35+08:00",
+  "updated_at": "2026-12-20T20:10:27+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261220-005",
   "next_task": "CUR-20261220-005",
@@ -165,7 +165,7 @@
       "version": 1,
       "instruction": "instructions/CUR-20261220-005.md",
       "instruction_commit": "a3d77a95607cce52394d3676da73f5b3e94157cd",
-      "status": "RUNNING",
+      "status": "CHECKPOINT",
       "supersedes": "CUR-20261220-004",
       "latest_receipt": "receipts/CUR-20261220-005-v1-002.md",
       "decision": "decisions/20261220-concentrated-club-recovery.md",
@@ -173,7 +173,8 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "继续普通控制器实际副本验证、余项对账及受控安装，随后回读正式指针与独立 Pages。"
+      "next_action": "按 checkpoint_review 接续原 005，先核锁和最新指针。复用 50620873664 的普通入口隔离验收与准确 main CI，优先核实并完成双工作流安装、私仓交接。余项用恢复后差集，核实正式落库及 Pages。",
+      "checkpoint_review": "decisions/20261220-concentrated-recovery-review.md"
     }
   },
   "latest_receipt": "receipts/CUR-20261220-005-v1-002.md",
