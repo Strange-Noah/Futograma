@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-21T00:25:08+08:00",
+  "updated_at": "2026-12-21T01:37:34+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261220-003",
   "next_task": null,
@@ -91,11 +91,11 @@
       "status": "CHECKPOINT",
       "supersedes": "HIST-20261220-002",
       "latest_receipt": "receipts/HIST-20261220-003-v1-002.md",
-      "decision": "decisions/20261221-single-slot-assessment.md",
+      "decision": "decisions/20261221-bulk-replay.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "单槽业务增量已核实，整单元无新增。保持暂停。第八单元建议优先拜仁 2024/25 H1 的 21 项，俱乐部补量另列。等待所有者决定，不重领、不重发。"
+      "next_action": "全矩阵数据增量优先。历史开发修复通过 868 项测试，未登记或启动。维持单槽后暂停，等待下一轮隔离验证决定。禁止重领或重发。"
     }
   },
   "latest_receipt": "receipts/HIST-20261220-003-v1-002.md"
