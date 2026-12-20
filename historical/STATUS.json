@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-20T18:49:40+08:00",
+  "updated_at": "2026-12-20T19:08:01+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261220-002",
   "next_task": "HIST-20261220-002",
@@ -77,13 +77,13 @@
       "instruction_commit": "eff31d43fcbcdab29fa87ce6a8570efb1c729ca5",
       "status": "RUNNING",
       "supersedes": "HIST-20261220-001",
-      "latest_receipt": "receipts/HIST-20261220-002-v1-002.md",
+      "latest_receipt": "receipts/HIST-20261220-002-v1-003.md",
       "decision": "decisions/20261220-pipeline-review.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "已登记 34 条 v4 青年范围材料，[隔离单槽](https://github.com/Strange-Noah/Futograma-data/actions/runs/50615446105)定向复验。按键核算重分类、正向事实和残余，继续处理可消费证据。"
+      "next_action": "[第四槽](https://github.com/Strange-Noah/Futograma-data/actions/runs/50617208498)核对正向人场，继续处理独立路径。需修 roster_policy.dated_roster_decision 与 classify。旧副本可复现未来离队档案覆盖此前 UNKNOWN 的情况。私仓将按对象留回归样本。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261220-002-v1-002.md"
+  "latest_receipt": "receipts/HIST-20261220-002-v1-003.md"
 }
