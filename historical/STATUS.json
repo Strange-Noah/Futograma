@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-20T17:30:47+08:00",
+  "updated_at": "2026-12-20T17:44:25+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261220-001",
   "next_task": "HIST-20261220-001",
@@ -64,13 +64,13 @@
       "instruction_commit": "b565d034d81cfb3be0975c070355b18258835bd9",
       "status": "RUNNING",
       "supersedes": "HIST-20261219-002",
-      "latest_receipt": "receipts/HIST-20261220-001-v1-006.md",
+      "latest_receipt": "receipts/HIST-20261220-001-v1-007.md",
       "decision": "decisions/20261220-targeted-replay.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "新父单槽验证管理日期、已交付输入隔离、官方报告。同步按比赛核对名单和未知分钟，按净增量切换。无新增权限需求。"
+      "next_action": "管理优先批已耗尽。转向命中实际缺口的履历和前五份暂缓报告，单槽核验目录复用、真增量与重复接纳。批量适配器评估留私仓。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261220-001-v1-006.md"
+  "latest_receipt": "receipts/HIST-20261220-001-v1-007.md"
 }
