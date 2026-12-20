@@ -19,7 +19,8 @@ def verify_match(db,team,mid,day,selection,competition=national.CUPS['UNL']):
             and row['match_state'] in ('COMPLETED','FINISHED') and row['madrid_date']==day,
             'UNPROVED_MATCH_SCOPE')
     names=[normalized(row[k]) for k in ('home','away')]
-    require(names==list(map(normalized,selection['teams'])),'ORDERED_TEAMS')
+    require(len(selection['teams'])==2 and all(name in national.team_labels(label)
+        for name,label in zip(names,selection['teams'])),'ORDERED_TEAMS')
     kick=datetime.fromisoformat(row['kickoff_utc'])
     require(kick.tzinfo and kick.astimezone(ZoneInfo('Europe/Paris')).strftime('%H:%M')==selection['time'],'KICKOFF')
     require(row['duration_minutes']==selection['duration'],'DURATION')
@@ -108,7 +109,7 @@ def dated_alias(db,pid,native,name,day,roster,opponent):
     return [certs[k] for k in sorted(certs)]
 
 
-def bind(db,team,mid,pid,roster,side_name,day,reports,*,opponent=None):
+def bind(db,team,mid,pid,roster,side_name,day,reports,*,opponent=None,alternative=None):
     labels={normalized(p['name']):p for p in roster.values()}
     require(len(labels)==len(roster),'DUPLICATE_PLAYER_NAME')
     links=list(db.execute("""SELECT DISTINCT i.provider_player_id,p.display_name
@@ -164,6 +165,9 @@ def bind(db,team,mid,pid,roster,side_name,day,reports,*,opponent=None):
             positive=next(p for p in peer.values() if normalized(p['name'])==normalized(name))
             if positive['status']==role and positive['minutes']==minutes:
                 distinctions.append(dict(match=other_mid,date=other,identity=native,counterpart=record['source'],panel=digest(peer)))
+        if not distinctions and alternative and len(words)>=2:
+            prior=alternative()
+            if prior:distinctions.append(prior)
         require(distinctions,'UNCONFIRMED_TEAMMATES')
     for number,player in roster.items():
         parts=player['name'].split()

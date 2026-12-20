@@ -49,7 +49,78 @@ class HistoryIntervals(unittest.TestCase):
             sky.positive_only(db,ctx,{},dict(home={1:dict(name='Home Peer')},away={1:dict(name='Away Peer')}),'h',7)
 
 
+class Occurrences(unittest.TestCase):
+    def setUp(self):
+        self.db=sqlite3.connect(':memory:')
+        self.addCleanup(self.db.close)
+        self.db.row_factory=sqlite3.Row
+        self.db.executescript("""
+        CREATE TABLE football_teams(team_key,display_name,level,team_type);
+        CREATE TABLE international_matches(match_id,madrid_date,kickoff_utc,home_team_key,away_team_key,
+            duration_minutes,match_state,competition_key,score);
+        INSERT INTO football_teams VALUES('a','Turkey','SENIOR','NATIONAL'),
+            ('other','Turkiye','SENIOR','NATIONAL'),('b','Spain','SENIOR','NATIONAL');
+        INSERT INTO international_matches VALUES('m','2025-09-07','2025-09-07T18:45:00+00:00',
+            'a','b',90,'FINISHED','qual','0-6');
+        """)
+        self.f=dict(teams=['Türkiye','Spain'],day='2025-09-07',kickoff='2025-09-07T20:45:00+02:00',
+                    score='0-6',competition='qual',duration=90,level='SENIOR',provider='UEFA')
+
+    def test_competing_label_binds_existing_physical_fixture_only(self):
+        from ops.cloud.historical_national import ordered_occurrence
+        self.assertEqual(ordered_occurrence(self.db,self.f),['a','b'])
+        for teams in (['Spain','Turkey'],['Turkmenistan','Spain']):
+            self.assertIsNone(ordered_occurrence(self.db,dict(self.f,teams=teams)))
+        self.assertIsNone(ordered_occurrence(self.db,dict(self.f,level='U21')))
+        self.assertEqual(self.db.execute('SELECT count(*) FROM football_teams').fetchone()[0],3)
+
+    def test_context_cannot_override_mismatch_or_duplicates(self):
+        from ops.cloud.historical_national import ordered_occurrence
+        for update in [dict(score='0-5'),dict(kickoff='2025-09-07T20:45:00+00:00'),dict(duration=120)]:
+            with self.assertRaises(ValueError):ordered_occurrence(self.db,dict(self.f,**update))
+        self.db.execute('INSERT INTO international_matches SELECT * FROM international_matches')
+        with self.assertRaisesRegex(ValueError,'MULTIPLE_SAME_TEAM'):ordered_occurrence(self.db,self.f)
+
+    def test_cold_directory_does_not_starve_profiles(self):
+        from ops.cloud.historical_controller import profile_window
+        due={'a':[],'b':[]}
+        self.assertEqual(profile_window({},due,[],set(),{}),due)
+        self.assertEqual(profile_window({'b':[]},due,[],set(),{}),{'b':[]})
+        self.assertFalse(profile_window({},due,['report'],set(),{}))
+        self.assertFalse(profile_window({},due,[],set(),{'www.fotmob.com':1}))
+        self.assertFalse(profile_window({},due,[],{'profiles'},{}))
+
+
 class SharedScope(unittest.TestCase):
+    def test_match_corroboration_requires_independent_positive_co_selection(self):
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""
+        CREATE TABLE players(player_id,display_name);
+        CREATE TABLE international_matches(match_id,madrid_date,match_state);
+        CREATE TABLE international_appearances(match_id,player_id,represented_team_key,minutes,participation_status);
+        CREATE TABLE international_fact_evidence(match_id,player_id,evidence_id,accepted);
+        CREATE TABLE persistent_source_evidence(evidence_id,body_sha256);
+        INSERT INTO players VALUES(1,'Own Name'),(2,'Peer One'),(3,'Peer Two');
+        INSERT INTO international_matches VALUES('old','2025-02-02','COMPLETED');
+        INSERT INTO international_appearances SELECT 'old',player_id,'a',55,'STARTER' FROM players;
+        INSERT INTO international_fact_evidence SELECT 'old',player_id,1,1 FROM players;
+        """)
+        db.execute("INSERT INTO persistent_source_evidence VALUES(1,?)",('b'*64,))
+        roster={i:dict(name='Friend '+str(i)) for i in range(11)}
+        roster[0]['name']='Peer One'
+        roster[1]['name']='Peer Two'
+        other={i:dict(name='Opponent '+str(i)) for i in range(11)}
+        def witness(token='a'*64):
+            return sky.shared_squad(db,'a','new',1,'2025-03-03',token,roster,other)
+        self.assertEqual(witness()['match'],'old')
+        self.assertIsNone(witness('b'*64))
+        roster[3]['name']='O Name'
+        self.assertIsNone(witness())
+        roster[3]['name']='Another Person'
+        db.execute("UPDATE international_fact_evidence SET accepted=0 WHERE player_id=3")
+        self.assertIsNone(witness())
+
     def test_walk_only_observed_older_same_team_calendars(self):
         root='https://www.skysports.com/alpha-scores-fixtures'
         def links(*urls):

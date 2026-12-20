@@ -243,14 +243,40 @@ def competition_agrees(existing,f):
     return bool(re.fullmatch(r'(?:OFFICIAL_COMPETITION:)?(?:FIFA_)?WORLD_CUP_QUALIF(?:YING|IERS)(?::[A-Z_]+)?',existing or ''))
 
 
+TEAM_LABEL_GROUPS=({'southkorea','korearepublic'},{'czechrepublic','czechia'},{'turkey','turkiye'})
+
+
+def team_labels(label):
+    key=normalized(label)
+    return next((group for group in TEAM_LABEL_GROUPS if key in group),{key})
+
+
+def ordered_occurrence(db,f):
+    """Bind an already recorded fixture, never coalesce team entities or move provider IDs."""
+    if f.get('level')!='SENIOR' or not f.get('kickoff'):return
+    labels=[team_labels(x) for x in f['teams']]
+    if all(len(x)==1 for x in labels):return
+    hits=[]
+    for row in db.execute("""SELECT m.*,h.display_name AS home_name,a.display_name AS away_name
+        FROM international_matches m JOIN football_teams h ON h.team_key=m.home_team_key
+        JOIN football_teams a ON a.team_key=m.away_team_key
+        WHERE m.madrid_date=? AND h.level='SENIOR' AND a.level='SENIOR'
+        AND h.team_type='NATIONAL' AND a.team_type='NATIONAL'""",(f['day'],)):
+        if any(normalized(row[k]) not in names for k,names in zip(('home_name','away_name'),labels)):continue
+        keys=[row['home_team_key'],row['away_team_key']]
+        check_fixture_columns(row,keys,f,competition_agrees(row['competition_key'],f))
+        require(keys[0]!=keys[1],'TEAM_IDENTITY_CONFLICT')
+        hits.append(keys)
+    require(len(hits)<=1,'MULTIPLE_SAME_TEAM_FIXTURES')
+    return hits[0] if hits else None
+
+
 def fixture(db,f):
     source=dict(f['source'],provider=f['provider'],location='match/'+f['native'])
     eid=evidence(db,source,'OFFICIAL_FIXTURE','RENDERED_FACT_LINES_VERIFIED' if source.get('method') else 'RAW_RESPONSE_VERIFIED')
-    keys=[]
-    for label in f['teams']:
-        aliases={normalized(label)}
-        for variants in ({'southkorea','korearepublic'},{'czechrepublic','czechia'}):
-            if aliases&variants:aliases.update(variants)
+    keys=ordered_occurrence(db,f) or []
+    for label in ([] if keys else f['teams']):
+        aliases=team_labels(label)
         found=[k for k,name in db.execute("SELECT team_key,display_name FROM football_teams WHERE team_type='NATIONAL' AND level=?",
                                      (f['level'],)) if normalized(name) in aliases]
         if len(found)>1:
@@ -477,7 +503,7 @@ def produce(db,checked,freezes,profiles):
                    LEFT JOIN football_team_provider_ids i ON t.team_key=i.team_key
                    LEFT JOIN international_matches m ON t.team_key IN (m.home_team_key,m.away_team_key)
                    AND m.madrid_date=? WHERE t.level=?""",(day,f['level']))
-                   if normalized(x[0]) in {normalized(n) for n in f['teams']}|{'korearepublic','southkorea'}]))
+                   if normalized(x[0]) in set().union(*(team_labels(n) for n in f['teams']))]))
             for pid,side,*_ in target:
                 out['held'].append(dict(date=day,player_id=pid,provider=f['provider'],provider_match_id=f['native'],
                     level=f['level'],reason=str(exc),evidence_refs=[f['source']['sha256']]))
@@ -1384,9 +1410,7 @@ def window_squads(entry,windows,start,end):
 
 
 def calendar_team(db,label,links,start,end):
-    names={normalized(label)}
-    for aliases in ({'southkorea','korearepublic'},{'czechrepublic','czechia'}):
-        if names&aliases:names.update(aliases)
+    names=team_labels(label)
     candidates={key:name for key,name in db.execute(
         "SELECT team_key,display_name FROM football_teams WHERE level='SENIOR' AND team_type='NATIONAL'")
         if normalized(name) in names}
@@ -1428,9 +1452,7 @@ def prioritize_children(db, children, scope, freezes, preferred):
             row=db.execute("""SELECT display_name FROM football_teams WHERE team_key=?
                 AND level='SENIOR' AND team_type='NATIONAL'""",(gap[1],)).fetchone()
             if not row:continue
-            names={normalized(row[0])}
-            for aliases in ({'southkorea','korearepublic'},{'czechrepublic','czechia'}):
-                if names & aliases:names.update(aliases)
+            names=team_labels(row[0])
             for name in names:
                 targets.setdefault(name,[]).append((window['start'],window['end_exclusive'],unit))
     def priority(child):

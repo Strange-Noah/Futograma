@@ -71,6 +71,13 @@ def routes(db,targets,index,hints):
             FROM international_match_provider_ids b LEFT JOIN persistent_source_evidence p USING(evidence_id)
             WHERE b.match_id=? AND b.provider='Sky'""",(mid,)))
         ids={str(x[0]) for x in bound}
+        # An older fixture may be indexed under a derived number. Prefer its own
+        # retained detail URL when it carries a digest. The header and reverse
+        # provider binding are still checked before using any row.
+        pointed={SKY.fullmatch(url)[1] for _,url,token,_ in bound if url and SKY.fullmatch(url) and token}
+        if len(pointed)==1 and not pointed & ids and not any(archived[n] for n in ids):
+            ids=pointed
+            bound=[(SKY.fullmatch(u)[1],u,t,p) for _,u,t,p in bound if u and SKY.fullmatch(u) and t]
         # A historical synthetic id can coexist with the source's actual match number.
         # Require one exact detail id with evidence. Never choose between multiple panels.
         if len(ids)>1:
@@ -217,6 +224,44 @@ def panel(ctx,ref,raw):
     return source,sides
 
 
+def shared_squad(db,team,mid,pid,day,token,roster,opponent):
+    """Identify this side from independently evidenced teammates on a prior joint selection."""
+    from ops.cloud.historical_national import exclusion_check
+    if not opponent or len(roster)<11 or len(opponent)<11:return
+    known=defaultdict(set)
+    for p,label in db.execute('SELECT player_id,display_name FROM players WHERE display_name IS NOT NULL'):
+        known[normalized(label)].add(p)
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='verified_name_aliases'").fetchone():
+        for p,label in db.execute('SELECT player_id,source_name FROM verified_name_aliases WHERE source_name IS NOT NULL'):
+            known[normalized(label)].add(p)
+    cohort={normalized(v['name']) for v in roster.values() if len(v['name'].split())>=2}
+    other={normalized(v['name']) for v in opponent.values()}
+    name=db.execute('SELECT display_name FROM players WHERE player_id=?',(pid,)).fetchone()[0]
+    if not name or known[normalized(name)]!={pid} or exclusion_check(name,roster.values())!='NO_NAME_HIT':return
+    all_names=other|{normalized(v['name']) for v in roster.values()}
+    if any(pid in ids and (not alias or any(alias in x or x in alias for x in all_names))
+           for alias,ids in known.items()):return
+    # Require the person and at least two different, unambiguous positive teammates
+    # in one independently verified fixture for this exact side.
+    groups=defaultdict(dict)
+    for match,p,label,body in db.execute("""SELECT a.match_id,a.player_id,p.display_name,s.body_sha256
+        FROM international_appearances a JOIN international_matches m USING(match_id)
+        JOIN players p USING(player_id) JOIN international_fact_evidence e USING(match_id,player_id)
+        JOIN persistent_source_evidence s USING(evidence_id)
+        WHERE a.represented_team_key=? AND a.match_id<>? AND e.accepted=1
+        AND a.minutes>0 AND a.participation_status IN ('STARTER','SUBSTITUTE_USED')
+        AND m.match_state IN ('FINISHED','COMPLETED') AND m.madrid_date<>?
+        AND abs(julianday(m.madrid_date)-julianday(?))<=365 ORDER BY a.match_id,a.player_id,s.body_sha256""",
+        (team,mid,day,day)):
+        if not re.fullmatch('[a-f0-9]{64}',body or '') or body==token:continue
+        key=normalized(label or '')
+        if p==pid or (key in cohort and key not in other and known[key]=={p}):
+            groups[match][p]=body
+    for match,peers in groups.items():
+        if pid in peers and len(peers)>=3:
+            return dict(match=match,team=team,player=pid,prior_appearances=sorted(peers.items()))
+
+
 def listed(db,ctx,source,sides,team,pid,side,hits):
     """Positive identification on a verified complete ledger. Never turn ambiguity into absence."""
     from ops.cloud.historical_national import write_fact
@@ -314,7 +359,9 @@ def exclude(db,ctx,source,sides,team,pid,reports):
     hits=panel_hits(db,pid,sides)
     if hits:return listed(db,ctx,source,sides,team,pid,side,hits)
     native,peers,distinct=bind(db,team,mid,pid,sides[side],ctx[side],day,reports,
-                              opponent=sides['away' if side=='home' else 'home'])
+                              opponent=sides['away' if side=='home' else 'home'],
+                              alternative=lambda:shared_squad(db,team,mid,pid,day,source['sha256'],sides[side],
+                                                               sides['away' if side=='home' else 'home']))
     require(db.execute("""SELECT count(DISTINCT player_id) FROM verified_identity_links
            WHERE provider='FotMob' AND provider_player_id=?""",(native,)).fetchone()[0]==1,'NONUNIQUE_ID')
     proof=dict(source,location='Final teams/'+side,match_id=mid,team=team,selection=digest(sides),

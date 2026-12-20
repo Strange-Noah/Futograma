@@ -114,6 +114,13 @@ def previous_scope(handoff,prior,root,initial):
     return receipt.get('graded_scope') or {}
 
 
+def profile_window(targeted,remaining,pending_reports,resting,holds):
+    """A missing Sky body may be on cooldown forever. Share capacity with real due work."""
+    if 'profiles' in resting or 'www.fotmob.com' in holds:return {}
+    if targeted or pending_reports:return targeted
+    return remaining
+
+
 def partition_profiles(history,rows,snapshots):
     """Archived inputs remain in evidence but cannot create undated holds in other units."""
     retired=Counter()
@@ -419,10 +426,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     budget_preview=list(budget_preview)
     resting.update(collection.active_routes(previous_yield,pending_reports,targeted,sky_jobs,budget_preview,
                    set(spec.get('leads',[]))-set(prior.get('squad_leads',{}))))
-    live_profiles={} if 'profiles' in resting or 'www.fotmob.com' in service.holds else targeted
-    if (not targeted and not pending_reports and 'profiles' not in resting and 'www.fotmob.com' not in service.holds
-            and not any(not j['refs'] or any(not x.get('token') for x in j['refs'].values()) for j in sky_jobs.values())):
-        live_profiles=remaining_profiles
+    live_profiles=profile_window(targeted,remaining_profiles,pending_reports,resting,service.holds)
     live_urls={url for url in pending_reports if collection.family(url) not in resting}
     slots=collection.allocation(service.deadline,live_profiles,live_urls,{} if 'sky' in resting else sky_jobs,
                                 budget_preview,waiting,time.time())
@@ -694,11 +698,20 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         verified=[]
         # Routes were inspected on this same candidate, before any write.
         requested={}
+        minute_check=[]
         dates=set()
         dated_audit=dict(verified=[],held=[])
         for key,row in rows.items():
             if not row['source_ready'] or row['data_accepted']:continue
             pre=proof_rows(db,freezes[key])
+            for kind,*values in pre['missing']:
+                if kind!='POSITIVE_PARTICIPATION_MINUTES':continue
+                pid,team,mid,day=values[0]
+                current_fact=db.execute("""SELECT a.participation_status,a.minutes,a.evidence_scope,
+                    (SELECT count(*) FROM international_fact_evidence e
+                     WHERE e.match_id=a.match_id AND e.player_id=a.player_id AND e.accepted=1)
+                    FROM international_appearances a WHERE a.player_id=? AND a.match_id=?""",(pid,mid)).fetchone()
+                minute_check.append([key,str(pid),mid,day,list(current_fact or [])])
             dates.update((int(x[1]),x[2],x[3]) for x in pre['missing'] if x[0]=='VERIFY_TEAM_INTERVAL')
             for group,pids in pre['sheet_requests']:
                 requested.setdefault(tuple(group),set()).update(pids)
@@ -1337,7 +1350,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     report['origin_holds']=state['origin_holds']
     report['graded_delta']=delta
     report['sheet_targets']=match_targets(report['graded_scope'])
-    report['national_replay']=dict(recovered=recovered_national,held=held_national,
+    report['national_replay']=dict(recovered=recovered_national,held=held_national,minute_review=minute_check,
         sky=dict(matches=len(sky_jobs),admitted=sky_rows,review=sky_review,
                  navigation={k:dict(pages=sorted(set(j.get('observed_directories',[]))),
                         ready=sum(bool(r.get('token')) for r in j['refs'].values()),refs=len(j['refs']))
