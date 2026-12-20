@@ -179,3 +179,64 @@ class PathTests(unittest.TestCase):
             keys={r[0] for r in db.execute('select k from facts')}
             self.assertTrue({'original',second,'extra'+first}<=keys)
             self.assertNotIn(first,keys)
+
+    def test_changed_scope_only(self):
+        import os
+        task=dict(self.home,provider='FotMob',task_kind='CLUB_CROSSCHECK',business_hold=True)
+        claim=dict(home={},away={},kickoff=self.at.isoformat(),competition_key='1')
+        self.assertTrue(cross.retry_changed(self.db,task,claim,{},self.at))
+        with patch.dict(os.environ,{'GITHUB_RUN_ID':'1'}):
+            cross.track(self.db,task,dict(status='OPEN',error='ORDERED_MATCH_SCOPE_MISMATCH'),self.at)
+        self.assertFalse(cross.retry_changed(self.db,task,claim,{},self.at))
+        claim['kickoff']=(self.at+timedelta(minutes=15)).isoformat()
+        self.assertFalse(cross.retry_changed(self.db,task,claim,{},self.at+timedelta(hours=168)))
+        self.assertTrue(cross.retry_changed(self.db,task,claim,{},self.at+timedelta(hours=24)))
+        self.assertEqual(self.db.execute('select state from match_retry_queue').fetchone()[0],'PENDING')
+
+    def test_controller_shared_response_and_failure(self):
+        from types import SimpleNamespace
+        from datetime import datetime,timezone
+        from squad_pipeline.core import ROOT
+        import os
+        import contextlib
+        import io
+        (ROOT/'.cloud').mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=ROOT/'.cloud') as directory:
+            root=Path(directory)
+            path=root/'copy.sqlite'
+            db=live.connect(path)
+            db.execute('create table player_match_minutes(club_id,player_id)')
+            db.close()
+            requests=[]
+            class Client:
+                def __init__(self,*args,**kwargs):
+                    self.calls=0
+                    self.records=[]
+                def fetch(self,url,purpose):
+                    self.calls+=1
+                    if purpose=='match_detail':requests.append(url)
+                    return dict(url=url,status='SUCCESS',sha256='a'),b''
+            def catalog(body,provider,cid,asof):
+                if provider!='Sky':return []
+                return [dict(self.home,club_id=cid,date=asof)]
+            def detail(*args):
+                return (dict(kickoff=(datetime.now(timezone.utc)-timedelta(minutes=20)).isoformat(),match_date='2026-09-03'),
+                        [dict(club_id=i) for i in (1,2)])
+            def apply(db,f,s,*args):
+                db.execute('insert into player_match_minutes values(?,1)',(s['club_id'],))
+                if s['club_id']==1:raise live.IdentityError('UNBOUND')
+                return dict(status='UPDATED_MATCH',match_id='m')
+            config=root/'settings.json'
+            config.write_text(json.dumps(dict(first_formal_run='2020-01-01T00:00:00Z',timezone='Asia/Shanghai',lookback_hours=72)))
+            with (patch.dict(os.environ,{'FUTBOL_SETTINGS_PATH':str(config),'FUTBOL_RUN_ORIGIN':'test'}),
+                  patch.multiple(live,ROOT=root,DB=path,OUT=root,Client=Client,CLUBS=[],
+                                 CLUB_FEEDS={1:('a','b'),2:('c','d')},catalogs=catalog,sky_detail=detail,
+                                 apply_sheet=apply,stage_sheet=lambda *a:None,weekend_report=lambda *a:None),
+                  contextlib.redirect_stdout(io.StringIO())):
+                live.run(SimpleNamespace(preflight=False,recheck=False,budget=10,max_details=1))
+            self.assertEqual(requests,[self.home['url']])
+            db=live.connect(path)
+            try:
+                self.assertEqual([r[0] for r in db.execute('select club_id from player_match_minutes')],[2])
+                self.assertEqual(dict(db.execute('select club_id,status from live_tasks')),{1:'VALIDATION_FAILED',2:'UPDATED_MATCH'})
+            finally:db.close()

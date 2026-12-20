@@ -200,7 +200,8 @@ def unchanged_verified_side(db,candidate,source,fixture,sheet,*,reviewed_mid=Non
     def signature(s):
         return sorted(json.dumps([p.get(k) for k in ('shirt','name','role','entry','exit','status',
                       'derived_minutes','reported_minutes')],sort_keys=True) for p in s['players'])
-    for raw,version in db.execute("SELECT payload_json,version_sha FROM live_sheets WHERE club_id=? AND match_id=? AND provider='Sky'",(club,mid)):
+    from .club_calendar import effective_sheets
+    for version,raw in effective_sheets(db.execute("SELECT version_sha,payload_json FROM live_sheets WHERE club_id=? AND match_id=? AND provider='Sky'",(club,mid))):
         prior=json.loads(raw)
         record=prior['source']
         if (record['url']==source['url'] and record['sha256']==version and

@@ -280,13 +280,21 @@ def run(args):
     db.execute('BEGIN');result.update(apply_sheet(db,f,own,runid,asof,args.preflight))
     if args.preflight:db.rollback()
     else:
-     db.commit()
      if result['status']=='NEW_MATCH':
-      # Actual second apply is rolled back; data state must remain semantically identical.
-      before=db.execute('SELECT count(*) FROM player_match_minutes').fetchone()[0];db.execute('BEGIN');repeat=apply_sheet(db,f,own,runid,asof);after=db.execute('SELECT COUNT(*) FROM player_match_minutes').fetchone()[0];db.rollback();result['repeat_apply']=dict(status=repeat['status'],row_count_equal=before==after)
+      before=db.execute('SELECT count(*) FROM player_match_minutes').fetchone()[0]
+      db.execute('SAVEPOINT verify_repeat')
+      repeat=apply_sheet(db,f,own,runid,asof)
+      after=db.execute('SELECT count(*) FROM player_match_minutes').fetchone()[0]
+      db.execute('ROLLBACK TO verify_repeat')
+      db.execute('RELEASE verify_repeat')
+      if repeat['status']!='UNCHANGED' or before!=after:raise RuntimeError('NON_IDEMPOTENT_REPLAY')
+      result['repeat_apply']=dict(status=repeat['status'],row_count_equal=True)
+     db.commit()
   except Pending as e:db.rollback();result.update(status='PENDING',error=str(e))
   except (ParseError,ValueError,KeyError,StopIteration) as e:
-   db.rollback();result.update(status='VALIDATION_FAILED',error=type(e).__name__+':'+str(e));payload=encoded(result);db.execute('INSERT OR IGNORE INTO live_conflicts VALUES(?,?,?,?,?,?,0)',(digest(payload.encode()),runid,c['club_id'],result.get('match_id'),'SOURCE_OR_IDENTITY_CONFLICT',payload));db.commit()
+   db.rollback()
+   if any(word in str(e) for word in ('DIGEST_MISMATCH','HASH_MISMATCH','INTEGRITY_FAILURE','EVIDENCE_CHANGED')):raise
+   result.update(status='VALIDATION_FAILED',error=type(e).__name__+':'+str(e));payload=encoded(result);db.execute('INSERT OR IGNORE INTO live_conflicts VALUES(?,?,?,?,?,?,0)',(digest(payload.encode()),runid,c['club_id'],result.get('match_id'),'SOURCE_OR_IDENTITY_CONFLICT',payload));db.commit()
   except (TimeoutError,ConnectionError) as e:db.rollback();result.update(status='SOURCE_UNAVAILABLE',error=type(e).__name__+':'+str(e),traceback=traceback.format_exc())
   if result['status'] in ('NEW_MATCH','UPDATED_MATCH','UNCHANGED'):done.add(pending.key(c))
   report['results'].append(result);task(db,c,result,runid);print(encoded(result),flush=True)

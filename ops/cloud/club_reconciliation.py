@@ -404,6 +404,29 @@ def resolve_directory(client, claim, club, sheets, end, pages, cache):
     raise ValueError('NO_VERIFIED_PRIMARY_SHEET')
 
 
+def retry_changed(db,probe,claim,sheets,end):
+    """Revisit a scoped business conflict only on changed input, within its review window."""
+    import hashlib
+    key=retry.key(probe)
+    urls={v[0] for v in db.execute('SELECT url FROM match_retry_queue WHERE club_id=? AND match_date=?',
+                                    (probe['club_id'],probe['date']))}
+    data=[claim[k] for k in ('home','away','kickoff','competition_key')]
+    data.append(sorted((r[0]['url'],sha) for sha,r in sheets.items() if r[0].get('url') in urls))
+    probe['scope_digest']=hashlib.sha256(json.dumps(data,sort_keys=True).encode()).hexdigest()
+    hit=db.execute('SELECT * FROM match_retry_queue WHERE match_key=?',(key,)).fetchone()
+    if not hit or hit['state']=='RESOLVED':return True
+    old=json.loads(hit['candidate_json'])
+    if (hit['state']!='QUARANTINED' or not old.get('business_hold')
+            or old.get('scope_digest')==probe['scope_digest']):return False
+    age=end-retry.dt(hit['match_completion_at'] or hit['first_observed_at'])
+    if age.total_seconds()>=3600*retry.policy()['escalate_after_hours']:return False
+    db.execute("""UPDATE match_retry_queue SET state='PENDING',next_retry_at=?,
+               escalation_status='CHANGED_INPUT' WHERE match_key=?""",(retry.iso(end),key))
+    db.commit()
+    probe['reopened']=True
+    return True
+
+
 def complete_claim(db,club,mid,claim):
     from squad_pipeline.club_calendar import roster
     from squad_pipeline import canonical_fixture as cf
@@ -477,11 +500,9 @@ def apply(db, archive, cfg, client, *, retained_cache=None):
                 continue
             probe=dict(task_kind='CLUB_CROSSCHECK',club_id=club,date=day,provider='FotMob',
                        provider_match_id=str(mid),url=f['url'],archive_tag=cfg['asset'])
-            if cfg.get('bounds') and not cfg.get('only') and db.execute(
-                    "SELECT 1 FROM match_retry_queue WHERE match_key=? AND state!='RESOLVED'",
-                    (retry.key(probe),)).fetchone():
+            if cfg.get('bounds') and not cfg.get('only') and not retry_changed(db,probe,f,sheets,cfg['bounds'][1]):
                 continue
-            if not disputed and not cfg.get('only') and complete_claim(db,club,mid,f):
+            if not disputed and not probe.get('reopened') and not cfg.get('only') and complete_claim(db,club,mid,f):
                 continue
             result=dict(club_id=club,match_date=day,competition=f['competition_key'],fixture=mid,status='OPEN')
             results.append(result)
@@ -556,7 +577,8 @@ def apply(db, archive, cfg, client, *, retained_cache=None):
             result['task_key']=retry.key(probe)
             if cfg.get('bounds'):
                 previous=cfg.get('only',{}).get(task_key)
-                if previous or result['status']=='OPEN':
+                probe['business_hold']=bool(result.get('reopen'))
+                if previous or probe.get('reopened') or result['status']=='OPEN':
                     track(db,previous or probe,result,cfg['bounds'][1])
             print('RECONCILE',json.dumps({k:v for k,v in result.items() if k!='source'}),flush=True)
     return results

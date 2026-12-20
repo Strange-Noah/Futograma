@@ -19,7 +19,7 @@ def obligations(recovery,audit):
         if label=='associations' and 'source_associations' in backfill:state='CHECKED'
         if state in ('DEFERRED','DISABLED','UNAVAILABLE','NOT_RUN','FAILED','HELD'):
             outstanding.append(dict(scope=label,state=state,reason=stage.get('reason')))
-        for row in stage.get('results',[])+stage.get('groups',[]):
+        for row in stage.get('results',[])+stage.get('groups',[])+stage.get('remaining',[]):
             if row.get('state') in ('CONFLICT','HELD','UNCHANGED_HOLD','PARTIAL'):
                 outstanding.append(dict(scope=label,state=row['state'],unit=row.get('unit',row.get('n'))))
     if recovery.get('calendar_error') or not recovery.get('calendar'):

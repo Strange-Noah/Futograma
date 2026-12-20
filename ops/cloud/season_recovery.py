@@ -298,6 +298,8 @@ def insert_side(db,mid,club,f,sheet,people,day):
             require(tuple(prior)==(row['status'],row['minutes']),'EXISTING_FACT_CONFLICT')
             continue
         audit_participation(db,mid,row,people,source,day)
+        from squad_pipeline.minute_policy import audit
+        audit(db,'CLUB',mid,pid,row['minute_selection'])
         require(fact(db,row,day,'VERIFIED_PARTIAL_CLUB_SOURCE')=='INSERTED','NOT_ADDITIVE')
         live.correction_rollups(db,club,pid,f['match_date'],day)
         db.execute("insert or ignore into squad_observations values(?,?,?,?,?,?,?,?,?)",
@@ -422,7 +424,7 @@ def group(db,item,archive,scope,day,index):
             status=z['status']
             minute=z['derived_minutes']
             require(status in ('STARTER','SUBSTITUTE_USED','UNUSED_SUBSTITUTE') and minute is not None,'STATUS')
-            votes=[dict(status=status,minutes=minute,provider='DERIVED_CLOCK')]
+            votes=[dict(status=status,minutes=minute,provider='DERIVED_CLOCK',source_url=sheet['source']['url'])]
             for others in extra:
                 peer=others.get(slot(z))
                 if not peer:continue
@@ -1033,7 +1035,7 @@ def replay(database,work,at,calendar,*,pin=None):
                 saved=json.loads(hit[1])
                 if dependency(db,saved)==hit[0]:
                     replay_calendar(calendar,saved['details'])
-                    return dict(status='UNCHANGED',digest=pin['sha256'],groups=[],review_run=saved['run'])
+                    return dict(status='UNCHANGED',digest=pin['sha256'],groups=[],review_run=saved['run'],remaining=saved.get('remaining',[]))
     try:
         plan,path=auto.download(pin,work,scope=SCOPE)
         archive,links=bundle(path)
@@ -1085,6 +1087,7 @@ def replay(database,work,at,calendar,*,pin=None):
                          if team['details'].get(row[0],{}).get('status') in ('FT','DISPUTED')}
                      for cid,team in (calendar or {}).get('clubs',{}).items()}
             saved=dict(dates=sorted(dates),legacy=plan['legacy'],details=details,run=os.environ['GITHUB_RUN_ID'])
+            saved['remaining']=[dict(unit=r['unit'],state=r['state']) for r in out['groups'] if r['state'] in ('HELD','PARTIAL')]
             certificate(db,key,'_scope','REVIEWED',dependency(db,saved),saved)
             if db.execute('pragma foreign_key_check').fetchone() or db.execute('pragma integrity_check').fetchone()[0]!='ok':
                 raise RuntimeError('RECOVERY_INTEGRITY')
