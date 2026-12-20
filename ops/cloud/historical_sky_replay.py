@@ -67,7 +67,16 @@ def routes(db,targets,index,hints):
             FROM international_match_provider_ids b LEFT JOIN persistent_source_evidence p USING(evidence_id)
             WHERE b.match_id=? AND b.provider='Sky'""",(mid,)))
         ids={str(x[0]) for x in bound}
-        if len(ids)>1:continue
+        # A historical synthetic id can coexist with the source's actual match number.
+        # Require one exact detail id with evidence. Never choose between multiple panels.
+        if len(ids)>1:
+            exact={str(n) for n,url,_,_ in bound if url and SKY.fullmatch(url) and SKY.fullmatch(url)[1]==str(n)}
+            exact.update(str(x['native']) for x in hints.get(mid,[]) if str(x.get('native')) in ids
+                         and SKY.fullmatch(x['url']) and SKY.fullmatch(x['url'])[1]==str(x['native']))
+            exact.update(n for n in ids if archived.get(n))
+            if len(exact)!=1:continue
+            ids=exact
+            bound=[x for x in bound if str(x[0]) in ids]
         refs={}
         for native,url,token,payload in bound:
             if not url or not SKY.fullmatch(url) or SKY.fullmatch(url)[1]!=str(native):continue
@@ -154,18 +163,24 @@ def panel(ctx,ref,raw):
     score=[s.txt().strip() for s in header.all('sdc-site-match-header__team-score-block')]
     require(len(score)==2 and all(s.isdigit() for s in score)
             and '-'.join(score)==re.sub(r'\s+','',ctx['score'] or '').replace(':','-'),'SKY_SCORE')
-    require(header.attrs.get('data-status')=='4' and ctx['duration_minutes']==90
-            and 'extra time' not in label.lower(),'SKY_DURATION_REVIEW')
+    status=header.attrs.get('data-status')
+    extra=(status=='8' and ctx['duration_minutes']==120 and
+           bool(re.search(r'\b(?:aet|after extra time)\b',label,re.I)))
+    require(extra or (status=='4' and ctx['duration_minutes']==90
+            and not re.search(r'\b(?:aet|extra time)\b',label,re.I)),'SKY_DURATION_REVIEW')
     source=dict(provider='Sky',url=url,sha256=token,provider_match_id=native)
     if ref.get('certificates'):source['team_label_certificates']=ref['certificates']
     fixture=dict(ctx,kickoff=ctx['kickoff_utc'],competition_label=candidates[0],level='SENIOR',
         evidence=dict(match_id=ctx['match_id'],native=native),team_label_certificates=ref.get('certificates',{}))
+    if extra:
+        fixture.update(verified_duration_minutes=120,duration_evidence=dict(
+            scope='EXACT_MATCH_DURATION',sha256=token,accepted_match_id=ctx['match_id']))
     parsed=parse_sky(text,source,fixture)
     require(parsed['madrid_date']==ctx['madrid_date'] and parsed['duration_minutes']==ctx['duration_minutes'],'SKY_DAY')
     sides={}
     for sheet in parsed['sheets']:
         players=sheet['players']
-        roster={str(p['shirt']):dict(name=p['name'],status=p['participation_status'],minutes=p['derived_minutes']) for p in players}
+        roster={str(p['shirt']):dict(name=p['name'],role=p.get('role'),status=p['participation_status'],minutes=p['derived_minutes']) for p in players}
         require(sheet['complete_squad'] and len(roster)==len(players) and all(k.isdigit() and int(k)>0 for k in roster)
                 and len({normalized(p['name']) for p in players})==len(players)
                 and all(p['derived_minutes'] is not None for p in players),'SKY_INCOMPLETE_PANEL')
@@ -214,7 +229,20 @@ def listed(db,ctx,source,sides,team,pid,side,hits):
         require(status==peer['status'] and minutes is not None and abs(minutes-peer['minutes'])<=5,'TEAMMATE_CONTRADICTION')
         if minutes>0 and token and token!=source['sha256']:
             require(peers.setdefault(label,other)==other,'AMBIGUOUS_TEAMMATE')
-    require(len(peers)>=2,'UNCONFIRMED_TEAMMATES')
+    # A second independent same-team match can replace the second peer, not a contradictory peer.
+    if len(peers)==1:
+        history=list(db.execute("""SELECT DISTINCT a.match_id FROM international_appearances a
+            JOIN international_fact_evidence e USING(match_id,player_id)
+            JOIN persistent_source_evidence s USING(evidence_id)
+            JOIN international_matches m USING(match_id)
+            WHERE a.player_id=? AND a.represented_team_key=? AND a.match_id<>? AND e.accepted=1
+            AND a.participation_status IN ('STARTER','SUBSTITUTE_USED') AND a.minutes>0
+            AND s.body_sha256 IS NOT NULL AND s.body_sha256<>? AND
+            abs(julianday(m.madrid_date)-julianday(?))<=365 ORDER BY a.match_id""",
+            (pid,team,mid,source['sha256'],ctx['madrid_date'])))
+        require(len(history)>=2,'UNCONFIRMED_TEAMMATES')
+        source=dict(source,independent_appearances=[x[0] for x in history])
+    else:require(len(peers)>=2,'UNCONFIRMED_TEAMMATES')
     require(person['status'] in ('STARTER','SUBSTITUTE_USED','UNUSED_SUBSTITUTE') and
             type(person['minutes']) is int and 0<=person['minutes']<=ctx['duration_minutes'],'SKY_PANEL_MINUTES')
     proof=dict(source,location='Final teams/'+side+'/'+str(number),match_id=mid,team=team,
@@ -226,7 +254,7 @@ def listed(db,ctx,source,sides,team,pid,side,hits):
     return result[:3]
 
 
-def exclude(db,ctx,source,sides,team,pid,reports):
+def exclude(db,ctx,source,sides,team,pid,reports,*,listed_only=False):
     mid=ctx['match_id']
     day=ctx['madrid_date']
     require(team in (ctx['home_team_key'],ctx['away_team_key']),'SKY_SIDE')
@@ -237,6 +265,7 @@ def exclude(db,ctx,source,sides,team,pid,reports):
         names.update(normalized(x[0]) for x in db.execute("SELECT source_name FROM verified_name_aliases WHERE player_id=?",(pid,)))
     hits=[(s,n,p) for s,r in sides.items() for n,p in r.items() if normalized(p['name']) in names]
     if hits:return listed(db,ctx,source,sides,team,pid,side,hits)
+    require(not listed_only,'LISTED_IDENTITY_NOT_RESOLVED')
     native,peers,distinct=bind(db,team,mid,pid,sides[side],ctx[side],day,reports,
                               opponent=sides['away' if side=='home' else 'home'])
     require(db.execute("""SELECT count(DISTINCT player_id) FROM verified_identity_links
@@ -263,7 +292,8 @@ def replay(db,jobs,requested,held,reports,read):
     reasons={(x[0],x[1]):x[2] for x in held if isinstance(x,(tuple,list)) and len(x)==3 and isinstance(x[1],int)}
     for mid,job in jobs.items():
         people=[(team,pid) for (team,m,day),ids in requested.items() if m==mid and day==job['ctx']['madrid_date']
-                for pid in sorted(ids) if reasons.get((m,pid),'').startswith('NO_REPORT_BINDING:')]
+                for pid in sorted(ids) if reasons.get((m,pid),'').startswith('NO_REPORT_BINDING:')
+                or reasons.get((m,pid)) in ('POSSIBLE_SHEET_PLAYER','UNCONFIRMED_TEAMMATES','AMBIGUOUS_PLAYER_NAME')]
         if not people:continue
         try:
             refs=[r for r in job['refs'].values() if r.get('token')]
@@ -279,7 +309,8 @@ def replay(db,jobs,requested,held,reports,read):
         for team,pid in people:
             if db.execute('SELECT 1 FROM international_appearances WHERE match_id=? AND player_id=?',(mid,pid)).fetchone():continue
             db.execute('SAVEPOINT sky_appearance')
-            try:result.append(exclude(db,job['ctx'],source,sides,team,pid,reports))
+            try:result.append(exclude(db,job['ctx'],source,sides,team,pid,reports,
+                       listed_only=not reasons[mid,pid].startswith('NO_REPORT_BINDING:')))
             except (ValueError,TypeError,KeyError,IndexError,AttributeError) as exc:
                 db.execute('ROLLBACK TO sky_appearance')
                 review.append([mid,pid,str(exc)[:120]])

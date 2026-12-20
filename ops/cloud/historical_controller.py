@@ -509,6 +509,13 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         check(not handler(db,mid,club,p,body) and n==db.total_changes,'NON_IDEMPOTENT_MINUTES')
         item=dict(match=mid,club=club,provider=p.get('provider','UEFA'),via=p.get('via','REPORT'),rows=len(delta),
                   minutes=sum(x[1]for x in delta),proof=t['evidence_refs'][0])
+        if p.get('unlinked_unused_panel'):
+            item['unlinked_unused_panel']=[r['provider_key'] for r in p['unlinked_unused_panel']]
+        if p.get('ordered_clubs'):item['ordered_clubs']=p['ordered_clubs']
+        if delta:
+            item['player_facts']=[[str(pid),minutes,db.execute(
+                'SELECT participation_status FROM player_match_minutes WHERE match_id=? AND club_id=? AND player_id=?',
+                (mid,club,pid)).fetchone()[0]] for pid,minutes in delta]
         changes.append(item)
         return Result(facts=len(delta),details=item)
     def membership(t):
@@ -526,7 +533,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 except Hold as e:
                     db.execute('ROLLBACK TO adapter')
                     errors.append(str(e))
-                    held.append(dict(unit=unit,date=day,reason=str(e),source=v.get('sha256')))
+                    held.append(dict(unit=unit,date=day,reason=str(e),source=v.get('sha256'),periods=getattr(e,'periods',None)))
                 finally:db.execute('RELEASE adapter')
         events.extend(additions)
         severe=next((e for e in errors if 'CONFLICT' in e),None)
@@ -722,6 +729,11 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 more,held_more=national_replay(db,sorted(additions_by_team.items()),exceptional['reports'],capture)
                 recovered_national.extend(more)
                 held_national.extend(held_more)
+                for group,people in additions_by_team.items():
+                    requested.setdefault(group,set()).update(people)
+                extra_jobs=sky.routes(db,[dict(match=m,requests=[]) for m in sorted(new_matches)
+                                         if m not in sky_jobs],archive_index,hints)
+                sky_jobs.update(extra_jobs)
         def sky_bytes(token):
             path=archive_index[0].get(token) or capture(token)
             if not path or sha(path)!=token:raise ValueError('SKY_MISSING_CAPTURE')
@@ -1294,6 +1306,9 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     with closing(sqlite3.connect(candidate.as_uri()+'?mode=ro',uri=True)) as check_db:
         report['scope_review']=inspect_scope(check_db,comparisons)
         report['minute_routes']=minute_routes(check_db,rows,state['tasks'],active_pairs)
+        report['minute_keys']={key:{m['match']:[[str(pid),status] for pid,status in check_db.execute(
+            'SELECT player_id,participation_status FROM player_match_minutes WHERE club_id=? AND match_id=? AND minutes IS NULL ORDER BY player_id',
+            (int(key.split(':')[0]),m['match']))] for m in group['matches']} for key,group in report['minute_routes'].items()}
     state['reviewed_sources']=reviewed_index
     report['retry_history_required']=sorted(url for url,r in state['reviewed_sources'].items()
                                             if r.get('retry_state')=='HISTORY_REQUIRED')
@@ -1321,6 +1336,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                  missing_routes=sorted(k for k,j in sky_jobs.items() if not j['refs'])))
     report['squad_replay']=replay_stats
     report['panel_routes']=panel_review
+    report['sheet_player_facts']=[[m,str(p),role,minutes] for (m,p,_),(role,minutes)
+                                  in zip(recovered_national,sheet_facts,strict=True)]
     from collections import defaultdict
     review_sets={}
     for unit,record in plans.items():

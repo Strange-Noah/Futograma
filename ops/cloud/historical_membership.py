@@ -111,6 +111,8 @@ def apply_periods(db,record,obligations):
         for day in days:
             matches=[p for p in proofs if p.effective_from<=day<p.end_exclusive]
             if not matches:continue
+            if len(matches)>1 and provider=='FotMob' and len({(p.club_id,p.event_type,p.evidence_sha256) for p in matches})==1:
+                matches=[min(matches,key=lambda p:(p.end_exclusive,p.effective_from))]
             require(len(matches)==1,'OVERLAPPING_REGISTRATION')
             ev=matches[0]
             prior=decision(db,cid,ev.player_id,day)
@@ -126,7 +128,8 @@ def apply_periods(db,record,obligations):
             # Attribute only applicable observations inside the documented retrospective senior period.
             end=(datetime.date.fromisoformat(day)+datetime.timedelta(days=1)).isoformat()
             eid=add_event(db,cid,ev.player_id,ev.event_type,day,record['observed'][:10],
-                          [dict(asdict(ev),provider=provider,url=ev.source,sha256=ev.evidence_sha256)],
+                          [dict(asdict(ev),provider=provider,url=ev.source,sha256=ev.evidence_sha256,
+                                dated_anchors=club_anchors(db,ev.player_id,cid,day) if provider=='FotMob' else [])],
                           'Dated senior team career record with verified federation identity',end_exclusive=end)
             require(decision(db,cid,ev.player_id,day)['state']=='INCLUDED','UNRESOLVED_REGISTRATION')
             result.append(dict(day=day,event=eid,proof=asdict(ev)))
@@ -193,6 +196,48 @@ def profile_label(db,pid,native,label,canonical):
                    for other,name in db.execute('SELECT player_id,display_name FROM players'))
 
 
+def internal_spell(row,other,cid):
+    """Only explicit same-club or named reserve entries, never loan spells."""
+    if not other.get('teamId') or other.get('teamGender')!='male':return False
+    if (str(row.get('participantId'))!=str(other.get('participantId')) or
+        other.get('hasUncertainData') is not False or
+        any(x.get(k) for x in (row,other) for k in ('onLoan','isLoan','loan','isOnLoan')) or
+        any('loan' in str(x.get('transferType','')).lower() for x in (row,other))):return False
+    if str(other['teamId'])==str(cid):
+        return row==other or bool(row.get('teamName') and row.get('teamName')==other.get('teamName'))
+    from squad_pipeline.six_club_validation import CLUBS
+    def norm(value):
+        import unicodedata
+        return ' '.join(''.join(c for c in unicodedata.normalize('NFKD',str(value).lower())
+            if not unicodedata.combining(c)).split()).removeprefix('fc ')
+    main=norm(CLUBS[cid][0])
+    labels={main}
+    if main=='barcelona':labels.add('barca')
+    name=norm(row.get('teamName') or row.get('name') or '')
+    if name and name not in labels:return False
+    squad=norm(other.get('teamName') or other.get('name') or '')
+    return any(squad==label+' '+suffix for label in labels
+               for suffix in ('b','ii','u19','u21','u23','reserves','athletic','atletic'))
+
+
+def club_anchors(db,pid,cid,day):
+    """An isolated match only proves its own date. A career record must cover any interval."""
+    tables={x[0] for x in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if not {'player_match_minutes','matches'}<=tables:return []
+    rows=db.execute("""SELECT m.local_date,p.club_id,p.match_id FROM player_match_minutes p
+        JOIN matches m USING(match_id) WHERE p.player_id=? AND p.minutes>0
+        AND p.participation_status IN ('STARTER','SUBSTITUTE_USED')
+        AND m.match_state='COMPLETED' AND p.club_id IN (m.home_id,m.away_id)
+        AND m.local_date BETWEEN date(?,'-90 days') AND date(?,'+90 days')
+        ORDER BY m.local_date,p.match_id""",(pid,day,day)).fetchall()
+    before=[r for r in rows if r[0]<=day and r[1]==cid]
+    after=[r for r in rows if r[0]>=day and r[1]==cid]
+    if not before or not after:return []
+    lo,hi=before[-1],after[0]
+    if any(lo[0]<=r[0]<=hi[0] and r[1]!=cid for r in rows):return []
+    return [tuple(x) for x in (lo,hi)]
+
+
 def senior_periods(db,record,cid,days=None):
     """Retrospective senior-team intervals only. Never infer a return or a departure."""
     import gzip,base64
@@ -225,7 +270,8 @@ def senior_periods(db,record,cid,days=None):
             start=datetime.datetime.fromisoformat(row['startDate']).date()
             end=datetime.datetime.fromisoformat(row['endDate']).date() if row.get('endDate') else None
         except ValueError as e:raise Hold('AMBIGUOUS_SENIOR_PERIOD')from e
-        periods.append((start,end,row))
+        if not any(r==row for _,_,r in periods):
+            periods.append((start,end,row))
     targets=None if days is None else {datetime.date.fromisoformat(d) for d in days}
     for start,end,row in periods:
         if row.get('teamId')!=cid:continue
@@ -253,6 +299,15 @@ def senior_periods(db,record,cid,days=None):
         for a,b,other in periods:
             if other is row:continue
             require(b is None or b>=a,'AMBIGUOUS_SENIOR_PERIOD')
+            if targets and internal_spell(row,other,cid):
+                # This only resolves the requested date, not an implied return or a whole contract.
+                anchored=set()
+                for day in targets:
+                    if not start<day<end:continue
+                    marks=club_anchors(db,pid,cid,day.isoformat())
+                    if marks and all(start.isoformat()<m[0]<end.isoformat() for m in marks):
+                        anchored.add(day)
+                if anchored==targets:continue
             keep=[]
             for lo,hi in spans:
                 if a>=hi or (b is not None and b<lo):
@@ -262,7 +317,15 @@ def senior_periods(db,record,cid,days=None):
                 if other.get('teamId')==cid and b is not None and b<hi-step:
                     keep.append((b+step,hi))
             spans=keep
-        require(spans,'OVERLAPPING_CLUB_PERIOD')
+        if not spans or (targets and not any(lo<=d<hi for lo,hi in spans for d in targets)):
+            error=Hold('OVERLAPPING_CLUB_PERIOD')
+            if targets:
+                error.periods=[
+                    [r.get('teamId'),r.get('teamName') or r.get('name'),a.isoformat(),
+                     b.isoformat() if b else None,r.get('active'),r.get('hasUncertainData'),
+                     r.get('transferType'),r.get('onLoan') or r.get('isLoan'),r.get('appearances')]
+                    for a,b,r in periods if any(a<=d and (not b or d<=b) for d in targets)]
+            raise error
         for lo,hi in spans:
             yield MembershipEvidence(pid,cid,'FIRST_TEAM',lo.isoformat(),hi.isoformat(),
                                      record['url'],record['sha256'])

@@ -26,13 +26,24 @@ def dfl_payload(text,native):
     return match,panel
 
 
+def ordered_clubs(match,source,row,club,side):
+    """Use the native match's ordered clubs, with an independent registered fixture and own-side ID."""
+    ids={k:match['teams'][k]['dflDatalibraryClubId'] for k in ('home','away')}
+    declared=source.get('declared') or {}
+    require(declared.get('match')==source['provider_match_id']==match['matchId']
+            and row['home_id']!=row['away_id'] and row[side+'_id']==club
+            and club==9823 and ids[side]=='DFL-CLU-00000G' and ids['home']!=ids['away']
+            and all(re.fullmatch(r'DFL-CLU-[A-Z0-9]+',v) and declared.get(k,v)==v for k,v in ids.items()),'DFL_TEAM')
+    # bind_roster independently rechecks both directions in canonical_fixture_sources.
+    return {s:dict(provider=ids[s],canonical=row[s+'_id']) for s in ids}
+
+
 def dfl(match,panel,source,row,club,side):
     native=source['provider_match_id']
     require(match['matchId']==native==match['dflDatalibraryMatchId'] and match['matchStatus']=='FINAL_WHISTLE'
             and match['matchDateFixed'] and match['dflDatalibraryCompetitionId']=='DFL-COM-000001','DFL_EVENT')
     if source.get('via')=='REGISTERED_EVENT':
-        require(all(match['teams'][s]['dflDatalibraryClubId']==source['declared'][s] for s in ('home','away'))
-                and club==9823 and match['teams'][side]['dflDatalibraryClubId']=='DFL-CLU-00000G','DFL_TEAM')
+        source['ordered_clubs']=ordered_clubs(match,source,row,club,side)
     result(row,match['plannedKickOff'],[match['score'][k]['fulltime'] for k in ('home','away')])
     entries=sorted(match['liveBlogEntries'].values(),key=lambda r:r['order'])
     require(any(r['entryType']=='finalWhistle' for r in entries),'DFL_CLOCK_END')
@@ -90,15 +101,32 @@ def paris(match,source,row,club,side):
             and match['lineupStatus']['available'] is True and match['lineupStatus']['show'] is True,'PSG_SCOPE')
     teams=match['teams']
     scores=[teams[k]['scores'] for k in ('home','away')]
-    require(not any(s.get('total_penalties') for s in scores),'PSG_SHOOTOUT_REVIEW')
-    result(row,match['matchStartDateTime'],[s['total_regular'] for s in scores])
+    regular=[s['total_regular'] for s in scores]
+    if any(s.get('total_penalties') for s in scores):
+        require(match.get('numberOfPeriods')==2 and match.get('periodLength')==45
+            and [p['id'] for p in match.get('periods',[])]==[1,2]
+            and regular[0]==regular[1] and all(type(s.get('total_penalties')) is int and s['total_penalties']>=0
+            and s.get('total')==s['total_regular']+s['total_penalties'] for s in scores)
+            and scores[0]['total_penalties']!=scores[1]['total_penalties'],'PSG_SHOOTOUT_REVIEW')
+        source['shootout']=dict(regular=regular,penalties=[s['total_penalties'] for s in scores],minutes=0)
+        if list(score_fields(row['result']).values())==[s['total'] for s in scores]:
+            regular=[s['total'] for s in scores]
+    result(row,match['matchStartDateTime'],regular)
     own=teams[side]
     if source.get('declared') is not None:
         require(source['declared'].get('match')==match['id'] and
                 source['declared'].get('team')==own['id'],'PSG_NATIVE_SIDE')
     require(club==9847 and own['Gender']=='Male' and own['Local_section']=='Pros'
             and own['Name_official']=='Paris Saint-Germain' and own['id']!=teams['away' if side=='home' else 'home']['id'],'PSG_SIDE')
-    require(all(c['type']=='YC' for c in own['cards']),'PSG_CARD_REVIEW')
+    sent={}
+    for c in own['cards']:
+        if c['type']=='YC':continue
+        pid=c.get('playerId')
+        require(c['type'] in ('RC','Y2C') and pid and pid not in sent and c.get('periodId') in (1,2)
+                and c.get('contestantId')==own['id'] and type(c.get('timeMin')) is int and c['timeMin']>0
+                and (c['periodId']==1 or c['timeMin']>=45),'PSG_CARD_REVIEW')
+        sent[pid]=min(45*c['periodId'],c['timeMin'])
+    source['dismissals']=sent
     players=[]
     ends={'in':set(),'out':set()}
     for p in own['players']:
@@ -125,13 +153,20 @@ def paris(match,source,row,club,side):
                     and str(s['value'])=='0' for s in stats),'PSG_UNRESOLVED_BENCH')
         else:
             require(len(played)==1 and 0<=played[0]<=90,'PSG_MINUTES')
-            clock=min(sub['timeMin'],90) if isinstance(sub,dict) else 90
-            expected=90-clock if used else clock
+            clock=min(sub['timeMin'],45*sub['periodId']) if isinstance(sub,dict) else 90
+            if pid in sent:
+                require((not isinstance(sub,dict) or used) and (not used or clock<=sent[pid]),'PSG_CARD_ENDPOINT')
+                expected=sent[pid]-(clock if used else 0)
+            else:expected=90-clock if used else clock
             require(clock>=0 and abs(played[0]-expected)<=1,'PSG_CLOCK_CONFLICT')
         aliases=[x for x in (p.get('knownName'),p.get('matchName')) if isinstance(x,str) and x and '$' not in x]
         players.append(dict(name=name,aliases=aliases,role='bench' if bench else 'starters',shirt=p.get('shirtNumber'),
             provider_key=pid,status=status,derived_minutes=played[0] if played else 0))
-    require(ends['in']==ends['out'] and 0<len(ends['in'])<=5,'PSG_SUBS')
+    require(set(sent)<={p['provider_key'] for p in players if p['status']!='UNUSED_SUBSTITUTE'},'PSG_CARD_PLAYER')
+    require(ends['in']==ends['out'] and 0<len(ends['in'])<=len(players)-11
+        and len({x[0] for x in ends['in']})==len({x[1] for x in ends['out']})==len(ends['in'])
+        and {x[0] for x in ends['in']}=={p['provider_key'] for p in players if p['status']=='SUBSTITUTE_USED'}
+        and {x[1] for x in ends['out']}<={p['provider_key'] for p in players if p['status']=='STARTER'},'PSG_SUBS')
     require(len(players)>11 and sum(x['role']=='starters' for x in players)==11 and
             len({x['provider_key'] for x in players})==len(players),'PSG_PANEL')
     return dict(players=players,events=sorted(ends['in']),complete_squad=True,complete_events=True)
@@ -151,6 +186,16 @@ def bind_roster(db,mid,club,source,sheet):
         require(rows and all(x[4] for x in rows),prefix+'_ROSTER_REFERENCE')
         source['roster_sha256']=sorted({x[4] for x in rows})
     else:require(all(x[4]==source['sha256'] for x in rows),'ROSTER_ORIGIN')
+    if len(rows)<len(sheet['players']) and source.get('ordered_clubs') and source['provider']=='BUNDESLIGA':
+        # The full event ledger and team minutes were checked before this projection.
+        # Omit only demonstrably unused extras without any prior identity or shirt collision.
+        extras=[p for p in sheet['players'] if p['role']=='bench' and p.get('status')=='UNUSED_SUBSTITUTE'
+                and p.get('derived_minutes')==0 and p.get('name') and not any(
+                    not r[2] or normalized(r[2])==normalized(p['name']) or
+                    (r[3] not in (None,'',0,'0') and str(r[3])==str(p['shirt'])) for r in rows)]
+        if extras and len(rows)+len(extras)==len(sheet['players']):
+            source['unlinked_unused_panel']=extras
+            sheet['players']=[p for p in sheet['players'] if p not in extras]
     require(len(rows)==len(sheet['players']),'OFFICIAL_PANEL_SIZE')
     seen=set()
     for p in sheet['players']:
