@@ -163,7 +163,7 @@ def review_order(due, discovery, by_url, previous, now):
     return first
 
 
-def collect(source,service,root,prior,ledger,work,ceiling=None):
+def collect(source,service,root,prior,ledger,work,ceiling=None,*,bodies=None,expand=None):
     if not source:return {},dict(by_url={},reports=[])
     if source.get('role')!='DISCOVERY_ONLY' or source.get('schema')!=1:raise ValueError('UNTRUSTED_LEADS')
     previous={url:retry_record(record) for url,record in prior.get('reviewed_sources',{}).items()}
@@ -171,6 +171,12 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
     deferred=[]
     selected={}
     report=[]
+    def locate(token):
+        if not re.fullmatch('[0-9a-f]{64}',token):raise ValueError('REVIEW_SOURCE_DIGEST')
+        path=bodies.get(token) if bodies is not None else None
+        if not path:path=next(root.rglob(token+'.response'),None)
+        if path and not path.resolve().is_relative_to(root.resolve()):raise ValueError('REVIEW_SOURCE_BOUNDARY')
+        return path
     def fetch(url,sky=False):
         from ops.cloud.historical_sky_replay import directory_redirect
         ref=one(url,sky)
@@ -194,7 +200,7 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
             old=None
         if old:
             if old.get('sha256'):
-                path=next(root.rglob(old['sha256']+'.response'),None)
+                path=locate(old['sha256'])
                 if not path or sha(path)!=old['sha256']:raise ValueError('REVIEW_SOURCE_CHANGED')
             by_url[url]=old
             return old
@@ -224,6 +230,11 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
         if acq.outcome=='FOUND':
             raw=service.store.read(acq.artifact)
             ref.update(sha256=acq.artifact.content_sha256,size=len(raw))
+            if bodies is not None:
+                path=service.store.root/acq.artifact.locator
+                if not path.resolve().is_relative_to(root.resolve()) or sha(path)!=ref['sha256']:
+                    raise ValueError('REVIEW_SOURCE_CHANGED')
+                bodies[ref['sha256']]=path
         ledger.append(dict(request=asdict(req),obligations=[],cached=False,reason=acq.reason,
             outcome=acq.outcome,artifact=asdict(acq.artifact) if acq.artifact else None,observation=None))
         by_url[url]=ref
@@ -241,7 +252,7 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
                 break
         from ops.cloud.historical_sky_replay import discover
         def sky_body(token):
-            path=next(root.rglob(token+'.response'),None)
+            path=locate(token)
             if not path or not path.resolve().is_relative_to(root.resolve()) or sha(path)!=token:
                 raise ValueError('SKY_DISCOVERY_DIGEST')
             return path.read_bytes()
@@ -253,7 +264,7 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
     for hub in source.get('national',{}).get('hubs',[]):
         ref=fetch(hub['url'])
         if not ref or not ref.get('sha256'):continue
-        path=next(root.rglob(ref['sha256']+'.response'),None)
+        path=locate(ref['sha256'])
         if not path or sha(path)!=ref['sha256']:raise ValueError('HUB_DIGEST')
         try:leads=children(hub,path.read_bytes())
         except (UnicodeError,ValueError):continue
@@ -290,7 +301,7 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
         except ImportError:
             report.append(dict(date=item['day'],status='PDF_ADAPTER_REQUIRED',source=ref))
             continue
-        path=next(root.rglob(ref['sha256']+'.response'),None)
+        path=locate(ref['sha256'])
         if not path or sha(path)!=ref['sha256']:raise ValueError('NATIONAL_REPORT_CHANGED')
         try:
             doc=PdfReader(io.BytesIO(path.read_bytes()),strict=True)
@@ -310,6 +321,13 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
             report.append(dict(status='UNREADABLE_REPORT',source=ref))
     for url in due:
         if url not in by_url:fetch(url)
+    if expand:
+        # One pass over newly proven gaps only. Keep the original transport,
+        # deadline, byte ceiling, retry ledger and routine reservations.
+        for child in expand(by_url,locate):
+            url=child['url']
+            if url not in by_url and url not in deferred and request_due(previous.get(url),time.time()):
+                fetch(url)
     return selected,dict(by_url=by_url,reports=report,deferred=deferred)
 
 

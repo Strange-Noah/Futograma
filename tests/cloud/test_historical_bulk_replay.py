@@ -84,6 +84,30 @@ class BulkReplay(unittest.TestCase):
                 self.assertEqual(client.calls,2)
                 self.assertEqual(prior['reviewed_sources'][url]['directory_target'],dest)
 
+    def test_current_directory_details_share_cooldowns_and_ceiling(self):
+        base='https://www.11v11.com/matches/alpha-v-beta-'
+        fresh,late,waiting=[base+str(n)+'/' for n in (12,13,14)]
+        prior=dict(reviewed_sources={waiting:dict(status='TEMPORARILY_FAILED',attempts=1,retry_after=9999999999)})
+        client=SimpleNamespace(records=[],calls=0,budget=3)
+        def acquire(req):
+            client.calls+=1
+            return SourceAcquisitionResult('UNAVAILABLE')
+        service=SimpleNamespace(acquire=acquire,client=client,bytes=0,max_bytes=100)
+        def expand(by_url,lookup):
+            return [dict(url=url) for url in (waiting,fresh,fresh,late)]
+        _,result=reviewed.collect(dict(schema=1,role='DISCOVERY_ONLY'),service,None,prior,[],None,
+                                  ceiling=1,expand=expand)
+        self.assertEqual(client.calls,1)
+        self.assertEqual(list(result['by_url']),[fresh])
+        self.assertEqual(result['deferred'],[late])
+
+    def test_current_directory_shares_budget_without_stealing_routine_slots(self):
+        url='https://www.11v11.com/teams/alpha/tab/matches/season/2024/'
+        with patch.object(flow.time,'monotonic',return_value=0):
+            pending=[dict(task_type='ACQUIRE_SOURCE',status='READY',retry_after=0,attempts=0)]
+            self.assertEqual(flow.allocation(100,[],[url],{},[],0,0)['review'],50)
+            self.assertLess(flow.allocation(100,[],[url],{},pending,0,0)['review'],50)
+
     def test_new_work_survives_two_dry_windows(self):
         previous={k:{'empty':2} for k in ('sky','calendar','club','profiles','reports')}
         self.assertEqual(flow.active_routes(previous,['https://www.11v11.com/a'],{'p':1},

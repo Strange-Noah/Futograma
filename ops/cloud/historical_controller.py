@@ -480,7 +480,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 for token,src in options.items():
                     if token in archive_index[0]:cache[token]=archive_index[0][token]
                     retained.append((unit,mid,w['club_id'],src))
-        cache.update(index_bodies(ROOT/'.cloud',{src['sha256'] for _,_,_,src in retained}))
+        absent={src['sha256'] for _,_,_,src in retained}-cache.keys()
+        if absent:cache.update(index_bodies(ROOT/'.cloud',absent))
         for unit,mid,club,src in retained:
             offer(retained_task(mid,club,src,stage['parser'],unit,cache),(mid,club,src))
         for pid,items in groups.items():
@@ -600,8 +601,23 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     with closing(sqlite3.connect(candidate)) as scan:
         ordered_children=nt.prioritize_children(scan,prior.get('calendar_children',[]),baseline,
                                                 freezes,sources.get('diagnostic_units'))
+    history,directory_diff,fresh_children=[],[],[]
+    def expand_calendar(by_url,locate):
+        with closing(sqlite3.connect(candidate.as_uri()+'?mode=ro',uri=True)) as scan:
+            profiles_found,reports=nt.inspect_routes(national_requests,by_url,locate,scan)
+            history.extend(profiles_found)
+            directory_diff.extend(reports)
+            bound=scan.execute("""SELECT match_id,provider_match_id FROM international_match_provider_ids
+                                  WHERE provider='11v11'""")
+            due=nt.calendar_children(reports,{**previous_reports,**by_url},bound)
+            old_urls={r['url'] for r in ordered_children}
+            new=[d for d in due if d['url'] not in old_urls and request_due(previous_reports.get(d['url']),time.time())]
+            fresh_children.extend(nt.prioritize_children(scan,new,baseline,freezes,sources.get('diagnostic_units')))
+        if fresh_children:resting.discard('calendar')
+        return fresh_children
     reviewed,exceptional=collect(sources,service,ROOT/'.cloud',
-                                 dict(prior,calendar_children=ordered_children),ledger,work,ceiling)
+                                 dict(prior,calendar_children=ordered_children),ledger,work,ceiling,
+                                 bodies=archive_index[0],expand=expand_calendar)
     source_seconds=round(time.monotonic()-source_clock,3)
     scope_evidence=[*exceptional['by_url'].values(),*event_refs]
     # Opening a minutes obligation must not hide the remaining catalogue gaps.
@@ -669,7 +685,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         nt_start=time.monotonic()
         prior_national=nt.totals(db)
         verified=[]
-        history,directory_diff=nt.inspect_routes(national_requests,exceptional['by_url'],capture,db)
+        # Routes were inspected on this same candidate, before any write.
         requested={}
         dates=set()
         dated_audit=dict(verified=[],held=[])
@@ -1287,6 +1303,9 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     report['dated_selections']=dated_audit
     track['foundations']['status']=f"SOURCE_READY_{report['source_ready']}_OF_{len(rows)}"
     report['allocation']=slots
+    report['same_window_calendar']=dict(discovered=len(fresh_children),
+        found=sum(bool(exceptional['by_url'].get(x['url'],{}).get('sha256')) for x in fresh_children),
+        deferred=sum(x['url'] in exceptional.get('deferred',[]) for x in fresh_children))
     report['membership_review']={t['entity']:t.get('result') for t in state['tasks']
         if t['task_type']=='RESOLVE_MEMBERSHIP' and str(t['entity']) in groups and t['status']!='DONE'}
     report['national_production']=observed
