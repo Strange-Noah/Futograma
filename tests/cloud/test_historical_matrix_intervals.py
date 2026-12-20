@@ -46,7 +46,7 @@ class HistoryIntervals(unittest.TestCase):
         db.executescript("CREATE TABLE players(player_id,display_name); INSERT INTO players VALUES(7,'First Last');")
         ctx=dict(match_id='m',madrid_date='2024-04-01',home_team_key='h',away_team_key='a')
         with self.assertRaisesRegex(ValueError,'LISTED_IDENTITY_NOT_RESOLVED'):
-            sky.exclude(db,ctx,{},dict(home={},away={}), 'h',7,[],listed_only=True)
+            sky.positive_only(db,ctx,{},dict(home={1:dict(name='Home Peer')},away={1:dict(name='Away Peer')}),'h',7)
 
 
 class SpecialClocks(unittest.TestCase):

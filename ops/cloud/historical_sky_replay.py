@@ -254,18 +254,31 @@ def listed(db,ctx,source,sides,team,pid,side,hits):
     return result[:3]
 
 
-def exclude(db,ctx,source,sides,team,pid,reports,*,listed_only=False):
+def panel_hits(db,pid,sides):
+    names={normalized(db.execute('SELECT display_name FROM players WHERE player_id=?',(pid,)).fetchone()[0])}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='verified_name_aliases'").fetchone():
+        names.update(normalized(x[0]) for x in db.execute("SELECT source_name FROM verified_name_aliases WHERE player_id=?",(pid,)))
+    hits=[(s,n,p) for s,r in sides.items() for n,p in r.items() if normalized(p['name']) in names]
+    return hits
+
+
+def positive_only(db,ctx,source,sides,team,pid):
+    require(set(sides)=={'home','away'} and all(sides.values()),'SKY_INCOMPLETE_PANEL')
+    require(team in (ctx['home_team_key'],ctx['away_team_key']),'SKY_SIDE')
+    side='home' if team==ctx['home_team_key'] else 'away'
+    hits=panel_hits(db,pid,sides)
+    require(hits,'LISTED_IDENTITY_NOT_RESOLVED')
+    return listed(db,ctx,source,sides,team,pid,side,hits)
+
+
+def exclude(db,ctx,source,sides,team,pid,reports):
     mid=ctx['match_id']
     day=ctx['madrid_date']
     require(team in (ctx['home_team_key'],ctx['away_team_key']),'SKY_SIDE')
     side='home' if team==ctx['home_team_key'] else 'away'
     # Partition before exclusion. Any possible listed identity must stay on the listed path.
-    names={normalized(db.execute('SELECT display_name FROM players WHERE player_id=?',(pid,)).fetchone()[0])}
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='verified_name_aliases'").fetchone():
-        names.update(normalized(x[0]) for x in db.execute("SELECT source_name FROM verified_name_aliases WHERE player_id=?",(pid,)))
-    hits=[(s,n,p) for s,r in sides.items() for n,p in r.items() if normalized(p['name']) in names]
+    hits=panel_hits(db,pid,sides)
     if hits:return listed(db,ctx,source,sides,team,pid,side,hits)
-    require(not listed_only,'LISTED_IDENTITY_NOT_RESOLVED')
     native,peers,distinct=bind(db,team,mid,pid,sides[side],ctx[side],day,reports,
                               opponent=sides['away' if side=='home' else 'home'])
     require(db.execute("""SELECT count(DISTINCT player_id) FROM verified_identity_links
@@ -309,8 +322,11 @@ def replay(db,jobs,requested,held,reports,read):
         for team,pid in people:
             if db.execute('SELECT 1 FROM international_appearances WHERE match_id=? AND player_id=?',(mid,pid)).fetchone():continue
             db.execute('SAVEPOINT sky_appearance')
-            try:result.append(exclude(db,job['ctx'],source,sides,team,pid,reports,
-                       listed_only=not reasons[mid,pid].startswith('NO_REPORT_BINDING:')))
+            try:
+                if reasons[mid,pid].startswith('NO_REPORT_BINDING:'):
+                    result.append(exclude(db,job['ctx'],source,sides,team,pid,reports))
+                else:
+                    result.append(positive_only(db,job['ctx'],source,sides,team,pid))
             except (ValueError,TypeError,KeyError,IndexError,AttributeError) as exc:
                 db.execute('ROLLBACK TO sky_appearance')
                 review.append([mid,pid,str(exc)[:120]])
