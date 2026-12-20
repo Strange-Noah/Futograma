@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-20T23:33:55+08:00",
+  "updated_at": "2026-12-20T23:37:11+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261220-006",
   "next_task": "CUR-20261220-006",
@@ -181,18 +181,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261220-006.md",
       "instruction_commit": "e2f4d727f4dc6ddea729e1734a133437ec59e95e",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "CUR-20261220-005",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/CUR-20261220-006-v1-001.md",
       "decision": "decisions/20261220-production-recovery-path.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "原生产工程 Agent 先集中修复四个 P0 和四个 P1，再按实际执行路径复查持续缺漏和未决关闭。接续 005 已验成果，按真实父版核验自然入库、传输、Pages 和公网。"
+      "next_action": "先在个人分支修复八项并做组合回归，再按实际父版复查六队路径和受控交付。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261220-005-v1-005.md",
+  "latest_receipt": "receipts/CUR-20261220-006-v1-001.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
