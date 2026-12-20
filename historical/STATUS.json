@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-21T01:37:34+08:00",
+  "updated_at": "2026-12-21T01:43:19+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261220-003",
-  "next_task": null,
+  "business_task": "HIST-20261221-001",
+  "next_task": "HIST-20261221-001",
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -88,14 +88,27 @@
       "version": 1,
       "instruction": "instructions/HIST-20261220-003.md",
       "instruction_commit": "8706e7c2ac5c8b614064798a206a408eda22977c",
-      "status": "CHECKPOINT",
+      "status": "SUPERSEDED",
       "supersedes": "HIST-20261220-002",
       "latest_receipt": "receipts/HIST-20261220-003-v1-002.md",
       "decision": "decisions/20261221-bulk-replay.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "全矩阵数据增量优先。历史开发修复通过 868 项测试，未登记或启动。维持单槽后暂停，等待下一轮隔离验证决定。禁止重领或重发。"
+      "next_action": "单槽验证结束。由 HIST-20261221-001 接续正式历史生产，不重领或重发旧请求。"
+    },
+    "HIST-20261221-001": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261221-001.md",
+      "instruction_commit": "ee3f8e9c52daedc3d78aee62af17dc9e9dcd7250",
+      "status": "READY",
+      "supersedes": "HIST-20261220-003",
+      "latest_receipt": null,
+      "decision": "decisions/20261221-matrix-production.md",
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "接收后登记通过 868 项测试的历史执行版，正式启动全矩阵增量生产。自主处理三类瓶颈，有效路径直接扩批，全部模块明显减速后再暂停报告。"
     }
   },
   "latest_receipt": "receipts/HIST-20261220-003-v1-002.md"
