@@ -86,7 +86,56 @@ def history(db,club,label):
         return dict(pid=pid,kind='PRIOR_VERIFIED_PROVIDER_LABEL',evidence=sorted(set(hashes)))
 
 
+def registered_slot(db,club,p,z):
+    """Match-local proof only. Join the original provider alias to a legal
+    register entry and the full given name and surname in the same slot."""
+    from squad_pipeline.identity_pipeline import variants
+    def tokens(s):
+        return variants(s)['forms'].get('LATIN_TRANSLITERATION','').split()
+    def fits(name,full):
+        legal=tokens(name)
+        return (len(full)>=2 and all(len(x)>1 for x in full) and len(legal)>=len(full)
+                and full[0]==legal[0] and full[1:]==legal[1-len(full):])
+    pid=p.get('player_id')
+    source=p.get('provider_key','')
+    if not (pid and source.startswith('sky:'+str(club)+':') and
+            z.get('provider_key','').startswith('sky-name:'+str(club)+':') and
+            slot(p)==slot(z) and p['status']==z['status']):return
+    full=tokens(z['name'])
+    alias=db.execute('select player_id,identity_json from validation_player_aliases where provider_key=?',
+                     (source,)).fetchone()
+    if not alias or alias[0]!=pid:return
+    names=json.loads(alias[1]).get('names',[])
+    if p['name'] not in names or not any(fits(n,full) for n in names):return
+    matches=[]
+    for ref,identity,raw in db.execute("""select provider_key,player_id,identity_json from
+            validation_player_aliases where provider_key like ?""",('pl-registered:'+str(club)+':%',)):
+        doc=json.loads(raw)
+        if (doc.get('method')=='UNIQUE_KNOWN_NAME_TOKENS_IN_LEGAL_SENIOR_REGISTER;NOT_JERSEY'
+                and any(fits(n,full) for n in doc.get('names',[]))):
+            matches.append((identity,ref))
+    if {x[0] for x in matches}=={pid}:
+        return dict(pid=pid,kind='REGISTER_AND_PRIOR_SAME_SLOT',
+                    evidence=[source]+[x[1] for x in matches])
+
+
+def local_player(db,club,mid,z):
+    if not cf.exists(db,'validation_match_sheets'):return
+    ids=set()
+    for raw, in db.execute("""select payload_json from validation_match_sheets
+            where club_id=? and match_id=? and provider='Sky'""",(club,mid)):
+        sheet=json.loads(raw)
+        hits=[p for p in sheet['players'] if slot(p)==slot(z)]
+        if len(hits)!=1 or not sheet['complete_squad'] or sheet.get('issues'):return
+        link=registered_slot(db,club,hits[0],z)
+        if not link:return
+        ids.add(link['pid'])
+    if len(ids)==1:return next(iter(ids))
+
+
 def bridge(db,club,p,z,mid):
+    registration=registered_slot(db,club,p,z)
+    if registration:return registration
     source=history(db,club,z['name'])
     if source:return source
     pid=p['player_id']
@@ -502,6 +551,29 @@ def cup(db,url,archive,index,scope,day):
         pid=known(db,'FotMob',str(obs['provider_player_id']))
         status=obs['participation_status']
         minute=obs['minutes']
+        if pid is None and status in ('STARTER','SUBSTITUTE_USED') and minute is not None:
+            # Only a real native lineup and explicit matching player-stat record
+            # can establish a new, provider-local entity. No transfer inference.
+            from squad_pipeline.source_player_registration import register
+            native=str(obs['provider_player_id'])
+            stat=payload(raw.decode())['content']['playerStats'].get(native,{})
+            db.execute('savepoint native_player')
+            try:
+                require(str(stat.get('id'))==native and str(stat.get('teamId'))==cid
+                        and key(stat.get('name'))==key(obs['name']) and len(obs['name'].split())>=2
+                        and str(stat.get('shirtNumber'))==str(obs['shirt'])
+                        and obs['verification_status']=='PROVIDER_ID_AND_MATCH_VERIFIED','PLAYER_STAT')
+                require(not db.execute('select 1 from validation_player_aliases where provider_key=?',
+                        ('fotmob:'+native,)).fetchone(),'PRIOR_ALIAS')
+                pid=register(db,club,dict(provider_key='fotmob:'+native,name=obs['name'],
+                                 json_path=obs['source_path']),rec)
+                require(known(db,'FotMob',native)==pid,'NATIVE_READBACK')
+            except ERRORS as exc:
+                db.execute('rollback to native_player')
+                missing.append([obs['name'],status,str(exc)[:88]])
+                db.execute('release native_player')
+                continue
+            db.execute('release native_player')
         if pid is None or status not in ('STARTER','SUBSTITUTE_USED','UNUSED_SUBSTITUTE') or minute is None:
             missing.append([obs['name'],status,'PERSON' if pid is None else 'MINUTES_OR_STATUS'])
             continue
@@ -693,6 +765,7 @@ def check_workload(db,club,mid,sheet,when):
     proof=[]
     for z in people:
         pid=resolved(db,club,z,when)
+        if pid is None:pid=local_player(db,club,mid,z)
         require(pid is not None and pid in facts and pid not in ids,'UNBOUND_PARTICIPANT')
         status,minute=facts[pid]
         require(status==z['status'] and status in ('STARTER','SUBSTITUTE_USED','UNUSED_SUBSTITUTE')
@@ -798,7 +871,7 @@ def replay(database,work,at,calendar,*,pin=None):
     if pin is None:
         if not PIN.is_file():return {'status':'DISABLED'}
         pin=json.loads(PIN.read_text())
-    key=cf.digest([pin,auto.PIN.read_text(),'club-recovery-005-v2'])
+    key=cf.digest([pin,auto.PIN.read_text(),'club-recovery-005-v3'])
     with closing(sqlite3.connect(database)) as db:
         db.row_factory=sqlite3.Row
         if cf.exists(db,'club_source_checks'):

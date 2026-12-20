@@ -118,3 +118,18 @@ class RecoveryTests(unittest.TestCase):
             players[-1]['status']='UNUSED_SUBSTITUTE'
             with self.assertRaisesRegex(ValueError,'PARTICIPATION'):
                 sr.check_workload(db,1,2,sheet,'')
+
+    def test_register_expansion_requires_unique_legal_name_and_prior_slot(self):
+        db=sqlite3.connect(':memory:')
+        db.execute('create table validation_player_aliases(provider_key,player_id,identity_json)')
+        p=dict(player_id=-1,provider_key='sky:1:ajones',name='A Jones',role='bench',shirt=22,status='SUBSTITUTE_USED')
+        z=dict(p,provider_key='sky-name:1:alexjones',name='Alex Jones')
+        doc=json.dumps(dict(names=['A Jones','Alex Lee Jones'],
+            method='UNIQUE_KNOWN_NAME_TOKENS_IN_LEGAL_SENIOR_REGISTER;NOT_JERSEY'))
+        for k in [p['provider_key'],'pl-registered:1:abc']:
+            db.execute('insert into validation_player_aliases values(?,-1,?)',(k,doc))
+        self.assertEqual(sr.registered_slot(db,1,p,z)['pid'],-1)
+        for other in [dict(z,shirt=21),dict(z,name='Andy Jones'),dict(z,status='UNUSED_SUBSTITUTE')]:
+            self.assertIsNone(sr.registered_slot(db,1,p,other))
+        db.execute("insert into validation_player_aliases values('pl-registered:1:def',-2,?)",(doc,))
+        self.assertIsNone(sr.registered_slot(db,1,p,z))
