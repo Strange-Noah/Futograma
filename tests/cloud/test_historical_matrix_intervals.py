@@ -30,6 +30,24 @@ class HistoryIntervals(unittest.TestCase):
         db.execute("INSERT INTO player_match_minutes VALUES(3,33,12,90,'STARTER')")
         self.assertFalse(member.club_anchors(db,33,11,'2025-03-15'))
 
+    def test_long_gap_requires_an_unbroken_career_interval_and_distinct_matches(self):
+        from datetime import date
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""CREATE TABLE matches(match_id,home_id,away_id,local_date,match_state);
+            CREATE TABLE player_match_minutes(match_id,player_id,club_id,minutes,participation_status);
+            INSERT INTO matches VALUES(1,11,12,'2025-01-10','COMPLETED'),
+              (2,12,11,'2025-09-25','COMPLETED'),(3,12,13,'2025-03-19','COMPLETED');
+            INSERT INTO player_match_minutes VALUES(1,33,11,50,'STARTER'),(2,33,11,20,'SUBSTITUTE_USED');""")
+        row=dict(teamId=11)
+        def check(periods=(),start=date(2025,1,1)):
+            return member.bracketed_day(db,33,11,date(2025,7,15),start,date(2025,12,31),periods,row)
+        self.assertTrue(check())
+        self.assertFalse(check(start=date(2025,2,1)))
+        self.assertFalse(check([(date(2025,2,1),date(2025,3,1),dict(teamId=13,onLoan=True))]))
+        db.execute("INSERT INTO player_match_minutes VALUES(3,33,12,90,'STARTER')")
+        self.assertFalse(check())
+
     def test_ordered_registration_is_evidence_based(self):
         match=dict(matchId='m',teams={'home':dict(dflDatalibraryClubId='DFL-CLU-00000G'),
                                       'away':dict(dflDatalibraryClubId='DFL-CLU-000001')})

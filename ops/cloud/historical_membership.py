@@ -221,15 +221,18 @@ def internal_spell(row,other,cid):
 
 
 def club_anchors(db,pid,cid,day):
-    """An isolated match only proves its own date. A career record must cover any interval."""
+    """Return nearest anchors. The caller checks the actual tenure and competing periods.
+    A fixed lookback can lose a valid anchor across a winter break or a long absence.
+    An isolated match never establishes a management interval.
+    """
     tables={x[0] for x in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if not {'player_match_minutes','matches'}<=tables:return []
     rows=db.execute("""SELECT m.local_date,p.club_id,p.match_id FROM player_match_minutes p
         JOIN matches m USING(match_id) WHERE p.player_id=? AND p.minutes>0
         AND p.participation_status IN ('STARTER','SUBSTITUTE_USED')
         AND m.match_state='COMPLETED' AND p.club_id IN (m.home_id,m.away_id)
-        AND m.local_date BETWEEN date(?,'-90 days') AND date(?,'+90 days')
-        ORDER BY m.local_date,p.match_id""",(pid,day,day)).fetchall()
+        AND m.local_date IS NOT NULL
+        ORDER BY m.local_date,p.match_id""",(pid,)).fetchall()
     before=[r for r in rows if r[0]<=day and r[1]==cid]
     after=[r for r in rows if r[0]>=day and r[1]==cid]
     if not before or not after:return []
