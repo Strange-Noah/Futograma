@@ -72,3 +72,22 @@ class DuplicateTests(unittest.TestCase):
                                catalog_competition='Cup') for i in keys}
         confirm_pending(client,clubs,pending,date(2026,10,2),{'a':{'review_next':['5']}})
         self.assertEqual(calls,['5','6','1','2'])
+
+    def test_evidence_readback_and_dependency_invalidation(self):
+        import hashlib,gzip,json
+        from ops.cloud import independent_sheet as audit
+        digest=hashlib.sha256(b'original').hexdigest()
+        self.db.execute("create table club_source_checks(scope,unit,state,signature,detail)")
+        self.db.execute("create table cloud_evidence_blobs(payload_sha256,payload_gzip)")
+        self.db.execute("insert into cloud_evidence_blobs values(?,?)",(digest,gzip.compress(b'original')))
+        proof=dict(mid='m',club=1,native='3',digest=digest)
+        self.db.execute('insert into club_source_checks values(?,?,?,?,?)',
+            (audit.RULE,cf.digest(['1','m','3']),'VERIFIED','f',json.dumps(proof)))
+        with patch.object(audit,'fingerprint',return_value='f'):
+            self.assertTrue(audit.certified(self.db,'1','3','m'))
+            self.assertFalse(audit.certified(self.db,'2','3','m'))
+            self.assertFalse(audit.certified(self.db,'1','4','m'))
+            self.db.execute("update cloud_evidence_blobs set payload_gzip=?",(gzip.compress(b'wrong'),))
+            self.assertFalse(audit.certified(self.db,'1','3','m'))
+        with patch.object(audit,'fingerprint',return_value='changed'):
+            self.assertFalse(audit.certified(self.db,'1','3','m'))

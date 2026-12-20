@@ -1,0 +1,174 @@
+"""Independent, read-only fact comparison for retained sheets. Never synthesize live sheets."""
+from collections import Counter
+import gzip
+import hashlib
+import json
+import os
+import zlib
+import re
+
+from squad_pipeline import canonical_fixture as cf, club_calendar as cal
+from squad_pipeline.identity_registry import lookup
+from .verified_sides import final_sheet
+
+RULE='independent-club-side-v1'
+
+
+def require(ok,why):
+    if not ok:
+        raise ValueError(why)
+
+
+def fingerprint(db,club,mid):
+    if not cf.exists(db,'validation_match_sheets'):
+        return None
+    args=(club,mid)
+    sheets=[tuple(r) for r in db.execute("""select provider,source_sha256,payload_json from validation_match_sheets
+        where club_id=? and match_id=? order by provider,source_sha256""",args)]
+    if not sheets:
+        return None
+    facts=[tuple(r) for r in db.execute("""select player_id,participation_status,minutes from player_match_minutes
+        where club_id=? and match_id=? order by player_id""",args)]
+    identity=[]
+    for row in db.execute("""select source_name,player_id,evidence_json from verified_name_aliases
+            where player_id in (select player_id from player_match_minutes where club_id=? and match_id=?)
+            order by player_id,source_name,evidence_json""",args):
+        identity.append(tuple(row))
+    return cf.digest([RULE,club,mid,cf.metadata(db,mid),sheets,facts,identity])
+
+
+def check(db,club,mid,entry,catalog,rec,raw):
+    f,gs=final_sheet(entry,catalog,rec,raw)
+    [sheet]=[g for g in gs if g['club_id']==club]
+    m=cf.metadata(db,mid)
+    fields=m['fields']
+    require(cf.instant(f['kickoff'])==cf.instant(fields['kickoff']['value']) and
+            fields['kickoff']['state']=='VERIFIED','KICKOFF')
+    require(str(f['competition_id'])==m['competition_id'] and
+            cal.ordered_names([f[k+'_team'] for k in ('home','away')],
+                              [cal.canon(m[k+'_team']) for k in ('home','away')]), 'ORDER')
+    require(all((f[k+'_id']==club)==(m[k+'_team_id']=='club:'+str(club))
+                for k in ('home','away')), 'SIDE')
+    scores=cf.score_fields(f['score'])
+    require(set(scores)=={'home_score','away_score'} and all(
+        fields[k]['value']==v and fields[k]['state']=='VERIFIED' for k,v in scores.items()), 'SCORE')
+    facts={x[0]:tuple(x[1:]) for x in db.execute("""select player_id,participation_status,minutes
+        from player_match_minutes where match_id=? and club_id=?""",(mid,club))}
+    def slots(players):
+        result={(str(p['shirt']),p['role']):p for p in players}
+        require(len(result)==len(players)>11 and sum(p['status']=='STARTER' for p in players)==11
+                and all(k[0].isdigit() for k in result), 'PARTIAL')
+        return result
+    require(sheet['complete_squad'] and sheet['complete_events'] and not sheet.get('issues'),'PARTIAL')
+    new=slots(sheet['players'])
+    previous=[]
+    for digest,provider,value in db.execute("""select source_sha256,provider,payload_json
+            from validation_match_sheets where match_id=? and club_id=?""",(mid,club)):
+        legacy=json.loads(value)
+        require(legacy['match_id']==mid and legacy['club_id']==club and legacy['provider']==provider
+                and legacy['complete_squad'] and legacy['complete_events'] and not legacy.get('issues'),'PARTIAL')
+        require(legacy['source']['sha256']==digest and legacy['source'].get('path') and db.execute(
+            'select 1 from raw_artifacts where sha256=?',(digest,)).fetchone(), 'OLD_LOCATOR')
+        previous.append(digest)
+        old=slots(legacy['players'])
+        require(old.keys()==new.keys(),'BENCH')
+        ids=set()
+        for slot,p in old.items():
+            z=new[slot]
+            pid=p['player_id']
+            require(pid is not None and pid not in ids and lookup(db,club,z)==pid,'IDENTITY')
+            ids.add(pid)
+            require(p['status']==z['status'] and z['derived_minutes'] is not None
+                    and facts.get(pid)==(z['status'],z['derived_minutes']), 'FACT_CONFLICT')
+            minutes=p.get('reported_minutes')
+            if minutes is None:
+                minutes=p.get('derived_minutes')
+            if p['status']=='UNUSED_SUBSTITUTE':
+                require(minutes in (None,0) and z['derived_minutes']==0,'UNUSED_CONFLICT')
+            else:
+                require(minutes==z['derived_minutes'],'MINUTES')
+        require(all(v==('NOT_IN_MATCHDAY_SQUAD',0) for pid,v in facts.items() if pid not in ids),'EXTRA')
+    require(previous,'NO_OLD_SHEET')
+    return dict(status='VERIFIED_INDEPENDENTLY',source=rec['url'],digest=rec['sha256'],
+                catalog=catalog,previous=sorted(previous),rows=len(facts),squad=len(new))
+
+
+def collect(db,client,calendar,entries):
+    if not all(cf.exists(db,t) for t in ('club_source_checks','cloud_evidence_blobs','raw_artifacts')):
+        return {}
+    results=Counter()
+    cache={}
+    sides=cal.compare(db,calendar)['by_club']
+    for cid,scope in sorted(sides.items(),key=lambda x:-x[1]['counts'].get('UNVERIFIED_SHEET',0)):
+        for native,mid in scope['matched_by_scope'].items():
+            if scope['unresolved'].get('Sky:'+native)!='UNVERIFIED_SHEET':
+                continue
+            club=int(cid)
+            if (club,native) not in entries:
+                continue
+            item,catalog=entries[club,native]
+            unit=cf.digest([cid,mid,native])
+            sig=fingerprint(db,club,mid)
+            if not sig:
+                continue
+            prior=db.execute('select signature from club_source_checks where scope=? and unit=?',(RULE,unit)).fetchone()
+            if prior and prior[0]==sig:
+                results['UNCHANGED']+=1
+                continue
+            url=item['url']
+            if not re.fullmatch(r'https://www[.]skysports[.]com/football/[\w-]+/teams/'+native,url):
+                continue
+            if url not in cache:
+                if len(cache)>=8 or client.calls>=client.budget:
+                    results['DEFERRED']+=1
+                    continue
+                try:
+                    cache[url]=client.fetch(url,'season_directory',conditional=False)
+                except (OSError,ValueError,RuntimeError):
+                    cache[url]=({},b'')
+            rec,raw=cache[url]
+            if rec.get('status')!='SUCCESS' or rec.get('url')!=url:
+                results['UNAVAILABLE']+=1
+                continue
+            digest=hashlib.sha256(raw).hexdigest()
+            if digest!=rec.get('sha256') or len(raw)>6000000:
+                results['INTEGRITY']+=1
+                continue
+            try:
+                detail=check(db,club,mid,item,catalog,rec,raw)
+                state='VERIFIED'
+            except (ValueError,KeyError,TypeError,AttributeError,AssertionError,IndexError,StopIteration) as exc:
+                state='HELD'
+                detail=dict(reason=str(exc)[:100] or type(exc).__name__,digest=digest,source=url)
+            results[state]+=1
+            detail.update(club=club,mid=mid,native=native)
+            db.execute('SAVEPOINT independent_side')
+            try:
+                db.execute('insert or ignore into cloud_evidence_blobs values(?,?)',(digest,gzip.compress(raw,mtime=0)))
+                db.execute('insert or replace into club_source_checks values(?,?,?,?,?,?)',
+                    (RULE,unit,state,sig,cf.encoded(detail),os.environ['GITHUB_RUN_ID']))
+                db.execute('RELEASE independent_side')
+            except Exception:
+                db.execute('ROLLBACK TO independent_side')
+                db.execute('RELEASE independent_side')
+                raise
+    return dict(results)
+
+
+def certified(db,cid,native,mid):
+    if not cf.exists(db,'club_source_checks') or not cf.exists(db,'cloud_evidence_blobs'):
+        return False
+    hit=db.execute("""select signature,detail from club_source_checks where scope=? and
+                   unit=? and state='VERIFIED'""",(RULE,cf.digest([cid,mid,native]))).fetchone()
+    if not hit:
+        return False
+    try:
+        proof=json.loads(hit[1])
+        if (proof['mid']!=mid or str(proof['club'])!=cid or proof['native']!=native or
+                not hit[0] or hit[0]!=fingerprint(db,int(cid),mid)):
+            return False
+        row=db.execute('select payload_gzip from cloud_evidence_blobs where payload_sha256=?',
+                       (proof['digest'],)).fetchone()
+        return bool(row and hashlib.sha256(gzip.decompress(row[0])).hexdigest()==proof['digest'])
+    except (ValueError,KeyError,TypeError,EOFError,gzip.BadGzipFile,zlib.error):
+        return False

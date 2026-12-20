@@ -89,7 +89,10 @@ def run(database,work,isolated=False,at=None):
                                                    if v=='STATUS_PENDING']
                 except (KeyError,ValueError,TypeError,sqlite3.Error,AttributeError):
                     prior={}
-            recovery['calendar']=collect(club_client,report['catalogs'],day,prior)
+            entries={}
+            recovery['calendar']=collect(club_client,report['catalogs'],day,prior,entries=entries)
+            from ops.cloud.independent_sheet import collect as corroborate
+            recovery['independent_sheets']=corroborate(db,club_client,recovery['calendar'],entries)
         except (ValueError,RuntimeError,KeyError,TypeError,sqlite3.Error,OSError,AttributeError) as exc:
             recovery['calendar_error']=type(exc).__name__
         recovery['requests']+=club_client.calls-before

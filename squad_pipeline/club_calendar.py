@@ -148,7 +148,7 @@ def confirm_pending(client,clubs,pending,day,previous=None):
             target['requests']+=client.calls-before
 
 
-def collect(client, primary, day,previous=None):
+def collect(client, primary, day,previous=None,*,entries=None):
     """Reuse monthly responses. Only follow observed, exact same-club archive links."""
     before=client.calls
     result={}
@@ -220,6 +220,8 @@ def collect(client, primary, day,previous=None):
                     row=[key,item['date'],pair,str(SKY_LABELS.get(label,'')),state]
                     if key in items and items[key]!=row:
                         row[-1]='DISPUTED'
+                    if entries is not None:
+                        entries[club,key]=(item,dict(url=rec['url'],sha256=rec['sha256']))
                     items[key]=row
                     if row[-1]=='STATUS_PENDING':pending[str(club)][key]=item
                 if not valid:raise ValueError('MONTH_NOT_VERIFIED')
@@ -292,6 +294,15 @@ def compare(db,calendar):
             target=reg[cid].get(mid)
             aligned=target and (target[1:]==[day,competition,pair] or
                       verified_calendar_match(reg[cid],day,competition,pair,source.get('times',{}).get(key),dates)==mid)
+            detail=source.get('details',{}).get(key,{})
+            if aligned and detail.get('status')=='FT':
+                if detail.get('kickoff')!=dates.get(mid):
+                    state='BINDING_CONFLICT'
+                elif detail.get('score'):
+                    fields=metadata(db,mid)['fields']
+                    scores=[fields.get(k,{}) for k in ('home_score','away_score')]
+                    if any(v.get('state')!='VERIFIED' for v in scores) or [str(v['value']) for v in scores]!=detail['score']:
+                        state='BINDING_CONFLICT'
             if state=='STATUS_PENDING' and aligned and target[0]!='STATUS_PENDING':
                 state=target[0]
             elif state=='STATUS_PENDING' and day==calendar['as_of']:
@@ -303,6 +314,10 @@ def compare(db,calendar):
                 elif any(v[1]==day for v in reg[cid].values()):state='UNBOUND'
                 else:state='UNREGISTERED_CANDIDATE'
             if aligned and state!='BINDING_CONFLICT':seen.add(mid)
+            if state=='UNVERIFIED_SHEET' and aligned:
+                from ops.cloud.independent_sheet import certified
+                if certified(db,cid,key,mid):
+                    state='COMPLETE'
             verdicts['Sky:'+key]=state
         extra={mid:row[0] for mid,row in reg[cid].items() if mid not in seen}
         complete=bool(verdicts) and not extra and not source.get('unbound_labels') and not source['unverified_months'] and not any(x in ('UNBOUND','STATUS_PENDING','DISPUTED','BINDING_CONFLICT') for x in verdicts.values())

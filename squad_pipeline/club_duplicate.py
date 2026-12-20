@@ -73,7 +73,7 @@ def verify(db,t,src,raw):
             and candidate['provider']==t['provider']=='Torlytics'
             and t['match_key']==key(candidate) and t['provider_match_id']==t['url'].rsplit('/',1)[-1]
             and re.fullmatch(r'https://torlytics[.]de/spiel/[a-z0-9-]+',t['url']), 'SOURCE_SCOPE')
-    require(src['status']=='SUCCESS' and src['http_status']==200 and
+    require(src['status']=='SUCCESS' and src['http_status']==200 and src.get('transport_mode')=='REAL_HTTP' and
             hashlib.sha256(raw).hexdigest()==src['sha256'], 'SOURCE_INTEGRITY')
     f,sheets=torly_detail(raw.decode(),src)
     require(f['match_date']==candidate['date']==t['match_date'], 'DATE')
@@ -131,12 +131,18 @@ def process(database,at):
         for task in tasks:
             t=dict(task)
             k=t['match_key']
-            src=json.loads(t['evidence_json']).get('source') or {}
+            try:
+                src=json.loads(t['evidence_json']).get('source') or {}
+                require(type(src) is dict,'INVALID_SOURCE')
+            except (ValueError,TypeError,AttributeError):
+                counts['INVALID_SOURCE']+=1
+                continue
             h=src.get('sha256')
             blob=db.execute('select payload_gzip from cloud_evidence_blobs where payload_sha256=?',(h,)).fetchone()
             parts=[t,identities,hashlib.sha256(blob[0]).hexdigest() if blob else None]
             if blob:
-                for table in ('player_match_minutes','live_sheets','canonical_field_values','canonical_fixture_sources'):
+                parts.append(signature('select * from canonical_fixture_sources where provider=? and provider_match_id in (?,?)',(t['provider'],t['url'],t['provider_match_id'])))
+                for table in ('player_match_minutes','live_sheets','canonical_field_values','canonical_fixtures'):
                     parts.append(signature('select * from '+table+' where match_id in (select match_id from matches where local_date=?) order by rowid',(t['match_date'],)))
             fingerprint=cf.digest(parts)
             prior=db.execute('select signature from club_source_checks where scope=? and unit=?',(scope,k)).fetchone()
