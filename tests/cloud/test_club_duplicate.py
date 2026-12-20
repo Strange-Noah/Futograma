@@ -1,0 +1,74 @@
+import sqlite3
+import unittest
+from unittest.mock import patch
+from squad_pipeline import canonical_fixture as cf, club_duplicate as dup
+
+
+class DuplicateTests(unittest.TestCase):
+    def setUp(self):
+        self.db=sqlite3.connect(':memory:')
+        self.db.row_factory=sqlite3.Row
+        self.addCleanup(self.db.close)
+        cf.migrate(self.db)
+        self.db.execute("insert into canonical_fixtures values('m','CLUB','club:1','other','7','season',null)")
+        self.kick='2026-10-01T19:00:00+00:00'
+        self.fixture=dict(competition_id=7,home_team='arsenal',away_team='everton',
+            home_id=1,away_id=None,kickoff=self.kick,score='2-0',
+            source_team_names=dict(home='Arsenal',away='Everton'))
+        self.values=dict(kickoff=self.kick,home_score=2,away_score=0,match_status='FINISHED')
+        self.db.commit()
+
+    def test_same_day_ambiguity_order_and_score(self):
+        with patch.object(cf,'value',side_effect=lambda db,m,k:(self.values[k],'VERIFIED')), patch.object(
+                cf,'metadata',return_value=dict(home_team='Arsenal',away_team='Everton')):
+            self.assertEqual(dup.match(self.db,self.fixture,1),'m')
+            for changes in (dict(home_team='everton'),dict(score='1-0'),dict(kickoff='2026-10-01T17:00:00Z')):
+                with self.assertRaises(ValueError):
+                    dup.match(self.db,dict(self.fixture,**changes),1)
+            self.db.execute("insert into canonical_fixtures values('n','CLUB','club:1','other','7','season',null)")
+            with self.assertRaisesRegex(ValueError,'UNIQUE'):
+                dup.match(self.db,self.fixture,1)
+
+    def test_names_cannot_overrule_identity_or_missing_bench(self):
+        rows=[dict(name='A Player',shirt=i+1,role='starters' if i<11 else 'bench',
+              status='STARTER' if i<11 else 'UNUSED_SUBSTITUTE',derived_minutes=90 if i<11 else 0,player_id=i+1)
+              for i in range(13)]
+        side=dict(complete_squad=True,complete_events=True,players=rows,club_id=1)
+        with patch.object(dup,'lookup',side_effect=lambda db,c,p:p['player_id']):
+            self.assertEqual(dup.compare_players(self.db,1,side,side),13)
+            for players in (rows[:-1],rows[:-1]+[dict(rows[-1],player_id=42)],
+                            rows[:-1]+[dict(rows[-1],derived_minutes=1)]):
+                with self.assertRaises(ValueError):
+                    dup.compare_players(self.db,1,side,dict(side,players=players))
+
+    def test_stale_task_rolls_back_and_prior_binding_blocks(self):
+        self.db.execute('create table match_retry_queue(match_key,state,resolved_at,canonical_match_id,next_retry_at,escalation_status,last_error,evidence_json)')
+        task=dict(url='url',provider_match_id='id',match_key='key',failure_classification='cause',
+                  state='QUARANTINED',evidence_json='{}')
+        self.db.commit()
+        with self.assertRaisesRegex(ValueError,'STALE_TASK'),self.db:
+            self.db.execute('BEGIN')
+            dup.close(self.db,task,'m',{},'now')
+        for table in ('canonical_fixture_sources','canonical_revalidation_events'):
+            self.assertFalse(self.db.execute('select * from '+table).fetchall())
+        self.db.execute("insert into canonical_fixture_sources values('CLUB','Torlytics','id','m','{}')")
+        with self.assertRaisesRegex(ValueError,'PRIOR_BINDING'):
+            dup.close(self.db,task,'other',{},'now')
+
+    def test_calendar_prioritizes_unresolved_and_rotates_across_clubs(self):
+        from datetime import date
+        from types import SimpleNamespace
+        from squad_pipeline.club_calendar import confirm_pending
+        calls=[]
+        def fetch(url,*args,**kwargs):
+            calls.append(url[-1])
+            raise OSError()
+        client=SimpleNamespace(calls=0,budget=20,fetch=fetch)
+        clubs={}
+        pending={}
+        for club,keys in [('a','12345'),('b','6')]:
+            clubs[club]=dict(requests=0,times={},items=[[i,'2026-10-01',['a','b'],'7','STATUS_PENDING'] for i in keys])
+            pending[club]={i:dict(url='https://www.skysports.com/football/a-b/teams/'+i,
+                               catalog_competition='Cup') for i in keys}
+        confirm_pending(client,clubs,pending,date(2026,10,2),{'a':{'review_next':['5']}})
+        self.assertEqual(calls,['5','6','1','2'])

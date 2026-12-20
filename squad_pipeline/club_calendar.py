@@ -114,7 +114,20 @@ def confirm_pending(client,clubs,pending,day,previous=None):
                 row[-1]=prior['status']
                 continue
             queue.append((prior.get('checked',''),observed,cid,native,item,dependency,row))
-    for index,(checked,_,cid,native,item,dependency,row) in enumerate(sorted(queue)):
+    # Oldest check first. Within each cohort prefer unresolved fixtures and
+    # interleave clubs so a large directory cannot consume every available slot.
+    positions=Counter()
+    def priority(entry):
+        checked,observed,cid,native=entry[:4]
+        rank=positions[checked,cid]
+        positions[checked,cid]+=1
+        return checked,rank,observed,cid,native
+    def unresolved(entry):
+        checked,observed,cid,native=entry[:4]
+        previous_states=(previous or {}).get(cid,{}).get('review_next',[])
+        return checked,native not in previous_states,observed,cid,native
+    ordered=sorted(sorted(queue,key=unresolved),key=priority)
+    for index,(checked,_,cid,native,item,dependency,row) in enumerate(ordered):
         target=clubs[cid]
         record=dict(input=dependency,checked=checked,status='DEFERRED')
         target['details'][native]=record
@@ -289,10 +302,10 @@ def compare(db,calendar):
                 elif mid:state='BINDING_CONFLICT'
                 elif any(v[1]==day for v in reg[cid].values()):state='UNBOUND'
                 else:state='UNREGISTERED_CANDIDATE'
-            if target and state!='BINDING_CONFLICT':seen.add(mid)
+            if aligned and state!='BINDING_CONFLICT':seen.add(mid)
             verdicts['Sky:'+key]=state
         extra={mid:row[0] for mid,row in reg[cid].items() if mid not in seen}
-        complete=bool(verdicts) and not source['unverified_months'] and not any(x in ('UNBOUND','STATUS_PENDING','DISPUTED','BINDING_CONFLICT') for x in verdicts.values())
+        complete=bool(verdicts) and not extra and not source.get('unbound_labels') and not source['unverified_months'] and not any(x in ('UNBOUND','STATUS_PENDING','DISPUTED','BINDING_CONFLICT') for x in verdicts.values())
         result[cid]=dict(details=source.get('details',{}),matched_by_scope=compared,today_pending=today,explicit_empty=source.get('explicit_empty',[]),
             requests=source.get('requests',0),denominator=len(verdicts) if complete else None,observed=len(verdicts),
             unbound_labels=source.get('unbound_labels',[]),counts=dict(Counter(verdicts.values())),unresolved={k:v for k,v in verdicts.items() if v!='COMPLETE'},

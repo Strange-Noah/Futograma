@@ -79,6 +79,16 @@ def run(database,work,isolated=False,at=None):
         try:
             previous=db.execute("SELECT payload_json FROM live_runs WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1").fetchone()
             prior=json.loads(previous[0]).get('club_recovery',{}).get('calendar',{}).get('clubs',{}) if previous else {}
+            from ..club_calendar import compare
+            if prior:
+                try:
+                    old_calendar=json.loads(previous[0])['club_recovery']['calendar']
+                    result=compare(db,old_calendar)
+                    for cid,scope in result['by_club'].items():
+                        prior[cid]['review_next']=[k.split(':',1)[1] for k,v in scope['unresolved'].items()
+                                                   if v=='STATUS_PENDING']
+                except (KeyError,ValueError,TypeError,sqlite3.Error,AttributeError):
+                    prior={}
             recovery['calendar']=collect(club_client,report['catalogs'],day,prior)
         except (ValueError,RuntimeError,KeyError,TypeError,sqlite3.Error,OSError,AttributeError) as exc:
             recovery['calendar_error']=type(exc).__name__
@@ -93,6 +103,8 @@ def run(database,work,isolated=False,at=None):
     if settings.get('club_recovery'):
         from ops.cloud.automatic_club_backfill import after_daily
         recovery['verified_backfill']=after_daily(database,work,end.date().isoformat())
+        from ..club_duplicate import process
+        recovery['verified_backfill']['source_associations']=process(database,end)
     if client.records or recovery:
         from ..live_sources import OUT
         log=OUT/'http_requests.jsonl'

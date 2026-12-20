@@ -1,0 +1,161 @@
+"""Close a duplicate source task only against a unique independently recorded club side."""
+from collections import Counter
+from contextlib import closing
+import gzip
+import os
+import zlib
+import hashlib
+import json
+import re
+import sqlite3
+
+from . import canonical_fixture as cf
+from .club_calendar import roster
+from .identity_registry import lookup
+from .live_parse import canon, torly_detail
+from .pending_matches import key
+
+ERROR = 'ValueError:POSSIBLE_EXISTING_FIXTURE_REQUIRES_ENTITY_EVIDENCE'
+RULE = 'duplicate-fixture-v1'
+
+
+def require(ok, reason):
+    if not ok:
+        raise ValueError(reason)
+
+
+def match(db, fixture, club):
+    matches = []
+    for mid, home, away in db.execute("""SELECT match_id,home_key,away_key
+            FROM canonical_fixtures WHERE domain='CLUB' AND competition_key=?
+            AND ? IN (home_key,away_key)""", (str(fixture['competition_id']), 'club:'+str(club))):
+        if cf.value(db, mid, 'kickoff') == (cf.instant(fixture['kickoff']), 'VERIFIED'):
+            matches.append((mid,home,away))
+    require(len(matches)==1, 'NO_UNIQUE_KICKOFF')
+    mid,home,away = matches[0]
+    meta = cf.metadata(db,mid)
+    for side,team in [('home',home),('away',away)]:
+        known = cf.resolve_entity(db,'TEAM','Torlytics',fixture['source_team_names'][side])
+        require(known in (None,team), 'ENTITY_CONFLICT')
+        if fixture.get(side+'_id') is not None:
+            require(team=='club:'+str(fixture[side+'_id']), 'ORDER_CONFLICT')
+        require(canon(meta[side+'_team'])==fixture[side+'_team'] or known==team, 'ORDERED_TEAMS')
+    score = cf.score_fields(fixture['score'])
+    require(set(score)=={'home_score','away_score'} and all(
+        cf.value(db,mid,k)==(v,'VERIFIED') for k,v in score.items()), 'SCORE_CONFLICT')
+    require(cf.value(db,mid,'match_status') in (('FINISHED','VERIFIED'),('COMPLETED','VERIFIED')), 'NOT_FINAL')
+    return mid
+
+
+def compare_players(db, club, left, right):
+    def indexed(sheet):
+        require(sheet['complete_squad'] is True and sheet['complete_events'] is True
+                and not sheet.get('issues') and sheet['club_id']==club, 'SHEET_INCOMPLETE')
+        rows=sheet['players']
+        slots={(str(p['shirt']),p['role']):p for p in rows}
+        require(len(slots)==len(rows)>11 and all(k[0].isdigit() for k in slots)
+                and sum(p['status']=='STARTER' for p in rows)==11, 'SLOTS')
+        return slots
+    original,independent=indexed(left),indexed(right)
+    require(original.keys()==independent.keys(), 'BENCH_DIFFERENCE')
+    for slot,item in original.items():
+        other=independent[slot]
+        require(item['status']==other['status'] and item['derived_minutes']==other['derived_minutes']
+                and item['derived_minutes'] is not None, 'PARTICIPATION')
+        require(lookup(db,club,item)==other['player_id'] and other['player_id'] is not None, 'IDENTITY')
+    return len(original)
+
+
+def verify(db,t,src,raw):
+    club=t['club_id']
+    candidate=json.loads(t['candidate_json'])
+    require(t['url']==src['url']==candidate['url'] and candidate['club_id']==club
+            and candidate['provider']==t['provider']=='Torlytics'
+            and t['match_key']==key(candidate) and t['provider_match_id']==t['url'].rsplit('/',1)[-1]
+            and re.fullmatch(r'https://torlytics[.]de/spiel/[a-z0-9-]+',t['url']), 'SOURCE_SCOPE')
+    require(src['status']=='SUCCESS' and src['http_status']==200 and
+            hashlib.sha256(raw).hexdigest()==src['sha256'], 'SOURCE_INTEGRITY')
+    f,sheets=torly_detail(raw.decode(),src)
+    require(f['match_date']==candidate['date']==t['match_date'], 'DATE')
+    mid=match(db,f,club)
+    require(t['canonical_match_id'] in (None,mid) and roster(db,mid,club)=='COMPLETE', 'SIDE_NOT_VERIFIED')
+    [original]=[s for s in sheets if s['club_id']==club]
+    [independent]=[json.loads(r[0]) for r in db.execute(
+        "SELECT payload_json FROM live_sheets WHERE club_id=? AND match_id=? AND provider='Sky'",(club,mid))]
+    sky=independent['source']
+    require(sky['provider']=='Sky' and independent['match_id']==mid and
+            re.fullmatch('[a-f0-9]{64}',sky['sha256']) and sky['sha256']!=src['sha256'], 'INDEPENDENT_SOURCE')
+    count=compare_players(db,club,original,independent)
+    return mid,dict(rule=RULE,club=club,match_id=mid,url=t['url'],sha256=src['sha256'],
+                    independent_sha256=sky['sha256'],slots=count,kickoff=f['kickoff'],
+                    score=f['score'],competition=f['competition_id'],ordered=[f['home_team'],f['away_team']])
+
+
+def close(db,t,mid,proof,at):
+    require(db.in_transaction,'TRANSACTION_REQUIRED')
+    for provider_id in (t['url'],t['provider_match_id']):
+        existing=db.execute("""SELECT match_id FROM canonical_fixture_sources WHERE
+            domain='CLUB' AND provider='Torlytics' AND provider_match_id=?""",(provider_id,)).fetchone()
+        require(not existing or existing[0]==mid, 'PRIOR_BINDING')
+    db.execute("INSERT OR IGNORE INTO canonical_fixture_sources VALUES('CLUB','Torlytics',?,?,?)",
+               (t['provider_match_id'],mid,cf.encoded(proof)))
+    event=cf.digest([t['match_key'],proof])
+    db.execute("INSERT OR IGNORE INTO canonical_revalidation_events VALUES(?,?,?,?,?,?,?)",
+               (event,'match_retry_queue',t['match_key'],t['failure_classification'],'RESOLVED',
+                'VERIFIED_DUPLICATE_SOURCE',cf.encoded(proof)))
+    changed=db.execute("""UPDATE match_retry_queue SET state='RESOLVED',resolved_at=?,
+            canonical_match_id=?,next_retry_at=NULL,escalation_status='RESOLVED'
+            WHERE match_key=? AND state=? AND last_error=? AND evidence_json=?""",
+            (at,mid,t['match_key'],t['state'],ERROR,t['evidence_json']))
+    require(changed.rowcount==1,'STALE_TASK')
+
+
+def process(database,at):
+    counts=Counter()
+    with closing(sqlite3.connect(database)) as db:
+        db.row_factory=sqlite3.Row
+        db.execute('PRAGMA foreign_keys=ON')
+        if not all(cf.exists(db,name) for name in ('club_source_checks','cloud_evidence_blobs',
+                'canonical_fixture_sources','canonical_revalidation_events','live_sheets','match_retry_queue')):
+            return {'state':'MISSING_DEPENDENCY'}
+        tasks=db.execute("""SELECT * FROM match_retry_queue WHERE provider='Torlytics'
+            AND state='QUARANTINED' AND failure_classification='PARSER_OR_SCHEMA_REGRESSION'
+            AND last_error=? ORDER BY match_key""",(ERROR,)).fetchall()
+        if not tasks:
+            return {}
+        def signature(sql,params=()):
+            return cf.digest([tuple(r) for r in db.execute(sql,params)])
+        identities=[signature('select * from '+table+' order by rowid') for table in
+                    ('verified_identity_links','verified_name_aliases','canonical_entity_aliases')]
+        scope=cf.digest(RULE)
+        for task in tasks:
+            t=dict(task)
+            k=t['match_key']
+            src=json.loads(t['evidence_json']).get('source') or {}
+            h=src.get('sha256')
+            blob=db.execute('select payload_gzip from cloud_evidence_blobs where payload_sha256=?',(h,)).fetchone()
+            parts=[t,identities,hashlib.sha256(blob[0]).hexdigest() if blob else None]
+            if blob:
+                for table in ('player_match_minutes','live_sheets','canonical_field_values','canonical_fixture_sources'):
+                    parts.append(signature('select * from '+table+' where match_id in (select match_id from matches where local_date=?) order by rowid',(t['match_date'],)))
+            fingerprint=cf.digest(parts)
+            prior=db.execute('select signature from club_source_checks where scope=? and unit=?',(scope,k)).fetchone()
+            if prior and prior[0]==fingerprint:
+                counts['UNCHANGED']+=1
+                continue
+            try:
+                require(blob is not None,'BODY_UNAVAILABLE')
+                with db:
+                    db.execute('BEGIN IMMEDIATE')
+                    mid,proof=verify(db,t,src,gzip.decompress(blob[0]))
+                    close(db,t,mid,proof,at.isoformat())
+                counts['RESOLVED']+=1
+            except (ValueError,TypeError,KeyError,IndexError,AttributeError,EOFError,gzip.BadGzipFile,zlib.error) as exc:
+                reason=str(exc)[:120]
+                counts[reason]+=1
+                with db:
+                    db.execute('INSERT OR REPLACE INTO club_source_checks VALUES(?,?,?,?,?,?)',
+                        (scope,k,'HELD',fingerprint,json.dumps(dict(reason=reason)),os.environ['GITHUB_RUN_ID']))
+        if db.execute('pragma foreign_key_check').fetchone() or db.execute('pragma integrity_check').fetchone()[0]!='ok':
+            raise RuntimeError('CLUB_ASSOCIATION_INTEGRITY_FAILURE')
+    return dict(counts)
