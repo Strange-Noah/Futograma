@@ -87,7 +87,7 @@ def allocation(deadline,profiles,urls,sky_jobs,preview,windows,now):
     review=int(ratio*sum(demand[:2]))
     # One directory can reveal multiple month pages and details. Avoid stranding
     # the transport budget when no routine requests are waiting behind them.
-    if not routine and (sky or any(url.startswith('https://www.11v11.com/teams/') for url in urls)):
+    if not routine and (sky or any(isinstance(url,str) and url.startswith('https://www.11v11.com/teams/') for url in urls)):
         review=total=cap
     return dict(profile=people,review=review,routine=total-review,total=total,
                 waiting=routine,windows=windows,sky=sky,transport_capacity=cap,profile_share=share)
