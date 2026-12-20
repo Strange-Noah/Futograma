@@ -324,7 +324,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     checks={k:v for k,v in prior.get('checks',{}).items() if k in rows and not rows[k]['source_ready']}
     plans={}
     stage={}
-    stage.update(parser=[sha(Path(__file__).with_name('historical_'+s+'.py'))for s in ('bitmap','match_report','routes')],
+    stage.update(parser=[sha(Path(__file__).with_name('historical_'+s+'.py'))for s in ('bitmap','match_report','routes','official_minutes','material_index')],
                  membership=sha(Path(__file__).with_name('historical_membership.py')))
     # Only resume a previously stopped provider when the policy or the evidence changes.
     persisted=prior.get('provider_hold')
@@ -383,7 +383,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     from ops.cloud import historical_squad_material as squads
     spec=load(root/'historical-replay-inputs.json') if (root/'historical-replay-inputs.json').exists() else {}
     archive_index=squads.index(ROOT/'.cloud')
-    hints=packs.unpack(root,spec.get('response_bundles',[]),work,archive_index)
+    bundle_refs=packs.references(root,track,spec,initial)
+    hints=packs.unpack(root,bundle_refs,work,archive_index)
     with closing(sqlite3.connect(candidate)) as scan:
         scan.row_factory=sqlite3.Row
         sky_jobs=sky.routes(scan,match_targets(baseline),archive_index,hints)
@@ -441,7 +442,11 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             for mid, in db.execute("""SELECT DISTINCT match_id FROM player_match_minutes JOIN matches USING(match_id)
                     WHERE club_id=? AND local_date>=? AND local_date<? AND minutes IS NULL""",
                     (w['club_id'],w['start'],w['end_exclusive'])):
-                for src in alternatives(db,mid,w['club_id']):
+                options={s['sha256']:s for s in alternatives(db,mid,w['club_id'])}
+                for src in packs.roster_sources(db,mid,w['club_id'],hints):
+                    options.setdefault(src['sha256'],src)
+                for token,src in options.items():
+                    if token in archive_index[0]:cache[token]=archive_index[0][token]
                     retained.append((unit,mid,w['club_id'],src))
         cache.update(index_bodies(ROOT/'.cloud',{src['sha256'] for _,_,_,src in retained}))
         for unit,mid,club,src in retained:
@@ -1182,6 +1187,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     due_profiles=nt.due_profiles(addressable,prior_profiles,now)
     state=finish_batch(q,index,max_jobs,changed or new_audit_work,exceptional.get('deferred',[]),
                        children,reviewed_index,due_profiles,stage.get('paused'),now)
+    state['response_bundles']=bundle_refs
     state['diagnostic_visits']=visits
     state['directory_units']=sorted(comparisons)
     # Never erase an unconsumed reservation if the unit drops out of scope.

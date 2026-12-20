@@ -67,3 +67,70 @@ class Material(unittest.TestCase):
             db.execute("INSERT INTO international_match_provider_ids VALUES('Sky','123','other')")
             self.assertEqual(sky.replay(db,{'M':job},needed,held,[],lambda t:b'')[0],[])
             self.assertEqual(write.call_count,1)
+
+
+    def test_archive_needs_two_consistent_reports_and_current_database(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            folder=root/'reports/historical/20261201'
+            folder.mkdir(parents=True)
+            track=dict(report='reports/historical/20261201/matrix.md',autonomous=dict(epoch='23'))
+            base=dict(db='db',task='t',run='runs/23',candidate='v',head='h',code='c')
+            (folder/'matrix-evidence.json').write_text(json.dumps(dict(base,rawArchive='m-sources.json')))
+            group=dict(provider_group='p',encoded_sha256='s',raw_bytes=1,index=[])
+            record=dict(group,encodedCheck=True)
+            p=folder/'m-sources.json'
+            p.write_text(json.dumps(dict(bundles=[group])))
+            def refs(db):
+                (folder/'matrix-club.json').write_text(json.dumps(dict(base,rawIndex=[record])))
+                return packs.references(root,track,{},db)
+            self.assertEqual(refs('different'),[])
+            self.assertEqual(refs('db')[0]['sha256'],token(p.read_bytes()))
+            record['raw_bytes']=2
+            with self.assertRaisesRegex(ValueError,'REPORT_INDEX'):refs('db')
+
+    def test_dfl_full_half_time_pair(self):
+        from ops.cloud.historical_official_minutes import dfl,Hold
+        clock='2025-03-08T14:30:00+00:00'
+        m=dict(matchId='m',dflDatalibraryMatchId='m',matchStatus='FINAL_WHISTLE',matchDateFixed=True,
+               dflDatalibraryCompetitionId='DFL-COM-000001',plannedKickOff=clock,teams={},score={},
+               liveBlogEntries={'end':dict(entryType='finalWhistle',order=3)})
+        panel={}
+        for i,k in enumerate(('home','away')):
+            m['teams'][k]=dict(dflDatalibraryClubId=k)
+            m['score'][k]=dict(fulltime=0)
+            def person(n):
+                return dict(dflDatalibraryObjectId=k+str(n),imageUrl='/'+k+'/',name=k+str(n),shirtNumber=n)
+            panel[k]=dict(startingEleven=dict(persons=list(map(person,range(1,12)))),bench=dict(persons=[person(12),person(13)]))
+            m['liveBlogEntries'][k]=dict(entryType='sub',order=i,side=k,matchSection='HALF',
+                playtime=dict(minute=45),detail={'in':person(12),'out':person(7)})
+        def replay():
+            return dfl(m,panel,dict(provider_match_id='m'),dict(kickoff=clock,result='0 - 0',match_state='COMPLETED'),1,'home')
+        ps=replay()['players']
+        self.assertEqual([ps[j]['derived_minutes'] for j in (6,11,12)],[45,45,0])
+        m['liveBlogEntries']['away']['playtime']['minute']=44
+        with self.assertRaisesRegex(Hold,'DFL_HALF_TIME'):replay()
+
+    def test_paris_requires_positive_unused_evidence_and_paired_endpoints(self):
+        from ops.cloud.historical_official_minutes import paris,Hold
+        clock='2025-03-08T14:30:00+00:00'
+        own=dict(id='a',Name_official='Paris Saint-Germain',Gender='Male',Local_section='Pros',
+                 scores=dict(total_regular=0),players=[],cards=[])
+        for i in range(1,14):
+            stat=[dict(type='gameStarted',value='1')] if i<12 else []
+            if i<13:stat.append(dict(type='minsPlayed',value=60 if i==1 else 30 if i==12 else 90))
+            else:stat.append(dict(type='formationPlace',value='0'))
+            sub=dict(type='in' if i==12 else 'out',contestantId='a',periodId=2,
+                     playerOnId=12,playerOffId=1,timeMin=60,timeMinSec='60:00') if i in (1,12) else None
+            own['players'].append(dict(id=i,firstName='Test',lastName=str(i),stat=stat,substitution=sub,
+                                       position='Substitute' if i>=12 else 'Field'))
+        m=dict(id='m',matchStatus='Played',currentPeriod=dict(state='fullTime',baseTime=90),
+               lineupStatus=dict(available=True,show=True),matchStartDateTime=clock,
+               teams=dict(home=own,away=dict(id='b',scores=dict(total_regular=0))))
+        def replay():
+            return paris(m,dict(provider_match_id='m'),dict(kickoff=clock,result='0 - 0',match_state='COMPLETED'),9847,'home')
+        self.assertEqual(replay()['players'][-1]['status'],'UNUSED_SUBSTITUTE')
+        own['players'][0]['substitution']['timeMinSec']='62:01'
+        with self.assertRaisesRegex(Hold,'PSG_SUBS'):replay()
+        own['players'][-1]['stat']=[]
+        with self.assertRaisesRegex(Hold,'PSG_UNRESOLVED_BENCH'):replay()

@@ -51,6 +51,9 @@ def match_side(db,mid,club,source,body):
     side=only((s for s in ('home','away')if match[s+'_id']==club),'SIDE_NOT_UNIQUE')
     players=[]
     text=body.decode()
+    if source['provider'] in ('BUNDESLIGA','PSG'):
+        from ops.cloud.historical_official_minutes import replay
+        return replay(db,mid,club,source,text,match,side)
     if source['provider']=='FotMob':
         native=match_number(source['url'])
         fixture=dict(provider_match_id=native,home=dict(id=match['home_id']),away=dict(id=match['away_id']),

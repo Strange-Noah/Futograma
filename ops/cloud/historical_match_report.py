@@ -194,16 +194,24 @@ def reconcile(db,mid,club,sheet,source):
         if old['minutes'] is not None:
             continue
         old_evidence=json.loads(old['evidence_json'])
-        require((source['provider']=='FotMob' or old_evidence.get('source',{}).get('report_sha256' if source['provider']=='UEFA' else 'sha256')==source['sha256']) and
+        # The entire side was re-bound against the exact raw roster digest.
+        original_panel=(source['provider'] in ('PSG','BUNDESLIGA') and source.get('roster_replayed') is True
+                        and source.get('complete_events') is True and source.get('via')=='ROSTER')
+        verified_alternative=(source['provider']=='Sky' and source.get('identity_replayed') is True
+                              and source.get('complete_events') is True and source.get('via')=='PACK')
+        require((original_panel or verified_alternative or source['provider']=='FotMob' or
+                 old_evidence.get('source',{}).get('report_sha256' if source['provider']=='UEFA' else 'sha256')==source['sha256']) and
                 old_evidence.get('verification',{}).get('state')!='CONFLICTED','PRIOR_SOURCE_SCOPE')
-        decision=minute_policy.select([dict(provider='FotMob' if source['provider']=='FotMob' else 'DERIVED_CLOCK',status=status,minutes=value,source_url=source['url'])])
+        reported=source['provider']=='FotMob' or (source['provider']=='PSG' and status in ('STARTER','SUBSTITUTE_USED'))
+        rule='FotMob' if source['provider']=='FotMob' else 'OFFICIAL_REPORTED' if reported else 'DERIVED_CLOCK'
+        decision=minute_policy.select([dict(provider=rule,status=status,minutes=value,source_url=source['url'])])
         require(decision['accepted'] and value==decision['minutes'],'MINUTE_RULE')
         observation=dict(provider_player_id=pid,participation_status=status,minutes=value,shirt=player['provider_key'])
         quality=quality_pipeline.verify_participation(db,mid,observation,source,date,'BACKFILL')
         require(quality['decision']=='ACCEPT','QUALITY_REVIEW')
         minute_policy.audit(db,'CLUB',mid,pid,decision)
-        row=dict(club_id=club,match_id=mid,player_id=pid,status=status,minutes=value,derived_minutes=None if source['provider']=='FotMob' else value,
-                 reported_minutes=value if source['provider']=='FotMob' else None,
+        row=dict(club_id=club,match_id=mid,player_id=pid,status=status,minutes=value,derived_minutes=None if reported else value,
+                 reported_minutes=value if reported else None,
                  minute_method=source['provider']+'_FULL_REPORT_COMPLETE_EVENTS',source_refs=[source],
                  observations=[dict(shirt=player['provider_key'],verification=quality,prior=old_evidence)])
         if fact(db,row,date,'RECONSTRUCTION_VERIFIED_UNKNOWN_SUPPLEMENT')!='UPDATED':

@@ -7,6 +7,37 @@ from squad_pipeline.cloud.quality import sha
 from ops.cloud.historical_squad_material import SKY
 
 
+def references(root,track,spec,database):
+    """Recover an archive only through the checked-out handoff and its two matching reports."""
+    prior=track.get('autonomous',{})
+    refs={}
+    def include(item):
+        if refs.setdefault(item['path'],item['sha256'])!=item['sha256']:raise ValueError('REPLAY_PACK_CONFLICT')
+    for item in [*prior.get('response_bundles',[]),*spec.get('response_bundles',[])]:include(item)
+    path=track.get('report','')
+    if re.fullmatch(r'reports/historical/\d{8}/[A-Za-z0-9_-]+\.md',path):
+        start=(root/path).with_suffix('')
+        evidence,club=(start.with_name(start.name+s) for s in ('-evidence.json','-club.json'))
+        if evidence.is_file() and club.is_file():
+            e,c=(json.loads(p.read_bytes()) for p in (evidence,club))
+            name=e.get('rawArchive')
+            if (name and e.get('db')==database and str(e.get('run','')).split('/')[-1]==str(prior.get('epoch'))
+                    and re.fullmatch(r'[A-Za-z0-9_-]+-sources\.json',name)):
+                p=start.with_name(name)
+                if (not p.resolve().is_relative_to((root/'reports/historical').resolve()) or p.stat().st_size>64000000
+                        or any(e[k]!=c[k] for k in ('task','code','db','candidate','head','run'))):
+                    raise ValueError('REPLAY_REPORT_BINDING')
+                index=json.loads(p.read_bytes())['bundles']
+                for group,record in zip(index,c['rawIndex'],strict=True):
+                    keys=('match','native','sha256','url','size','offset')
+                    if (record['encodedCheck'] is not True or
+                            any(group[k]!=record[k] for k in ('provider_group','raw_bytes','encoded_sha256')) or
+                            [{k:i[k] for k in keys} for i in group['index']]!=record['index']):
+                        raise ValueError('REPLAY_REPORT_INDEX')
+                include(dict(path=str(p.relative_to(root)),sha256=sha(p)))
+    return [dict(path=k,sha256=v) for k,v in sorted(refs.items())]
+
+
 def unpack(root,refs,work,index):
     """Only explicitly pinned private inputs. The index supplies hints, never facts."""
     hints=defaultdict(list)
@@ -48,7 +79,10 @@ def roster_sources(db,mid,club,hints):
         if not token or not url:continue
         if SKY.fullmatch(url):
             yield dict(provider='Sky',sha256=token,url=url,via='ROSTER')
-        for item in hints.get(mid,[]):
+        known=[dict(sha256=token,url=url,native=n,pack=None) for p,n in keys
+               if (p=='PSG' and url.startswith('https://www.psg.fr/')) or
+                  (p=='BUNDESLIGA' and url.startswith('https://www.bundesliga.com/'))]
+        for item in [*hints.get(mid,[]),*known]:
             if (item['sha256'],item['url'])!=(token,url):continue
             native=str(item['native'])
             if re.fullmatch(r'https://www.bundesliga.com/en/bundesliga/matchday/\d{4}-\d{4}/\d+/[a-z0-9-]+/liveticker',url):
@@ -56,6 +90,9 @@ def roster_sources(db,mid,club,hints):
             elif re.fullmatch(r'https://www.psg.fr/en/matches/mens-football/\d{8}/[a-z0-9-]+',url):
                 provider='PSG'
             else:continue
+            if db.execute("""SELECT 1 FROM canonical_fixture_sources WHERE domain='CLUB' AND provider=? AND
+                    ((match_id<>? AND provider_match_id=?) OR (match_id=? AND provider_match_id<>?))""",
+                    (provider,mid,native,mid,native)).fetchone():continue
             yield dict(provider=provider,sha256=token,url=url,provider_match_id=native,
                        via='ROSTER',pack=item['pack'],registered=(provider,native) in keys)
     for item in hints.get(mid,[]):
