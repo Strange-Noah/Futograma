@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-20T23:28:29+08:00",
+  "updated_at": "2026-12-20T23:36:42+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261220-002",
-  "next_task": "HIST-20261220-002",
+  "business_task": "HIST-20261220-003",
+  "next_task": "HIST-20261220-003",
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -75,14 +75,27 @@
       "version": 1,
       "instruction": "instructions/HIST-20261220-002.md",
       "instruction_commit": "eff31d43fcbcdab29fa87ce6a8570efb1c729ca5",
-      "status": "CHECKPOINT",
+      "status": "SUPERSEDED",
       "supersedes": "HIST-20261220-001",
       "latest_receipt": "receipts/HIST-20261220-002-v1-005.md",
       "decision": "decisions/20261220-collection-repair.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "所有者启动后沿采集修复决定与前次复核接续。核 2865d5ce 精确 CI，按唯一交接登记并新建隔离单槽。优先核原 63 键、曼城管理冲突、留存名单及 401 条未知分钟的实际差集。禁止重发旧请求。"
+      "next_action": "回执 5 的核验及修复已归档。由 HIST-20261220-003 新执行 Agent 接手，禁止重领或重发。"
+    },
+    "HIST-20261220-003": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261220-003.md",
+      "instruction_commit": "8706e7c2ac5c8b614064798a206a408eda22977c",
+      "status": "READY",
+      "supersedes": "HIST-20261220-002",
+      "latest_receipt": null,
+      "decision": "decisions/20261220-single-slot-review.md",
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "仅限新历史执行 Agent 领取。核唯一交接及版本登记后，以 2865d5ce 新建一次隔离单槽。验实际入库及整单元交付，回读后暂停扩批。"
     }
   },
   "latest_receipt": "receipts/HIST-20261220-002-v1-005.md"
