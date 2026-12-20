@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-21T02:57:02+08:00",
+  "updated_at": "2026-12-21T03:29:13+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261221-001",
   "next_task": "HIST-20261221-001",
@@ -103,13 +103,13 @@
       "instruction_commit": "ee3f8e9c52daedc3d78aee62af17dc9e9dcd7250",
       "status": "RUNNING",
       "supersedes": "HIST-20261220-003",
-      "latest_receipt": "receipts/HIST-20261221-001-v1-004.md",
+      "latest_receipt": "receipts/HIST-20261221-001-v1-005.md",
       "decision": "decisions/20261221-matrix-production.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "已登记通过 885 项测试的 7181d231，跟进[第三批](https://github.com/Strange-Noah/Futograma-data/actions/runs/50666263376)。查跨场身份和剩余名单例外，禁止并发重发。"
+      "next_action": "已登记通过 888 项测试的 a3b446b6，跟进[第四批](https://github.com/Strange-Noah/Futograma-data/actions/runs/50669745649)，核对跨场身份及管理界限，已消费请求不重发。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261221-001-v1-004.md"
+  "latest_receipt": "receipts/HIST-20261221-001-v1-005.md"
 }
