@@ -390,6 +390,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     with closing(sqlite3.connect(candidate)) as scan:
         scan.row_factory=sqlite3.Row
         sky_jobs=sky.routes(scan,match_targets(baseline),archive_index,hints)
+    event_refs=[dict(url=r['url'],sha256=r['sha256'],event=r['native']) for items in hints.values()
+                for r in items if r['url'].startswith('https://www.bundesliga.com/')]
     if sources and sky_jobs:sources['sky_jobs']=sky_jobs
     remaining_profiles=nt.due_profiles(addressable,prior_profiles,time.time())
     national_requests=nt.discover(sources.get('national',{}),sources)
@@ -573,9 +575,11 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     reviewed,exceptional=collect(sources,service,ROOT/'.cloud',
                                  dict(prior,calendar_children=ordered_children),ledger,work,ceiling)
     source_seconds=round(time.monotonic()-source_clock,3)
+    scope_evidence=[*exceptional['by_url'].values(),*event_refs]
     # Opening a minutes obligation must not hide the remaining catalogue gaps.
     tracked=set(prior.get('directory_units',[]))|{k for k,v in prior.get('checks',{}).items() if v.get('unknown')==0}
     tracked.update(k for k,r in rows.items() if not r['data_accepted'] and not r['source_ready'])
+    fifa=catalogues.retained_fifa(ROOT/'.cloud')
     def consume_details(db,available):
         if not available:return
         for key,row in rows.items():
@@ -587,6 +591,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 refs=[gap['source']['sha256'],detail[1]['content_sha256']]
                 if f['provider_match_id'] in reviewed:gap=dict(gap,reviewed=reviewed[f['provider_match_id']])
                 fixture_dependencies=[gap,refs,sha(Path(catalogues.__file__)),stage['parser'],
+                        fifa if str(f['competition_key'])=='78' else [],
                         sorted(r[0]for r in db.execute('SELECT evidence_json FROM canonical_fixture_sources s '
                             'JOIN canonical_field_values k USING(match_id) WHERE k.field=? AND json_extract(k.value_json,?)=? '
                             'AND s.domain=?',('kickoff','$',catalogues.instant(f['kickoff']),'CLUB')))]
@@ -617,10 +622,11 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     def admit_gap(t):
         row,entry,detail=material[t['task_id']]
         try:
-            value=catalogues.replay_gap(db,row,entry,catalogues_by_key,detail,capture,work/t['task_id'])
+            value=catalogues.replay_gap(db,row,entry,catalogues_by_key,detail,capture,work/t['task_id'],fifa=fifa)
         except (ValueError,ParseError,KeyError,TypeError,IndexError) as exc:
             reason=str(exc)[:200]
-            reviews.append(dict(unit=t['unit'],match=t['entity'],reason=reason))
+            reviews.append(dict(unit=t['unit'],match=t['entity'],reason=reason,
+                                directory_check=getattr(exc,'directory_check',None)))
             return Result('CONFLICT' if 'CONFLICT' in reason else 'BLOCKED',details=reviews[-1])
         value['unit']=t['unit']
         additions.append(value)
@@ -1059,7 +1065,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 item['dependency_fingerprint']=digest(plans[k]['dependency'])
             key=item['unit']
             if item['task_type']!='VERIFY_FIXTURE_SCOPE' or (rows[key]['unknown_minutes'] and key not in tracked):continue
-            diff=catalogues.compare(fresh,rows[key],catalogues_by_key,capture,exceptional['by_url'].values())
+            diff=catalogues.compare(fresh,rows[key],catalogues_by_key,capture,scope_evidence)
             diff['club_calendar']=team_refs.get(str(rows[key]['club_id']))
             comparisons[key]=diff
             item['dependency_fingerprint']=digest([item['dependency_fingerprint'],catalogues.dependency_view(diff),sha(Path(catalogues.__file__))])
@@ -1102,7 +1108,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                         material[item['task_id']]=(lines,proof)
                         comparisons.pop(key,None)
                         if key in tracked or not r['unknown_minutes']:
-                            diff=catalogues.compare(db,r,catalogues_by_key,capture,exceptional['by_url'].values())
+                            diff=catalogues.compare(db,r,catalogues_by_key,capture,scope_evidence)
                             diff['club_calendar']=team_refs.get(str(r['club_id']))
                             comparisons[key]=diff
                         item['dependency_fingerprint']=digest([lines,proof,r['unknown_minutes'],current])

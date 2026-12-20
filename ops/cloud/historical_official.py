@@ -114,13 +114,46 @@ def documented_pair(page,printed,listed):
             and bool(re.search(r'\b'+re.escape(full)+r'\s+formed:\s*\d{4}\b',page)))
 
 
+def dfl_binding(row,f,side,label,sources,extra,body):
+    """Replay both names published on the registered official event, scoped to one match."""
+    if not body or str(f['competition_key'])!='54':return
+    natives={m for p,m,_ in sources if p=='BUNDESLIGA'}
+    if len(natives)!=1:return
+    native=next(iter(natives))
+    refs=[r for r in extra if r.get('event')==native and r.get('sha256') and re.fullmatch(
+        r'https://www\.bundesliga\.com/en/bundesliga/matchday/\d{4}-\d{4}/\d+/[a-z0-9-]+/liveticker',r['url'])]
+    if len(refs)!=1:return
+    ref=refs[0]
+    path=body(ref['sha256'])
+    if not path or sha(path)!=ref['sha256']:raise ValueError('DFL_EVENT_DIGEST')
+    from ops.cloud.historical_official_minutes import dfl_payload,result
+    try:
+        match,_=dfl_payload(path.read_text(),native)
+        if (match['dflDatalibraryMatchId']!=native or match['matchStatus']!='FINAL_WHISTLE'
+            or match['dflDatalibraryCompetitionId']!='DFL-COM-000001' or not match['matchDateFixed']):return
+        result(row,match['plannedKickOff'],[match['score'][s]['fulltime'] for s in ('home','away')])
+        own='away' if side=='home' else 'home'
+        teams=match['teams']
+        if (str(f[own]['id'])!='9823' or teams[own]['dflDatalibraryClubId']!='DFL-CLU-00000G'
+            or teams[side]['dflDatalibraryClubId']==teams[own]['dflDatalibraryClubId']):return
+        labels={s:[teams[s]['nameFull'],teams[s]['nameShort']] for s in ('home','away')}
+        for printed in (label,f[side]['name']):
+            if [s for s in labels if any(equivalent(printed,n) for n in labels[s])]!=[side]:return
+        return dict(url=ref['url'],sha256=ref['sha256'],event=native,labels=labels)
+    except (KeyError,TypeError,IndexError,ValueError,AttributeError):return
+
+
 def reciprocal(db,row,f,side,key,label,fixtures,scope,sources):
     """Two league legs, exact independent ordered tuples and one unique short label."""
-    if not any(p=='LALIGA' for p,_,_ in sources):return
+    issuers={p for p,_,_ in sources if p in {'LALIGA','BUNDESLIGA','PSG','UEFA','Mancity'}}
+    if not issuers:return
     short=f[side]['name']
     terms=[name_key(w) for w in label.split() if name_key(w)]
-    if (len(terms)<2 or len(name_key(short))<5 or terms[0]!=name_key(short)
-        or ' de ' not in label.lower()):return
+    token=name_key(short)
+    if (len(terms)<2 or len(token)<5 or terms.count(token)!=1 or
+            token in {'united','athletic','racing','sporting','borussia','olympique','real','dynamo'}):return
+    if 'LALIGA' in issuers and terms[0]==token and ' de ' in label.lower():pass
+    elif not all(x==token or x.isdigit() or x in {'tsg','vfl','fsv','ud','cd','rcd','sport','bayer'} for x in terms):return
     native=str(f[side]['id'])
     if {str(x[s]['id']) for x in fixtures for s in ('home','away')
         if name_key(x[s]['name'])==name_key(short)}!={native}:return
@@ -144,8 +177,8 @@ def reciprocal(db,row,f,side,key,label,fixtures,scope,sources):
     refs=list(db.execute("""SELECT provider,provider_match_id,evidence_json FROM canonical_fixture_sources
         WHERE match_id=? AND domain='CLUB'""",(partner['match_id'],)))
     if any(p=='FotMob' and str(i)!=str(other['provider_match_id']) for p,i,e in refs):return
-    distinct=[(str(i),digest(json.loads(e))) for p,i,e in refs if p=='LALIGA' and i and e and json.loads(e)
-              and str(i) not in {m for src,m,_ in sources if src=='LALIGA'}]
+    distinct=[(str(i),digest(json.loads(e))) for p,i,e in refs if p in issuers and i and e and json.loads(e)
+              and str(i) not in {m for src,m,_ in sources if src==p}]
     if len(distinct)!=1:return
     return dict(match=partner['match_id'],fixture=other['provider_match_id'],source=list(distinct[0]),
                 name=label,short=short)
@@ -186,7 +219,7 @@ def fixture_bridge(db,row,f,proof,extra=(),body=None,fixtures=(),scope=()):
     if not sources:return None
     bulletin=pair=None
     if not equivalent(name[0],f[s]['name']):
-        bulletin=report_binding(row,f,s,name[0],sources,extra,body)
+        bulletin=report_binding(row,f,s,name[0],sources,extra,body) or dfl_binding(row,f,s,name[0],sources,extra,body)
         if not bulletin:
             pair=reciprocal(db,row,f,s,label=name[0],key=key,fixtures=fixtures,scope=scope,sources=sources)
             if not pair:return None

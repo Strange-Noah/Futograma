@@ -161,3 +161,52 @@ class Material(unittest.TestCase):
         db.execute("INSERT INTO canonical_fixture_sources VALUES('CLUB','other','BUNDESLIGA','n')")
         self.assertEqual(list(packs.roster_sources(db,'m',9823,{'m':[ref]})),[])
         with self.assertRaises(Hold):bind_roster(db,'m',9823,src,sheet)
+
+
+    def test_retained_fifa_edition_exact_ordered_tuple(self):
+        from ops.cloud.historical_catalogue import retained_fifa,fifa_packet
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td)
+            (root/'bodies').mkdir()
+            data=b"""<div class="scores-full"><div class="scores-team nomob">Alpha</div>
+              <div class="scores-team nomob">Beta</div><div class="scores-final">2 - 1</div>
+              <div class="scores-match-info">20 June 2025, 14:00, Sample Park</div></div>"""
+            page=root/'bodies'/(token(data)+'.response')
+            page.write_bytes(data)
+            scope=dict(url='https://fifaclubworldcup25.hospitality.fifa.com/scores/',sha256=token(data),
+                       venue_timezones={'Sample Park':'America/New_York'})
+            (root/'foundation-input.json').write_text(json.dumps(dict(directories=[dict(provider='FIFA',capture=scope)])))
+            refs=retained_fifa(root)
+            self.assertEqual(len(refs),1)
+            fixture=dict(home=dict(name='Alpha'),away=dict(name='Beta'),score='2 - 1',kickoff='2025-06-20T18:00:00Z',
+                         competition_label='Club World Cup')
+            src=dict(request=dict(context=dict(season='2025')))
+            def packet(f):
+                return fifa_packet(f,src,78,refs,lambda k:page)
+            self.assertEqual(packet(fixture)['official'],scope)
+            self.assertIsNone(packet(dict(fixture,score='1 - 2')))
+            self.assertIsNone(packet(dict(fixture,kickoff='2025-06-20T17:00:00Z')))
+            self.assertIsNone(packet(dict(fixture,home=fixture['away'],away=fixture['home'])))
+
+    def test_event_names_only_by_registered_id_and_ordered_sides(self):
+        from ops.cloud.historical_official import dfl_binding
+        clock='2025-04-13T15:00:00Z'
+        row=dict(result='3 - 0',kickoff=clock,match_state='COMPLETED')
+        fixture=dict(competition_key=54,home=dict(id=9823),away=dict(id=10,name='Example'))
+        event=dict(matchId='event',dflDatalibraryMatchId='event',matchStatus='FINAL_WHISTLE',matchDateFixed=True,
+                   dflDatalibraryCompetitionId='DFL-COM-000001',plannedKickOff=clock,
+                   teams=dict(home=dict(nameFull='FC Bayern',nameShort='Bayern',dflDatalibraryClubId='DFL-CLU-00000G'),
+                              away=dict(nameFull='VfL Example 1890',nameShort='Example',dflDatalibraryClubId='b')),
+                   score=dict(home=dict(fulltime=3),away=dict(fulltime=0)))
+        state=dict(data=dict(b=dict(event=event)),teams=dict(b={k:dict(startingEleven={}) for k in ('home','away')}))
+        body=('<script id="ng-state">'+json.dumps(state)+'</script>').encode()
+        ref=dict(sha256=token(body),event='event',url='https://www.bundesliga.com/en/bundesliga/matchday/2024-2025/1/a-vs-b/liveticker')
+        with tempfile.TemporaryDirectory() as td:
+            p=Path(td)/'event'
+            p.write_bytes(body)
+            def bind(native,label):
+                return dfl_binding(row,fixture,'away',label,[('BUNDESLIGA',native,'x')],[ref],lambda k:p)
+            self.assertTrue(bind('event','VfL Example 1890'))
+            self.assertIsNone(bind('other','VfL Example 1890'))
+            self.assertIsNone(bind('event','Bayern'))
+            self.assertIsNone(bind('event','VfL Example Other'))

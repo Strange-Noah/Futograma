@@ -146,6 +146,8 @@ def compare(db,row,sources,body=None,extra=()):
                 from squad_pipeline.canonical_fixture import resolve_entity
                 diagnostics.append(dict(match=r['match_id'],opponent=r[opp+'_key'],name=name and name[0],
                     stored=r[opp+'_id'],time=r['kickoff'],result=r['result'],state=r['match_state'],
+                    directory_opponent=gap['fixture'][opp],directory_kickoff=gap['fixture']['kickoff'],
+                    directory_score=gap['fixture']['score'],
                     alias=resolve_entity(db,'TEAM','FotMob',provider_id=gap['fixture'][opp]['id']),
                     sources=[list(v) for v in db.execute("SELECT provider,provider_match_id FROM canonical_fixture_sources WHERE domain='CLUB' AND match_id=?",(r['match_id'],))]))
         if ref:
@@ -408,7 +410,52 @@ def gap_result(request,obligations,native):
     return 'BLOCKED',dict(out,reason='OFFICIAL_RESULT_AND_CANONICAL_ROSTER_REQUIRED')
 
 
-def official_packet(db,row,entry,source,body):
+def retained_fifa(root):
+    """Reuse the same retained FIFA venue clocks that the foundation verifier consumes."""
+    scopes={}
+    for name in ('club-fixtures-input.json','foundation-input.json'):
+        for path in root.rglob(name):
+            if not path.resolve().is_relative_to(root.resolve()) or path.stat().st_size>16000000:continue
+            record=json.loads(path.read_bytes())
+            if not isinstance(record,dict):continue
+            items=[(x.get('official',{}),x.get('official_team_aliases',{}))
+                   for x in record.get('batches') or [record] if isinstance(x,dict)]
+            items.extend((x.get('capture',{}),x.get('team_aliases',{})) for x in record.get('directories',[])
+                         if isinstance(x,dict) and x.get('provider')=='FIFA')
+            for scope,aliases in items:
+                if (not isinstance(scope,dict) or scope.get('url')!='https://fifaclubworldcup25.hospitality.fifa.com/scores/'
+                    or not isinstance(scope.get('venue_timezones'),dict) or not scope.get('sha256')):continue
+                item=dict(scope={k:scope[k] for k in ('url','sha256','venue_timezones')},aliases=aliases or {})
+                scopes[digest(item)]=item
+    return [scopes[k] for k in sorted(scopes)]
+
+
+def fifa_packet(f,source,canonical,refs,body):
+    from ops.cloud.historical_club_fixtures import official_scores
+    from squad_pipeline.live_parse import canon
+    valid={}
+    for ref in refs:
+        scope=ref['scope']
+        page=body(scope['sha256'])
+        if not page:continue
+        if sha(page)!=scope['sha256']:raise RuntimeError('FIFA_CAPTURE_CORRUPT')
+        if page.name!=scope['sha256']+'.response' or page.parent.name!='bodies':continue
+        from types import SimpleNamespace
+        offline=SimpleNamespace(store=SimpleNamespace(root=page.parent.parent))
+        names=[f[s]['name'] for s in ('home','away')]
+        aliases={name:ref['aliases'].get(name,name) for name in names}
+        ordered=tuple(canon(aliases[name]) for name in names)
+        target=(ordered,instant(f['kickoff']),score_fields(f['score']))
+        if len(set(ordered))!=2 or list(official_scores(scope,offline)).count(target)!=1:continue
+        packet=dict(official=scope,official_team_aliases=aliases,competition='78',canonical_competition=str(canonical),
+                    competition_label=f['competition_label'],competition_edition=source['request']['context']['season'],
+                    directory=source)
+        valid[digest(packet)]=packet
+    if len(valid)>1:raise ValueError('FIFA_DIRECTORY_CONFLICT')
+    return next(iter(valid.values()),None)
+
+
+def official_packet(db,row,entry,source,body,fifa=()):
     """Bind a provider gap to an existing official fixture before admitting any row."""
     from squad_pipeline.live_parse import canon
     f=entry['fixture']
@@ -423,8 +470,18 @@ def official_packet(db,row,entry,source,body):
          WHERE c.domain='CLUB' AND s.domain='CLUB'
          AND k.field='kickoff' AND json_extract(k.value_json,'$')=? AND c.competition_key=?
          AND ? IN (c.home_key,c.away_key)""",(instant(f['kickoff']),str(canonical),'club:'+str(cid))))
+    if native=='78' and row['unit']=='2024/25-H2' and fifa:
+        if len({r[0] for r in keys})>1:raise ValueError('FIFA_CANONICAL_CONFLICT')
+        packet=fifa_packet(f,source,canonical,fifa,body)
+        if packet:return (keys[0][0] if keys else None),packet
+    available=sorted({r[3] for r in keys})
     keys=[x for x in keys if x[3] in ADAPTERS]
-    if len(keys)!=1:raise ValueError('UNIQUE_SUPPORTED_OFFICIAL_DIRECTORY_REQUIRED')
+    if len(keys)!=1:
+        issue=ValueError('UNIQUE_SUPPORTED_OFFICIAL_DIRECTORY_REQUIRED')
+        issue.directory_check=dict(competition=native,edition=season,providers=available,eligible=len(keys),
+                                   reason='NO_CANONICAL_SOURCE_AT_KICKOFF' if not available else
+                                   'NO_SUPPORTED_DIRECTORY' if not keys else 'NON_UNIQUE_DIRECTORY')
+        raise issue
     mid,external,stored,provider=keys[0]
     if db.execute('SELECT 1 FROM matches WHERE match_id=?',(mid,)).fetchone():
         raise ValueError('EXISTING_MATCH_REVIEW_REQUIRED')
@@ -455,7 +512,7 @@ def official_packet(db,row,entry,source,body):
             competition_edition=source['request']['context']['season'],directory=source)
 
 
-def replay_gap(db,row,entry,directories,detail,body,root):
+def replay_gap(db,row,entry,directories,detail,body,root,fifa=()):
     from ops.cloud.historical_club_fixtures import apply_club_fixtures
     from ops.cloud.historical_unit import artifact
     from shutil import copyfile
@@ -474,7 +531,7 @@ def replay_gap(db,row,entry,directories,detail,body,root):
                     competition=str(meta['native_id']),canonical_competition=str(meta['canonical_id']),
                     competition_label=f['competition_label'],competition_edition=meta['native_season'],directory=src)
     else:
-        mid,packet=official_packet(db,row,entry,src,body)
+        mid,packet=official_packet(db,row,entry,src,body,fifa)
     dest=EvidenceStore(root)
     for home,record in (found[0],detail):
         raw=artifact(record)
