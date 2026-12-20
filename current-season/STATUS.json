@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-20T21:28:45+08:00",
+  "updated_at": "2026-12-20T23:33:55+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "CUR-20261220-005",
-  "next_task": "CUR-20261220-005",
+  "business_task": "CUR-20261220-006",
+  "next_task": "CUR-20261220-006",
   "tasks": {
     "CUR-20261218-001": {
       "version": 1,
@@ -165,7 +165,7 @@
       "version": 1,
       "instruction": "instructions/CUR-20261220-005.md",
       "instruction_commit": "a3d77a95607cce52394d3676da73f5b3e94157cd",
-      "status": "CHECKPOINT",
+      "status": "SUPERSEDED",
       "supersedes": "CUR-20261220-004",
       "latest_receipt": "receipts/CUR-20261220-005-v1-005.md",
       "decision": "decisions/20261220-concentrated-club-recovery.md",
@@ -173,8 +173,23 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "12 月 21 日北京时间 08:17 计划采集后，按实际父版验收正式差集、恢复与传输。核对 08:47、09:47、10:47 独立 Pages 和公网。只重核新证据及变化依赖，切勿为发布重复生产。",
-      "checkpoint_review": "decisions/20261220-concentrated-recovery-review.md"
+      "next_action": "由 CUR-20261220-006 接续尚未完成的正式入库、传输和公网验收，保留第五份回执作为基线。",
+      "checkpoint_review": "decisions/20261220-concentrated-recovery-review.md",
+      "superseded_by": "CUR-20261220-006"
+    },
+    "CUR-20261220-006": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261220-006.md",
+      "instruction_commit": "e2f4d727f4dc6ddea729e1734a133437ec59e95e",
+      "status": "READY",
+      "supersedes": "CUR-20261220-005",
+      "latest_receipt": null,
+      "decision": "decisions/20261220-production-recovery-path.md",
+      "authority": [
+        "CURRENT",
+        "INSTALL-2"
+      ],
+      "next_action": "原生产工程 Agent 先集中修复四个 P0 和四个 P1，再按实际执行路径复查持续缺漏和未决关闭。接续 005 已验成果，按真实父版核验自然入库、传输、Pages 和公网。"
     }
   },
   "latest_receipt": "receipts/CUR-20261220-005-v1-005.md",
