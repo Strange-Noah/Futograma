@@ -232,6 +232,9 @@ def competition_agrees(existing,f):
     if incoming=='INTERNATIONAL_FRIENDLY':
         return existing=='OFFICIAL_COMPETITION:SENIOR_FRIENDLY'
     if not incoming.startswith('FIFA_WORLD_CUP_QUALIFYING:'):return False
+    if existing=='OFFICIAL_COMPETITION:FIFA_WCQ_CONMEBOL':
+        return (incoming=='FIFA_WORLD_CUP_QUALIFYING:FIFA World Cup South America qualifying'
+                and '2023-09-01'<=f.get('day','')<'2025-10-01')
     if existing=='OFFICIAL_COMPETITION:FIFA_WCQ_CAF':
         return bool(re.fullmatch(r'FIFA_WORLD_CUP_QUALIFYING:FIFA World Cup Africa 1st round group [A-I]',incoming)
                     and '2023-11-01'<=f['day']<'2025-11-01')
@@ -316,7 +319,7 @@ def write_fact(db,mid,pid,own,day,native,role,minutes,proof,scope):
     claim=dict(match_id=mid,player_id=pid,represented_team_key=own,minutes=minutes,
         participation_status=role,evidence_scope=scope,minutes_precision=('DERIVED_CLOCK' if entered else 'EXPLICIT_NONPARTICIPATION' if minutes==0
                 else 'OFFICIAL_REPORTED' if direct else 'DERIVED_CLOCK'),
-        verification_status='VERIFIED_PROVIDER_RECORD' if proof.get('provider')=='11v11' else 'VERIFIED_OFFICIAL_RECORD',revision=1,metadata_json=encoded(dict(source=proof,policy=VERSION)))
+        verification_status='VERIFIED_PROVIDER_RECORD' if proof.get('provider') in ('11v11','Sky') else 'VERIFIED_OFFICIAL_RECORD',revision=1,metadata_json=encoded(dict(source=proof,policy=VERSION)))
     if minutes or entered:claim['reported_minutes' if direct else 'derived_minutes']=minutes
     if role!='PLAYED_ROLE_UNKNOWN':
         require(select([dict(status=role,minutes=minutes,provider='OFFICIAL_REPORTED' if direct else 'DERIVED_CLOCK')])['accepted'],
@@ -1431,7 +1434,7 @@ def prioritize_children(db, children, scope, freezes, preferred):
     def priority(child):
         hits={unit for team in child.get('teams',[]) for lo,hi,unit in targets.get(normalized(team),[])
               if lo<=child.get('day','')<hi}
-        return min((rank.get(k,len(rank)) for k in hits),default=len(rank)+1),-len(hits)
+        return -len(hits),min((rank.get(k,len(rank)) for k in hits),default=len(rank)+1)
     return sorted(children,key=priority)
 
 
@@ -1454,13 +1457,46 @@ def calendar_children(directories, reviewed, fixtures):
     return list(work.values())
 
 
-def fixture_zones(item, explicit, careers):
+# Exact published venue labels and IANA tzdb keys, never inferred from a team's nationality.
+# https://data.iana.org/time-zones/tzdb/zone.tab
+VENUE_ZONES={
+    'Montevideo':'America/Montevideo','Barranquilla':'America/Bogota',
+    'Yongin':'Asia/Seoul','Kuwait City':'Asia/Kuwait','Copenhagen':'Europe/Copenhagen',
+    'Leskovac':'Europe/Belgrade','Rio de Janeiro':'America/Sao_Paulo','El Alto':'America/La_Paz',
+    'Tórshavn':'Atlantic/Faroe','Zagreb':'Europe/Zagreb','Tashkent':'Asia/Tashkent',
+    'Tehran':'Asia/Tehran','Abu Dhabi':'Asia/Dubai','Malacca City':'Asia/Kuala_Lumpur',
+    'Kansas City':'America/Chicago','Arlington TX':'America/Chicago','Mexico City':'America/Mexico_City',
+    'Zapopan':'America/Mexico_City','Santa Clara CA':'America/Los_Angeles','Kansas City MO':'America/Chicago',
+    'Bir El Djir':'Africa/Algiers','Jeddah':'Asia/Riyadh','Doha':'Asia/Qatar',
+    'Al Rayyan':'Asia/Qatar','Al Khor':'Asia/Qatar','Lusail':'Asia/Qatar','Al Wakrah':'Asia/Qatar',
+    'Agadir':'Africa/Casablanca','Oujda':'Africa/Casablanca','Rabat':'Africa/Casablanca',
+    'Accra':'Africa/Accra','Luanda':'Africa/Luanda','Libreville':'Africa/Libreville',
+    'Kumasi':'Africa/Accra','Benghazi':'Africa/Tripoli','San Jose CA':'America/Los_Angeles',
+}
+WORLD_CUP_2026_ZONES={'Guadalupe':'America/Monterrey','Vancouver':'America/Vancouver'}
+
+
+def directory_group(cup,day):
+    """Only regulation group stages, by local edition. No CHAN or knockout inference."""
+    for start,end,pattern,key in (
+        ('2024-09-01','2024-11-20',r'Africa Cup of Nations Qualifying group [A-L]','AFCON_QUALIFYING'),
+        ('2025-12-21','2025-12-31',r'Africa Cup of Nations Group [A-F]','AFCON'),
+        ('2024-06-20','2024-07-02',r'Copa America Group [A-D]','COPA_AMERICA'),
+        ('2025-08-29','2025-09-05',r'CAFA Nations Cup Group [AB]','CAFA_NATIONS_CUP'),
+        ('2025-12-01','2025-12-09',r'FIFA Arab Cup Group [A-D]','FIFA_ARAB_CUP')):
+        if start<=day<=end and re.fullmatch(pattern,cup,re.I):
+            return 'OFFICIAL_COMPETITION:'+key
+
+
+def fixture_zones(item, explicit, careers, *, directory=False):
     """Reuse exact venue keys from retained histories for the participating teams only."""
     candidates = {}
-    for mapping in [explicit, *(x.get('zones') for x in careers if x.get('team') in item['teams'])]:
+    for mapping in [VENUE_ZONES if directory else {},explicit,
+                    *(x.get('zones') for x in careers if x.get('team') in item['teams'])]:
         for venue, zone in (mapping or {}).items():
             candidates.setdefault(venue, set()).add(zone)
-    return {venue: next(iter(values)) for venue, values in candidates.items() if len(values) == 1}
+    return {venue: next(iter(values)) if len(values)==1 else None for venue,values in candidates.items()
+            if len(values)==1 or (directory and venue in WORLD_CUP_2026_ZONES)}
 
 
 def local_kickoff(wall, zone):
@@ -1494,7 +1530,7 @@ def historical_detail(raw,item,zones):
             r'UEFA Nations League (?:League )?([A-D]) [Gg]roup (?:\1)?[1-9]\d*', cup)):
         competition = CUPS['UNL']
     else:
-        competition = group_competition(cup, day)
+        competition = group_competition(cup, day) or directory_group(cup,item['day'])
         # Explicit group matches only. Knockout duration must be independently proved.
         if ('2026-06-11'<=item['day']<='2026-06-27' and
                 re.fullmatch(r'FIFA World Cup (?:finals )?[Gg]roup [A-L]',cup)):
@@ -1508,15 +1544,20 @@ def historical_detail(raw,item,zones):
     if a==b:require(score==[item['score']],'DETAIL_DRAW')
     else:require(score==[str(max(a,b))+'-'+str(min(a,b)),item['teams'][int(b>a)]],'DETAIL_SCORE')
     venue=rows['Venue'].split(', ')[-1]
-    require(venue in zones,'VENUE_ZONE:'+venue)
+    zone=zones.get(venue)
+    if competition=='OFFICIAL_COMPETITION:FIFA_WORLD_CUP' and venue in WORLD_CUP_2026_ZONES:
+        official=WORLD_CUP_2026_ZONES[venue]
+        require(venue not in zones or zone==official,'VENUE_ZONE_CONFLICT:'+venue)
+        zone=official
+    require(zone,'VENUE_ZONE:'+venue)
     text=flatten(raw)
     times=re.findall(r'Kick-off:\s*(\d\d?[.]\d\d[ap]m) local',text)
     require(len(times)==1 and not re.search(r'extra time|abandoned|postponed|penalty shoot',text,re.I),'DETAIL_CLOCK')
     when=datetime.strptime(times[0],'%I.%M%p')
-    kick=local_kickoff(day.replace(hour=when.hour,minute=when.minute),zones[venue])
+    kick=local_kickoff(day.replace(hour=when.hour,minute=when.minute),zone)
     return dict(native=native[1],provider='11v11',teams=item['teams'],level='SENIOR',day=madrid(kick),
                 kickoff=kick,competition=competition,
-                duration=90,score=item['score'],local_zone=zones[venue])
+                duration=90,score=item['score'],local_zone=zone)
 
 
 def frozen_witness(db,candidates,keys,day):
@@ -1546,7 +1587,7 @@ def consume_children(db,directories,refs,capture,zones,freezes,careers=()):
             require(path and sha(path)==ref['sha256'] and ref['url']==url,'CHILD_CAPTURE_CHANGED')
             db.execute('SAVEPOINT calendar_child')
             try:
-                event=historical_detail(path.read_bytes(),item,fixture_zones(item,zones,careers))
+                event=historical_detail(path.read_bytes(),item,fixture_zones(item,zones,careers,directory=True))
                 candidates={int(pid) for unit in freezes.values() if unit['unit']['start']<=event['day']<unit['unit']['end_exclusive']
                             for pid in unit['player_ids']}
                 event['source']=dict(ref,directory=directory['url'],directory_sha256=refs[directory['url']]['sha256'],

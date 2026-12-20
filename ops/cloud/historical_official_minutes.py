@@ -93,6 +93,9 @@ def paris(match,source,row,club,side):
     require(not any(s.get('total_penalties') for s in scores),'PSG_SHOOTOUT_REVIEW')
     result(row,match['matchStartDateTime'],[s['total_regular'] for s in scores])
     own=teams[side]
+    if source.get('declared') is not None:
+        require(source['declared'].get('match')==match['id'] and
+                source['declared'].get('team')==own['id'],'PSG_NATIVE_SIDE')
     require(club==9847 and own['Gender']=='Male' and own['Local_section']=='Pros'
             and own['Name_official']=='Paris Saint-Germain' and own['id']!=teams['away' if side=='home' else 'home']['id'],'PSG_SIDE')
     require(all(c['type']=='YC' for c in own['cards']),'PSG_CARD_REVIEW')
@@ -136,14 +139,16 @@ def paris(match,source,row,club,side):
 
 def bind_roster(db,mid,club,source,sheet):
     rows=list(db.execute("""SELECT o.player_id,o.role,o.source_name,o.shirt_number,a.sha256
-        FROM squad_observations o JOIN raw_artifacts a ON a.artifact_id=o.artifact_id
+        FROM squad_observations o LEFT JOIN raw_artifacts a ON a.artifact_id=o.artifact_id
         WHERE o.match_id=? AND o.club_id=?""",(mid,club)))
-    separate=source.get('via')=='REGISTERED_EVENT' and source['provider']=='BUNDESLIGA'
-    if separate:
-        require(only(db.execute("""SELECT match_id FROM canonical_fixture_sources WHERE domain='CLUB'
-            AND provider='BUNDESLIGA' AND provider_match_id=?""",(source['provider_match_id'],)),
-            'DFL_REGISTERED_ID')[0]==mid,'DFL_REGISTERED_ID')
-        require(all(x[4] for x in rows),'DFL_ROSTER_REFERENCE')
+    if source.get('via')=='REGISTERED_EVENT':
+        provider,native=source['provider'],source['provider_match_id']
+        require(provider in ('BUNDESLIGA','PSG'),'UNSUPPORTED_EVENT')
+        prefix='DFL' if provider=='BUNDESLIGA' else 'PSG'
+        matches=list(db.execute("""SELECT match_id,provider_match_id FROM canonical_fixture_sources
+            WHERE domain='CLUB' AND provider=? AND (provider_match_id=? OR match_id=?)""",(provider,native,mid)))
+        require([(m,str(n)) for m,n in matches]==[(mid,str(native))],prefix+'_REGISTERED_ID')
+        require(rows and all(x[4] for x in rows),prefix+'_ROSTER_REFERENCE')
         source['roster_sha256']=sorted({x[4] for x in rows})
     else:require(all(x[4]==source['sha256'] for x in rows),'ROSTER_ORIGIN')
     require(len(rows)==len(sheet['players']),'OFFICIAL_PANEL_SIZE')

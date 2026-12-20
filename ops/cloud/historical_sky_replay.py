@@ -19,7 +19,25 @@ LABELS={
     'OFFICIAL_COMPETITION:FIFA_WORLD_CUP':('World Cup Group','World Cup Round','World Cup Quarter','World Cup Semi','World Cup Final'),
     'OFFICIAL_COMPETITION:FIFA_WCQ_UEFA':('World Cup European Qualifying','World Cup Qualifying - European'),
     'OFFICIAL_COMPETITION:FIFA_WCQ_CONMEBOL':('World Cup South American Qualifying','World Cup Qualifying - South American')}
-DIRECTORY=re.compile(r'https://www\.skysports\.com/[a-z0-9-]+-results(?:/\d{4}-\d{2}-01)?')
+DIRECTORY=re.compile(r'https://www\.skysports\.com/([a-z0-9-]+)-(?:results|scores-fixtures)(/\d{4}-(?:0[1-9]|1[0-2])-01)?/?')
+
+
+def directory_redirect(url,location):
+    """Only observed, same-team Sky results/calendar transitions. Never follow a match redirect."""
+    from urllib.parse import urljoin
+    origin=DIRECTORY.fullmatch(url)
+    if (not origin or not isinstance(location,str) or not location or
+            not location.isascii() or re.search(r'[\x00-\x20\x7f\\%?#]',location)
+            or '..' in location or location.startswith('//')):
+        return None
+    target=urljoin(url,location)
+    dest=DIRECTORY.fullmatch(target)
+    if dest and dest.groups()==origin.groups() and target!=url:
+        return target
+
+
+def needs_directory(job):
+    return job.get('repair_labels') or not any(r.get('token') for r in job['refs'].values())
 
 
 def context(db,mid):
@@ -74,23 +92,26 @@ def discover(jobs,fetch,read):
     from squad_pipeline.identity_pipeline import variants
     pending=defaultdict(list)
     for mid,job in jobs.items():
-        if not job['refs']:
+        for url,r in job['refs'].items():
+            if not r.get('token'):r['token']=(fetch(url) or {}).get('sha256')
+        if needs_directory(job):
             for side in ('home','away'):
                 slug=variants(job['ctx'][side])['forms'].get('LATIN_TRANSLITERATION','').replace(' ','-')
                 url='https://www.skysports.com/'+slug+'-results'
                 if slug and DIRECTORY.fullmatch(url):pending[url].append(mid)
-        for url,r in job['refs'].items():
-            if not r.get('token'):r['token']=(fetch(url) or {}).get('sha256')
     for url,mids in sorted(pending.items(),key=lambda a:-sum(len(jobs[k]['requests']) for k in a[1])):
-        if all(jobs[mid]['refs'] for mid in mids):continue
+        if all(not needs_directory(jobs[mid]) for mid in mids):continue
         months={jobs[mid]['ctx']['madrid_date'][:7] for mid in mids}
         pages=[url]
         for page in pages:
             ref=fetch(page)
             if not ref or not ref.get('sha256'):continue
             raw=read(ref['sha256']).decode('utf-8','replace')
+            actual=ref.get('url',page)
+            if actual!=page and directory_redirect(page,actual)!=actual:continue
             if page==url:
-                pages.extend(u for u in month_links(raw,url,months) if DIRECTORY.fullmatch(u) and u!=url)
+                pages.extend(u for u in month_links(raw,actual,months) if DIRECTORY.fullmatch(u)
+                             and DIRECTORY.fullmatch(u)[1]==DIRECTORY.fullmatch(url)[1] and u!=actual)
             try:
                 labels=directory_team_labels(raw)
                 fixtures=catalogs(raw,'Sky',None,max(months)+'-28')
@@ -110,9 +131,14 @@ def discover(jobs,fetch,read):
                     # Directory years can roll. Require exact year and instant on the match page.
                     if f['date'][5:] not in {ctx['madrid_date'][5:],ctx['kickoff_utc'][5:10]}:continue
                     certs={s:dict(pair[s],side=s,provider='Sky',provider_match_id=native,
-                            directory_source_url=page,directory_source_sha256=ref['sha256'],
+                            directory_source_url=actual,directory_source_sha256=ref['sha256'],
                             source_locator='match/'+native+'/'+s) for s in ('home','away')}
-                    job['refs'][dest]=dict(url=dest,token=(fetch(dest) or {}).get('sha256'),certificates=certs)
+                    same=[r for u,r in job['refs'].items() if SKY.fullmatch(u)[1]==native and r.get('token')]
+                    if same:
+                        for ref_row in same:ref_row['certificates']=certs
+                        job['repair_labels']=False
+                    else:
+                        job['refs'][dest]=dict(url=dest,token=(fetch(dest) or {}).get('sha256'),certificates=certs)
 
 
 def panel(ctx,ref,raw):
@@ -131,6 +157,7 @@ def panel(ctx,ref,raw):
     require(header.attrs.get('data-status')=='4' and ctx['duration_minutes']==90
             and 'extra time' not in label.lower(),'SKY_DURATION_REVIEW')
     source=dict(provider='Sky',url=url,sha256=token,provider_match_id=native)
+    if ref.get('certificates'):source['team_label_certificates']=ref['certificates']
     fixture=dict(ctx,kickoff=ctx['kickoff_utc'],competition_label=candidates[0],level='SENIOR',
         evidence=dict(match_id=ctx['match_id'],native=native),team_label_certificates=ref.get('certificates',{}))
     parsed=parse_sky(text,source,fixture)
@@ -147,16 +174,69 @@ def panel(ctx,ref,raw):
     return source,sides
 
 
+def listed(db,ctx,source,sides,team,pid,side,hits):
+    """Positive identification on a verified complete ledger. Never turn ambiguity into absence."""
+    from ops.cloud.historical_national import write_fact
+    mid=ctx['match_id']
+    require(len(hits)==1 and hits[0][0]==side,'SHEET_SIDE_OR_ALIAS_CONFLICT')
+    _,number,person=hits[0]
+    name=person['name']
+    require(len([word for word in name.split() if len(normalized(word))>1])>=2,'AMBIGUOUS_PLAYER_NAME')
+    key=normalized(name)
+    owners={p for p,label in db.execute('SELECT player_id,display_name FROM players WHERE display_name IS NOT NULL')
+            if normalized(label)==key}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='verified_name_aliases'").fetchone():
+        owners.update(p for p,label in db.execute('SELECT player_id,source_name FROM verified_name_aliases WHERE source_name IS NOT NULL')
+                      if normalized(label)==key)
+    require(owners=={pid},'NONUNIQUE_PANEL_NAME')
+    native={str(n) for n, in db.execute("SELECT provider_player_id FROM verified_identity_links WHERE provider='FotMob' AND player_id=?",(pid,))}
+    require(len(native)==1 and re.fullmatch('[1-9][0-9]*',next(iter(native))),'UNPROVED_PLAYER_ID')
+    native=next(iter(native))
+    require({p for p, in db.execute("SELECT player_id FROM verified_identity_links WHERE provider='FotMob' AND provider_player_id=?",
+                                  (native,))}=={pid},'NONUNIQUE_ID')
+    previous=db.execute("""SELECT a.match_id FROM international_appearances a JOIN international_fact_evidence e
+        USING(match_id,player_id) JOIN international_matches m USING(match_id)
+        WHERE a.player_id=? AND a.represented_team_key=? AND a.match_id<>? AND a.minutes>0
+        AND a.participation_status IN ('STARTER','SUBSTITUTE_USED') AND e.accepted=1
+        ORDER BY abs(julianday(m.madrid_date)-julianday(?)),a.match_id LIMIT 1""",
+        (pid,team,mid,ctx['madrid_date'])).fetchone()
+    require(previous,'PLAYER_TEAM_SCOPE')
+    roster={normalized(p['name']):p for p in sides[side].values()}
+    peers={}
+    for other,label,status,minutes,token in db.execute("""SELECT a.player_id,p.display_name,a.participation_status,
+            a.minutes,s.body_sha256 FROM international_appearances a JOIN players p USING(player_id)
+            JOIN international_fact_evidence e USING(match_id,player_id)
+            JOIN persistent_source_evidence s USING(evidence_id)
+            WHERE a.match_id=? AND a.represented_team_key=? AND e.accepted=1 AND a.player_id<>?""",(mid,team,pid)):
+        label=normalized(label or '')
+        peer=roster.get(label)
+        if not peer:continue
+        require(status==peer['status'] and minutes is not None and abs(minutes-peer['minutes'])<=5,'TEAMMATE_CONTRADICTION')
+        if minutes>0 and token and token!=source['sha256']:
+            require(peers.setdefault(label,other)==other,'AMBIGUOUS_TEAMMATE')
+    require(len(peers)>=2,'UNCONFIRMED_TEAMMATES')
+    require(person['status'] in ('STARTER','SUBSTITUTE_USED','UNUSED_SUBSTITUTE') and
+            type(person['minutes']) is int and 0<=person['minutes']<=ctx['duration_minutes'],'SKY_PANEL_MINUTES')
+    proof=dict(source,location='Final teams/'+side+'/'+str(number),match_id=mid,team=team,
+               selection=digest(sides),team_appearance=previous[0],teammates=sorted(peers.values()),
+               player=pid,identity=native,entry=person)
+    result=write_fact(db,mid,pid,team,ctx['madrid_date'],native,person['status'],person['minutes'],
+                      proof,'COMPLETE_MATCHDAY_SQUAD')
+    require(result,'UNEXPECTED_EXISTING_APPEARANCE')
+    return result[:3]
+
+
 def exclude(db,ctx,source,sides,team,pid,reports):
     mid=ctx['match_id']
     day=ctx['madrid_date']
     require(team in (ctx['home_team_key'],ctx['away_team_key']),'SKY_SIDE')
     side='home' if team==ctx['home_team_key'] else 'away'
-    # The subject must not be listed on either panel, including known aliases.
+    # Partition before exclusion. Any possible listed identity must stay on the listed path.
     names={normalized(db.execute('SELECT display_name FROM players WHERE player_id=?',(pid,)).fetchone()[0])}
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='verified_name_aliases'").fetchone():
         names.update(normalized(x[0]) for x in db.execute("SELECT source_name FROM verified_name_aliases WHERE player_id=?",(pid,)))
-    require(not names.intersection(normalized(p['name']) for r in sides.values() for p in r.values()),'POSSIBLE_SHEET_PLAYER')
+    hits=[(s,n,p) for s,r in sides.items() for n,p in r.items() if normalized(p['name']) in names]
+    if hits:return listed(db,ctx,source,sides,team,pid,side,hits)
     native,peers,distinct=bind(db,team,mid,pid,sides[side],ctx[side],day,reports,
                               opponent=sides['away' if side=='home' else 'home'])
     require(db.execute("""SELECT count(DISTINCT player_id) FROM verified_identity_links

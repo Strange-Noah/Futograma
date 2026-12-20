@@ -67,14 +67,53 @@ def unpack(root,refs,work,index):
     return hints
 
 
-def roster_sources(db,mid,club,hints):
+PSG_DETAIL=re.compile(r'https://www\.psg\.fr/en/matches/mens-football/\d{8}/[a-z0-9-]+')
+
+
+def packed_panel(db,mid,item,raw,keys):
+    """A verified capture may restore a missing locator, never a conflicting match ID."""
+    native=str(item['native'])
+    url,token=item['url'],item['sha256']
+    declared=item.get('declared_ids') or {}
+    meta=item.get('metadata') or {}
+    if (not native or not declared.get('team') or declared.get('match')!=native or
+            (meta.get('url'),meta.get('returned_resource_url',url),meta.get('http_status'),
+             meta.get('sha256'),meta.get('size'),meta.get('status'))!=(url,url,200,token,item['size'],'SUCCESS')):
+        return None,'CAPTURE_BINDING'
+    if db.execute("""SELECT 1 FROM canonical_fixture_sources WHERE domain='CLUB' AND provider='PSG'
+            AND ((provider_match_id=? AND match_id<>?) OR (provider_match_id<>? AND match_id=?))""",
+            (native,mid,native,mid)).fetchone():
+        return None,'FIXTURE_ID_CONFLICT'
+    if any(PSG_DETAIL.fullmatch(loc or '') and loc!=url for _,loc in raw):
+        return None,'ROSTER_DETAIL_CONFLICT'
+    registered=('PSG',native) in keys
+    if not raw or any(not digest for digest,_ in raw):
+        return None,'MISSING_ROSTER_ORIGIN'
+    same=all(digest==token for digest,_ in raw)
+    if not same and not registered:
+        return None,'NO_DIGEST_OR_REGISTRATION'
+    return dict(provider='PSG',provider_match_id=native,sha256=token,url=url,
+                via='ROSTER' if same else 'REGISTERED_EVENT',registered=registered,
+                declared=declared,pack=item['pack']),None
+
+
+def roster_sources(db,mid,club,hints,review=None):
     """A match identifier in a pack cannot establish the side or the source."""
     raw=list(db.execute("""SELECT DISTINCT a.sha256,s.url FROM squad_observations o
         JOIN raw_artifacts a ON o.artifact_id=a.artifact_id
-        JOIN acquisition_sources s ON a.source_id=s.source_id
+        LEFT JOIN acquisition_sources s ON a.source_id=s.source_id
         WHERE o.match_id=? AND o.club_id=?""",(mid,club)))
     keys={(p,str(n)) for p,n in db.execute("""SELECT provider,provider_match_id
         FROM canonical_fixture_sources WHERE domain='CLUB' AND match_id=?""",(mid,))}
+    panels=[i for i in hints.get(mid,[]) if PSG_DETAIL.fullmatch(i['url'])]
+    for item in panels:
+        src,reason=packed_panel(db,mid,item,raw,keys)
+        if len({str(i['native']) for i in panels})>1:
+            reason='MULTIPLE_PANEL_IDS'
+        if review is not None:
+            review.append(dict(match=mid,club=club,provider='PSG',sha256=item['sha256'],
+                               route=reason or src['via'],observed_origins=len(raw)))
+        if not reason:yield src
     for token,url in raw:
         if not token or not url:continue
         if SKY.fullmatch(url):
@@ -85,9 +124,9 @@ def roster_sources(db,mid,club,hints):
         for item in [*hints.get(mid,[]),*known]:
             if (item['sha256'],item['url'])!=(token,url):continue
             native=str(item['native'])
-            if re.fullmatch(r'https://www.bundesliga.com/en/bundesliga/matchday/\d{4}-\d{4}/\d+/[a-z0-9-]+/liveticker',url):
+            if re.fullmatch(r'https://www\.bundesliga\.com/en/bundesliga/matchday/\d{4}-\d{4}/\d+/[a-z0-9-]+/liveticker',url):
                 provider='BUNDESLIGA'
-            elif re.fullmatch(r'https://www.psg.fr/en/matches/mens-football/\d{8}/[a-z0-9-]+',url):
+            elif PSG_DETAIL.fullmatch(url) and not panels:
                 provider='PSG'
             else:continue
             if db.execute("""SELECT 1 FROM canonical_fixture_sources WHERE domain='CLUB' AND provider=? AND

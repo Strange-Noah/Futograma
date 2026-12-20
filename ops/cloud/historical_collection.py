@@ -56,11 +56,22 @@ def profile_demand(work,scope):
             for item in items)}
 
 
+def active_routes(previous,urls,profiles,sky_jobs,preview,leads):
+    """A low yield on old URLs must not suppress new work or a due, bounded retry."""
+    live={family(url) for url in urls}
+    if profiles:live.add('profiles')
+    if any(j.get('repair_labels') or not j['refs'] or any(not r.get('token') for r in j['refs'].values())
+           for j in sky_jobs.values()):live.add('sky')
+    if leads or any(t['task_type'].endswith('_SOURCE') and t['status'] in ('READY','RETRY','DEFERRED')
+                    for t in preview):live.add('club')
+    return {k for k,v in previous.items() if v['empty']>=2 and k not in live}
+
+
 def allocation(deadline,profiles,urls,sky_jobs,preview,windows,now):
     # Each live URL competes once. Redirects and robots share the client budget.
     routine=sum(t['task_type'].endswith('_SOURCE') and t['status'] in ('READY','RETRY','DEFERRED')
                 and t['retry_after']<=now and t['attempts']<3 for t in preview)
-    sky=sum(1 for j in sky_jobs.values() if not j['refs'] or any(not r.get('token') for r in j['refs'].values()))
+    sky=sum(1 for j in sky_jobs.values() if j.get('repair_labels') or not j['refs'] or any(not r.get('token') for r in j['refs'].values()))
     demand=[2*len(profiles),len(urls)+2*sky,2*routine]
     # Allow for the redirect handshake and a newly discovered host in each active queue.
     demand=[v+2 if v else 0 for v in demand]
@@ -70,10 +81,13 @@ def allocation(deadline,profiles,urls,sky_jobs,preview,windows,now):
     ratio=min(1,cap/max(1,sum(demand)))
     # Shared match pages can discharge many players. Allocate by those requests too.
     sheet_work=sum(len(j.get('requests',[])) for j in sky_jobs.values()
-                   if not j['refs'] or any(not r.get('token') for r in j['refs'].values()))
+                   if j.get('repair_labels') or not j['refs'] or any(not r.get('token') for r in j['refs'].values()))
     share=demand[0]/max(1,sum(demand)+sheet_work)
     people=min(int(cap*share),int(ratio*demand[0]))
     review=int(ratio*sum(demand[:2]))
+    # One directory can reveal multiple month pages and details. Avoid stranding
+    # the transport budget when no routine requests are waiting behind them.
+    if sky and not routine:review=total=cap
     return dict(profile=people,review=review,routine=total-review,total=total,
                 waiting=routine,windows=windows,sky=sky,transport_capacity=cap,profile_share=share)
 

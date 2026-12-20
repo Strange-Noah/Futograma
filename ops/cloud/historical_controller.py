@@ -328,7 +328,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                  membership=sha(Path(__file__).with_name('historical_membership.py')))
     from ops.cloud import historical_collection as collection
     previous_yield=prior.get('route_yield',{}) if prior.get('code')==software else {}
-    resting={k for k,v in previous_yield.items() if v['empty']>=2}
+    resting=set()
     archive=source.get('retained_match_reports')
     cache={}
     routes={}
@@ -360,14 +360,17 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     leads_file=root/'historical-reviewed-reports.json'
     sources=load(leads_file) if leads_file.is_file() else {}
     from ops.cloud import historical_national as nt
+    baseline=previous_scope(handoff,prior,root,initial)
     profile_work={pid:list(items) for pid,items in groups.items()}
     with closing(sqlite3.connect(candidate)) as scan:
         for key,freeze in freezes.items():
             if key not in rows or rows[key]['data_accepted']:continue
             w=freeze['unit']
             ids=list(map(int,freeze['player_ids']))
+            required={int(m[1]) for m in baseline.get(key,{}).get('missing',[])
+                      if len(m)==2 and m[0]=='PLAYER_HISTORY_REQUIRED'}
             for pid in ids:
-                if not scan.execute("""SELECT 1 FROM international_appearances a JOIN international_matches m USING(match_id)
+                if pid in required or not scan.execute("""SELECT 1 FROM international_appearances a JOIN international_matches m USING(match_id)
                     JOIN football_teams t ON t.team_key=a.represented_team_key WHERE player_id=? AND t.level='SENIOR'
                     AND madrid_date>=? AND madrid_date<?""",(pid,w['start'],w['end_exclusive'])).fetchone():
                     demands=profile_work.setdefault(str(pid),[])
@@ -380,7 +383,6 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 sources.setdefault('national',{}).setdefault('seasons',[]).extend(nt.calendar_work(label,level,w['start'],w['end_exclusive']))
         addressable=linked_profiles(scan,profile_work)
         budget_preview=allocation_work(q.tasks,catalogue_work(catalogues.requests(scan,matrix['units']),catalogues_by_key,stage['parser']))
-    baseline=previous_scope(handoff,prior,root,initial)
     from ops.cloud import historical_sky_replay as sky, historical_material_index as packs
     from ops.cloud import historical_squad_material as squads
     spec=load(root/'historical-replay-inputs.json') if (root/'historical-replay-inputs.json').exists() else {}
@@ -390,14 +392,17 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     with closing(sqlite3.connect(candidate)) as scan:
         scan.row_factory=sqlite3.Row
         sky_jobs=sky.routes(scan,match_targets(baseline),archive_index,hints)
+        for mid,_,why in (handoff.get('latest_delivery') or {}).get('national_replay',{}).get('sky',{}).get('review',[]):
+            if mid in sky_jobs and 'NO_EXACT_SOURCE_TEAM_LABEL_CERTIFICATE' in why:
+                sky_jobs[mid]['repair_labels']=True
     event_refs=[dict(url=r['url'],sha256=r['sha256'],event=r['native']) for items in hints.values()
                 for r in items if r['url'].startswith('https://www.bundesliga.com/')]
     if sources and sky_jobs:
         preferred=sources.get('diagnostic_units') or []
         def sky_order(mid):
             requests=sky_jobs[mid]['requests']
-            return (min((i for i,key in enumerate(preferred) if any(x[3]==key for x in requests)),default=len(preferred)),
-                    -len(requests),mid)
+            return (-len(requests),
+                    min((i for i,key in enumerate(preferred) if any(x[3]==key for x in requests)),default=len(preferred)),mid)
         sky_jobs={mid:sky_jobs[mid] for mid in sorted(sky_jobs,key=sky_order)}
         sources['sky_jobs']=sky_jobs
     remaining_profiles=nt.due_profiles(addressable,prior_profiles,time.time())
@@ -411,6 +416,9 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     report_urls.update(d['url'] for d in prior.get('calendar_children',[]))
     pending_reports={url for url in report_urls if request_due(previous_reports.get(url),time.time())}
     targeted=collection.profile_demand(remaining_profiles,baseline)
+    budget_preview=list(budget_preview)
+    resting.update(collection.active_routes(previous_yield,pending_reports,targeted,sky_jobs,budget_preview,
+                   set(spec.get('leads',[]))-set(prior.get('squad_leads',{}))))
     live_profiles={} if 'profiles' in resting or 'www.fotmob.com' in service.holds else targeted
     if (not targeted and not pending_reports and 'profiles' not in resting and 'www.fotmob.com' not in service.holds
             and not any(not j['refs'] or any(not x.get('token') for x in j['refs'].values()) for j in sky_jobs.values())):
@@ -422,7 +430,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     slots.update(targeted_profiles=len(targeted),survey_profiles=len(remaining_profiles)-len(targeted))
     if live_profiles and slots['profile']:
         with closing(sqlite3.connect(candidate))as conn:
-            # Put the nearest eligible unit first, sharing its profiles across dates.
+            # Rank shared dated obligations first. Distance only resolves ties.
             from ops.cloud import historical_allocation as pool
             distances={k:sum(v['national']['missing'].values()) for k,v in prior.get('plans',{}).items()}
             ordered_profiles=pool.profile_order(live_profiles,distances,baseline)
@@ -452,6 +460,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         while pending:yield reopen(pending.pop())
     def persist(queue):
         write(work/'queue.json',queue.snapshot())
+    panel_review=[]
     def find(t):
         retained=[]
         for unit,mid,club,p in tasks(db,matrix):
@@ -465,8 +474,9 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                     WHERE club_id=? AND local_date>=? AND local_date<? AND minutes IS NULL""",
                     (w['club_id'],w['start'],w['end_exclusive'])):
                 options={s['sha256']:s for s in alternatives(db,mid,w['club_id'])}
-                for src in packs.roster_sources(db,mid,w['club_id'],hints):
-                    options.setdefault(src['sha256'],src)
+                for src in packs.roster_sources(db,mid,w['club_id'],hints,panel_review):
+                    if src['provider']=='PSG':options[src['sha256']]=src
+                    else:options.setdefault(src['sha256'],src)
                 for token,src in options.items():
                     if token in archive_index[0]:cache[token]=archive_index[0][token]
                     retained.append((unit,mid,w['club_id'],src))
@@ -705,6 +715,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         closed={(mid,pid) for mid,pid,_ in sky_rows}
         held_national=[r for r in held_national if not (isinstance(r,list) and len(r)==3 and (r[0],r[1]) in closed)]
         recovered_national.extend(sky_rows)
+        sheet_facts=[list(db.execute("""SELECT participation_status,minutes FROM international_appearances
+                        WHERE match_id=? AND player_id=?""",(mid,pid)).fetchone()) for mid,pid,_ in recovered_national]
         config['annual_refs']=nt.annual_refs(db,national_requests,exceptional['by_url'],capture)
         national_matches,national_delta,national_minutes=nt.increment(db,prior_national)
         check(national_delta==len(recovered_national)+len(observed['accepted']),'NATIONAL_ROW_DIFFERENCE')
@@ -916,7 +928,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         if cached:
             artifact=hopstore.import_body(request,retained.read(acquired.artifact),acquired.artifact.metadata,acquired.artifact.authority)
             acquired,obs=service.observe(request,artifact)
-        elif 'club' in resting and not t.get('audit_links'):
+        elif 'club' in resting and t['attempts'] and not t.get('audit_links') and t['status']!='RETRY':
             return Result('DEFERRED',details=dict(reason='NO_INCREMENT_TWO_WINDOWS',attempted=False))
         elif service.client.calls>=service.client.budget or service.bytes>=service.max_bytes:
             return Result('DEFERRED',details=dict(reason='REQUEST_BUDGET',attempted=False))
@@ -1289,6 +1301,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         sky=dict(matches=len(sky_jobs),admitted=sky_rows,review=sky_review,
                  missing_routes=sorted(k for k,j in sky_jobs.items() if not j['refs'])))
     report['squad_replay']=replay_stats
+    report['panel_routes']=panel_review
     from collections import defaultdict
     review_sets={}
     for unit,record in plans.items():
@@ -1300,6 +1313,11 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 dates[str(pid)].add(day)
         review_sets[unit]={pid:sorted(days) for pid,days in sorted(dates.items())}
     report['management_dates']=review_sets
+    # Include partial successes. A player-level DONE never closes a different day.
+    still_due={pid for dates in review_sets.values() for pid in dates}
+    for t in state['tasks']:
+        if t['task_type']=='RESOLVE_MEMBERSHIP' and str(t['entity']) in still_due:
+            report['membership_review'][str(t['entity'])]=t.get('result')
     report['directory_inventory']={}
     from squad_pipeline.international_discovery import team_payload
     for team,native in linked.items():
@@ -1378,8 +1396,11 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         registration_calls=calls,transfer_calls=transfer_service.client.calls,
         graded_net_removed=(delta['missing']['before']-delta['missing']['after']) if delta else None,
         conflict_net_removed=(delta['conflicts']['before']-delta['conflicts']['after']) if delta else None,
-        national_sheet_exclusions=len(recovered_national),
-        national_positive_rows=sum(x[4] is not None and x[4]>0 for x in observed['accepted']),
+        national_sheet_exclusions=sum(role=='NOT_IN_MATCHDAY_SQUAD' for role,_ in sheet_facts),
+        national_sheet_unused=sum(role=='UNUSED_SUBSTITUTE' for role,_ in sheet_facts),
+        national_sheet_minutes=sum(minutes or 0 for _,minutes in sheet_facts),
+        national_positive_rows=(sum(x[4] is not None and x[4]>0 for x in observed['accepted'])
+                                +sum(bool(minutes and minutes>0) for _,minutes in sheet_facts)),
         sheet_matches=len(report['sheet_targets']),
         facts_per_request=rate(data_facts,calls_total),closed_per_request=rate(counts['scope_rows_closed'],calls_total),
         facts_per_minute=rate(60*data_facts,elapsed),new_bindings=len(bindings-previous_bindings) if 'binding_inventory' in prior else None,

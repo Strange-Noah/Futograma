@@ -172,6 +172,14 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
     selected={}
     report=[]
     def fetch(url,sky=False):
+        from ops.cloud.historical_sky_replay import directory_redirect
+        ref=one(url,sky)
+        if sky and ref and ref.get('status')=='REDIRECT_REQUIRES_REVIEW':
+            dest=directory_redirect(url,ref.get('directory_target'))
+            if dest:return one(dest,True)
+        return ref
+
+    def one(url,sky):
         if sky:
             from ops.cloud.historical_sky_replay import DIRECTORY,SKY
             if not (DIRECTORY.fullmatch(url) or SKY.fullmatch(url)):raise ValueError('SKY_DISCOVERY_URL')
@@ -180,6 +188,10 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
         if url in by_url:return by_url[url]
         old=previous.get(url)
         if old and request_due(old,time.time()):old=None
+        # The legacy receipt discarded Location. Re-probe that directory once.
+        if (sky and old and DIRECTORY.fullmatch(url) and old.get('status')=='REDIRECT_REQUIRES_REVIEW'
+                and 'directory_target' not in old and old.get('attempts',0)<3):
+            old=None
         if old:
             if old.get('sha256'):
                 path=next(root.rglob(old['sha256']+'.response'),None)
@@ -193,9 +205,17 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
             return None
         req=SourceRequest('Sky' if sky else 'UEFA' if host=='www.uefa.com' else 'Official','historical_report',url,
                           'Reviewed public report',policy='LIVE_ALLOWED')
+        start=len(getattr(service.client,'records',()))
         acq=service.acquire(req)
         attempts=previous.get(url,{}).get('attempts',0)+1
         ref=dict(url=url,status=acq.outcome,attempts=attempts)
+        if sky and DIRECTORY.fullmatch(url) and acq.outcome=='REDIRECT_REQUIRES_REVIEW':
+            from ops.cloud.historical_sky_replay import directory_redirect
+            hops=[r for r in getattr(service.client,'records',())[start:] if r.get('url')==url]
+            ref['directory_target']=None
+            if hops and hops[-1].get('http_status') in (301,302,303,307,308):
+                headers={k.lower():v for k,v in hops[-1].get('headers',{}).items()}
+                ref['directory_target']=directory_redirect(url,headers.get('location'))
         if acq.outcome=='TEMPORARILY_FAILED':
             ref.update(retry_after=int(time.time())+3600*2**(attempts-1),reason=str(acq.reason)[:120])
         if acq.outcome=='BUDGET_EXHAUSTED':
