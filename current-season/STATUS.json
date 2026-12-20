@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-20T17:53:21+08:00",
+  "updated_at": "2026-12-20T18:30:54+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261220-004",
   "next_task": "CUR-20261220-004",
@@ -149,18 +149,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261220-004.md",
       "instruction_commit": "e69ea460466e6dc94c57144e5e9260b06e7fb25b",
-      "status": "RUNNING",
+      "status": "CHECKPOINT",
       "supersedes": "CUR-20261220-003",
-      "latest_receipt": "receipts/CUR-20261220-004-v1-002.md",
+      "latest_receipt": "receipts/CUR-20261220-004-v1-003.md",
       "decision": "decisions/20261220-pages-interface-compatibility.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "继续旧阵容原件、来源关联、共享身份和赛历复核。"
+      "next_action": "从 INSTALL-2 的 installation.json 恢复。下一次自然生产后复核正式差集、前版恢复和传输，独立 Pages 自然发布后逐项验证公网。未变证据不重扫，禁止为网站重复采集。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261220-004-v1-002.md",
+  "latest_receipt": "receipts/CUR-20261220-004-v1-003.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
