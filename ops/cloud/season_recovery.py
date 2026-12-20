@@ -236,6 +236,13 @@ def insert_side(db,mid,club,f,sheet,people,day):
         pid=player['player_id']
         row=incremental_row(club,pid,f,[audited])
         require(not row['issues'] and row['minutes'] is not None and row['status']==player['status'],'MINUTE_PROOF')
+        if player.get('workload_selection'):
+            choice=player['workload_selection']
+            require(choice['accepted'] and choice['selected_source']['status']==row['status'],'SELECTION')
+            row['minutes']=choice['minutes']
+            row['minute_selection']=choice
+            row['minute_method']=choice['reason']
+            if choice['selected_source']['provider']=='FotMob':row['reported_minutes']=choice['minutes']
         prior=db.execute('select participation_status,minutes from player_match_minutes where club_id=? and match_id=? and player_id=?',
                          (club,mid,pid)).fetchone()
         if prior:
@@ -379,7 +386,12 @@ def group(db,item,archive,scope,day,index):
                     and (any(slot(z) in x for x in extra) or
                          (external and external['participation_status']==status and external['minutes']==0)),
                         'UNCONFIRMED_BENCH')
-            require(select(votes)['accepted'],'CLOCK_DISAGREEMENT')
+            if z.get('reported_minutes') is not None:
+                votes.append(dict(status=status,minutes=z['reported_minutes'],provider=sheet['provider']))
+            choice=select(votes)
+            require(choice['accepted'],'CLOCK_DISAGREEMENT')
+            minute=choice['minutes']
+            z=dict(z,workload_selection=choice)
             require(z['role']=='starters' or status=='UNUSED_SUBSTITUTE' or z.get('entry'),'NO_SUB_EVENT')
             oldrow=db.execute('select participation_status,minutes from player_match_minutes where club_id=? and match_id=? and player_id=?',(club,mid,pid)).fetchone()
             if oldrow:require(tuple(oldrow)==(status,minute),'OLD_CONFLICT')
@@ -511,9 +523,46 @@ def cup(db,url,archive,index,scope,day):
 
 
 
+# Catalog-only, keyed by the provider's stable team ID and exact observed
+# names. Never apply directory abbreviations to player or match ingestion.
+DIRECTORY_NAMES={
+    '10203':('Nottm Forest','Nottingham Forest'),
+    '8463':('Leeds','Leeds United'),
+    '8667':('Hull','Hull City'),
+    '8484':('Bradford','Bradford City'),
+    '10261':('Newcastle','Newcastle United'),
+    '8586':('Tottenham','Tottenham Hotspur'),
+    '9789':('Dortmund','Borussia Dortmund'),
+    '8226':('Hoffenheim','TSG Hoffenheim'),
+    '8177':('Hertha BSC','Hertha Berlin'),
+    '951893':('Sabah FK','Sabah'),
+}
+
+
+def directory_team(team, expected):
+    left,right=canon(team['name']),canon(expected)
+    uid=str(team['id'])
+    if uid in DIRECTORY_NAMES:
+        names={canon(n) for n in DIRECTORY_NAMES[uid]}
+        return left in names and right in names
+    if any(left in {canon(n) for n in pair} for pair in DIRECTORY_NAMES.values()):
+        return False
+    return same(left,right)
+
+
+def directory_competition(tournament):
+    native=str(tournament['leagueId'])
+    if native=='141':
+        require(tournament.get('name')=='Coppa Italia','COMPETITION_LABEL')
+        return str(cal.COMP['Coppa Italia'])
+    if native=='134':
+        require(tournament.get('name')=='Coupe de France','COMPETITION_LABEL')
+        return str(cal.COMP['Coupe de France'])
+    return {'8924':'DFL_SUPERCUP','10703':'FIFA_INTERCONTINENTAL_CUP'}.get(native,native)
+
+
 def compare_index(db,calendar,index):
     """Second catalog comparison, including competitions missing from the primary catalog."""
-    aliases={'8924':'DFL_SUPERCUP','134':'141','10703':'FIFA_INTERCONTINENTAL_CUP'}
     lookup=defaultdict(list)
     for mid,h,a,c in db.execute("select match_id,home_key,away_key,competition_key from canonical_fixtures where domain='CLUB'"):
         instant,state=cf.value(db,mid,'kickoff')
@@ -534,14 +583,17 @@ def compare_index(db,calendar,index):
             if league=='489':
                 excluded.append(fid)
                 continue
-            comp=aliases.get(league,league)
+            comp=league
             try:
+                comp=directory_competition(x['tournament'])
                 require(x['status']['finished'] and not x['status'].get('cancelled'),'NOT_FINAL')
+                require(len(lookup[cid,comp,time])==1,'NO_UNIQUE_EXACT_KICKOFF')
                 [(mid,h,a)]=lookup[cid,comp,time]
+                require(cf.value(db,mid,'match_status') in (('FINISHED','VERIFIED'),('COMPLETED','VERIFIED')),'CANONICAL_NOT_FINAL')
                 require(mid not in seen,'DUPLICATE')
                 m=cf.metadata(db,mid)
                 require(all((str(x[k]['id'])==cid)==(t=='club:'+cid) and
-                        same(canon(x[k]['name']),canon(m[k+'_team'])) for k,t in [('home',h),('away',a)]),
+                        directory_team(x[k],m[k+'_team']) for k,t in [('home',h),('away',a)]),
                         'ORDERED_NAMES')
                 scores=cf.score_fields(x['status']['scoreStr'])
                 require(len(scores)==2 and all(cf.value(db,mid,k)==(v,'VERIFIED') for k,v in scores.items()),'SCORE')
@@ -576,8 +628,8 @@ def align(db,calendar,index,links,archive):
                         cf.instant(prior['kickoff'])==clock and prior['score']==check['score']),'PRIOR_HEADER')
                 [fid]=[k for k,x in events.items() if x['status']['finished'] and
                     cf.instant(x['status']['utcTime'])==clock and
-                    str(x['tournament']['leagueId'])==competition and
-                    all(same(canon(x[side]['name']),pair[i]) and str(x[side]['score'])==check['score'][i]
+                    directory_competition(x['tournament'])==competition and
+                    all(directory_team(x[side],pair[i]) and str(x[side]['score'])==check['score'][i]
                         for i,side in enumerate(('home','away')))]
                 [mid]=[mid for mid, in db.execute("""select match_id from canonical_fixtures where domain='CLUB'
                       and competition_key=? and ? in (home_key,away_key)""",(competition,'club:'+cid))
@@ -628,6 +680,89 @@ def exact_prior(db,archive,at):
     return results
 
 
+def check_workload(db,club,mid,sheet,when):
+    """A source may be fully represented even when the union still needs a bench."""
+    from squad_pipeline.minute_policy import select
+    require(sheet['complete_squad'] and sheet['complete_events'] and not sheet.get('issues'),'INCOMPLETE')
+    people=sheet['players']
+    require(len(people)>11 and len({slot(z) for z in people})==len(people)
+            and sum(z['status']=='STARTER' for z in people)==11,'SLOTS')
+    facts={r[0]:r[1:] for r in db.execute("""select player_id,participation_status,minutes
+             from player_match_minutes where club_id=? and match_id=?""",(club,mid))}
+    ids=set()
+    proof=[]
+    for z in people:
+        pid=resolved(db,club,z,when)
+        require(pid is not None and pid in facts and pid not in ids,'UNBOUND_PARTICIPANT')
+        status,minute=facts[pid]
+        require(status==z['status'] and status in ('STARTER','SUBSTITUTE_USED','UNUSED_SUBSTITUTE')
+                and minute is not None and z.get('derived_minutes') is not None,'PARTICIPATION')
+        require((status=='STARTER')==(z['role']=='starters'),'ROLE')
+        if status=='UNUSED_SUBSTITUTE':
+            require(minute==0 and not z.get('entry') and not z.get('exit'),'BENCH')
+        selected=select([dict(status=status,minutes=minute,provider='RETAINED_ACCEPTED'),
+                         dict(status=status,minutes=z.get('reported_minutes'),provider=sheet['provider']),
+                         dict(status=status,minutes=z['derived_minutes'],provider='DERIVED_CLOCK')])
+        require(selected['accepted'] and selected['minutes']==minute,'CLOCK')
+        ids.add(pid)
+        proof.append([slot(z),pid,status,minute,z['derived_minutes']])
+    require(all(s in ('UNUSED_SUBSTITUTE','NOT_IN_MATCHDAY_SQUAD','NOT_IN_SQUAD','ABSENT','NOT_SELECTED')
+                and m==0 for pid,(s,m) in facts.items() if pid not in ids),'OMITTED_ACTIVE')
+    return proof
+
+
+def reconcile_sources(db,archive,at):
+    """Only resolve identity and entity tasks against the retained, unique fixture.
+    Keep the original retry evidence, row counts, and completeness state intact.
+    """
+    results=[]
+    for row in db.execute("""select * from match_retry_queue where state!='RESOLVED'
+            and provider in ('Sky','Torlytics') and (last_error like 'IdentityError:%'
+             or last_error like 'ValueError:VERIFIED_PROVIDER_TEAM_KEY_REQUIRED%')""").fetchall():
+        t=dict(row)
+        club,when,k=t['club_id'],t['match_date'],t['match_key']
+        try:
+            candidate=json.loads(t['candidate_json'])
+            require(k==dup.key(candidate) and candidate['club_id']==club and candidate['provider']==t['provider']
+                    and candidate['url']==t['url'] and candidate['date']==when,'KEY')
+            rec,body=evidence(db,t,archive)
+            require(rec['url']==t['url'] and rec['transport_mode']=='REAL_HTTP' and rec['http_status']==200
+                    and rec['status']=='SUCCESS' and hashlib.sha256(body).hexdigest()==rec['sha256'],'CAPTURE')
+            parse=sky_detail if t['provider']=='Sky' else torly_detail
+            f,sheets=parse(body.decode(),dict(rec,catalog_candidate=candidate))
+            [sheet]=[s for s in sheets if s['club_id']==club]
+            [mid]=auto.registered_on(db,club,when)
+            require(t['canonical_match_id'] in (None,mid) and f['match_date']==when,'DATE')
+            verified_fixture(db,mid,club,f)
+            meta=cf.metadata(db,mid)
+            for side in ('home','away'):
+                known=cf.resolve_entity(db,'TEAM',t['provider'],f['source_team_names'][side])
+                require(known in (None,meta[side+'_team_id']),'TEAM_CONFLICT')
+            if t['provider']=='Torlytics':
+                require(dup.match(db,f,club,names=same)==mid,'ORDER')
+            for native in (t['provider_match_id'],t['url']):
+                oldmid=db.execute("""select match_id from canonical_fixture_sources where domain='CLUB'
+                            and provider=? and provider_match_id=?""",(t['provider'],native)).fetchone()
+                require(not oldmid or oldmid[0]==mid,'PRIOR_BINDING')
+            proof=dict(rule='RETAINED_PLAYER_WORKLOAD',match_id=mid,provider=t['provider'],url=t['url'],
+                       sha256=rec['sha256'],response_timestamp=rec['response_timestamp'],
+                       previous=(json.loads(t['evidence_json']).get('source') or {}).get('sha256'),
+                       roster=cal.roster(db,mid,club),players=check_workload(db,club,mid,sheet,when))
+        except ERRORS as e:
+            results.append([k,'HELD',str(e)[:90]])
+            continue
+        retain(db,rec,body)
+        db.execute("insert or ignore into canonical_revalidation_events values(?,?,?,?,?,?,?)",
+                   (cf.digest([k,proof]),'match_retry_queue',k,t['failure_classification'],'RESOLVED',
+                    'VERIFIED_RETAINED_WORKLOAD',cf.encoded(proof)))
+        changed=db.execute("""update match_retry_queue set state='RESOLVED',canonical_match_id=?,resolved_at=?,
+              next_retry_at=NULL,escalation_status='RESOLVED' where match_key=? and state=? and evidence_json=?""",
+              (mid,at.isoformat(),k,t['state'],t['evidence_json']))
+        require(changed.rowcount==1,'STALE')
+        results.append([k,'LINKED',mid,proof['roster'],len(proof['players'])])
+    return results
+
+
 def dependency(db,scope):
     """Invalidate closed and held work when facts, identities, inputs or rules change."""
     def rows(sql,args=()):return [tuple(r) for r in db.execute(sql,args)]
@@ -663,7 +798,7 @@ def replay(database,work,at,calendar,*,pin=None):
     if pin is None:
         if not PIN.is_file():return {'status':'DISABLED'}
         pin=json.loads(PIN.read_text())
-    key=cf.digest([pin,auto.PIN.read_text(),'club-recovery-005-v1'])
+    key=cf.digest([pin,auto.PIN.read_text(),'club-recovery-005-v2'])
     with closing(sqlite3.connect(database)) as db:
         db.row_factory=sqlite3.Row
         if cf.exists(db,'club_source_checks'):
@@ -713,6 +848,7 @@ def replay(database,work,at,calendar,*,pin=None):
             keys=[r[0] for r in db.execute("select match_key,url from match_retry_queue where provider='Torlytics'") if r[1] in plan['duplicates']]
             out['B']=associate(db,keys,archive,at)
             out['identical']=exact_prior(db,archive,at)
+            out['associations']=reconcile_sources(db,archive,at)
             dates={(x['club'],x['day']) for x in plan['groups']}
             dates.update((int(cid),v[0]['status']['utcTime'][:10]) for (cid,fid),v in index.items()
                          if any(url.endswith('#'+fid) for url in plan['cups']))

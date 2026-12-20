@@ -86,3 +86,35 @@ class RecoveryTests(unittest.TestCase):
         team['details'].clear()
         sr.replay_calendar(dict(clubs={'1':team}),stored)
         self.assertEqual(row[-1],'FT')
+
+    def test_provider_scoped_cup(self):
+        self.assertEqual(sr.directory_competition(dict(name='Coppa Italia',leagueId=141)),'137')
+        self.assertEqual(sr.directory_competition(dict(name='Coupe de France',leagueId=134)),'141')
+        with self.assertRaises(ValueError):
+            sr.directory_competition(dict(name='Other',leagueId=141))
+
+    def test_directory_alias_needs_exact_id(self):
+        self.assertTrue(sr.directory_team(dict(id=9789,name='Dortmund'),'Borussia Dortmund'))
+        self.assertFalse(sr.directory_team(dict(id=999,name='Dortmund'),'Borussia Dortmund'))
+        self.assertFalse(sr.directory_team(dict(id=9789,name='Dortmund'),'Other'))
+
+    def test_retained_source_does_not_change_minutes_or_drop_a_played_zero(self):
+        db=sqlite3.connect(':memory:')
+        db.execute('create table player_match_minutes(player_id,participation_status,minutes,club_id,match_id)')
+        players=[dict(shirt=i,role='starters',status='STARTER',derived_minutes=90) for i in range(1,12)]
+        players.append(dict(shirt=12,role='bench',status='SUBSTITUTE_USED',derived_minutes=0))
+        sheet=dict(complete_events=True,complete_squad=True,provider='Sky',players=players)
+        for z in players:
+            db.execute('insert into player_match_minutes values(?,?,?,1,2)',(z['shirt'],z['status'],z['derived_minutes'] or 1))
+        with patch.object(sr,'resolved',side_effect=lambda db,c,z,d:z['shirt']):
+            self.assertEqual(sr.check_workload(db,1,2,sheet,'')[11][-2:], [1,0])
+            players[-1]['derived_minutes']=10
+            with self.assertRaisesRegex(ValueError,'CLOCK'):
+                sr.check_workload(db,1,2,sheet,'')
+            players[-1]['derived_minutes']=0
+            db.execute("insert into player_match_minutes values(13,'SUBSTITUTE_USED',0,1,2)")
+            with self.assertRaisesRegex(ValueError,'OMITTED_ACTIVE'):
+                sr.check_workload(db,1,2,sheet,'')
+            players[-1]['status']='UNUSED_SUBSTITUTE'
+            with self.assertRaisesRegex(ValueError,'PARTICIPATION'):
+                sr.check_workload(db,1,2,sheet,'')
