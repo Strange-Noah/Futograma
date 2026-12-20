@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-20T19:12:22+08:00",
+  "updated_at": "2026-12-20T19:16:12+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261220-005",
   "next_task": "CUR-20261220-005",
@@ -165,18 +165,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261220-005.md",
       "instruction_commit": "a3d77a95607cce52394d3676da73f5b3e94157cd",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "CUR-20261220-004",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/CUR-20261220-005-v1-001.md",
       "decision": "decisions/20261220-concentrated-club-recovery.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "立即集中执行 A–D，复用已验批次，按实际生产净增验收。分批交付并继续处理余项，承接 004 上线核验。"
+      "next_action": "全量核对 A–D，分批隔离验证、保留原始证据并接入已批准的正式入口。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261220-004-v1-003.md",
+  "latest_receipt": "receipts/CUR-20261220-005-v1-001.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
