@@ -19,7 +19,7 @@ DOMESTIC={47:(132,133,247),53:(134,207),54:(209,),55:(137,),87:(138,139)}
 GLOBAL=(42,74,78)
 ROUTES={**FOTMOB_LEAGUE_ROUTES,42:'champions-league',74:'uefa-super-cup',78:'fifa-club-world-cup',
         132:'fa-cup',133:'efl-cup',134:'coupe-de-france',138:'copa-del-rey',139:'supercopa-de-espana',
-        207:'trophee-des-champions',247:'community-shield'}
+        207:'trophee-des-champions',209:'dfb-pokal',247:'community-shield'}
 
 
 def season_scope(db,row):
@@ -36,7 +36,7 @@ def season_scope(db,row):
 def requests(db,rows):
     grouped=defaultdict(list)
     for r in rows:
-        if r['source_ready'] or r['data_accepted'] or r['unknown_minutes']:continue
+        if r['source_ready'] or r['data_accepted']:continue
         for native,edition in season_scope(db,r)[0]:
             if int(native) not in ROUTES:continue
             url=f'https://www.fotmob.com/leagues/{native}/overview/{ROUTES[int(native)]}?season={edition}'
@@ -341,7 +341,7 @@ def team_routes(db,rows,plans):
     for row in rows:
         if row['data_accepted']:continue
         key=str(row['club_id'])+':'+row['unit']
-        if not row['source_ready'] and not row['unknown_minutes']:
+        if not row['source_ready']:
             targets[str(row['club_id']),'CLUB'].add(key)
         for team in plans.get(key,{}).get('national',{}).get('team_keys',()):
             native={str(r[0]) for r in db.execute("""SELECT provider_team_id FROM football_team_provider_ids

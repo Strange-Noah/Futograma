@@ -64,3 +64,51 @@ class GapRouting(unittest.TestCase):
                 db.execute("UPDATE player_match_minutes SET minutes=0,participation_status='UNUSED_SUBSTITUTE' WHERE player_id=12")
                 db.commit()
                 self.assertFalse(foundation_hops.plan(file,[self.row(unknown_minutes=0)]))
+
+    def test_season_request_keeps_exact_fixture_targets(self):
+        req=SourceRequest('FotMob','competition_history','https://www.fotmob.com/leagues/53/overview/ligue-1',
+                          'calendar',expected_ids={'competition':'53'},context={'season':'2024-2025'})
+        item=task('DISCOVER_SOURCE',req.url,['calendar'])
+        key=item['task_id']
+        initial=item['dependency_fingerprint']
+        material={key:(req,[])}
+        target=dict(unit='1:2024/25-H2',match='a',date='2025-01-07')
+        controller.attach_targets(item,material,req,[target,target],'parser')
+        self.assertEqual(material[key],(req,[target]))
+        self.assertNotEqual(initial,item['dependency_fingerprint'])
+        from dataclasses import replace
+        with self.assertRaisesRegex(ValueError,'DISCOVERY_SEASON_MISMATCH'):
+            controller.attach_targets(item,material,replace(req,context={'season':'2023-2024'}),[target],'parser')
+
+    def test_reappearing_body_reopens_only_the_missing_dependency(self):
+        from squad_pipeline.cloud.quality import sha
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/'body.response'
+            path.write_bytes(b'original')
+            token=sha(path)
+            def build(cache):
+                return controller.retained_task('m',1,dict(sha256=token),['parser'],'u',cache)
+            old=dict(build({}),status='BLOCKED',attempts=1)
+            prior={old['task_id']:old}
+            self.assertEqual(resume(build({}),prior)['status'],'BLOCKED')
+            self.assertEqual(resume(build({token:path}),prior)['status'],'READY')
+            path.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError,'RETAINED_FIXTURE_DIGEST'):
+                build({token:path})
+
+    def test_count_rows_once_across_paths_and_separate_unrouted_gaps(self):
+        from ops.cloud.historical_inspection import minute_routes
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.executescript("""CREATE TABLE matches(match_id,local_date);
+                INSERT INTO matches VALUES('a','2025-01-01'),('b','2025-03-03'),('c','2025-06-30'),('d','2025-07-01');
+                CREATE TABLE player_match_minutes(match_id,club_id,participation_status,minutes);
+                INSERT INTO player_match_minutes VALUES('a',1,'STARTER',NULL),('a',1,'SUBSTITUTE_USED',NULL),
+                  ('a',1,'STARTER',90),('b',1,'BENCH_PARTICIPATION_UNKNOWN',NULL),
+                  ('c',1,'STARTER',NULL),('d',1,'STARTER',NULL),('c',2,'STARTER',NULL);""")
+            jobs=[task('RESTORE_MINUTES',['a',1,t],[],unit='u') for t in ('x','y')]
+            jobs.append(task('PARSE_EVIDENCE',['c',2,'z'],[],unit='u'))
+            rows={'u':self.row(unknown_minutes=4),'accepted':self.row(data_accepted=True)}
+            result=minute_routes(db,rows,jobs,{('a','u'),('b','u')})
+            self.assertEqual(list(result),['u'])
+            self.assertEqual(result['u']['sql_unknown'],4)
+            self.assertEqual(result['u']['by_route'],dict(REPLAY_TASK=2,DISCOVERY_ONLY=1,NO_MINUTE_ROUTE=1))

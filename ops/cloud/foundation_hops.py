@@ -46,7 +46,7 @@ def plan(candidate, rows):
             teams[f'club:{club_id}'].add(str(club_id))
         coverage = {(club, match): (starts, unknown) for club, match, starts, unknown in db.execute("""
             SELECT club_id,match_id,sum(participation_status='STARTER'),
-                sum(minutes IS NULL AND participation_status IN ('STARTER','SUBSTITUTE_USED'))
+                sum(minutes IS NULL)
             FROM player_match_minutes GROUP BY club_id,match_id
         """)}
         complete = set(db.execute("""

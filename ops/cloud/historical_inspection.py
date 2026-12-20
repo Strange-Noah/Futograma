@@ -169,3 +169,32 @@ def audit_exclusion(item):
                 and ref.get('http_status')==200 and ref.get('provider')=='Sky'
                 and ref.get('source_locator')=='Existing international_parse.parse_sky: full XI, bench, typed events')
     return 'MAPPABLE_DOCUMENTED_MATCHDAY_EXCLUSION' if all(mapping) else 'REPLAY_REQUIRED'
+
+def minute_routes(db, rows, tasks, discovery):
+    """Count remaining player rows, not jobs. Discovery alone proves no minute."""
+    states=defaultdict(Counter)
+    for job in tasks:
+        if job['task_type'] not in ('RESTORE_MINUTES','PARSE_EVIDENCE'):continue
+        mid,club,_=job['entity']
+        states[job['unit'],mid,club][job['task_type']+'/'+job['status']]+=1
+    result={}
+    for key,row in rows.items():
+        if row['data_accepted'] or row['source_ready']:continue
+        w=unit_window(row)
+        groups=defaultdict(Counter)
+        for mid,status,n in db.execute("""SELECT p.match_id,p.participation_status,count(*)
+                FROM player_match_minutes p JOIN matches m USING(match_id)
+                WHERE p.club_id=? AND m.local_date>=? AND m.local_date<? AND p.minutes IS NULL
+                GROUP BY p.match_id,p.participation_status ORDER BY p.match_id,p.participation_status""",
+                (w['club_id'],w['start'],w['end_exclusive'])):
+            groups[mid][status or 'UNKNOWN']+=n
+        counts=Counter()
+        matches=[]
+        for mid,roles in groups.items():
+            work=states[key,mid,w['club_id']]
+            route='REPLAY_TASK' if work else 'DISCOVERY_ONLY' if (mid,key) in discovery else 'NO_MINUTE_ROUTE'
+            counts[route]+=sum(roles.values())
+            matches.append(dict(match=mid,roles=dict(roles),tasks=dict(work),route=route))
+        result[key]=dict(sql_unknown=sum(counts.values()),matrix_unknown=row['unknown_minutes'],
+                         by_route=dict(counts),matches=matches)
+    return result

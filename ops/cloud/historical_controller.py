@@ -49,6 +49,32 @@ def workload_delta(previous,current):
     return result
 
 
+def attach_targets(item, material, request, targets, parser):
+    """Keep fixture consumers when the same URL also proves season coverage."""
+    key=item['task_id']
+    current,existing=material[key]
+    if (current.url!=request.url or current.provider!=request.provider
+            or current.category!=request.category or current.expected_ids!=request.expected_ids):
+        raise ValueError('DISCOVERY_IDENTITY_MISMATCH')
+    if current.category=='team_history' and current.context.get('level')!=request.context.get('level'):
+        raise ValueError('DISCOVERY_TEAM_LEVEL_MISMATCH')
+    if current.category=='competition_history' and current.context.get('season')!=request.context.get('season'):
+        raise ValueError('DISCOVERY_SEASON_MISMATCH')
+    combined={(t['unit'],t['match'],t['date']):t for t in [*existing,*targets]}
+    values=[combined[k] for k in sorted(combined)]
+    material[key]=(current,values)
+    item['dependency_fingerprint']=digest([item['dependency_fingerprint'],values,parser])
+
+
+def retained_task(mid, club, source, parser, unit, cache):
+    token=source['sha256']
+    path=cache.get(token)
+    # A restored body changes the dependency even when the player claim is unchanged.
+    if path is not None and sha(path)!=token:
+        raise ValueError('RETAINED_FIXTURE_DIGEST')
+    return task('RESTORE_MINUTES',[mid,club,token],[source,parser,path is not None],unit,2,[token])
+
+
 def match_targets(scope):
     # These are lookup keys, not verified provider bindings or lineup evidence.
     by_match={}
@@ -354,7 +380,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     def persist(queue):
         write(work/'queue.json',queue.snapshot())
     def find(t):
-        wanted=set()
+        retained=[]
         for unit,mid,club,p in tasks(db,matrix):
             if archive:
                 token=p['report_sha256']
@@ -366,9 +392,10 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                     WHERE club_id=? AND local_date>=? AND local_date<? AND minutes IS NULL""",
                     (w['club_id'],w['start'],w['end_exclusive'])):
                 for src in alternatives(db,mid,w['club_id']):
-                    wanted.add(src['sha256'])
-                    offer(task('RESTORE_MINUTES',[mid,w['club_id'],src['sha256']],[src,stage['parser']],unit,2,[src['sha256']]),(mid,w['club_id'],src))
-        cache.update(index_bodies(ROOT/'.cloud',wanted))
+                    retained.append((unit,mid,w['club_id'],src))
+        cache.update(index_bodies(ROOT/'.cloud',{src['sha256'] for _,_,_,src in retained}))
+        for unit,mid,club,src in retained:
+            offer(retained_task(mid,club,src,stage['parser'],unit,cache),(mid,club,src))
         for pid,items in groups.items():
             evidence=[v for v in profiles.values() if str(v['task']['player'])==pid]
             identity=[list(r) for r in db.execute('SELECT * FROM verified_identity_links WHERE player_id=? ORDER BY provider,provider_player_id',(int(pid),))]
@@ -897,14 +924,17 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                     item['priority']-=12
                 item.update(reuse=len(affected),distance=min((sum(plans[k]['national']['missing'].values())
                     for k in affected if k in plans),default=4))
-    scheduled={item['entity']for item in pending if item['task_type']=='DISCOVER_SOURCE'}
+    scheduled={item['entity']:item for item in pending if item['task_type']=='DISCOVER_SOURCE'}
     from ops.cloud.historical_queue import child_scope
     active_units=child_scope(matrix['units'])
     active_pairs=set()
+    hop_parser=sha(Path(__file__).with_name('foundation_hops.py'))
     for req,targets in plan(candidate,matrix['units']):
         active_pairs.update((t['match'],t['unit']) for t in targets)
-        if req.url in scheduled:continue
-        offer(task('DISCOVER_SOURCE',req.url,[asdict(req),targets,sha(Path(__file__).with_name('foundation_hops.py'))],
+        if req.url in scheduled:
+            attach_targets(scheduled[req.url],material,req,targets,hop_parser)
+            continue
+        offer(task('DISCOVER_SOURCE',req.url,[asdict(req),targets,hop_parser],
                    priority=10,refs=[req.url]),(req,targets))
     # Let unmatched details compete in the same window as calendar discovery.
     with closing(sqlite3.connect(candidate)) as gap_scan:
@@ -1133,9 +1163,10 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         counts=counts,changes=changes,events=events,phase=state['phase'],progress=state['progress'],recovery=state['recovery'],
         executed=dict(Counter(v['type']for v in q.results)),ordinary_export='NOT_RUN',audit_followup=dict(rounds=len(review_log),reviews=review_log,requests=followups,task_ids=sorted(audit_tasks)),
         run=action(),input_sha256=initial,output_sha256=current)
-    from ops.cloud.historical_inspection import inspect_scope,reconcile_queue
+    from ops.cloud.historical_inspection import inspect_scope,reconcile_queue,minute_routes
     with closing(sqlite3.connect(candidate.as_uri()+'?mode=ro',uri=True)) as check_db:
         report['scope_review']=inspect_scope(check_db,comparisons)
+        report['minute_routes']=minute_routes(check_db,rows,state['tasks'],active_pairs)
     state['reviewed_sources']=reviewed_index
     report['retry_history_required']=sorted(url for url,r in state['reviewed_sources'].items()
                                             if r.get('retry_state')=='HISTORY_REQUIRED')
