@@ -1,0 +1,132 @@
+"""Faults spanning selection, revalidation, publication and independent recovery."""
+from datetime import datetime,timezone,timedelta
+import json
+import sqlite3
+import unittest
+from unittest.mock import patch
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from squad_pipeline import live_ingest as live,pending_matches as retry,minute_policy as policy
+from squad_pipeline.club_calendar import roster
+from ops.cloud import production_entry as entry,club_reconciliation as cross
+from ops.cloud import automatic_club_backfill as backfill
+from ops.cloud.daily_outcome import obligations
+from ops.cloud.pages_generation import delivery
+
+
+class PathTests(unittest.TestCase):
+    def setUp(self):
+        self.db=db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.row_factory=sqlite3.Row
+        db.executescript(live.DDL)
+        db.executescript("""CREATE TABLE player_match_minutes(
+            club_id INTEGER,match_id TEXT,player_id INTEGER,minutes INTEGER,
+            participation_status TEXT,revision INTEGER,evidence_json TEXT);
+            CREATE TABLE matches(match_id TEXT,local_date TEXT);""")
+        retry.migrate(db)
+        self.at=datetime(2026,9,3,12,tzinfo=timezone.utc)
+        self.home=dict(club_id=1,url='https://example.org/1',provider='Sky',date='2026-09-03',
+                       catalog_provider_id='1')
+        self.away=dict(self.home,club_id=2)
+
+    def test_side_budget_and_restart(self):
+        db=self.db
+        a,b=self.home,self.away
+        live.task(db,a,dict(status='UNCHANGED'),'first',at=self.at)
+        live.task(db,b,dict(status='SOURCE_UNAVAILABLE',error='HTTP_503'),'first',at=self.at)
+        for club in (1,2):
+            db.execute("insert into live_documents values(?,?,'m','Sky','sha','now','{}')",(a['url'],club))
+        retry.migrate(db)
+        self.assertEqual(len(list(db.execute('select * from live_tasks'))),2)
+        self.assertEqual(len(list(db.execute('select * from live_documents'))),2)
+        due=retry.due_candidates(db,self.at+timedelta(hours=80))
+        chosen,left=retry.select_details([a,b]+due,1)
+        self.assertEqual((len(chosen),len(left)),(2,0))
+        side=next(c for c in chosen if c['club_id']==2)
+        self.assertTrue(side['durable_pending_retry'] and side['alternative_sources_allowed'])
+        self.assertIsNone(side['window_start_utc'])
+        live.task(db,side,dict(status='UPDATED_MATCH',match_id='m'),'second',at=self.at+timedelta(hours=80))
+        self.assertFalse(retry.due_candidates(db,self.at+timedelta(days=5)))
+
+    def test_original_survives_failed_alternative(self):
+        db=self.db
+        cand=dict(self.home,verified_alternative_sources=[dict(url='https://example.org/other',
+                  provider='Torlytics',verified_same_fixture=True)])
+        failure=dict(status='SOURCE_UNAVAILABLE',error='HTTP_503')
+        retry.observe(db,cand,failure,'day1',self.at)
+        first,alt=retry.due_candidates(db,self.at+timedelta(days=4))
+        retry.observe(db,alt,failure,'day5',self.at+timedelta(days=4))
+        self.assertEqual(json.loads(db.execute('select candidate_json from match_retry_queue').fetchone()[0])['url'],first['url'])
+
+    def sheet(self,day,minutes,provider='Sky'):
+        source=dict(url=provider,sha256=str(day),acquired_at=f'2026-09-{day:02d}T01:00:00Z')
+        payload=dict(provider=provider,source=source,players=[
+            dict(player_id=i,status='STARTER',derived_minutes=minutes) for i in range(11)])
+        self.db.execute("insert into live_sheets values(1,'m',?,?,?,?)",(provider,str(day),json.dumps(payload),'same'))
+
+    def facts(self,start,end):
+        self.db.executemany("insert into player_match_minutes values(1,'m',?,90,'STARTER',1,'{}')",
+                            [(i,) for i in range(start,end)])
+
+    def test_partial_then_complete_and_reopen(self):
+        db=self.db
+        self.sheet(3,90)
+        self.sheet(1,85)
+        self.facts(0,1)
+        self.assertEqual(roster(db,'m',1),'PARTIAL')
+        self.facts(1,6)
+        self.assertEqual(roster(db,'m',1),'PARTIAL')
+        self.facts(6,11)
+        self.assertEqual(roster(db,'m',1),'COMPLETE')
+        self.sheet(2,75,'Other')
+        self.assertEqual(roster(db,'m',1),'MINUTE_OR_STATUS_CONFLICT')
+        self.sheet(4,90,'Other')
+        for _ in range(2):self.assertEqual(roster(db,'m',1),'COMPLETE')
+
+    def test_same_day(self):
+        self.db.executemany("insert into matches values(?,'2026-09-03')",[('m',),('peer',)])
+        self.facts(0,1)
+        self.db.execute("insert into player_match_minutes values(1,'peer',1,10,'SUBSTITUTE_USED',1,'{}')")
+        self.assertEqual(len(backfill.facts(self.db,dict(fixture='m',club=1,day=self.home['date']))),1)
+
+    def test_revision_not_arrival_order(self):
+        db=self.db
+        self.facts(0,1)
+        def vote(v):return policy.select([dict(minutes=v,status='STARTER',provider='Sky')])
+        policy.audit(db,'NATIONAL','m',0,vote(13))
+        self.assertEqual(policy.active(db,'CLUB','m',0,90,1),[])
+        policy.audit(db,'CLUB','m',0,vote(90))
+        new=policy.audit(db,'CLUB','m',0,vote(78))
+        with self.assertRaises(ValueError):policy.active(db,'CLUB','m',0,90,1)
+        policy.supersede(db,1,'m',0,db.execute('select * from player_match_minutes').fetchone(),new)
+        db.execute('update player_match_minutes set revision=2,minutes=78')
+        self.assertEqual(policy.active(db,'CLUB','m',0,78,1),[vote(78)])
+        self.assertEqual(db.execute('select count(*) from minute_policy_decisions').fetchone()[0],3)
+
+    def test_audit_backlog(self):
+        db=self.db
+        entry.audit_queue(db)
+        entry.save_audit(db,1,'2026-08-01','2026-08-04','ERROR',{})
+        entry.save_audit(db,2,'2026-08-01','2026-08-04','VERIFIED',{})
+        entry.save_audit(db,1,'2026-09-01','2026-09-04','EVIDENCE_INCOMPLETE',{})
+        self.assertEqual([r[0] for r in db.execute('select first_day from daily_audit_queue')],['2026-08-01'])
+        for _ in range(2):entry.save_audit(db,1,'2026-08-01','2026-09-04','VERIFIED',{})
+        self.assertFalse(list(db.execute('select * from daily_audit_queue')))
+
+    def test_late_transport(self):
+        p=dict(current=dict(version='v',database=dict(sha256='h'),code_commit='c',created_at='2026-09-02T12:00:00Z'))
+        m=dict(version=dict(data_commit='a',data_version='v',sqlite_sha256='h',code_commit='c'))
+        prior=delivery(p,'a',m,m,self.at)
+        self.assertTrue(prior['consistent'])
+        self.assertFalse(prior['collection_since_due'])
+        self.assertEqual(delivery(p,'b',m,m,self.at)['next_action'],'WAIT_TRANSPORT')
+        self.assertEqual(delivery(p,'a',m,dict(m,extra=True),self.at)['next_action'],'NEXT_DEPLOYMENT')
+
+    def test_deferred(self):
+        recovery=dict(calendar={'clubs':{}},verified_backfill=dict(state='DEFERRED',
+                      season=dict(status='UNCHANGED'),source_associations={}))
+        self.assertEqual(obligations(recovery,{'clubs':[]})[0]['state'],'DEFERRED')
+        recovery['verified_backfill']['state']='CHECKED'
+        self.assertFalse(obligations(recovery,{'clubs':[]}))

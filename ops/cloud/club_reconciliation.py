@@ -347,7 +347,7 @@ def reconcile(db, fixture, sheet, secondary, source, run, day, links, history, f
         p['provider_key']=key
     sheet['source']['match_crosscheck']=dict(source=source,bindings=bindings)
     outcome=apply_sheet(db,fixture,sheet,run,day)
-    if outcome['status'] not in ('NEW_MATCH','UPDATED_MATCH') or outcome.get('updated_rows') or not outcome['inserted_rows']:
+    if outcome['status'] not in ('NEW_MATCH','UPDATED_MATCH','UNCHANGED') or outcome.get('updated_rows'):
         raise Conflict('ONLY_NEW_FACTS_PERMITTED')
     count=db.execute('SELECT count(*) FROM player_match_minutes').fetchone()[0]
     db.execute('SAVEPOINT repeated')
@@ -402,6 +402,18 @@ def resolve_directory(client, claim, club, sheets, end, pages, cache):
     raise ValueError('NO_VERIFIED_PRIMARY_SHEET')
 
 
+def complete_claim(db,club,mid,claim):
+    from squad_pipeline.club_calendar import roster
+    from squad_pipeline import canonical_fixture as cf
+    if not cf.exists(db,'canonical_fixture_sources'):return False
+    bound=list(db.execute("""SELECT match_id FROM canonical_fixture_sources
+        WHERE domain='CLUB' AND provider='FotMob' AND provider_match_id=?""",(str(mid),)))
+    if len(bound)!=1:return False
+    canonical=bound[0][0]
+    return (cf.value(db,canonical,'kickoff')==(cf.instant(claim['kickoff']),'VERIFIED')
+            and roster(db,canonical,club)=='COMPLETE')
+
+
 def apply(db, archive, cfg, client, *, retained_cache=None):
     start,end=cfg['start'],cfg['end']
     scope,sheets=discover(archive,db,start,end)
@@ -446,8 +458,7 @@ def apply(db, archive, cfg, client, *, retained_cache=None):
             continue
         if cfg.get('bounds') and not cfg['bounds'][0]<=instant(f['kickoff'])<=cfg['bounds'][1]:
             continue
-        if any(any(c[k]!=f[k] for k in ('home','away','kickoff','competition_key')) for c in claims):
-            raise Conflict('CONFLICTING_HISTORY')
+        disputed=any(any(c[k]!=f[k] for k in ('home','away','kickoff','competition_key')) for c in claims)
         for club in sorted({int(c['represented_team_provider_id']) for c in claims}):
             day=f['kickoff'][:10]
             task_key=(club,str(mid))
@@ -459,11 +470,12 @@ def apply(db, archive, cfg, client, *, retained_cache=None):
                     "SELECT 1 FROM match_retry_queue WHERE match_key=? AND state!='RESOLVED'",
                     (retry.key(probe),)).fetchone():
                 continue
-            if db.execute('SELECT 1 FROM player_match_minutes p JOIN matches m USING(match_id) WHERE club_id=? AND m.local_date=?',(club,day)).fetchone():
+            if not disputed and not cfg.get('only') and complete_claim(db,club,mid,f):
                 continue
             result=dict(club_id=club,match_date=day,competition=f['competition_key'],fixture=mid,status='OPEN')
             results.append(result)
             try:
+                if disputed:raise Conflict('CONFLICTING_HISTORY')
                 relevant=[r for r in tasks if r['club_id']==club and r['match_date']==day]
                 # Never select an unrelated or absent body from an older queue entry.
                 relevant=[r for r in relevant if (json.loads(r['evidence_json']).get('source') or {}).get('sha256') in sheets]
@@ -477,7 +489,15 @@ def apply(db, archive, cfg, client, *, retained_cache=None):
                 cache[f['url']]=(src,b)
                 src=dict(src,provider='FotMob',provider_match_id=mid,acquired_at=src['response_timestamp'])
                 match=parse_public_club_match(b.decode('utf-8','replace'),src,f,claims)
-                task=min(relevant,key=lambda t:t['provider']!='Sky')
+                # A calendar day is not a fixture identifier.
+                def fits(t):
+                    candidate=json.loads(t['candidate_json'])
+                    return all(not candidate.get('catalog_'+side) or
+                               canon(candidate['catalog_'+side])==canon(f[side]['name'])
+                               for side in ('home','away'))
+                from squad_pipeline.live_parse import canon
+                relevant.sort(key=lambda t:(not fits(t),t['provider']!='Sky'))
+                task=relevant[0]
                 c=json.loads(task['candidate_json'])
                 original=json.loads(task['evidence_json'])['source']
                 record,raw=sheets[original['sha256']]
@@ -505,9 +525,11 @@ def apply(db, archive, cfg, client, *, retained_cache=None):
                     out=reconcile(db,fixture,sheet,secondary,src,os.environ['GITHUB_RUN_ID'],end,links,pending,fetch)
                 history=pending
                 result.update(out)
-            except (IdentityError,Conflict):
+            except (IdentityError,Conflict) as exc:
                 db.rollback()
-                raise
+                if str(exc) in ('INVALID_MATCH_LINK','OFFICIAL_HOST_REQUIRED','NON_IDEMPOTENT_REPLAY'):raise
+                result.update(error=type(exc).__name__+':'+str(exc)[:180],kind='SIDE_CONFLICT',
+                              reopen='REVIEW_CHANGED_FIXTURE_IDENTITY_OR_SHEET')
             except (TimeoutError,ConnectionError,URLError,IncompleteRead) as exc:
                 db.rollback()
                 result['error']='TimeoutError' if isinstance(exc,TimeoutError) else 'RemoteDisconnected:'+type(exc).__name__
@@ -515,10 +537,12 @@ def apply(db, archive, cfg, client, *, retained_cache=None):
                 db.rollback()
                 if isinstance(exc,RuntimeError) and str(exc)!='NETWORK_BUDGET_EXHAUSTED':
                     raise
-                if any(k in str(exc) for k in ('CONFLICT','COLLISION','REDIRECT','MISMATCH',
-                       'AMBIGUOUS_VERIFIED','HASHED_VALIDATED','POLICY_RESTRICTED')):
+                if any(k in str(exc) for k in ('RETAINED_URL_MISMATCH','REDIRECT','HASHED_VALIDATED',
+                        'POLICY_RESTRICTED','DIGEST','CHECKSUM','HASH_MISMATCH','INTEGRITY')):
                     raise
+                result.update(kind='SIDE_INPUT',reopen='REVIEW_CHANGED_FIXTURE_IDENTITY_OR_SHEET')
                 result['error']=type(exc).__name__+':'+str(exc)[:180]
+            result['task_key']=retry.key(probe)
             if cfg.get('bounds'):
                 previous=cfg.get('only',{}).get(task_key)
                 if previous or result['status']=='OPEN':

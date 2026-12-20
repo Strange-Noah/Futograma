@@ -25,6 +25,11 @@ from .club_gap_review import fingerprint, shortlist, verify, targets
 from .club_identity_review import profiles
 
 
+def covered(db,club,mid):
+    from squad_pipeline.club_calendar import roster
+    return mid and roster(db,mid,club)=='COMPLETE'
+
+
 def empty(db, club, day):
     return not db.execute("SELECT 1 FROM player_match_minutes JOIN matches USING(match_id) WHERE club_id=? AND local_date=?",
                           (club, day)).fetchone()
@@ -289,7 +294,7 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show,*,active=None,s
                 assert fx['match_date']==day and str(fx['home_id'] if fx['home_id']==club else fx['away_id'])==str(club)
                 obtain(n,club,day,mid,fx,sheet,None,fx)
                 continue
-            if not empty(db,club,day):
+            if covered(db,club,mid):
                 show('PRESENT',n=n)
                 continue
             f=target[mid,club]
@@ -305,7 +310,7 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show,*,active=None,s
         try:
             mid=extra.get((club,day),{}).get('fixture')
             if active is not None and n not in active:n=None
-            if n is not None and not empty(db,club,day):
+            if n is not None and covered(db,club,mid):
                 show('PRESENT',n=n)
                 continue
             _,slug=CLUB_FEEDS[club]
@@ -323,7 +328,7 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show,*,active=None,s
             if n is not None:
                 refs=rows("select match_id from canonical_fixture_sources where domain='CLUB' and provider='Sky' and provider_match_id=?",(cat['catalog_provider_id'],))
                 assert refs==([(mid,)] if mid else [])
-                assert side.registered_on(db,club,day)==({mid} if mid else set())
+                assert not mid or mid in side.registered_on(db,club,day)
                 if mid:
                     f=target[mid,club]
                     assert all(f[k]==fx[k] for k in ('home_team','away_team','score'))
@@ -341,7 +346,8 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show,*,active=None,s
     for n,club,day,mid,entry,fx,sheet,src,players,claims,issue in trials:
         try:
             db.execute('BEGIN IMMEDIATE')
-            assert empty(db,club,day)
+            assert not covered(db,club,mid)
+            previous={r[0]:r[1:] for r in rows('select player_id,minutes,participation_status from player_match_minutes where club_id=? and match_id=?',(club,mid))}
             bridges=[]
             for pp in sheet['players']:
                 [mm]=[x for x in players if (x['role'],str(x['shirt']))==(pp['role'],str(pp['shirt']))]
@@ -408,14 +414,15 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show,*,active=None,s
                 mid=out['match_id']
                 assert out['status']=='NEW_MATCH'
             assert db.in_transaction and out['repeat']=='UNCHANGED' and out['match_id']==mid and not out['updated_rows']
-            assert side.registered_on(db,club,day)=={mid}
+            assert mid in side.registered_on(db,club,day)
             roster={lookup(db,club,x):(x['derived_minutes'],x['status']) for x in sheet['players']}
             assert None not in roster and len(roster)==len(players)
             facts=rows('select player_id,minutes,participation_status from player_match_minutes where club_id=? and match_id=?',(club,mid))
             for pid,m,status in facts:
                 assert (m,status)==roster.pop(pid,(0,'NOT_IN_MATCHDAY_SQUAD'))
-            assert not roster and len(facts)==out['inserted_rows']
-            issue.update(mid=mid,rows=len(facts),minutes=sum(x[1] for x in facts),squad=len(players),
+            assert not roster and len(facts)==len(previous)+out['inserted_rows']
+            assert previous.items()<={p:(m,s) for p,m,s in facts}.items()
+            issue.update(mid=mid,rows=out['inserted_rows'],minutes=sum(x[1] for x in facts if x[0] not in previous),squad=len(players),
                          outside=len(facts)-len(players),repeat=out['repeat'],certificates=proof+bridges)
             if save:save(issue)
             db.commit()
@@ -423,5 +430,9 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show,*,active=None,s
             show('ACCEPT',**{k:v for k,v in issue.items() if k!='certificates'})
         except (ValueError,AssertionError,LookupError,RuntimeError,OSError,TypeError,AttributeError) as err:
             db.rollback()
+            problem(n,err)
+        except (cross.IdentityError,cross.Conflict) as err:
+            db.rollback()
+            if str(err)=='NON_IDEMPOTENT_REPLAY':raise
             problem(n,err)
     return accepted

@@ -37,6 +37,11 @@ def main():
     if frontend != os.environ['APPROVED_PAGES_SHA']:
         raise ValueError('UNREVIEWED_FRONTEND')
     out = ROOT / '.cloud/pages'
+    from ops.cloud.pages_generation import delivery
+    from datetime import datetime,timezone
+    transport=decode((ROOT/'private-site/data/manifest.json').read_bytes())
+    state=delivery(pointer,head,transport,transport,datetime.now(timezone.utc))
+    print(json.dumps(dict(build=state)),flush=True)
     receipt = stage_data(ROOT / 'private-site/data', out, pointer, head, frontend)
     manifest = decode((out / 'data/manifest.json').read_bytes())
     if manifest['acceptance_dataset'] is not False or manifest['dataset_ref'] != 'main':

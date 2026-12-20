@@ -34,7 +34,14 @@ def fingerprint(db,club,mid):
             where player_id in (select player_id from player_match_minutes where club_id=? and match_id=?)
             order by player_id,source_name,evidence_json""",args):
         identity.append(tuple(row))
-    return cf.digest([RULE,club,mid,cf.metadata(db,mid),sheets,facts,identity])
+    dependencies=[]
+    for table,where in [('live_sheets','match_id=? AND club_id=?'),
+                        ('minute_policy_decisions',"match_id=? AND domain='CLUB'"),
+                        ('validation_fact_revisions','match_id=? AND club_id=?')]:
+        if cf.exists(db,table):
+            dependencies.extend(sorted(cf.encoded(tuple(r)) for r in db.execute(
+                'SELECT * FROM '+table+' WHERE '+where,(mid,club) if 'club_id' in where else (mid,))))
+    return cf.digest([RULE,club,mid,cf.metadata(db,mid),sheets,facts,identity,dependencies])
 
 
 def check(db,club,mid,entry,catalog,rec,raw,*,review=None):
@@ -66,8 +73,9 @@ def check(db,club,mid,entry,catalog,rec,raw,*,review=None):
     require(sheet['complete_squad'] and sheet['complete_events'] and not sheet.get('issues'),'PARTIAL')
     new=slots(sheet['players'])
     previous=[]
-    for digest,provider,value in db.execute("""select source_sha256,provider,payload_json
-            from validation_match_sheets where match_id=? and club_id=?""",(mid,club)):
+    from squad_pipeline.club_calendar import effective_sheets
+    for digest,provider,value in effective_sheets(db.execute("""select source_sha256,provider,payload_json
+            from validation_match_sheets where match_id=? and club_id=?""",(mid,club))):
         legacy=json.loads(value)
         providers.add(provider)
         require(legacy['match_id']==mid and legacy['club_id']==club and legacy['provider']==provider

@@ -74,7 +74,9 @@ def run(database,work,isolated=False,at=None):
         try:
             recovery['discovery']=review(db,club_client,captures+list(club_client.records),
                                          months(day)[0].isoformat(),day.isoformat(),work,due,recovery,end)
-        except (ValueError,RuntimeError,KeyError,TypeError,sqlite3.Error,OSError,AttributeError) as exc:
+        except PermissionError:raise
+        except (ValueError,RuntimeError,KeyError,TypeError,OSError,AttributeError) as exc:
+            if any(x in str(exc) for x in ('HASH_MISMATCH','INTEGRITY','DIGEST_MISMATCH','PARENT_CHANGED')):raise
             recovery['discovery']=dict(status='UNAVAILABLE',reason=type(exc).__name__)
         try:
             previous=db.execute("SELECT payload_json FROM live_runs WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1").fetchone()
@@ -87,13 +89,15 @@ def run(database,work,isolated=False,at=None):
                     for cid,scope in result['by_club'].items():
                         prior[cid]['review_next']=[k.split(':',1)[1] for k,v in scope['unresolved'].items()
                                                    if v=='STATUS_PENDING']
-                except (KeyError,ValueError,TypeError,sqlite3.Error,AttributeError):
+                except (KeyError,ValueError,TypeError,AttributeError):
                     prior={}
             entries={}
             recovery['calendar']=collect(club_client,report['catalogs'],day,prior,entries=entries)
             from ops.cloud.independent_sheet import collect as corroborate
             recovery['independent_sheets']=corroborate(db,club_client,recovery['calendar'],entries)
-        except (ValueError,RuntimeError,KeyError,TypeError,sqlite3.Error,OSError,AttributeError) as exc:
+        except PermissionError:raise
+        except (ValueError,RuntimeError,KeyError,TypeError,OSError,AttributeError) as exc:
+            if any(x in str(exc) for x in ('HASH_MISMATCH','INTEGRITY','DIGEST_MISMATCH','PARENT_CHANGED')):raise
             recovery['calendar_error']=type(exc).__name__
         recovery['requests']+=club_client.calls-before
         return recovery

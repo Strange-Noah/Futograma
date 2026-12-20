@@ -126,6 +126,7 @@ def compact_operational_logs(db,at=None):
   if not started or datetime.fromisoformat(started.replace('Z','+00:00'))>=cut:continue
   p=json.loads(payload or '{}')
   if p.get('compacted'):continue
+  if p.get('club_recovery') and run_id==db.execute('SELECT run_id FROM live_runs ORDER BY finished_at DESC,rowid DESC LIMIT 1').fetchone()[0]:continue
   result_rows=[]
   for r in p.get('results',[]):
    row={k:r[k] for k in ['club_id','match_id','match_date','status','error','repeat_apply'] if k in r};source=r.get('source') or {};row['source']={k:source[k] for k in ['url','sha256','acquired_at'] if k in source};result_rows.append(row)

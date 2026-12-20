@@ -309,6 +309,12 @@ def insert_side(db,mid,club,f,sheet,people,day):
         minutes+=row['minutes']
     return count,minutes
 
+def exact_kickoff(db,mids,f):
+    selected={m for m in mids if cf.value(db,m,'kickoff')==(cf.instant(f['kickoff']),'VERIFIED')}
+    require(len(selected)==1,'SAME_DAY_AMBIGUITY')
+    return selected
+
+
 def group(db,item,archive,scope,day,index):
     from . import club_gap_review as gap,club_side_review as side
     from squad_pipeline import live_ingest as live
@@ -351,6 +357,8 @@ def group(db,item,archive,scope,day,index):
     require(all(entry[k]['score']==scores[k+'_score'] for k in ('home','away')) or
             entry['status'].get('scoreStr','').replace(' ','')==f['score'],'DIRECTORY_SCORE')
     mids=side.registered_on(db,club,when)
+    if len(mids)>1:
+        mids=exact_kickoff(db,mids,f)
     require(len(mids)<=1,'SAME_DAY_AMBIGUITY')
     if mids:
         mid=next(iter(mids))
@@ -456,11 +464,9 @@ def group(db,item,archive,scope,day,index):
     complete=(not missing and support and extra and len(people)==len(aux)==len(primary)
               and all(set(x)==primary for x in extra) and sheet['provider']=='Sky')
     if complete:
-        require(not db.execute('select 1 from live_sheets where club_id=? and match_id=?',(club,mid)).fetchone(),
-                'EXISTING_SHEET')
         verified=dict(sheet,players=people,match_id=mid)
         stamp=live.now()
-        db.execute('insert into live_sheets values(?,?,?,?,?,?)',
+        db.execute('insert or ignore into live_sheets values(?,?,?,?,?,?)',
                    (club,mid,'Sky',src['sha256'],cf.encoded(verified),stamp))
         db.execute('insert or ignore into live_documents values(?,?,?,?,?,?,?)',
                    (src['url'],club,mid,'Sky',src['sha256'],stamp,cf.encoded(sheet['source'])))
@@ -668,6 +674,7 @@ def cup(db,url,archive,index,scope,day,at):
         f[k+'_id']=club if str(team['id'])==cid else None
         f['provider_team_keys'][k]=str(team['id'])
     mids=registered_on(db,club,f['match_date'])
+    if len(mids)>1:mids=exact_kickoff(db,mids,f)
     if mids:
         [mid]=mids
     else:
@@ -1017,7 +1024,7 @@ def replay(database,work,at,calendar,*,pin=None):
     if pin is None:
         if not PIN.is_file():return {'status':'DISABLED'}
         pin=json.loads(PIN.read_text())
-    key=cf.digest([pin,auto.PIN.read_text(),'club-recovery-005-v5'])
+    key=cf.digest([pin,auto.PIN.read_text(),'club-recovery-006-v1'])
     with closing(sqlite3.connect(database)) as db:
         db.row_factory=sqlite3.Row
         if cf.exists(db,'club_source_checks'):

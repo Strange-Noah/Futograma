@@ -19,3 +19,61 @@ def audit(db,domain,match_id,player_id,result):
     db.execute('CREATE TABLE IF NOT EXISTS minute_policy_decisions(decision_id TEXT PRIMARY KEY,domain TEXT,match_id TEXT,player_id INTEGER,policy TEXT,payload_json TEXT)')
     payload=json.dumps(result,ensure_ascii=False,sort_keys=True);key=hashlib.sha256(json.dumps([domain,str(match_id),player_id,payload],ensure_ascii=False).encode()).hexdigest()
     db.execute('INSERT OR IGNORE INTO minute_policy_decisions VALUES(?,?,?,?,?,?)',(key,domain,str(match_id),player_id,VERSION,payload));return key
+
+def exists(db,table):
+    return bool(db.execute('SELECT 1 FROM sqlite_master WHERE name=?',(table,)).fetchone())
+
+
+def supersede(db,club,mid,pid,old,replacement):
+    """Only called inside an authorized fact revision transaction."""
+    if not exists(db,'minute_policy_decisions'):return
+    db.execute("""CREATE TABLE IF NOT EXISTS minute_supersessions(
+        decision_id TEXT,club_id INTEGER,old_revision INTEGER,replacement TEXT,
+        PRIMARY KEY(decision_id,club_id,old_revision))""")
+    for key,raw in db.execute("""SELECT decision_id,payload_json FROM minute_policy_decisions
+            WHERE domain='CLUB' AND match_id=? AND player_id=?""",(mid,pid)):
+        d=json.loads(raw)
+        if key!=replacement and d.get('accepted') and d['minutes']==old['minutes']:
+            db.execute('INSERT OR IGNORE INTO minute_supersessions VALUES(?,?,?,?)',
+                       (key,club,old['revision'],replacement))
+
+
+def active(db,domain,mid,pid,minutes,club=None):
+    if not exists(db,'minute_policy_decisions'):return []
+    linked=set()
+    if domain=='CLUB' and club is not None and exists(db,'minute_supersessions'):
+        linked={r[0] for r in db.execute("""SELECT s.decision_id FROM minute_supersessions s
+            JOIN player_match_minutes p ON p.club_id=s.club_id AND p.revision>s.old_revision
+            WHERE p.match_id=? AND p.player_id=? AND p.club_id=?""",(mid,pid,club))}
+    result=[]
+    for key,raw in db.execute("""SELECT decision_id,payload_json FROM minute_policy_decisions
+            WHERE domain=? AND match_id=? AND player_id=? ORDER BY decision_id""",(domain,mid,pid)):
+        item=json.loads(raw)
+        if key in linked and item.get('minutes')!=minutes:continue
+        if item.get('accepted') and item['minutes']!=minutes:
+            if domain=='CLUB' and legacy_revision(db,club,mid,pid,item,minutes):continue
+            raise ValueError('ACTIVE_MINUTE_DECISION_CONFLICT')
+        result.append(item)
+    return result
+
+
+def legacy_revision(db,club,mid,pid,item,minutes):
+    if club is None or not exists(db,'validation_fact_revisions'):return False
+    current=db.execute('SELECT evidence_json FROM player_match_minutes WHERE club_id=? AND match_id=? AND player_id=?',
+                       (club,mid,pid)).fetchone()
+    if not current or json.loads(current[0]).get('minutes')!=minutes:return False
+    chain=current[0]
+    seen=set()
+    while chain not in seen:
+        seen.add(chain)
+        hits=list(db.execute("""SELECT before_json FROM validation_fact_revisions
+            WHERE club_id=? AND match_id=? AND player_id=? AND after_json=?
+            AND reason='LIVE_VALIDATED_CORROBORATED_CORRECTION'""",(club,mid,pid,chain)))
+        if len(hits)!=1:return False
+        chain=hits[0][0]
+        prior=json.loads(chain)
+        src=item['selected_source']
+        if (prior.get('minutes')==item['minutes'] and prior.get('status')==src.get('status')
+                and src.get('source_url') and any(s.get('url')==src['source_url'] for s in prior.get('sources',[]))):
+            return True
+    return False

@@ -132,15 +132,16 @@ def facts(db,item):
     data=rows(db,"""select p.match_id,p.player_id,p.participation_status,p.minutes
         from player_match_minutes p join matches m using(match_id)
         where p.club_id=? and m.local_date=? order by 1,2""",args)
-    return data
+    return [r for r in data if not item.get('fixture') or r[0]==item['fixture']]
 
 
 def equivalent(db,item,records):
     mids={x[0] for x in records}
     if len(mids)!=1 or (item['fixture'] and item['fixture'] not in mids):return False
     mid=next(iter(mids))
-    if registered_on(db,item['club'],item['day'])!={mid}:return False
+    if mid not in registered_on(db,item['club'],item['day']):return False
     hit=rows(db,'select payload_json from live_sheets where match_id=? and club_id=?',(mid,item['club']))
+    hit=[r for r in hit if json.loads(r[0])['source']['sha256']==item['primary']]
     if len(hit)!=1:return False
     sheet=json.loads(hit[0][0])
     if sheet['source']['sha256']!=item['primary']:return False
@@ -163,7 +164,8 @@ def dependency(db,item,cache):
         evidence_json,candidate_json from match_retry_queue where club_id=? and match_date=? order by 1""",(club,day))
     fixtures=sorted(registered_on(db,club,day))
     fields=[rows(db,'select * from canonical_field_values where match_id=? order by field',(m,)) for m in fixtures]
-    return digest([cache[club],tasks,fields])
+    return digest([cache[club],tasks,fields,facts(db,item),
+        [rows(db,'select version_sha from live_sheets where match_id=? order by 1',(m,)) for m in fixtures]])
 
 
 def record(db,key,n,state,signature,detail):
@@ -200,7 +202,8 @@ def replay(db,work,pin,day):
         if item['day']>day:continue
         state,sig,_=saved.get(str(n),('',None,None))
         current=facts(db,item)
-        if current:
+        from squad_pipeline.club_calendar import roster
+        if current and len({r[0] for r in current})==1 and roster(db,current[0][0],item['club'])=='COMPLETE':
             matched=equivalent(db,item,current)
             if state=='APPLIED' and sig!=digest(current):matched=False
             result='PRESENT' if matched else 'CONFLICT'

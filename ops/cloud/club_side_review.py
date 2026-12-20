@@ -52,8 +52,8 @@ def inspect_sheet(db,mid,club,f,entry,record,body,*,refresh=False):
             str(COMP.get(candidate.get('catalog_competition')))==str(f['competition_id']) and
             cross.instant(fx['kickoff'])==cross.instant(f['kickoff']) and
             fx['match_date']==row['match_date'],'PRIMARY_CANONICAL_CONFLICT')
-    require(not db.execute("""SELECT 1 FROM player_match_minutes p JOIN matches USING(match_id)
-             WHERE p.club_id=? AND local_date=?""",(club,row['match_date'])).fetchone(),'SIDE_ALREADY_PRESENT')
+    from squad_pipeline.club_calendar import roster
+    require(roster(db,mid,club)!='COMPLETE','SIDE_ALREADY_PRESENT')
     return fx,sheet
 
 
@@ -186,7 +186,7 @@ def isolated_scope(db,mid,club,fx,sheet,players,claims):
             fx[own+'_id']==club and str(claims[0][other]['id']).isdigit() and
             str(claims[0][other]['id'])!=str(club),'ORDERED_NATIVE_TEAM_CONFLICT')
     same_day=registered_on(db,club,fx['match_date'])
-    require(same_day=={mid},'AMBIGUOUS_CLUB_FIXTURE')
+    require(mid in same_day,'AMBIGUOUS_CLUB_FIXTURE')
     require(len({str(c['player_provider_id']) for c in claims
                  if str(c['represented_team_provider_id'])==str(club)})>=2,
             'INSUFFICIENT_PERSONAL_HISTORY')

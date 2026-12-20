@@ -36,8 +36,10 @@ def export_all_matches(database,out,data_head,pointer,as_of,acceptance=True,*,au
             if player:result['players'][pid]=dict(player_id=pid,name=player['display_name'],identity_status=player['identity_status'])
         for record in rows:
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='minute_policy_decisions'").fetchone():
-                decisions=[json.loads(r[0]) for r in db.execute('SELECT payload_json FROM minute_policy_decisions WHERE match_id=? AND player_id=?',(record['match_id'],int(pid)))]
+                from ..minute_policy import active
+                decisions=active(db,record['match_type'],record['match_id'],int(pid),record['minutes'],record.get('club_id'))
                 if decisions:record['minute_source_decisions']=decisions
+                else:record['minute_decision_scope']='NO_ACTIVE_LINK'
     # New contract-ledger datasets expose fixture facts independently of player
     # appearances. Legacy datasets retain their exact previous output shape.
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='quality_fixture_acceptance'").fetchone():

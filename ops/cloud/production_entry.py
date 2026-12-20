@@ -14,11 +14,30 @@ def roster_day(at=None):
 
 def publish_site(s,work,code_commit):
     work.mkdir(parents=True,exist_ok=False);head,p=s.restore(work/'source.sqlite')
+    if s.ref=='main':
+        head=s.api('GET',s.base+'/commits?path=current.json&sha='+head+'&per_page=1')[0]['sha']
     p=dict(p,dataset_ref=s.ref);m=export_all_matches(work/'source.sqlite',work/'site',head,p,roster_day(),False);application.ensure_ref(s,'site',head)
     files={str(x.relative_to(work/'site')):x.read_bytes() for x in (work/'site').rglob('*') if x.is_file()}
     files['publication.json']=json.dumps(dict(data_commit=head,version=m['version'],code_commit=code_commit,roster_reference_timezone='Asia/Shanghai')).encode()
+    if s.head()[1]!=dict((k,v) for k,v in p.items() if k!='dataset_ref'):
+        raise RuntimeError('TRANSPORT_PARENT_CHANGED')
     commit=application.commit_tree(s,'site',files,'site: '+m['version']['data_version'])
     return dict(commit=commit,version=m['version'])
+
+def audit_queue(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS daily_audit_queue(
+        club_id INTEGER PRIMARY KEY, first_day TEXT, cutoff TEXT, state TEXT, detail TEXT)""")
+
+
+def save_audit(db,club,first,cutoff,state,detail):
+    if state=='VERIFIED':
+        db.execute('DELETE FROM daily_audit_queue WHERE club_id=?',(club,))
+    else:
+        db.execute("""INSERT INTO daily_audit_queue VALUES(?,?,?,?,?)
+            ON CONFLICT(club_id) DO UPDATE SET first_day=min(first_day,excluded.first_day),
+            cutoff=max(cutoff,excluded.cutoff),state=excluded.state,detail=excluded.detail""",
+            (club,first,cutoff,state,json.dumps(detail)))
+
 
 def run_audits(database, work, captures, start, cutoff):
     """Run the accepted supplementary engine; failures never become football facts."""
@@ -31,20 +50,30 @@ def run_audits(database, work, captures, start, cutoff):
     db=sqlite3.connect(database);db.row_factory=sqlite3.Row;results=[];errors=[]
     try:
         clubs=[r[0] for r in db.execute('SELECT club_id FROM clubs ORDER BY club_id')]
+        audit_queue(db)
         for club in clubs:
+            previous=db.execute('SELECT first_day FROM daily_audit_queue WHERE club_id=?',(club,)).fetchone()
+            first=min(start,previous[0]) if previous else start
             db.execute('SAVEPOINT supplementary_audit')
             try:
                 adapter=RetainedAdapter(db,ROOT,club,source_service=service)
-                result=audit(db,adapter,start,cutoff,mode='INCREMENTAL',max_attempts=20)
+                result=audit(db,adapter,first,cutoff,mode='INCREMENTAL',max_attempts=20)
                 payload=json.dumps(result,ensure_ascii=False,sort_keys=True,allow_nan=False)
                 (work/('club-'+str(club)+'.json')).write_text(payload+'\n')
-                results.append(dict(club_id=club,execution='PASS',metrics=result['metrics'],
-                    calendar_coverage=result['calendar_coverage']))
+                gaps={k:v for k,v in result['metrics'].items() if v and k in
+                      ('final_gap_count','pending','conflicts','source_work_required','human_pending','unperformed_paths')}
+                state='EVIDENCE_INCOMPLETE' if gaps or 'UNAVAILABLE' in result['calendar_coverage'] else 'VERIFIED'
+                item=dict(club_id=club,execution='PASS',metrics=result['metrics'],start=first,cutoff=cutoff,
+                          coverage_state=state,remaining=gaps,calendar_coverage=result['calendar_coverage'])
+                save_audit(db,club,first,cutoff,state,item)
+                results.append(item)
                 db.execute('RELEASE supplementary_audit')
+            except (sqlite3.DatabaseError,PermissionError):raise
             except Exception as exc:
                 db.execute('ROLLBACK TO supplementary_audit');db.execute('RELEASE supplementary_audit')
                 errors.append(dict(club_id=club,classification='OPERATIONAL_FAILURE',
-                    component='R1_R6',error_type=type(exc).__name__))
+                    component='R1_R6',error_type=type(exc).__name__,start=first,cutoff=cutoff,coverage_state='ERROR'))
+                save_audit(db,club,first,cutoff,'ERROR',errors[-1])
         db.commit()
     finally:db.close()
     records=[]
@@ -75,7 +104,14 @@ def with_audits(original):
                     captures.append(json.load(archive.extractfile(item)))
         try:
             summary,_=run_audits(database,work/'audits',captures,start.date().isoformat(),(end.date()+timedelta(days=1)).isoformat())
+        except (sqlite3.DatabaseError,PermissionError):raise
         except Exception as exc:
+            from contextlib import closing
+            with closing(sqlite3.connect(database)) as queue,queue:
+                audit_queue(queue)
+                for cid, in queue.execute('SELECT club_id FROM clubs'):
+                    save_audit(queue,cid,start.date().isoformat(),(end.date()+timedelta(days=1)).isoformat(),
+                               'NOT_RUN',dict(error=type(exc).__name__))
             summary=dict(operational_errors=[dict(component='R1_R6',classification='OPERATIONAL_FAILURE',error_type=type(exc).__name__)])
         summary['audit_tool_commit']=os.environ.get('REPORTING_CODE_SHA','UNKNOWN')
         (work/'audits').mkdir(parents=True,exist_ok=True)
@@ -90,7 +126,10 @@ def with_audits(original):
             from ops.cloud.club_reconciliation import bind_daily_archive
             bind_daily_archive(database,result['evidence_tag'],combined)
         print(json.dumps(dict(supplementary_audits=summary),ensure_ascii=False))
-        return dict(result,audits=summary,evidence_archive=str(combined))
+        final=dict(result,audits=summary,evidence_archive=str(combined))
+        from .daily_outcome import save
+        save(database,work,final)
+        return final
     return update
 
 

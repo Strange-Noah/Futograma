@@ -148,7 +148,10 @@ def apply_sheet(db,f,s,runid,asof,dry=False):
  for row,old in rows:
   if row.get('minute_selection'):
    from .minute_policy import audit
-   audit(db,'CLUB',mid,row['player_id'],row['minute_selection'])
+   decision=audit(db,'CLUB',mid,row['player_id'],row['minute_selection'])
+   if old and semantic(old)!=(row['status'],row['minutes']):
+    from .minute_policy import supersede
+    supersede(db,tid,mid,row['player_id'],old,decision)
   if old and semantic(old)==(row['status'],row['minutes']):continue
   result=fact(db,row,asof,'LIVE_VALIDATED_CORROBORATED_CORRECTION' if old else 'LIVE_NEW_COMPLETE_MATCH');changed+=result=='UPDATED';inserted+=result=='INSERTED';correction_rollups(db,tid,row['player_id'],f['match_date'],asof)
  aid=ev(db,s['source'])
@@ -164,11 +167,16 @@ def apply_sheet(db,f,s,runid,asof,dry=False):
 def task(db,c,result,runid,*,commit=True,at=None):
  pending.observe(db,c,result,runid,at)
  queued=db.execute('SELECT * FROM match_retry_queue WHERE match_key=?',(pending.key(c),)).fetchone()
+ if c.get('alternative_source_for'):
+  if not queued or queued['state']!='RESOLVED':
+   if commit:db.commit()
+   return
+  c=c['primary_candidate']
  if queued:
   result['failure_classification']=queued['failure_classification'];result['retry_state']=queued['state']
   if queued['state']=='PENDING' and result['status']=='VALIDATION_FAILED':result['status']='PENDING'
- status=result['status'];attempts=queued['attempt_count'] if queued else (db.execute('SELECT attempts FROM live_tasks WHERE url=?',(c['url'],)).fetchone() or [0])[0]+1;retry=queued['next_retry_at'] if queued else None
- db.execute('INSERT INTO live_tasks VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(url) DO UPDATE SET status=excluded.status,attempts=excluded.attempts,next_retry=excluded.next_retry,last_error=excluded.last_error,last_run=excluded.last_run,payload_json=excluded.payload_json',(c['url'],c['club_id'],c['date'],c['provider'],status,attempts,retry,result.get('error'),runid,encoded(c)))
+ status=result['status'];attempts=queued['attempt_count'] if queued else (db.execute('SELECT attempts FROM live_tasks WHERE url=? AND club_id=? AND provider=?',(c['url'],c['club_id'],c['provider'])).fetchone() or [0])[0]+1;retry=queued['next_retry_at'] if queued else None
+ db.execute('INSERT INTO live_tasks VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(url,club_id,provider) DO UPDATE SET status=excluded.status,attempts=excluded.attempts,next_retry=excluded.next_retry,last_error=excluded.last_error,last_run=excluded.last_run,payload_json=excluded.payload_json',(c['url'],c['club_id'],c['date'],c['provider'],status,attempts,retry,result.get('error'),runid,encoded(c)))
  if commit:db.commit()
 def weekend_report(db):
  runs=[dict(x) for x in db.execute("SELECT * FROM live_runs ORDER BY started_at")];after=[]
@@ -227,29 +235,32 @@ def run(args):
      report.setdefault('directory_scope',[]).extend({k:v for k,v in item.items() if k in ('club_id','provider','date','catalog_provider_id','catalog_competition','catalog_home','catalog_away','url')} for item in eligible)
     for c in eligible:
      c['window_start_utc']=scan_start.isoformat()
-     doc=db.execute('SELECT * FROM live_documents WHERE url=?',(c['url'],)).fetchone();oldtask=db.execute('SELECT * FROM live_tasks WHERE url=?',(c['url'],)).fetchone()
+     params=(c['url'],tid,provider)
+     doc=db.execute('SELECT * FROM live_documents WHERE url=? AND club_id=? AND provider=?',params).fetchone()
+     oldtask=db.execute('SELECT * FROM live_tasks WHERE url=? AND club_id=? AND provider=?',params).fetchone()
      needs=not doc or args.recheck or c['date']>=(date.fromisoformat(asof)-timedelta(days=3)).isoformat()
      if oldtask and oldtask['status'] not in ['NEW_MATCH','UPDATED_MATCH','UNCHANGED'] and oldtask['next_retry'] and oldtask['next_retry']<=now():needs=True
      if needs and pending.should_attempt(db,c):candidates.append(c)
     if not any(x['club_id']==tid and x['provider']==provider for x in report['coverage_limitations']):db.execute('INSERT OR REPLACE INTO live_scan_windows VALUES(?,?,?)',(tid,provider,current.isoformat()));db.commit()
-   except Exception as e:
+   except (ParseError,ValueError,KeyError,ConnectionError,TimeoutError) as e:
     report['catalogs'].append(dict(club_id=tid,provider=provider,status='SOURCE_UNAVAILABLE',error=type(e).__name__+':'+str(e)))
  # Durable outstanding work survives catalog truncation, but runs are bounded and retry times respected.
  due=pending.due_candidates(db)
  candidates.extend(c for c in due if c.get('task_kind')!='CLUB_CROSSCHECK')
  db.commit()
- seen=set();selected=[]
- for c in sorted(candidates,key=lambda x:(x['date'],x['provider']!='Torlytics'),reverse=True):
-  if c['url'] not in seen:seen.add(c['url']);selected.append(c)
+ selected,deferred=pending.select_details(candidates,args.max_details)
  if args.preflight:
   # Bounded controlled recheck: one latest fixture per club; fresh HTTP for every selected detail.
-  selected=[];seenclubs=set()
+  selected=[];seenclubs=set();deferred=[]
   for c in sorted(candidates,key=lambda x:(x['provider']=='Torlytics',x['date']),reverse=True):
    if c['club_id'] not in seenclubs:seenclubs.add(c['club_id']);selected.append(c)
- for c in selected[:args.max_details]:
-  result=dict(club_id=c['club_id'],url=c['url'],match_date=c['date'])
+ responses={};done=set()
+ for c in selected:
+  if pending.key(c) in done:continue
+  result=dict(task_key=pending.key(c),club_id=c['club_id'],url=c['url'],match_date=c['date'])
   try:
-   r,b=client.fetch(c['url'],'match_detail');result['source']=r;result['source_context']=pending.sky_context(b.decode('utf-8','replace'),c) if c['provider']=='Sky' and r['status']=='SUCCESS' else {}
+   if c['url'] not in responses:responses[c['url']]=client.fetch(c['url'],'match_detail')
+   r,b=responses[c['url']];r=copy.deepcopy(r);result['source']=r;result['source_context']=pending.sky_context(b.decode('utf-8','replace'),c) if c['provider']=='Sky' and r['status']=='SUCCESS' else {}
    if r['status']!='SUCCESS':result.update(status='SOURCE_UNAVAILABLE',error=r.get('error') or 'HTTP_'+str(r.get('http_status')),source=r)
    else:
     f,sheets=(torly_detail if c['provider']=='Torlytics' else sky_detail)(b.decode('utf-8','replace'),dict(r,catalog_candidate=c));result['match_date']=f['match_date']
@@ -263,7 +274,7 @@ def run(args):
      accepted=pending.unchanged_pair(db,c,r,f) or pending.unchanged_verified_side(db,c,r,f,own)
      if accepted:
       result.update(status='UNCHANGED',match_id=accepted,reason='VERIFIED_PAIR_UNCHANGED')
-      report['results'].append(result);continue
+      done.add(pending.key(c));report['results'].append(result);continue
      stage_sheet(db,f,own)
     db.execute('BEGIN');result.update(apply_sheet(db,f,own,runid,asof,args.preflight))
     if args.preflight:db.rollback()
@@ -271,14 +282,16 @@ def run(args):
      db.commit()
      if result['status']=='NEW_MATCH':
       # Actual second apply is rolled back; data state must remain semantically identical.
-      before=db.execute('SELECT COUNT(*) FROM player_match_minutes').fetchone()[0];db.execute('BEGIN');repeat=apply_sheet(db,f,own,runid,asof);after=db.execute('SELECT COUNT(*) FROM player_match_minutes').fetchone()[0];db.rollback();result['repeat_apply']=dict(status=repeat['status'],row_count_equal=before==after)
+      before=db.execute('SELECT count(*) FROM player_match_minutes').fetchone()[0];db.execute('BEGIN');repeat=apply_sheet(db,f,own,runid,asof);after=db.execute('SELECT COUNT(*) FROM player_match_minutes').fetchone()[0];db.rollback();result['repeat_apply']=dict(status=repeat['status'],row_count_equal=before==after)
   except Pending as e:db.rollback();result.update(status='PENDING',error=str(e))
   except (ParseError,ValueError,KeyError,StopIteration) as e:
    db.rollback();result.update(status='VALIDATION_FAILED',error=type(e).__name__+':'+str(e));payload=encoded(result);db.execute('INSERT OR IGNORE INTO live_conflicts VALUES(?,?,?,?,?,?,0)',(digest(payload.encode()),runid,c['club_id'],result.get('match_id'),'SOURCE_OR_IDENTITY_CONFLICT',payload));db.commit()
-  except Exception as e:db.rollback();result.update(status='SOURCE_UNAVAILABLE',error=type(e).__name__+':'+str(e),traceback=traceback.format_exc())
+  except (TimeoutError,ConnectionError) as e:db.rollback();result.update(status='SOURCE_UNAVAILABLE',error=type(e).__name__+':'+str(e),traceback=traceback.format_exc())
+  if result['status'] in ('NEW_MATCH','UPDATED_MATCH','UNCHANGED'):done.add(pending.key(c))
   report['results'].append(result);task(db,c,result,runid);print(encoded(result),flush=True)
  # Queue any work over the daily detail budget; never silently drop it.
- for c in selected[args.max_details:]:task(db,c,dict(status='PENDING',error='DAILY_DETAIL_BUDGET_DEFERRED'),runid)
+ for c in deferred:
+  if pending.key(c) not in done and not c.get('alternative_source_for'):task(db,c,dict(status='PENDING',error='DAILY_DETAIL_BUDGET_DEFERRED'),runid)
  if not args.preflight:
   if getattr(args,'recover',None):
    report['club_recovery']=args.recover(db,client,report,[c for c in due if c.get('task_kind')=='CLUB_CROSSCHECK'])

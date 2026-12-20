@@ -15,8 +15,41 @@ def policy():
  p=ROOT/'ops/cloud/retry-policy.json'
  settings=DEFAULT | (json.loads(p.read_text()) if p.is_file() else {})
  return settings | {k:PLAN[k] for k in ('daily_hour','daily_minute','timezone')}
+def side_indexes(db):
+ # Preserve every legacy row, including documents not associated with a retry.
+ for table,columns in [('live_tasks','url,club_id,provider'),('live_documents','url,club_id,provider,match_id')]:
+  sql=db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone()
+  if not sql:continue
+  keys=[r[1] for r in db.execute('PRAGMA table_info('+table+')') if r[5]]
+  if keys!=['url']:continue
+  import re
+  definition,n=re.subn(r'(?i)url\s+TEXT\s+PRIMARY\s+KEY','url TEXT',sql[0])
+  if n!=1:raise RuntimeError('UNKNOWN_LEGACY_SIDE_SCHEMA')
+  db.execute('SAVEPOINT migrate_sides')
+  try:
+   db.execute('ALTER TABLE '+table+' RENAME TO '+table+'_legacy')
+   db.execute(definition.rstrip().removesuffix(')')+',PRIMARY KEY('+columns+'))')
+   db.execute('INSERT INTO '+table+' SELECT * FROM '+table+'_legacy')
+   db.execute('DROP TABLE '+table+'_legacy')
+  except Exception:
+   db.execute('ROLLBACK TO migrate_sides')
+   raise
+  finally:db.execute('RELEASE migrate_sides')
+
+def select_details(candidates,limit):
+ # A retry can supersede its directory entry, never another team's obligation.
+ tasks={}
+ for c in candidates:
+  identity=(c['club_id'],c['provider'],c['url'],key(c))
+  prior=tasks.get(identity,{})
+  tasks[identity]=(prior|c if c.get('durable_pending_retry') else c|prior)
+ ordered=sorted(tasks.values(),key=lambda c:(c['date'],c['provider']!='Torlytics'),reverse=True)
+ urls=set(list(dict.fromkeys(c['url'] for c in ordered))[:limit])
+ return [c for c in ordered if c['url'] in urls],[c for c in ordered if c['url'] not in urls]
+
 def migrate(db):
  db.executescript(DDL)
+ side_indexes(db)
  if not db.execute("SELECT 1 FROM sqlite_master WHERE name='live_tasks'").fetchone():return
  for old in db.execute("SELECT * FROM live_tasks WHERE status NOT IN ('NEW_MATCH','UPDATED_MATCH','UNCHANGED')").fetchall():
   old=dict(old);c=json.loads(old['payload_json'] or '{}')
@@ -68,6 +101,9 @@ def observe(db,candidate,result,attempt_token,at=None):
  if success and old['state'] in ('QUARANTINED','HUMAN_REVIEW') and not result.get('human_review_authorized'):return
  if success:
   db.execute("UPDATE match_retry_queue SET state='RESOLVED',resolved_at=?,last_attempt_at=?,attempt_count=attempt_count+1,canonical_match_id=COALESCE(?,canonical_match_id),next_retry_at=NULL,escalation_status='RESOLVED' WHERE match_key=?",(iso(at),iso(at),result.get('match_id'),k));return
+ if candidate.get('alternative_source_for') and old:
+  # Keep alternative evidence in history without replacing the primary retry.
+  return
  classification,retryable=classify(result,candidate,at);old=dict(old) if old else {};first=old.get('first_observed_at') or iso(at);completion=old.get('match_completion_at') or candidate.get('match_completion_at');age=at-dt(completion or first);escalated=age>=timedelta(hours=p['escalate_after_hours']);state='HUMAN_REVIEW' if escalated else 'PENDING' if retryable else 'QUARANTINED';escalation='MAX_RETRY_AGE_REACHED' if escalated else 'REQUIRES_REVIEW' if not retryable else 'NONE';attempted=result.get('error')!='DAILY_DETAIL_BUDGET_DEFERRED';count=old.get('attempt_count',0)+int(attempted)
  if old.get('state') in ('QUARANTINED','HUMAN_REVIEW') and not result.get('human_review_authorized'):state=old['state'];classification=old['failure_classification'];escalation=old['escalation_status']
  values=(k,candidate['club_id'],candidate['provider'],str(candidate.get('catalog_provider_id') or candidate.get('provider_match_id') or candidate['url'].rstrip('/').rsplit('/',1)[-1]),result.get('match_id') or old.get('canonical_match_id') or candidate.get('match_id'),candidate['url'],candidate['date'],first,completion,iso(at) if attempted else old.get('last_attempt_at'),count,classification,json.dumps(evidence,ensure_ascii=False),next_slot(at,p) if state=='PENDING' else None,escalation,state,result.get('error'),json.dumps(candidate,ensure_ascii=False),None)
@@ -88,7 +124,7 @@ def due_candidates(db,at=None):
   if c['alternative_sources_allowed']:
    for alt in verified_alternatives(db,c):
     if alt.get('provider') in ('Sky','Torlytics') and alt.get('verified_same_fixture'):
-     out.append(c|{'url':alt['url'],'provider':alt['provider'],'alternative_source_for':r['match_key']})
+     out.append(c|{'url':alt['url'],'provider':alt['provider'],'alternative_source_for':r['match_key'],'primary_candidate':c})
  return out
 
 def sky_context(raw,candidate):

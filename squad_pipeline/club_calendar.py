@@ -232,6 +232,44 @@ def collect(client, primary, day,previous=None,*,entries=None):
     return dict(as_of=day.isoformat(),first=months(day)[0].isoformat(),clubs=result,requests=client.calls-before)
 
 
+def effective_sheets(records):
+    """Order within a verified provider stream by acquisition, never insertion."""
+    from datetime import datetime, timezone
+    groups={}
+    for row in records:
+        sheet=json.loads(row[-1])
+        source=sheet.get('source') or {}
+        stamp=source.get('acquired_at') or source.get('response_timestamp')
+        try:
+            t=datetime.fromisoformat(stamp)
+            if not t.tzinfo:raise ValueError
+            t=t.astimezone(timezone.utc)
+        except (TypeError,ValueError):
+            t=None
+        stream=(sheet.get('provider'),source.get('url'))
+        if not all(stream) or not t or not source.get('sha256'):
+            yield row
+        else:
+            groups.setdefault(stream,[]).append((t,row))
+    for versions in groups.values():
+        newest=max(t for t,_ in versions)
+        for t,row in versions:
+            if t==newest:yield row
+
+
+def agrees(db,mid,club,sheet,p,fact):
+    minutes,status=fact
+    if status!=p.get('status') or minutes is None:return False
+    from .minute_policy import active
+    try:decisions=active(db,'CLUB',mid,p['player_id'],minutes,club)
+    except ValueError:return False
+    if minutes==p.get('derived_minutes'):return True
+    url=sheet.get('source',{}).get('url')
+    return bool(url and any(d.get('accepted') and any(
+        o.get('source_url')==url and o.get('status')==status and o.get('minutes')==p.get('derived_minutes')
+        and o.get('minutes') is not None for o in d.get('observations',())) for d in decisions))
+
+
 def roster(db,mid,club):
     facts={x[0]:x[1:] for x in db.execute('select player_id,minutes,participation_status from player_match_minutes where match_id=? and club_id=?',(mid,club))}
     if not facts:return 'ZERO'
@@ -242,7 +280,7 @@ def roster(db,mid,club):
                 "SELECT 1 FROM club_source_checks WHERE scope='club-partial-v1' AND unit=?",
                 (str(club)+'/'+mid,)).fetchone():return 'PARTIAL'
         return 'UNVERIFIED_SHEET'
-    for raw, in sheets:
+    for raw, in effective_sheets(sheets):
         players=json.loads(raw)['players']
         ids=[x.get('player_id') for x in players]
         if None in ids or len(ids)!=len(set(ids)):return 'IDENTITY_CONFLICT'
@@ -250,7 +288,7 @@ def roster(db,mid,club):
             return 'PARTIAL'
         if any(x.get('status') not in ('STARTER','SUBSTITUTE_USED','SUBSTITUTE_UNUSED','UNUSED_SUBSTITUTE') for x in players):
             return 'UNVERIFIED_STATUS'
-        if any(x.get('derived_minutes') is None or tuple(facts[x['player_id']])!=(x.get('derived_minutes'),x.get('status')) for x in players):
+        if any(not agrees(db,mid,club,json.loads(raw),x,facts[x['player_id']]) for x in players):
             return 'MINUTE_OR_STATUS_CONFLICT'
         if any(facts[k][0] or facts[k][1] not in ('NOT_IN_SQUAD','NOT_IN_MATCHDAY_SQUAD','NOT_SELECTED','ABSENT') for k in facts.keys()-set(ids)):
             return 'UNVERIFIED_EXTRA_ROWS'
