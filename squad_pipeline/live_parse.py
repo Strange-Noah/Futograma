@@ -157,6 +157,25 @@ def certified_catalog_side(observed,fixture,side,source):
  provider_id=str(c.get('catalog_provider_id') or '')
  return bool(provider_id and source['url'].rstrip('/').rsplit('/',1)[-1]==provider_id and len(catalog.get('sha256',''))==64 and catalog.get('url','').startswith('https://www.skysports.com/') and str(label.get('provider_team_id','')).isdigit() and str(other.get('provider_team_id','')).isdigit() and int(label['provider_team_id'])>0 and int(other['provider_team_id'])>0 and label['provider_team_id']!=other['provider_team_id'] and canon(label.get('full_name',''))==fixture[side+'_team'] and canon(label.get('short_name',''))==canon(observed) and c.get('catalog_'+side)==fixture[side+'_team'])
 
+def _attach_dismissal(players,events,marker,own_events):
+ # An unnumbered event row is not a second participant. Require one
+ # previously numbered substitute with a unique, earlier entry event.
+ if marker['shirt'] or marker['role']!='bench' or len(own_events)!=1:return False
+ card=own_events[0]
+ if card['type'] not in ('red-card','yellow-red-card') or not card.get('clock'):return False
+ uid=marker['provider_key']
+ others=[p for p in players if p['provider_key']==uid]
+ if len(others)!=2 or others[-1] is not marker or players[-1] is not marker:return False
+ p=others[0]
+ if p['name']!=marker['name'] or p['role']!='bench' or not p['shirt'].isdigit():return False
+ if sum(x['shirt']==p['shirt'] for x in players)!=1:return False
+ prior=[e for e in events if e['provider_key']==uid]
+ if len(prior)!=2 or prior[1] is not card or prior[0]['type']!='sub-on' or not prior[0].get('clock'):return False
+ def stamp(e):return e['clock']['base'],e['clock'].get('added',0)
+ if stamp(prior[0])>=stamp(card):return False
+ players.pop()
+ return True
+
 def _sky_lineups(root,f,r):
  cols=root.all('sdc-site-team-lineup__col');sheets=[];all_names=[]
  if len(cols)!=2:raise Pending('SKY_TWO_LINEUP_COLUMNS_REQUIRED')
@@ -171,10 +190,12 @@ def _sky_lineups(root,f,r):
     full=(dd.one('sdc-site-team-lineup__player-initial').attrs.get('title','')+' '+dd.one('sdc-site-team-lineup__player-surname').txt()).strip()
     if not full:raise ParseError('SKY_FULL_NAME_MISSING')
     key='sky-name:'+str(tid or own)+':'+norm(full);ps.append(dict(provider_key=key,name=full,shirt=n.txt(),role=role,reported_minutes=None,json_path='sdc-site-team-lineup__col/'+side+'/'+role+'/full-title+surname'))
+    offset=len(evs)
     for e in dd.all('sdc-site-team-lineup__event'):
      icon=e.one('sdc-site-team-lineup__item-event-icon');types=[x.split('icon--',1)[1] for x in icon.attrs.get('class','').split() if 'icon--' in x]
      if len(types)!=1:raise ParseError('SKY_UNTYPED_EVENT')
      evs.append(dict(type=types[0],provider_key=key,clock=clock(e.one('sdc-site-team-lineup__event_time').txt())))
+    if not n.txt():_attach_dismissal(ps,evs,ps[-1],evs[offset:])
   all_names.append({norm(p['name']) for p in ps})
   if tid:
    s=finish(ps,evs,src(r),tid,'Sky');s['match_id']=f['match_id'];sheets.append(s)

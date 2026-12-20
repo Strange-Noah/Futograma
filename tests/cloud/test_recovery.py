@@ -151,3 +151,20 @@ class RecoveryTests(unittest.TestCase):
     def test_ambiguous_embedded_feed_is_rejected(self):
         with self.assertRaises(ValueError):
             sr.match_feed(b'{"matchInfo":{},"matchInfo":{}}')
+
+    def test_dismissal_not_a_second_substitute(self):
+        from squad_pipeline.live_parse import _attach_dismissal
+        p=dict(name='Test Player',provider_key='u',role='bench',shirt='7')
+        marker=dict(p,shirt='')
+        enter=dict(type='sub-on',provider_key='u',clock=dict(base=44))
+        red=dict(type='red-card',provider_key='u',clock=dict(base=71))
+        for extra,e in [(dict(marker,shirt='9'),red),(dict(marker,name='Another Player'),red),
+                        (marker,dict(red,type='yellow-card')),(marker,dict(red,clock=dict(base=43)))]:
+            players=[p,extra]
+            self.assertFalse(_attach_dismissal(players,[enter,e],extra,[e]))
+            self.assertEqual(len(players),2)
+        players=[p,marker]
+        events=[enter,red]
+        self.assertTrue(_attach_dismissal(players,events,marker,[red]))
+        self.assertEqual(players,[p])
+        self.assertEqual(events,[enter,red])
