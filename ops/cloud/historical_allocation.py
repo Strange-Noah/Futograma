@@ -98,12 +98,30 @@ def detail_priority(base,kind,windows):
     return base-(min(18,2*windows) if kind=='ACQUIRE_SOURCE' else 0)
 
 
-def profile_order(work, distances):
+def profile_order(work, distances, scope=None):
     """Prioritize distinct dated management gaps before speculative surveys."""
+    required={}
+    for unit,record in (scope or {}).items():
+        for category,player in record.get('missing',[]):
+            if category=='PLAYER_HISTORY_REQUIRED':
+                required.setdefault(str(player),set()).add(unit)
     def priority(pid):
         demand=work[pid]
         dates={(x['unit'],x['date']) for x in demand if x.get('player') is not None}
         units={x['unit'] for x in demand}
-        distance=min((distances.get(k,10000) for k in units),default=10000)
-        return (-len(dates),distance,-len(units),pid)
+        hits=units & required.get(str(pid),set())
+        relevant={u for u,_ in dates} or hits or units
+        distance=min((distances.get(k,10000) for k in relevant),default=10000)
+        return (-len(dates),not hits,distance,-len(hits),-len(units),pid)
     return sorted(work,key=priority)
+
+
+def diagnostic_unit(plans, preferred, visits):
+    """Hints rank only live plans within a round. Never select a formal audit here."""
+    hints=preferred if isinstance(preferred,list) else []
+    rank={}
+    for unit in hints:
+        if isinstance(unit,str) and unit in plans:
+            rank.setdefault(unit,len(rank))
+    return min(plans,key=lambda k:(visits.get(k,0),rank.get(k,len(rank)),
+                                   sum(plans[k]['national']['missing'].values()),k))

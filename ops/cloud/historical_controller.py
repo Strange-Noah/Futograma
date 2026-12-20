@@ -358,6 +358,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 sources.setdefault('national',{}).setdefault('seasons',[]).extend(nt.calendar_work(label,level,w['start'],w['end_exclusive']))
         addressable=linked_profiles(scan,profile_work)
         budget_preview=allocation_work(q.tasks,catalogue_work(catalogues.requests(scan,matrix['units']),catalogues_by_key,stage['parser']))
+    baseline=previous_scope(handoff,prior,root,initial)
     remaining_profiles=nt.due_profiles(addressable,prior_profiles,time.time())
     national_requests=nt.discover(sources.get('national',{}),sources)
     report_only=[u for u in national_requests if not u.startswith('extract:')]
@@ -374,7 +375,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             # Put the nearest eligible unit first, sharing its profiles across dates.
             from ops.cloud import historical_allocation as pool
             distances={k:sum(v['national']['missing'].values()) for k,v in prior.get('plans',{}).items()}
-            ordered_profiles=pool.profile_order(remaining_profiles,distances)
+            ordered_profiles=pool.profile_order(remaining_profiles,distances,baseline)
             service.profile_limit=slots['profile']
             limited={pid:remaining_profiles[pid] for pid in ordered_profiles[:10]}
             recovered,batches=profile_batches(conn,limited,source.get('directory_archives',{}),
@@ -1095,10 +1096,13 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     q.run(discover,dict(VERIFY_FIXTURE_SCOPE=fixture,VERIFY_NATIONAL_SCOPE=national,BUILD_ACCEPTANCE_PLAN=compile_plan,
                        RUN_AUDIT=review,RUN_ACCEPTANCE=accept),persist)
     # Diagnostic only. Never copy, promote or adopt a blocked plan's audit output.
+    # Rotate optional probes across isolated jobs. Formal reviews always take precedence.
+    visits={k:prior.get('diagnostic_visits',{}).get(k,0) for k in plans} if prior.get('code')==software else {}
     if not review_log and plans and int(os.environ.get('HIST_BATCH','0'))==0:
         import tempfile
         from ops.cloud.historical_delivery import runtime_report
-        key=min(plans,key=lambda k:(sum(plans[k]['national']['missing'].values()),k))
+        key=pool.diagnostic_unit(plans,sources.get('diagnostic_units'),visits)
+        visits[key]=visits.get(key,0)+1
         clock=time.monotonic()
         item=dict(unit=key,round=1,source=current,mode='DIAGNOSTIC_ONLY')
         review_log.append(item)
@@ -1145,6 +1149,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     due_profiles=nt.due_profiles(addressable,prior_profiles,now)
     state=finish_batch(q,index,max_jobs,changed or new_audit_work,exceptional.get('deferred',[]),
                        children,reviewed_index,due_profiles,stage.get('paused'),now)
+    state['diagnostic_visits']=visits
     state['directory_units']=sorted(comparisons)
     # Never erase an unconsumed reservation if the unit drops out of scope.
     retained={**prior.get('pending_directory_recovery',{}),**{key:t for key,t in dormant.items()
@@ -1200,7 +1205,6 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         detail=load(work/('scope-'+v['national']['fingerprint']+'.json'))
         report['graded_scope'][k]=dict(missing=detail['missing'],conflicts=detail['conflicts'],counts=v['national']['counts'],
            summary=v['national']['missing'],status=v['status'],obligations=v['missing'],coverage=detail['coverage'])
-    baseline=previous_scope(handoff,prior,root,initial)
     delta=workload_delta(baseline,report['graded_scope']) if baseline else None
     report['graded_delta']=delta
     report['sheet_targets']=match_targets(report['graded_scope'])

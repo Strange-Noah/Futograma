@@ -40,10 +40,11 @@ def dated_roster_decision(db,club_id,player_id,on,dossiers=None):
             if encoded in seen:continue
             seen.add(encoded)
             records.append(Record(**{k:v for k,v in reference.items() if k in Record.__dataclass_fields__}))
-    if records:
-        scoped=management_state(records,on)
-        d=dict(d,management=scoped,academy_affiliation_status=d.get('academy_affiliation_status','') if scoped.get('academy_affiliation') else '')
-    return classify(d,prior)
+    # Without replayable records the summary has no proven historical interval.
+    # Do not propagate either an undated academy flag or a later senior decision.
+    if not records:return classify({},prior)
+    scoped=management_state(records,on)
+    return classify(dict(management=scoped),prior)
 
 def population(db,on):
     dossiers=latest(db);result=[]
