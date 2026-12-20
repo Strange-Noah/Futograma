@@ -169,15 +169,15 @@ def read_side(db,mid,club,proof,raw):
             require(any('Full Time Report' in s for x,y,s in pages[0]['text'] if y<131),'REPORT_HEADER')
             parsed=parse(pages)
             require(parsed['duration']==120 and parsed['score']==list(score_fields(match['result']).values()),'MATCH_RESULT')
-            ledger=parsed['sides'][side]
+            side_entries=parsed['sides'][side]
             by_number={str(k):v for k,v in roster.items()}
             require(len(by_number)==len(roster),'ROSTER_SHIRT_COLLISION')
-            if set(ledger)!=set(by_number):
-                panel=[dict(v,shirt=k,derived_minutes=v['minutes']) for k,v in ledger.items()]
+            if set(side_entries)!=set(by_number):
+                panel=[dict(v,shirt=k,derived_minutes=v['minutes']) for k,v in side_entries.items()]
                 selected=project_panel(panel,[(r['player_id'],r['role'],r['source_name'],r['shirt_number'])
                                               for r in observed],proof)
-                ledger={p['shirt']:ledger[p['shirt']] for p in selected}
-            players=club_side(ledger,by_number)
+                side_entries={p['shirt']:side_entries[p['shirt']] for p in selected}
+            players=club_side(side_entries,by_number)
             source=dict(provider='UEFA',url=proof['report_url'],sha256=proof['report_sha256'],duration=120,
                 provider_match_id=key,side=side,events=parsed['events'][side],complete_events=True,
                 minute_convention='REGULATION_AND_EXTRA_TIME_EXCLUDING_SHOOTOUT',scope='EXISTING_IDENTITY_BOUND_ROWS_ONLY')

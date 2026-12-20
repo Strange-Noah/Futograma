@@ -30,6 +30,31 @@ class HistoryIntervals(unittest.TestCase):
         db.execute("INSERT INTO player_match_minutes VALUES(3,33,12,90,'STARTER')")
         self.assertFalse(member.club_anchors(db,33,11,'2025-03-15'))
 
+    def test_single_page_report_still_dispatches_to_event_ledger(self):
+        import hashlib
+        from unittest.mock import patch, MagicMock
+        from ops.cloud import historical_match_report as reports
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.row_factory=sqlite3.Row
+        db.executescript("""CREATE TABLE matches(match_id,home_id,away_id);
+            INSERT INTO matches VALUES('match',1,2);
+            CREATE TABLE squad_observations(match_id,club_id,shirt_number,json_path,player_id);
+            INSERT INTO squad_observations VALUES('match',1,'9','page1 home XI/bench',17);""")
+        raw=b'fixture'
+        proof=dict(report_sha256=hashlib.sha256(raw).hexdigest(),actual_provider_match_id='1',
+                   directory_match_id='1',provider_match_id='1',source_identity_verified=True,
+                   complete_squad=True,report_url='https://www.uefa.com/newsfiles/UCL/2025/1_FR.pdf')
+        pdf=MagicMock()
+        page=MagicMock()
+        page.mediabox.width=610
+        pdf.PdfReader.return_value.pages=[page]
+        with patch.dict('sys.modules',{'pypdf':pdf}),patch.object(reports,'layout',return_value=([],[])),patch.object(
+                reports,'ledger',side_effect=Hold('EXPECTED_LEDGER_HOLD')) as parse:
+            with self.assertRaisesRegex(Hold,'EXPECTED_LEDGER_HOLD'):
+                reports.read_side(db,'match',1,proof,raw)
+            parse.assert_called_once()
+
     def test_only_separable_bench_rows_can_remain_outside_a_full_ledger(self):
         from ops.cloud.historical_match_report import project_panel
         panel=[dict(name='Player '+str(n),shirt=str(n),role='starters' if n<=11 else 'bench',
