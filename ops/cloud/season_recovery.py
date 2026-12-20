@@ -605,7 +605,7 @@ def cup_support(archive,f,line,club):
 def close_cup(db,mid,club,sheet,people,fid,when,at):
     from squad_pipeline.live_ingest import now
     src=sheet['source']
-    prior=db.execute("select 1 from live_sheets where match_id=? and club_id=?",(mid,club)).fetchone()
+    prior=db.execute("select 1 from live_sheets where match_id=? and club_id=? and provider=? and version_sha=?",(mid,club,sheet['provider'],src['sha256'])).fetchone()
     if not prior:
         verified=dict(sheet,players=people,match_id=mid,complete_squad=True,complete_events=True,issues=[])
         stamp=now()

@@ -165,6 +165,7 @@ def apply_sheet(db,f,s,runid,asof,dry=False):
  return dict(status='NEW_MATCH' if isnew else 'UPDATED_MATCH' if changed or inserted else 'UNCHANGED',club_id=tid,match_id=mid,inserted_rows=inserted,updated_rows=changed,players=len(s['players']),source=s['source'])
 
 def task(db,c,result,runid,*,commit=True,at=None):
+ pending.side_indexes(db)
  pending.observe(db,c,result,runid,at)
  queued=db.execute('SELECT * FROM match_retry_queue WHERE match_key=?',(pending.key(c),)).fetchone()
  if c.get('alternative_source_for'):

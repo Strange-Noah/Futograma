@@ -164,8 +164,11 @@ class FailureIsolation(unittest.TestCase):
         claim=dict(home={},away={},kickoff=self.at.isoformat(),competition_key='x',represented_team_provider_id='2',url=self.task['url'])
         self.db.executescript('CREATE TABLE matches(match_id,local_date); CREATE TABLE player_match_minutes(match_id,club_id);')
         cfg=dict(start=claim['kickoff'][:10],end=claim['kickoff'][:10],bounds=(self.at,self.at),asset='daily-evidence-2')
-        with patch.object(club,'discover',return_value=({'1':[claim],'2':[claim]},{})),patch.object(club,'resolve_directory',side_effect=[TimeoutError(),ValueError('NO_VERIFIED_PRIMARY_SHEET'),IdentityError('CONFLICT')]):
+        with patch.object(club,'discover',return_value=({'1':[claim],'2':[claim]},{})),patch.object(club,'resolve_directory',side_effect=[TimeoutError(),ValueError('NO_VERIFIED_PRIMARY_SHEET'),IdentityError('CONFLICT'),TimeoutError()]):
             results=club.apply(self.db,[],cfg,self.client)
             self.assertEqual([r['retry_state'] for r in results],['PENDING','QUARANTINED'])
             claim['represented_team_provider_id']='3'
-            with self.assertRaises(IdentityError):club.apply(self.db,[],cfg,self.client)
+            isolated=club.apply(self.db,[],cfg,self.client)
+            self.assertEqual([r['retry_state'] for r in isolated],['QUARANTINED','PENDING'])
+            self.assertEqual(isolated[0]['kind'],'SIDE_CONFLICT')
+            self.assertEqual(self.db.execute('select n from facts').fetchone()[0],7)

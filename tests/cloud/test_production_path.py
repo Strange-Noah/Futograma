@@ -130,3 +130,52 @@ class PathTests(unittest.TestCase):
         self.assertEqual(obligations(recovery,{'clubs':[]})[0]['state'],'DEFERRED')
         recovery['verified_backfill']['state']='CHECKED'
         self.assertFalse(obligations(recovery,{'clubs':[]}))
+
+    def test_two_matches_then_backfill(self):
+        from unittest.mock import patch
+        import os
+        db=self.db
+        url='https://www.fotmob.com/match'
+        cfg=dict(start='2026-09-03',end='2026-09-03',bounds=(self.at,self.at),asset='retained')
+        src=dict(url=url,response_timestamp=self.at.isoformat(),status='SUCCESS',sha256='s')
+        task=dict(provider='Sky',candidate_json=json.dumps(dict(url=url)),url=url,
+                  evidence_json=json.dumps(dict(source=src)))
+        db.execute("create table facts(k text primary key)")
+        db.execute("insert into facts values('original')")
+        db.commit()
+        for i,error in enumerate(('kickoff','identity','minutes','score')):
+            cid=i+11
+            first=str(2*i+1)
+            second=str(2*i+2)
+            def claims(mid):
+                return [dict(home=dict(id=str(cid)),away=dict(id='0'),kickoff=self.at.isoformat(),
+                    competition_key='x',represented_team_provider_id=str(cid),url=url,
+                    player_provider_id=str(j),provider_match_id=mid) for j in (1,2)]
+            def match(raw,source,claim,people):
+                early=claim['provider_match_id']==first
+                return dict(provider_match_id=claim['provider_match_id'],competition_key='x',
+                    kickoff_utc=(self.at+timedelta(minutes=15 if early and error=='kickoff' else 0)).isoformat(),
+                    score='2-0' if early and error=='score' else '1-0',
+                    sheets=[dict(side='home',provider_team_id=str(cid),complete_squad=True,players=[])])
+            def reconcile(conn,fixture,sheet,secondary,source,*args):
+                key=source['provider_match_id']
+                conn.execute("insert into facts values(?)",(key,))
+                if key==first:
+                    if error=='identity':raise live.IdentityError('UNBOUND')
+                    raise ValueError('MATERIAL_MINUTE_CONFLICT')
+                return dict(status='UPDATED_MATCH',match_id=key)
+            fx=dict(home_id=cid,competition_id='x',kickoff=self.at.isoformat(),score='1-0')
+            with (patch.dict(os.environ,{'GITHUB_RUN_ID':'123'}),
+                  patch.object(cross,'discover',return_value=({first:claims(first),second:claims(second)},{'s':(src,'')})),
+                  patch.object(cross,'resolve_directory',return_value=[task]),
+                  patch.object(cross,'parse_public_club_match',side_effect=match),
+                  patch.object(cross,'sky_detail',return_value=(fx,[dict(club_id=cid,source={})])),
+                  patch.object(cross,'corroboration',return_value={}),
+                  patch.object(cross,'reconcile',side_effect=reconcile)):
+                results=cross.apply(db,[],cfg,None,retained_cache={url:(src,b'')})
+            self.assertEqual([r['status'] for r in results],['OPEN','UPDATED_MATCH'])
+            db.execute('insert into facts values(?)',('extra'+first,))
+            db.commit()
+            keys={r[0] for r in db.execute('select k from facts')}
+            self.assertTrue({'original',second,'extra'+first}<=keys)
+            self.assertNotIn(first,keys)

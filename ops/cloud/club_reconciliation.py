@@ -387,6 +387,8 @@ def resolve_directory(client, claim, club, sheets, end, pages, cache):
         for c in pages[path]:
             if c['date']!=day or canon(slug) not in (c['catalog_home'],c['catalog_away']):
                 continue
+            if sum(x['date']==day for x in pages[path])>1 and any(
+                    canon(claim[k]['name'])!=canon(c['catalog_'+k]) for k in ('home','away')):continue
             url=c['url']
             if not re.fullmatch(r'https://www[.]skysports[.]com/football/[a-z0-9-]+/teams/[0-9]+',url):
                 continue
@@ -408,6 +410,15 @@ def complete_claim(db,club,mid,claim):
     if not cf.exists(db,'canonical_fixture_sources'):return False
     bound=list(db.execute("""SELECT match_id FROM canonical_fixture_sources
         WHERE domain='CLUB' AND provider='FotMob' AND provider_match_id=?""",(str(mid),)))
+    if not bound and cf.exists(db,'canonical_fixtures'):
+        from squad_pipeline.live_parse import canon
+        for m, in db.execute("""SELECT match_id FROM canonical_fixtures
+                    WHERE domain='CLUB' AND ? IN (home_key,away_key)""",('club:'+str(club),)):
+            if cf.value(db,m,'kickoff')!=(cf.instant(claim['kickoff']),'VERIFIED'):continue
+            meta=cf.metadata(db,m)
+            if str(meta['competition_id'])==str(claim['competition_key']) and all(
+                    canon(meta[k+'_team'])==canon(claim[k]['name']) for k in ('home','away')):
+                bound.append((m,))
     if len(bound)!=1:return False
     canonical=bound[0][0]
     return (cf.value(db,canonical,'kickoff')==(cf.instant(claim['kickoff']),'VERIFIED')

@@ -109,7 +109,8 @@ def with_audits(original):
             from contextlib import closing
             with closing(sqlite3.connect(database)) as queue,queue:
                 audit_queue(queue)
-                for cid, in queue.execute('SELECT club_id FROM clubs'):
+                has_clubs=queue.execute("SELECT 1 FROM sqlite_master WHERE name='clubs'").fetchone()
+                for cid, in queue.execute('SELECT club_id FROM clubs') if has_clubs else ():
                     save_audit(queue,cid,start.date().isoformat(),(end.date()+timedelta(days=1)).isoformat(),
                                'NOT_RUN',dict(error=type(exc).__name__))
             summary=dict(operational_errors=[dict(component='R1_R6',classification='OPERATIONAL_FAILURE',error_type=type(exc).__name__)])
