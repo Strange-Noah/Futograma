@@ -145,7 +145,12 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show,*,active=None,s
         assert official and any(s.get('provider')=='FotMob' and s.get('birth_date') and (key(mm['name']) in {key(q) for q in s['names']} or (len(pp['name'].split())==1 and any(key(pp['name']) in set(map(key,name.split())) for name in s['names']))) for s in srcs)
         assert len(set(s['provider'] for s in srcs if s.get('birth_date')))>=2
         evidence=dict(fid=fid,pid=str(pid),label=pp['name'],certificates=sorted(set(s['source_sha256'] for s in srcs)),day=day)
-        if fid in attested:
+        links=[item for item in plan.get('club_cards',[]) if item['club']==club and item['fid']==fid]
+        if links:
+            from .club_card import verify_card
+            [item]=links
+            evidence.update(verify_card(db,club,pid,fid,day,pp['name'],mm['name'],item,cl))
+        elif fid in attested:
             url,prior=attested[fid]
             assert known(db,'Torlytics',url)==pid
             if url not in seen_profiles:seen_profiles[url]=cl.fetch(url,'identity_profile',conditional=False)
