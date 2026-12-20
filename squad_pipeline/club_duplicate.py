@@ -24,7 +24,7 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
-def match(db, fixture, club):
+def match(db, fixture, club, *, names=None):
     matches = []
     for mid, home, away in db.execute("""SELECT match_id,home_key,away_key
             FROM canonical_fixtures WHERE domain='CLUB' AND competition_key=?
@@ -39,7 +39,7 @@ def match(db, fixture, club):
         require(known in (None,team), 'ENTITY_CONFLICT')
         if fixture.get(side+'_id') is not None:
             require(team=='club:'+str(fixture[side+'_id']), 'ORDER_CONFLICT')
-        require(canon(meta[side+'_team'])==fixture[side+'_team'] or known==team, 'ORDERED_TEAMS')
+        require(canon(meta[side+'_team'])==fixture[side+'_team'] or known==team or (names and names(fixture[side+'_team'],canon(meta[side+'_team']))), 'ORDERED_TEAMS')
     score = cf.score_fields(fixture['score'])
     require(set(score)=={'home_score','away_score'} and all(
         cf.value(db,mid,k)==(v,'VERIFIED') for k,v in score.items()), 'SCORE_CONFLICT')
@@ -66,7 +66,7 @@ def compare_players(db, club, left, right):
     return len(original)
 
 
-def verify(db,t,src,raw):
+def verify(db,t,src,raw,*,names=None):
     club=t['club_id']
     candidate=json.loads(t['candidate_json'])
     require(t['url']==src['url']==candidate['url'] and candidate['club_id']==club
@@ -77,7 +77,7 @@ def verify(db,t,src,raw):
             hashlib.sha256(raw).hexdigest()==src['sha256'], 'SOURCE_INTEGRITY')
     f,sheets=torly_detail(raw.decode(),src)
     require(f['match_date']==candidate['date']==t['match_date'], 'DATE')
-    mid=match(db,f,club)
+    mid=match(db,f,club,names=names)
     require(t['canonical_match_id'] in (None,mid) and roster(db,mid,club)=='COMPLETE', 'SIDE_NOT_VERIFIED')
     [original]=[s for s in sheets if s['club_id']==club]
     [independent]=[json.loads(r[0]) for r in db.execute(

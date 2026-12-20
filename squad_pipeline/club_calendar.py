@@ -236,7 +236,12 @@ def roster(db,mid,club):
     facts={x[0]:x[1:] for x in db.execute('select player_id,minutes,participation_status from player_match_minutes where match_id=? and club_id=?',(mid,club))}
     if not facts:return 'ZERO'
     sheets=list(db.execute('select payload_json from live_sheets where match_id=? and club_id=?',(mid,club)))
-    if not sheets:return 'UNVERIFIED_SHEET'
+    if not sheets:
+        from .canonical_fixture import exists
+        if exists(db,'club_source_checks') and db.execute(
+                "SELECT 1 FROM club_source_checks WHERE scope='club-partial-v1' AND unit=?",
+                (str(club)+'/'+mid,)).fetchone():return 'PARTIAL'
+        return 'UNVERIFIED_SHEET'
     for raw, in sheets:
         players=json.loads(raw)['players']
         ids=[x.get('player_id') for x in players]

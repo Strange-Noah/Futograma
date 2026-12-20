@@ -37,7 +37,11 @@ def fingerprint(db,club,mid):
     return cf.digest([RULE,club,mid,cf.metadata(db,mid),sheets,facts,identity])
 
 
-def check(db,club,mid,entry,catalog,rec,raw):
+def check(db,club,mid,entry,catalog,rec,raw,*,review=None):
+    from squad_pipeline.minute_policy import select
+    differences=[]
+    bridges=[]
+    providers=set()
     f,gs=final_sheet(entry,catalog,rec,raw)
     [sheet]=[g for g in gs if g['club_id']==club]
     m=cf.metadata(db,mid)
@@ -65,6 +69,7 @@ def check(db,club,mid,entry,catalog,rec,raw):
     for digest,provider,value in db.execute("""select source_sha256,provider,payload_json
             from validation_match_sheets where match_id=? and club_id=?""",(mid,club)):
         legacy=json.loads(value)
+        providers.add(provider)
         require(legacy['match_id']==mid and legacy['club_id']==club and legacy['provider']==provider
                 and legacy['complete_squad'] and legacy['complete_events'] and not legacy.get('issues'),'PARTIAL')
         require(legacy['source']['sha256']==digest and legacy['source'].get('path') and db.execute(
@@ -76,20 +81,37 @@ def check(db,club,mid,entry,catalog,rec,raw):
         for slot,p in old.items():
             z=new[slot]
             pid=p['player_id']
-            require(pid is not None and pid not in ids and lookup(db,club,z)==pid,'IDENTITY')
+            identity=lookup(db,club,z)
+            if identity is None and review is not None:
+                link=review(db,club,p,z,mid)
+                if link:
+                    identity=link['pid']
+                    bridges.append(link)
+            require(pid is not None and pid not in ids and identity==pid,'IDENTITY')
             ids.add(pid)
             require(p['status']==z['status'] and z['derived_minutes'] is not None
-                    and facts.get(pid)==(z['status'],z['derived_minutes']), 'FACT_CONFLICT')
+                    and pid in facts and facts[pid][0]==z['status'] and facts[pid][1] is not None,'FACT_CONFLICT')
             minutes=p.get('reported_minutes')
             if minutes is None:
                 minutes=p.get('derived_minutes')
             if p['status']=='UNUSED_SUBSTITUTE':
-                require(minutes in (None,0) and z['derived_minutes']==0,'UNUSED_CONFLICT')
+                require(minutes in (None,0) and z['derived_minutes']==0 and facts[pid][1]==0,'UNUSED_CONFLICT')
+                continue
             else:
-                require(minutes==z['derived_minutes'],'MINUTES')
+                require(minutes is not None,'OLD_MINUTES_UNKNOWN')
+            values=(minutes,z['derived_minutes'],facts[pid][1])
+            if len(set(values))>1:
+                decision=select([dict(status=z['status'],minutes=v,provider=k) for v,k in
+                                 zip(values,(provider,'DERIVED_CLOCK','RETAINED_ACCEPTED'))])
+                require(review is not None and decision['accepted'] and
+                        decision['minutes']==facts[pid][1] and z['status']!='UNUSED_SUBSTITUTE' and
+                        (z.get('entry') or z.get('exit')),'MINUTES')
+                differences.append(dict(player=pid,minutes=values,entry=z.get('entry'),exit=z.get('exit'),
+                                        rule=decision['reason']))
         require(all(v==('NOT_IN_MATCHDAY_SQUAD',0) for pid,v in facts.items() if pid not in ids),'EXTRA')
     require(previous,'NO_OLD_SHEET')
-    return dict(status='VERIFIED_INDEPENDENTLY',source=rec['url'],digest=rec['sha256'],
+    return dict(status='VERIFIED_INDEPENDENTLY' if providers-{'Sky'} else 'SAME_PROVIDER_RECHECK',
+                differences=differences,bridges=bridges,source=rec['url'],digest=rec['sha256'],
                 catalog=catalog,previous=sorted(previous),rows=len(facts),squad=len(new))
 
 

@@ -41,14 +41,14 @@ class Replay:
         return dict(rec),body
 
 
-def download(pin,work):
+def download(pin,work,*,scope=SCOPE):
     token=os.environ.get('GITHUB_TOKEN')
     if not token or os.environ.get('GITHUB_REPOSITORY')!='Strange-Noah/Futograma-data':
         raise ValueError('PRIVATE_STORE_UNAVAILABLE')
     store=GitHubStore(os.environ['GITHUB_REPOSITORY'],token)
     ref=pin['revision']
     if not re.fullmatch('[a-f0-9]{40}',ref):raise ValueError('UNPINNED_INPUT')
-    obj=store.api('GET',store.base+'/contents/'+SCOPE+'?ref='+ref)
+    obj=store.api('GET',store.base+'/contents/'+scope+'?ref='+ref)
     raw=base64.b64decode(obj['content'])
     if (obj['sha']!=pin['blob'] or hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()!=pin['blob']):
         raise ValueError('SCOPE_DIGEST_MISMATCH')

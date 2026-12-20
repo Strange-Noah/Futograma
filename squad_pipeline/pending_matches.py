@@ -137,3 +137,37 @@ def unchanged_pair(db, candidate, source, fixture):
     n=db.execute("SELECT COUNT(*) FROM player_match_minutes WHERE match_id=? AND club_id=?",
                  (row[0],proof['club'])).fetchone()[0]
     return row[0] if n and n==sum(proof['squad'].values()) else None
+
+def unchanged_verified_side(db,candidate,source,fixture,sheet):
+    """Retain a prior exact decision only when every typed input still agrees."""
+    if candidate.get('provider')!='Sky' or not sheet.get('complete_squad') or sheet.get('issues') or not sheet.get('complete_events'):
+        return None
+    if not all(db.execute("SELECT 1 FROM sqlite_master WHERE name=?",(t,)).fetchone() for t in
+               ('match_retry_queue','live_sheets','canonical_fixtures','player_match_minutes')):
+        return None
+    from . import canonical_fixture as cf
+    from .club_calendar import roster,canon
+    club=candidate['club_id']
+    hit=db.execute("""SELECT canonical_match_id FROM match_retry_queue WHERE match_key=?
+        AND state='RESOLVED' AND url=? AND club_id=?""",(key(candidate),source.get('url'),club)).fetchone()
+    if not hit or not hit[0] or not re.fullmatch('[a-f0-9]{64}',source.get('sha256') or ''):
+        return None
+    mid=hit[0]
+    if roster(db,mid,club)!='COMPLETE':return None
+    meta=cf.metadata(db,mid)
+    scores=cf.score_fields(fixture['score'])
+    if (set(scores)!={'home_score','away_score'} or str(fixture['competition_id'])!=meta['competition_id']
+            or any(canon(meta[k+'_team'])!=fixture[k+'_team'] for k in ('home','away'))
+            or any(cf.value(db,mid,k)!=(v,'VERIFIED') for k,v in
+                   dict(scores,kickoff=cf.instant(fixture['kickoff'])).items())):return None
+    def signature(s):
+        return sorted(json.dumps([p.get(k) for k in ('shirt','name','role','entry','exit','status',
+                      'derived_minutes','reported_minutes')],sort_keys=True) for p in s['players'])
+    for raw,version in db.execute("SELECT payload_json,version_sha FROM live_sheets WHERE club_id=? AND match_id=? AND provider='Sky'",(club,mid)):
+        prior=json.loads(raw)
+        record=prior['source']
+        if (record['url']==source['url'] and record['sha256']==version and
+                record.get('directory_match_id')==candidate.get('catalog_provider_id') and
+                prior.get('match_id')==mid and signature(prior)==signature(sheet)):
+            return mid
+    return None

@@ -260,7 +260,7 @@ def run(args):
     own=next((s for s in sheets if s['club_id']==c['club_id']),None)
     if not own:raise IdentityError('REQUESTED_CLUB_NOT_ON_PARSED_SIDE')
     if not args.preflight:
-     accepted=pending.unchanged_pair(db,c,r,f)
+     accepted=pending.unchanged_pair(db,c,r,f) or pending.unchanged_verified_side(db,c,r,f,own)
      if accepted:
       result.update(status='UNCHANGED',match_id=accepted,reason='VERIFIED_PAIR_UNCHANGED')
       report['results'].append(result);continue

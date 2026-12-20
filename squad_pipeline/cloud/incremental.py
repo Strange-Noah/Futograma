@@ -106,6 +106,8 @@ def run(database,work,isolated=False,at=None):
     if settings.get('club_recovery'):
         from ops.cloud.automatic_club_backfill import after_daily
         recovery['verified_backfill']=after_daily(database,work,end.date().isoformat())
+        from ops.cloud.season_recovery import replay as recover_season
+        recovery['verified_backfill']['season']=recover_season(database,Path(work),end,recovery.get('calendar'))
         from ..club_duplicate import process
         recovery['verified_backfill']['source_associations']=process(database,end)
     if client.records or recovery:
