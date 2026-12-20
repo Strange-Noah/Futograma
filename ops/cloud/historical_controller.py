@@ -49,6 +49,22 @@ def workload_delta(previous,current):
     return result
 
 
+def catalogue_work(requests, indexed, parser):
+    for request,units in requests:
+        key=request.expected_ids['competition'],request.context['season']
+        if key not in indexed:
+            yield task('DISCOVER_SOURCE',request.url,[asdict(request),units,parser],
+                       priority=5,refs=[request.url]),request
+
+
+def allocation_work(previous, catalogues):
+    # Preview only. The actual queue is built again after admission, with fresh pairs.
+    work=dict(previous)
+    for item,_ in catalogues:
+        work[item['task_id']]=resume(item,previous)
+    return work.values()
+
+
 def attach_targets(item, material, request, targets, parser):
     """Keep fixture consumers when the same URL also proves season coverage."""
     key=item['task_id']
@@ -288,6 +304,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     checks={k:v for k,v in prior.get('checks',{}).items() if k in rows and not rows[k]['source_ready']}
     plans={}
     stage={}
+    stage.update(parser=[sha(Path(__file__).with_name('historical_'+s+'.py'))for s in ('bitmap','match_report','routes')],
+                 membership=sha(Path(__file__).with_name('historical_membership.py')))
     # Only resume a previously stopped provider when the policy or the evidence changes.
     persisted=prior.get('provider_hold')
     if persisted and persisted['policy']==sha(ROOT/'squad_pipeline/source_interface.py'):
@@ -339,6 +357,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                     [w['start'],w['end_exclusive'],*ids]):
                 sources.setdefault('national',{}).setdefault('seasons',[]).extend(nt.calendar_work(label,level,w['start'],w['end_exclusive']))
         addressable=linked_profiles(scan,profile_work)
+        budget_preview=allocation_work(q.tasks,catalogue_work(catalogues.requests(scan,matrix['units']),catalogues_by_key,stage['parser']))
     remaining_profiles=nt.due_profiles(addressable,prior_profiles,time.time())
     national_requests=nt.discover(sources.get('national',{}),sources)
     report_only=[u for u in national_requests if not u.startswith('extract:')]
@@ -349,7 +368,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     previous_reports={url:retry_record(r) for url,r in prior.get('reviewed_sources',{}).items()}
     report_urls.update(d['url'] for d in prior.get('calendar_children',[]))
     pending_reports={url for url in report_urls if request_due(previous_reports.get(url),time.time())}
-    slots=pool.distribute(q.tasks.values(),service.client.budget-1,waiting,remaining_profiles,pending_reports)
+    slots=pool.distribute(budget_preview,service.client.budget-1,waiting,remaining_profiles,pending_reports)
     if remaining_profiles and not stage.get('paused'):
         with closing(sqlite3.connect(candidate))as conn:
             # Put the nearest eligible unit first, sharing its profiles across dates.
@@ -457,8 +476,6 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 return Result('CONFLICT' if 'CONFLICT' in str(e) else 'BLOCKED',details=dict(reason=str(e)[:120]))
             finally:db.execute('RELEASE typed_task')
         return execute
-    stage.update(parser=[sha(Path(__file__).with_name('historical_'+s+'.py'))for s in ('bitmap','match_report','routes')],
-                 membership=sha(Path(__file__).with_name('historical_membership.py')))
     # Reconstruct handlers from current canonical entities even when the inventory is unchanged.
     dormant=q.tasks
     q.tasks={}
@@ -909,9 +926,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 'Verified team calendar',expected_ids=dict(team=native),context=dict(level=level,
                 start=min(w['start']for w in windows),cutoff=max(w['end_exclusive']for w in windows)),policy='LIVE_ALLOWED')
             offer(task('DISCOVER_SOURCE',req.url,[asdict(req),sorted(units)],priority=6 if level=='NATIONAL' else 4,refs=[req.url]),(req,[]))
-        for req,units in catalogues.requests(scan,matrix['units']):
-            if (req.expected_ids['competition'],req.context['season']) in catalogues_by_key:continue
-            offer(task('DISCOVER_SOURCE',req.url,[asdict(req),units,stage['parser']],priority=5,refs=[req.url]),(req,[]))
+        for item,req in catalogue_work(catalogues.requests(scan,matrix['units']),catalogues_by_key,stage['parser']):
+            offer(item,(req,[]))
     for item in pending:
         data=material.get(item['task_id'])
         if item['task_type']=='DISCOVER_SOURCE' and data:

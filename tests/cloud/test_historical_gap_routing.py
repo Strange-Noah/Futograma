@@ -112,3 +112,18 @@ class GapRouting(unittest.TestCase):
             self.assertEqual(list(result),['u'])
             self.assertEqual(result['u']['sql_unknown'],4)
             self.assertEqual(result['u']['by_route'],dict(REPLAY_TASK=2,DISCOVERY_ONLY=1,NO_MINUTE_ROUTE=1))
+
+    def test_new_competition_competes_before_profiles_consume_first_window(self):
+        from ops.cloud.historical_allocation import distribute
+        req=SourceRequest('FotMob','competition_history','https://www.fotmob.com/leagues/53/overview/ligue-1',
+                          'season',expected_ids={'competition':'53'},context={'season':'2024-2025'})
+        def plan(previous,index):
+            jobs=controller.catalogue_work([(req,['u'])],index,['parser'])
+            return distribute(controller.allocation_work(previous,jobs),11,9,{'1':[]},{'other'})
+        fresh=plan({},{})
+        self.assertEqual((fresh['routine'],fresh['total']),(3,11))
+        self.assertEqual(plan({},{('53','2024-2025'):True})['routine'],0)
+        item,_=next(controller.catalogue_work([(req,['u'])],{},['parser']))
+        prior={item['task_id']:dict(item,status='EXHAUSTED',attempts=3)}
+        self.assertEqual(plan(prior,{})['routine'],0)
+        self.assertEqual(prior[item['task_id']]['status'],'EXHAUSTED')
