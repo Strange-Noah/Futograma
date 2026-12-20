@@ -47,7 +47,7 @@ def match(db, fixture, club, *, names=None):
     return mid
 
 
-def compare_players(db, club, left, right):
+def compare_players(db, club, left, right, *, association=None):
     def indexed(sheet):
         require(sheet['complete_squad'] is True and sheet['complete_events'] is True
                 and not sheet.get('issues') and sheet['club_id']==club, 'SHEET_INCOMPLETE')
@@ -57,12 +57,30 @@ def compare_players(db, club, left, right):
                 and sum(p['status']=='STARTER' for p in rows)==11, 'SLOTS')
         return slots
     original,independent=indexed(left),indexed(right)
-    require(original.keys()==independent.keys(), 'BENCH_DIFFERENCE')
+    if association is not None:
+        # A source omitting unused substitutes can corroborate a fixture. It cannot
+        # certify the omitted people, an absence or a zero-minute appearance.
+        require(original.keys()<=independent.keys(),'BENCH_DIFFERENCE')
+        for k in sorted(independent.keys()-original.keys()):
+            p=independent[k]
+            require(k[1]=='bench' and p['status']=='UNUSED_SUBSTITUTE' and p['derived_minutes']==0,'MISSING_ACTIVE')
+            association.append(k)
+    else:
+        require(original.keys()==independent.keys(), 'BENCH_DIFFERENCE')
     for slot,item in original.items():
         other=independent[slot]
         require(item['status']==other['status'] and item['derived_minutes']==other['derived_minutes']
                 and item['derived_minutes'] is not None, 'PARTICIPATION')
-        require(lookup(db,club,item)==other['player_id'] and other['player_id'] is not None, 'IDENTITY')
+        person=lookup(db,club,item)
+        if person is None and association is not None:
+            from .identity_sources import key
+            require(len(item['name'].split())>=2 and key(item['name'])==key(other['name'])
+                    and len([p for p in independent.values() if key(p['name'])==key(item['name'])])==1
+                    and len([p for p in original.values() if key(p['name'])==key(item['name'])])==1,'IDENTITY')
+            # Same event, complete active roster, identical full name, role, shirt,
+            # status and clock. This creates no reusable player mapping.
+            person=other['player_id']
+        require(person==other['player_id'] and other['player_id'] is not None, 'IDENTITY')
     return len(original)
 
 
@@ -85,8 +103,9 @@ def verify(db,t,src,raw,*,names=None):
     sky=independent['source']
     require(sky['provider']=='Sky' and independent['match_id']==mid and
             re.fullmatch('[a-f0-9]{64}',sky['sha256']) and sky['sha256']!=src['sha256'], 'INDEPENDENT_SOURCE')
-    count=compare_players(db,club,original,independent)
-    return mid,dict(rule=RULE,club=club,match_id=mid,url=t['url'],sha256=src['sha256'],
+    omitted=[] if names is not None else None
+    count=compare_players(db,club,original,independent,association=omitted)
+    return mid,dict(rule=RULE,unused_not_listed=omitted,club=club,match_id=mid,url=t['url'],sha256=src['sha256'],
                     independent_sha256=sky['sha256'],slots=count,kickoff=f['kickoff'],
                     score=f['score'],competition=f['competition_id'],ordered=[f['home_team'],f['away_team']])
 

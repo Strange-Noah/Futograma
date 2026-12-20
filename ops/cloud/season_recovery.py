@@ -91,6 +91,14 @@ def bridge(db,club,p,z,mid):
     if source:return source
     pid=p['player_id']
     if not pid:return
+    if p.get('provider_key')=='fotmob:'+str(pid):
+        from .club_bound_identity import roster_identity
+        day=cf.value(db,mid,'kickoff')[0][:10]
+        if db.execute('select count(distinct player_id),min(player_id) from verified_name_aliases where source_name=?',
+                      (z['name'],)).fetchone()[:]==(1,pid):
+            sources=roster_identity(db,club,pid,str(pid),day)
+            if len(sources)>=2 and any(x.get('birth_date') for x in sources):
+                return dict(pid=pid,kind='UNIQUE_VERIFIED_ALIAS_ON_BOUND_SHEET',evidence=[x['source_sha256'] for x in sources])
     if len(z['name'].split())>=2 and key(z['name'])==key(p['name']) and lookup(db,club,p)==pid:
         return dict(pid=pid,kind='EXACT_STABLE_FULL_NAME',evidence=[p['provider_key']])
 
@@ -144,7 +152,9 @@ def directory(db,calendar,archive,links):
     return results
 
 # Ordered, exact club labels from independent catalog comparisons, never substrings.
-SPELLINGS=[{'atleticodemadrid','atleticomadrid'},{'fsvmainz05','mainz'},
+SPELLINGS=[{'milan','acmilan'},{'1fckoln','fckoln','cologne','koln'},{'celtadevigo','celtavigo'},
+           {'paderborn','scpaderborn07'},{'manchestercity','mancity'},{'paris','parisfc'},
+           {'lyon','olympiquelyonnais'},{'atleticodemadrid','atleticomadrid'},{'fsvmainz05','mainz'},
            {'fckoln','cologne','koln'},{'hamburgersv','hamburg'},
            {'deportivoacoruna','deportivolacoruna'},{'brightonandhovealbion','brightonhovealbion'},
            {'parissaintgermain','psg'},{'troyes','estactroyes'}]
@@ -243,7 +253,7 @@ def insert_side(db,mid,club,f,sheet,people,day):
         minutes+=row['minutes']
     return count,minutes
 
-def group(db,item,archive,scope,day):
+def group(db,item,archive,scope,day,index):
     from . import club_gap_review as gap,club_side_review as side
     from squad_pipeline import live_ingest as live
     from .club_bound_identity import known
@@ -277,16 +287,40 @@ def group(db,item,archive,scope,day):
                     (str(claim[k]['id'])==str(club))==(f[k+'_id']==club) for k in ('home','away'))
             and cf.instant(f['kickoff'])==cf.instant(claim['kickoff'])
             and str(f['competition_id'])==str(claim['competition_key']),'INDEPENDENT_HISTORY')
+    entry,origin=index[str(club),str(fid)]
+    require(entry['status']['finished'] and cf.instant(entry['status']['utcTime'])==cf.instant(f['kickoff'])
+            and str(entry['tournament']['leagueId'])==str(f['competition_id'])
+            and all(str(entry[k]['id'])==str(claim[k]['id']) for k in ('home','away')),'DIRECTORY_MATCH')
+    scores=cf.score_fields(f['score'])
+    require(all(entry[k]['score']==scores[k+'_score'] for k in ('home','away')) or
+            entry['status'].get('scoreStr','').replace(' ','')==f['score'],'DIRECTORY_SCORE')
     mids=side.registered_on(db,club,when)
     require(len(mids)<=1,'SAME_DAY_AMBIGUITY')
     if mids:
         mid=next(iter(mids))
+        if cf.value(db,mid,'match_status') in (('SCHEDULED','VERIFIED'),('NOT_STARTED','VERIFIED')):
+            meta=cf.metadata(db,mid)
+            require(cf.value(db,mid,'kickoff')==(cf.instant(f['kickoff']),'VERIFIED') and
+                    meta['competition_id']==str(f['competition_id']) and all(
+                    same(f[k+'_team'],canon(meta[k+'_team'])) and (f[k+'_id']==club)==
+                    (meta[k+'_team_id']=='club:'+str(club)) for k in ('home','away')),'SCHEDULED_SCOPE')
+            ev=dict(sheet['source'],independent=origin)
+            obs=dict(domain='CLUB',provider=t['provider'],provider_match_id=ev.get('directory_match_id') or t['url'],
+                home_key=meta['home_team_id'],away_key=meta['away_team_id'],competition_key=meta['competition_id'],
+                fields=dict(scores,kickoff=f['kickoff'],match_status='COMPLETED'),evidence=ev)
+            require(cf.reconcile(db,obs,create=False)['match_id']==mid,'SCHEDULED_ID')
         verified_fixture(db,mid,club,f)
         require(item.get('mid') in (None,mid) and t['canonical_match_id'] in (None,mid),'WRONG_FIXTURE')
         if cal.roster(db,mid,club)=='COMPLETE':return dict(state='PRESENT',mid=mid)
     else:
         require(not item.get('mid') and not t['canonical_match_id'] and (len(rows)>1 or claim['url'] in archive),'NOT_REGISTERED')
-        f=live.bind_fixture(db,f,src['url'])
+        # Provider IDs belong to the independently verified directory only.
+        directory_source=dict(provider='FotMob',provider_match_id=str(fid),
+            url='https://www.fotmob.com'+entry['pageUrl'],sha256=origin,acquired_at=archive[next(
+            u for u,(r,_) in archive.items() if r['sha256']==origin)][0]['response_timestamp'])
+        f=dict(f,provider_team_keys={k:str(entry[k]['id']) for k in ('home','away')},
+               source_evidence=[directory_source,*f['source_evidence']])
+        f=live.bind_fixture(db,f,directory_source['url'])
         mid=f['match_id']
         verified_fixture(db,mid,club,f)
     aux={}
@@ -310,6 +344,16 @@ def group(db,item,archive,scope,day):
     for z in sheet['players']:
         try:
             pid=resolved(db,club,z,when)
+            external=aux.get(slot(z))
+            if pid is None and external and len(z['name'].split())>=2 and key(external['name'])==key(z['name']):
+                pid=known(db,'FotMob',str(external['provider_player_id']))
+            if pid is None and external and extra:
+                candidate=known(db,'FotMob',str(external['provider_player_id']))
+                if candidate and any(slot(z) in x and resolved(db,club,x[slot(z)],when)==candidate and
+                        x[slot(z)]['provider_key'].startswith('https://torlytics.de/spieler/') for x in extra):
+                    # Independent provider IDs agree, including the role. Use their identity.
+                    z=dict(z,name=external['name'],provider_key='fotmob:'+str(external['provider_player_id']))
+                    pid=resolved(db,club,z,when)
             require(pid is not None,'NO_STABLE_PERSON')
             status=z['status']
             minute=z['derived_minutes']
@@ -318,7 +362,10 @@ def group(db,item,archive,scope,day):
             for others in extra:
                 peer=others.get(slot(z))
                 if not peer:continue
-                require(resolved(db,club,peer,when)==pid and peer['status']==status,'SECONDARY_PERSON')
+                linked=resolved(db,club,peer,when)
+                require((linked==pid or (linked is None and external and len(z['name'].split())>=2
+                        and key(peer['name'])==key(z['name'])==key(external['name']))) and
+                        peer['status']==status,'SECONDARY_PERSON')
                 votes.append(dict(status=status,minutes=peer['derived_minutes'],provider='DERIVED_CLOCK'))
             external=aux.get(slot(z))
             if external:
@@ -350,6 +397,146 @@ def group(db,item,archive,scope,day):
     certificate(db,'club-partial-v1',str(club)+'/'+mid,'PARTIAL',cf.digest(people),detail)
     return detail
 
+def team_directory(archive):
+    from squad_pipeline.international_fotmob import payload
+    result={}
+    def walk(x):
+        if isinstance(x,dict):
+            if 'pageUrl' in x and 'home' in x and 'away' in x:yield x
+            for y in x.values():yield from walk(y)
+        if isinstance(x,list):
+            for y in x:yield from walk(y)
+    for url,(rec,raw) in archive.items():
+        match=re.fullmatch(r'https://www[.]fotmob[.]com/teams/(\d+)/fixtures/[a-z0-9-]+',url)
+        if not match:continue
+        cid=match[1]
+        data=payload(raw.decode())['fallback']['team-'+cid]
+        require(str(data['details']['id'])==cid,'WRONG_CLUB')
+        for x in walk(data):
+            if cid not in (str(x['home']['id']),str(x['away']['id'])):continue
+            fid=str(x['id'])
+            require(x['pageUrl'].endswith('#'+fid),'FIXTURE_LINK')
+            result[cid,fid]=(x,rec['sha256'])
+    return result
+
+
+def cup(db,url,archive,index,scope,day):
+    from squad_pipeline.international_fotmob import payload,parse_public_club_match
+    from squad_pipeline.live_parse import COMP
+    from squad_pipeline.live_ingest import bind_fixture
+    from .club_side_review import registered_on
+    from .club_bound_identity import known
+    r,raw=archive[url]
+    fid=url.split('#')[-1]
+    [(cid,(entry,origin))]=[(c,v) for (c,k),v in index.items() if k==fid]
+    require('https://www.fotmob.com'+entry['pageUrl']==url,'DIRECTORY_MISMATCH')
+    club=int(cid)
+    g=payload(raw.decode())['general']
+    when=cf.instant(g['matchTimeUTCDate'])
+    start=when[:10]
+    require(start<=day and cf.instant(entry['status']['utcTime'])==when and entry['status']['finished'],'TIME')
+    claims=scope.get(fid,[])
+    fixture=dict(provider_match_id=fid,kickoff=when,home=entry['home'],away=entry['away'],
+                 competition_key=str(g.get('parentLeagueId') or g['leagueId']))
+    rec=dict(r,provider='FotMob',provider_match_id=fid,acquired_at=r['response_timestamp'],
+             directory_digest=origin,location='lineup and playerStats')
+    m=parse_public_club_match(raw.decode(),rec,fixture,claims)
+    score=cf.score_fields(m['score'])
+    require(m['duration_minutes']==90 and len(score)==2 and all(score[k+'_score']==entry[k]['score'] for k in ('home','away')),'SCORE')
+    label=m['competition_label']
+    comp=COMP.get(label)
+    if comp is None:
+        require(label=='FIFA Intercontinental Cup' and fixture['competition_key']=='10703'
+                and str(entry['tournament']['leagueId'])==fixture['competition_key'],'COMPETITION:'+str(label))
+        comp='FIFA_INTERCONTINENTAL_CUP'
+    require(not claims or all(str(x['competition_key'])==fixture['competition_key'] and
+            cf.instant(x['kickoff'])==when and all(str(x[k]['id'])==str(entry[k]['id']) for k in ('home','away')) for x in claims),'HISTORY_MISMATCH')
+    f=dict(match_id='FotMob:'+fid,competition_id=comp,competition=label,kickoff=when,scheduled_kickoff=when,
+           match_date=m['madrid_date'],match_state='COMPLETED',score=str(score['home_score'])+'-'+str(score['away_score']),
+           provider_team_keys={},source_team_names={},source_evidence=[rec])
+    for k in ('home','away'):
+        team=g[k+'Team']
+        f['source_team_names'][k]=team['name']
+        f[k+'_team']=canon(team['name'])
+        f[k+'_id']=club if str(team['id'])==cid else None
+        f['provider_team_keys'][k]=str(team['id'])
+    mids=registered_on(db,club,f['match_date'])
+    if mids:
+        [mid]=mids
+    else:
+        mid=bind_fixture(db,f,url)['match_id']
+    verified_fixture(db,mid,club,f)
+    [line]=[s for s in m['sheets'] if str(s['provider_team_id'])==cid]
+    people=[]
+    missing=[]
+    for obs in line['players']:
+        pid=known(db,'FotMob',str(obs['provider_player_id']))
+        status=obs['participation_status']
+        minute=obs['minutes']
+        if pid is None or status not in ('STARTER','SUBSTITUTE_USED','UNUSED_SUBSTITUTE') or minute is None:
+            missing.append([obs['name'],status,'PERSON' if pid is None else 'MINUTES_OR_STATUS'])
+            continue
+        person=dict(name=obs['name'],provider_key='fotmob:'+str(obs['provider_player_id']),player_id=pid,
+            role=obs['role'],status=status,reported_minutes=minute,derived_minutes=None,
+            shirt=obs['shirt'],json_path=obs['source_path'])
+        try:require(resolved(db,club,person,f['match_date'])==pid,'PERSON')
+        except ERRORS:
+            missing.append([obs['name'],status,'AFFILIATION'])
+            continue
+        people.append(person)
+    retain(db,r,raw)
+    sheet=dict(provider='FotMob',source=rec,club_id=club)
+    count,minutes=insert_side(db,mid,club,f,sheet,people,day)
+    result=dict(state='PARTIAL',mid=mid,club=club,day=f['match_date'],accepted=len(people),
+                 inserted=count,minutes=minutes,missing=missing,source=r['sha256'])
+    certificate(db,'club-partial-v1',str(club)+'/'+mid,'PARTIAL',cf.digest(people),result)
+    return result
+
+
+
+def align(db,calendar,index,links,archive):
+    """Compare exact ordered events. Retain catalog dates and defer material disagreements."""
+    out=directory(db,calendar,archive,links)
+    audit={}
+    for cid,team in calendar['clubs'].items():
+        club=int(cid)
+        covered=set()
+        events={fid:x for (c,fid),(x,h) in index.items() if c==cid and
+                calendar['first']<=x['status']['utcTime'][:10]<=calendar['as_of']}
+        for native,day,pair,competition,status in team['items']:
+            try:
+                item,_=links[club,native]
+                r,b=archive[item['url']]
+                check=cal.checked_result(item,r,b)
+                require([item['catalog_home'],item['catalog_away']]==pair and
+                        str(cal.SKY_LABELS[item['catalog_competition']])==competition,'CATALOG')
+                clock=cf.instant(check['kickoff'])
+                prior=team['details'].get(native,{})
+                require(not prior or (prior['status'] in ('FT','DISPUTED') and
+                        cf.instant(prior['kickoff'])==clock and prior['score']==check['score']),'PRIOR_HEADER')
+                [fid]=[k for k,x in events.items() if x['status']['finished'] and
+                    cf.instant(x['status']['utcTime'])==clock and
+                    str(x['tournament']['leagueId'])==competition and
+                    all(same(canon(x[side]['name']),pair[i]) and str(x[side]['score'])==check['score'][i]
+                        for i,side in enumerate(('home','away')))]
+                [mid]=[mid for mid, in db.execute("""select match_id from canonical_fixtures where domain='CLUB'
+                      and competition_key=? and ? in (home_key,away_key)""",(competition,'club:'+cid))
+                      if cf.value(db,mid,'kickoff')==(clock,'VERIFIED')]
+                m=cf.metadata(db,mid)
+                require(all(same(pair[i],canon(m[side+'_team'])) and
+                    cf.value(db,mid,side+'_score')==(int(check['score'][i]),'VERIFIED')
+                    for i,side in enumerate(('home','away'))),'ORDER_OR_SCORE')
+                require(fid not in covered,'DUPLICATE')
+                covered.add(fid)
+                team['details'][native]={**prior,**check,
+                    'reviewed_match':mid,'secondary':fid,'secondary_digest':index[cid,fid][1],'catalog_date':day,'kickoff':clock}
+            except ERRORS:continue
+        audit[cid]=dict(sky=len(team['items']),directory=len(events),exact=len(covered),
+            outside=[[k,x['status']['utcTime'][:10],x['tournament']['name'],x['status']['finished']]
+                     for k,x in events.items() if k not in covered])
+    return dict(headers=out,clubs=audit)
+
+
 def replay(database,work,at,calendar,*,pin=None):
     if pin is None:
         if not PIN.is_file():return {'status':'DISABLED'}
@@ -370,17 +557,27 @@ def replay(database,work,at,calendar,*,pin=None):
             db.execute('BEGIN IMMEDIATE')
             # Reported by immutable side and source key. No schedule changes.
             out=dict(status='CHECKED',digest=plan['digest'],groups=[])
-            out['D']=directory(db,calendar,archive,links) if calendar else {}
+            index=team_directory(archive)
             out['A']=legacy(db,plan['legacy'],archive,links)
             for item in plan['groups']:
                 db.execute('savepoint club_side')
                 try:
-                    result=group(db,item,archive,scope,at.date().isoformat())
+                    result=group(db,item,archive,scope,at.date().isoformat(),index)
                 except ERRORS as exc:
                     db.execute('rollback to club_side')
                     result=dict(state='HELD',reason=type(exc).__name__+':'+str(exc)[:150])
                 db.execute('release club_side')
                 out['groups'].append(dict(unit=item['unit'],**result))
+            for url in plan['cups']:
+                db.execute('savepoint cup_side')
+                try:
+                    result=cup(db,url,archive,index,scope,at.date().isoformat())
+                except ERRORS as exc:
+                    db.execute('rollback to cup_side')
+                    result=dict(state='HELD',reason=type(exc).__name__+':'+str(exc)[:150])
+                db.execute('release cup_side')
+                out['groups'].append(dict(unit=url.split('#')[-1],**result))
+            out['D']=align(db,calendar,index,links,archive) if calendar else {}
             keys=[r[0] for r in db.execute("select match_key,url from match_retry_queue where provider='Torlytics'") if r[1] in plan['duplicates']]
             out['B']=associate(db,keys,archive,at)
             if db.execute('pragma foreign_key_check').fetchone() or db.execute('pragma integrity_check').fetchone()[0]!='ok':

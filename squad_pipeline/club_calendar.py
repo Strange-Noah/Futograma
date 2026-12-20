@@ -287,6 +287,15 @@ def compare(db,calendar):
         today=[]
         verdicts={}
         for key,day,pair,competition,state in source['items']:
+            proof=source.get('details',{}).get(key,{})
+            reviewed=proof.get('reviewed_match')
+            aligned_external=bool(reviewed and reviewed in reg[cid] and proof.get('secondary') and
+                dates.get(reviewed) and dates[reviewed]==proof.get('kickoff') and
+                proof.get('catalog_date')==day and reg[cid][reviewed][2]==competition and
+                not links.get(key,set())-{reviewed} and proof.get('score'))
+            if aligned_external and state in ('FT','DISPUTED','STATUS_PENDING'):
+                day=dates[reviewed][:10]
+                state='FT'
             if state=='DISPUTED':
                 verdicts['Sky:'+key]=state
                 continue
@@ -296,11 +305,13 @@ def compare(db,calendar):
             if not bound and state in ('FT','STATUS_PENDING'):
                 mid=verified_calendar_match(reg[cid],day,competition,pair,source.get('times',{}).get(key),dates)
                 if mid:compared[key]=mid
+            if aligned_external:
+                mid=compared[key]=reviewed
             target=reg[cid].get(mid)
-            aligned=target and (target[1:]==[day,competition,pair] or
+            aligned=target and (aligned_external or target[1:]==[day,competition,pair] or
                       verified_calendar_match(reg[cid],day,competition,pair,source.get('times',{}).get(key),dates)==mid)
             detail=source.get('details',{}).get(key,{})
-            if aligned and detail.get('status')=='FT':
+            if aligned and (aligned_external or detail.get('status')=='FT'):
                 if detail.get('kickoff')!=dates.get(mid):
                     state='BINDING_CONFLICT'
                 elif detail.get('score'):
