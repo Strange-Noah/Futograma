@@ -498,7 +498,136 @@ def team_directory(archive):
     return result
 
 
-def cup(db,url,archive,index,scope,day):
+def match_feed(body):
+    """Decode one completed official match report from a hosted match page."""
+    text=body.decode().replace('\\"','"')
+    def section(name):
+        [hit]=re.finditer('"'+name+'":',text)
+        return json.JSONDecoder().raw_decode(text[hit.end():])[0]
+    return [section(k) for k in ('matchInfo','matchDetails','lineUp','substitute')]
+
+
+def official_clock(team,events):
+    """A listed substitute alone is not evidence of a zero. Require the
+    complete event ledger, formation and individual official match statistics."""
+    roster=team['player']
+    players={p['playerId']:p for p in roster}
+    require(len(players)==len(roster)>11 and all(players),'PARTICIPANTS')
+    start={pid for pid,p in players.items() if p['position']!='Substitute'}
+    require(len(start)==11,'STARTERS')
+    active=set(start)
+    on={pid:0 for pid in start}
+    off={}
+    for e in sorted(events,key=lambda z:z['timeMin']):
+        if e['contestantId']!=team['contestantId']:continue
+        i,o,t=e['playerOnId'],e['playerOffId'],e['timeMin']
+        require(i in players and i not in on and o in active and e['periodId'] in (1,2)
+                and type(t)==int and 0<t<=90,'EVENT')
+        active.remove(o)
+        active.add(i)
+        on[i]=off[o]=t
+    require(0<len(off)<=5 and len(active)==11,'EVENT_TOTAL')
+    out={}
+    for pid,p in players.items():
+        num=str(p['shirtNumber'])
+        require(num.isdigit() and num not in out,'DUPLICATE_SHIRT')
+        stats=[int(x['value']) for x in p['stat'] if x['type']=='minsPlayed']
+        if pid not in on:
+            require(p['position']=='Substitute' and not p['substitution'] and stats in ([],[0])
+                    and any(x['type']=='formationPlace' and str(x['value'])=='0' for x in p['stat'])
+                    and not p.get('goals') and not p.get('cards'),'UNCONFIRMED_BENCH')
+            status='UNUSED_SUBSTITUTE'
+            minutes=0
+        else:
+            status='STARTER' if pid in start else 'SUBSTITUTE_USED'
+            minutes=off.get(pid,90)-on[pid]
+            require(len(stats)==1 and abs(stats[0]-minutes)<=1,'OFFICIAL_MINUTES')
+        out[num]=(p,status,minutes)
+    require(sum(x[2] for x in out.values())==990,'TEAM_MINUTES')
+    return out
+
+
+def verify_official(info,finished,rosters,events,f,line,club):
+    require(info['postMatch']=='1' and info['numberOfPeriods']==2 and info['periodLength']==45 and
+            finished['matchStatus']=='Played' and len(finished['period'])==2,'NOT_FINAL')
+    require(cf.instant(info['date']+'T'+info['time'])==cf.instant(f['kickoff']) and
+            info['competition']['name']==f['competition'],'FIXTURE')
+    teams={t['position']:t for t in info['contestant']}
+    score=cf.score_fields(f['score'])
+    for side in ('home','away'):
+        team=teams[side]
+        require(canon(f['source_team_names'][side]) in {canon(team[k]) for k in ('name','officialName')}
+                and finished['scores']['ft'][side]==score[side+'_score'],'ORDER_OR_SCORE')
+    [side]=[k for k in ('home','away') if f[k+'_id']==club]
+    [team]=[t for t in rosters if t['contestantId']==teams[side]['id']]
+    clock=official_clock(team,events)
+    require(line['complete_squad'] and len(line['players'])==len(clock) and
+            set(clock)=={str(x['shirt']) for x in line['players']},'ROSTER')
+    for z in line['players']:
+        person,status,minutes=clock[str(z['shirt'])]
+        require((z['role']=='starters')==(status=='STARTER'),'ROLE')
+        if z['participation_status']=='BENCH_PARTICIPATION_UNKNOWN':
+            require(status=='UNUSED_SUBSTITUTE' and z['minutes'] is None and
+                    key(z['name'])==key(person['firstName']+' '+person['lastName']),'BENCH_PERSON')
+        else:
+            require((z['participation_status'],z['minutes'])==(status,minutes),'WORKLOAD')
+            # Existing stable entities stay with their provider. Match-specific
+            # agreement, including exact shirt, role, minutes and name tokens.
+            labels={key(person[k]) for k in ('matchName','firstName','lastName','shortFirstName','shortLastName') if person.get(k)}
+            tokens=[key(w) for w in z['name'].split()]
+            require(key(z['name']) in labels or (len(tokens)>=2 and
+                    tokens[-1] in {key(word) for k in ('lastName','shortLastName','matchName') for word in (person.get(k) or '').split()}
+                    and tokens[0][:1] in {key(w)[:1] for k in ('firstName','shortFirstName','matchName') for w in (person.get(k) or '').split()}),'LINEUP_NAME')
+    return clock
+
+
+def cup_support(archive,f,line,club):
+    candidates=[]
+    problems=[]
+    for url,(rec,raw) in archive.items():
+        if not url.startswith('https://www.psg.fr/en/matches/') or f['match_date'] not in url:continue
+        try:
+            require(hashlib.sha256(raw).hexdigest()==rec['sha256'] and rec['transport_mode']=='REAL_HTTP','DIGEST')
+            parts=match_feed(raw)
+            clock=verify_official(*parts,f,line,club)
+            candidates.append((rec,raw,clock,parts[0]['id']))
+        except ERRORS as exc:problems.append(str(exc)[:90])
+    if len(candidates)==1 and not problems:return candidates[0],None
+    return None,problems or ['NO_UNIQUE_OFFICIAL_REPORT']
+
+
+def close_cup(db,mid,club,sheet,people,fid,when,at):
+    from squad_pipeline.live_ingest import now
+    src=sheet['source']
+    prior=db.execute("select 1 from live_sheets where match_id=? and club_id=?",(mid,club)).fetchone()
+    if not prior:
+        verified=dict(sheet,players=people,match_id=mid,complete_squad=True,complete_events=True,issues=[])
+        stamp=now()
+        db.execute('insert into live_sheets values(?,?,?,?,?,?)',
+                   (club,mid,sheet['provider'],src['sha256'],cf.encoded(verified),stamp))
+        db.execute('insert or ignore into live_documents values(?,?,?,?,?,?,?)',
+                   (src['url'],club,mid,sheet['provider'],src['sha256'],stamp,cf.encoded(src)))
+    require(cal.roster(db,mid,club)=='COMPLETE','CUP_READBACK')
+    for row in db.execute("""select * from match_retry_queue where state!='RESOLVED' and club_id=?
+            and match_date=? and provider='FotMob' and url=? and last_error='ValueError:NO_VERIFIED_PRIMARY_SHEET'""",
+            (club,when,src['url'])).fetchall():
+        t=dict(row)
+        c=json.loads(t['candidate_json'])
+        require(c['task_kind']=='CLUB_CROSSCHECK' and c['provider']=='FotMob' and c['club_id']==club and
+                c['url']==src['url'] and str(c['provider_match_id'])==str(t['provider_match_id'])==fid and
+                c['date']==when and dup.key(c)==t['match_key'] and t['canonical_match_id'] in (None,mid),'TASK')
+        proof=dict(rule='OFFICIAL_EVENT_LEDGER_AND_NATIVE_STATS',match_id=mid,source=src['sha256'],
+                   official=src['official'],count=len(people))
+        db.execute('insert or ignore into canonical_revalidation_events values(?,?,?,?,?,?,?)',
+               (cf.digest([t['match_key'],proof]),'match_retry_queue',t['match_key'],t['failure_classification'],
+                'RESOLVED','VERIFIED_OFFICIAL_CROSSCHECK',cf.encoded(proof)))
+        result=db.execute("""update match_retry_queue set state='RESOLVED',canonical_match_id=?,resolved_at=?,
+             next_retry_at=NULL,escalation_status='RESOLVED' where match_key=? and state=? and evidence_json=?""",
+             (mid,at,t['match_key'],t['state'],t['evidence_json']))
+        require(result.rowcount==1,'STALE')
+
+
+def cup(db,url,archive,index,scope,day,at):
     from squad_pipeline.international_fotmob import payload,parse_public_club_match
     from squad_pipeline.live_parse import COMP
     from squad_pipeline.live_ingest import bind_fixture
@@ -547,11 +676,21 @@ def cup(db,url,archive,index,scope,day):
     [line]=[s for s in m['sheets'] if str(s['provider_team_id'])==cid]
     people=[]
     missing=[]
+    support,diagnostic=cup_support(archive,f,line,club)
+    if support:
+        record,official_body,clock,official_id=support
+        retain(db,record,official_body)
+        rec['official']=dict(url=record['url'],sha256=record['sha256'],acquired_at=record['response_timestamp'],
+                             match_id=official_id,scope='FT_LINEUP_PLAYER_STATS_AND_SUBSTITUTIONS')
     for obs in line['players']:
         pid=known(db,'FotMob',str(obs['provider_player_id']))
         status=obs['participation_status']
         minute=obs['minutes']
-        if pid is None and status in ('STARTER','SUBSTITUTE_USED') and minute is not None:
+        derived=None
+        if support:
+            _,status,derived=clock[str(obs['shirt'])]
+            if minute is None:minute=derived
+        if pid is None and (status in ('STARTER','SUBSTITUTE_USED') or (support and status=='UNUSED_SUBSTITUTE')) and minute is not None:
             # Only a real native lineup and explicit matching player-stat record
             # can establish a new, provider-local entity. No transfer inference.
             from squad_pipeline.source_player_registration import register
@@ -562,7 +701,8 @@ def cup(db,url,archive,index,scope,day):
                 require(str(stat.get('id'))==native and str(stat.get('teamId'))==cid
                         and key(stat.get('name'))==key(obs['name']) and len(obs['name'].split())>=2
                         and str(stat.get('shirtNumber'))==str(obs['shirt'])
-                        and obs['verification_status']=='PROVIDER_ID_AND_MATCH_VERIFIED','PLAYER_STAT')
+                        and (obs['verification_status']=='PROVIDER_ID_AND_MATCH_VERIFIED' or
+                             (support and status=='UNUSED_SUBSTITUTE' and minute==0)),'PLAYER_STAT')
                 require(not db.execute('select 1 from validation_player_aliases where provider_key=?',
                         ('fotmob:'+native,)).fetchone(),'PRIOR_ALIAS')
                 pid=register(db,club,dict(provider_key='fotmob:'+native,name=obs['name'],
@@ -578,7 +718,7 @@ def cup(db,url,archive,index,scope,day):
             missing.append([obs['name'],status,'PERSON' if pid is None else 'MINUTES_OR_STATUS'])
             continue
         person=dict(name=obs['name'],provider_key='fotmob:'+str(obs['provider_player_id']),player_id=pid,
-            role=obs['role'],status=status,reported_minutes=minute,derived_minutes=None,
+            role=obs['role'],status=status,reported_minutes=obs['minutes'],derived_minutes=derived,
             shirt=obs['shirt'],json_path=obs['source_path'])
         try:require(resolved(db,club,person,f['match_date'])==pid,'PERSON')
         except ERRORS:
@@ -588,7 +728,13 @@ def cup(db,url,archive,index,scope,day):
     retain(db,r,raw)
     sheet=dict(provider='FotMob',source=rec,club_id=club)
     count,minutes=insert_side(db,mid,club,f,sheet,people,day)
-    result=dict(state='PARTIAL',mid=mid,club=club,day=f['match_date'],accepted=len(people),
+    if support and not missing:
+        close_cup(db,mid,club,sheet,people,fid,f['match_date'],at)
+        result=dict(state='COMPLETE',mid=mid,club=club,day=f['match_date'],accepted=len(people),
+                    inserted=count,minutes=minutes,missing=[],source=rec['sha256'],official=rec['official'])
+        certificate(db,'club-full-v1',str(club)+'/'+mid,'COMPLETE',cf.digest(people),result)
+        return result
+    result=dict(state='PARTIAL',mid=mid,club=club,day=f['match_date'],accepted=len(people),official_review=diagnostic,
                  inserted=count,minutes=minutes,missing=missing,source=r['sha256'])
     certificate(db,'club-partial-v1',str(club)+'/'+mid,'PARTIAL',cf.digest(people),result)
     return result
@@ -871,7 +1017,7 @@ def replay(database,work,at,calendar,*,pin=None):
     if pin is None:
         if not PIN.is_file():return {'status':'DISABLED'}
         pin=json.loads(PIN.read_text())
-    key=cf.digest([pin,auto.PIN.read_text(),'club-recovery-005-v3'])
+    key=cf.digest([pin,auto.PIN.read_text(),'club-recovery-005-v4'])
     with closing(sqlite3.connect(database)) as db:
         db.row_factory=sqlite3.Row
         if cf.exists(db,'club_source_checks'):
@@ -911,7 +1057,7 @@ def replay(database,work,at,calendar,*,pin=None):
             for url in plan['cups']:
                 db.execute('savepoint cup_side')
                 try:
-                    result=cup(db,url,archive,index,scope,at.date().isoformat())
+                    result=cup(db,url,archive,index,scope,at.date().isoformat(),at.isoformat())
                 except ERRORS as exc:
                     db.execute('rollback to cup_side')
                     result=dict(state='HELD',reason=type(exc).__name__+':'+str(exc)[:150])

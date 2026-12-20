@@ -133,3 +133,21 @@ class RecoveryTests(unittest.TestCase):
             self.assertIsNone(sr.registered_slot(db,1,p,other))
         db.execute("insert into validation_player_aliases values('pl-registered:1:def',-2,?)",(doc,))
         self.assertIsNone(sr.registered_slot(db,1,p,z))
+
+    def test_final_clock_requires_live_substitution_and_explicit_bench(self):
+        people=[dict(playerId=str(i),shirtNumber=i,position='Defender' if i<=11 else 'Substitute',
+                     substitution=[],stat=[dict(type='minsPlayed',value=str(m))] if m else
+                     [dict(type='formationPlace',value='0')]) for i,m in enumerate([60]+[90]*10+[30,0],1)]
+        team=dict(contestantId='c',player=people)
+        swap=dict(contestantId='c',playerOnId='12',playerOffId='1',periodId=2,timeMin=60)
+        summary=sr.official_clock(team,[swap])
+        self.assertEqual(summary['12'][1:],('SUBSTITUTE_USED',30))
+        self.assertEqual(summary['13'][1:],('UNUSED_SUBSTITUTE',0))
+        with self.assertRaises(ValueError):sr.official_clock(team,[swap,swap])
+        with self.assertRaises(ValueError):sr.official_clock(team,[])
+        people[-1]['stat']=[]
+        with self.assertRaises(ValueError):sr.official_clock(team,[swap])
+
+    def test_ambiguous_embedded_feed_is_rejected(self):
+        with self.assertRaises(ValueError):
+            sr.match_feed(b'{"matchInfo":{},"matchInfo":{}}')
