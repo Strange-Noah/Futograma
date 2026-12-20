@@ -61,3 +61,28 @@ class RecoveryTests(unittest.TestCase):
     def test_new_conflict_never_ignored(self):
         self.assertIsNone(pending_matches.unchanged_verified_side(
             None,{'provider':'Sky'},{},{},{'complete_squad':True,'complete_events':True,'issues':['OVERLAP']}))
+
+    def test_association_allows_only_omission_of_confirmed_unused_subs(self):
+        from squad_pipeline import club_duplicate as du
+        people=[dict(shirt=i,role='starters' if i<12 else 'bench',status='STARTER' if i<12 else 'UNUSED_SUBSTITUTE',
+                     derived_minutes=90 if i<12 else 0,player_id=i,name='Test Player '+str(i)) for i in range(1,14)]
+        left=dict(players=people[:-1],complete_events=True,complete_squad=True,club_id=42)
+        right=dict(left,players=people)
+        omissions=[]
+        with patch.object(du,'lookup',lambda db,c,p:p['player_id']):
+            with self.assertRaises(ValueError):du.compare_players(None,42,left,right)
+            self.assertEqual(du.compare_players(None,42,left,right,association=omissions),12)
+            self.assertEqual(omissions,[('13','bench')])
+            people[-1].update(status='SUBSTITUTE_USED',derived_minutes=1)
+            with self.assertRaises(ValueError):du.compare_players(None,42,left,right,association=[])
+
+    def test_calendar_dependency_change(self):
+        row=['10','2026-09-01',['one','two'],'1','STATUS_PENDING']
+        team={'items':[row],'details':{}}
+        stored={'1':{'10':[row[:4],dict(status='FT',sha256='old')]}}
+        team['details']['10']=dict(sha256='new')
+        sr.replay_calendar(dict(clubs={'1':team}),stored)
+        self.assertEqual(row[-1],'STATUS_PENDING')
+        team['details'].clear()
+        sr.replay_calendar(dict(clubs={'1':team}),stored)
+        self.assertEqual(row[-1],'FT')

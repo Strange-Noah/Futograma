@@ -352,7 +352,7 @@ def group(db,item,archive,scope,day,index):
                 if candidate and any(slot(z) in x and resolved(db,club,x[slot(z)],when)==candidate and
                         x[slot(z)]['provider_key'].startswith('https://torlytics.de/spieler/') for x in extra):
                     # Independent provider IDs agree, including the role. Use their identity.
-                    z=dict(z,name=external['name'],provider_key='fotmob:'+str(external['provider_player_id']))
+                    z=dict(z,identity_basis=[external['provider_player_id'],extra[0][slot(z)]['provider_key']],provider_key='fotmob:'+str(external['provider_player_id']))
                     pid=resolved(db,club,z,when)
             require(pid is not None,'NO_STABLE_PERSON')
             status=z['status']
@@ -392,9 +392,26 @@ def group(db,item,archive,scope,day,index):
         hashes=[x[3]['sha256'] for x in rows],missing=missing)
     for _,_,_,r,b in rows:retain(db,r,b)
     inserted,total=insert_side(db,mid,club,f,sheet,people,day)
-    detail=dict(state='PARTIAL',mid=mid,club=club,day=when,missing=missing,accepted=len(people),
+    complete=(not missing and support and extra and len(people)==len(aux)==len(primary)
+              and all(set(x)==primary for x in extra) and sheet['provider']=='Sky')
+    if complete:
+        require(not db.execute('select 1 from live_sheets where club_id=? and match_id=?',(club,mid)).fetchone(),
+                'EXISTING_SHEET')
+        verified=dict(sheet,players=people,match_id=mid)
+        stamp=live.now()
+        db.execute('insert into live_sheets values(?,?,?,?,?,?)',
+                   (club,mid,'Sky',src['sha256'],cf.encoded(verified),stamp))
+        db.execute('insert or ignore into live_documents values(?,?,?,?,?,?,?)',
+                   (src['url'],club,mid,'Sky',src['sha256'],stamp,cf.encoded(sheet['source'])))
+        db.execute("insert or ignore into validation_match_aliases values(?,?,'LIVE_PUBLIC_PROVIDER_BINDING')",
+                   ('url:'+src['url'],mid))
+        require(cal.roster(db,mid,club)=='COMPLETE','READBACK')
+    detail=dict(state='COMPLETE' if complete else 'PARTIAL',mid=mid,club=club,day=when,missing=missing,accepted=len(people),
                 inserted=inserted,minutes=total,source=sheet['source'],detail_error=problem)
-    certificate(db,'club-partial-v1',str(club)+'/'+mid,'PARTIAL',cf.digest(people),detail)
+    detail['primary']=[dict(z,player_id=next((p['player_id'] for p in people if slot(p)==slot(z)),None))
+                       for z in sheet['players']]
+    certificate(db,'club-full-v1' if complete else 'club-partial-v1',str(club)+'/'+mid,detail['state'],cf.digest(people),detail)
+    detail.pop('primary')
     return detail
 
 def team_directory(archive):
@@ -494,6 +511,49 @@ def cup(db,url,archive,index,scope,day):
 
 
 
+def compare_index(db,calendar,index):
+    """Second catalog comparison, including competitions missing from the primary catalog."""
+    aliases={'8924':'DFL_SUPERCUP','134':'141','10703':'FIFA_INTERCONTINENTAL_CUP'}
+    lookup=defaultdict(list)
+    for mid,h,a,c in db.execute("select match_id,home_key,away_key,competition_key from canonical_fixtures where domain='CLUB'"):
+        instant,state=cf.value(db,mid,'kickoff')
+        if state!='VERIFIED':continue
+        for t in (h,a):
+            if t.startswith('club:'):
+                lookup[t[5:],str(c),instant].append((mid,h,a))
+    out={}
+    for cid in calendar['clubs']:
+        seen=set()
+        rows={}
+        excluded=[]
+        for (team,fid),(x,digest) in index.items():
+            if team!=cid:continue
+            time=cf.instant(x['status']['utcTime'])
+            if not calendar['first']<=time[:10]<=calendar['as_of']:continue
+            league=str(x['tournament']['leagueId'])
+            if league=='489':
+                excluded.append(fid)
+                continue
+            comp=aliases.get(league,league)
+            try:
+                require(x['status']['finished'] and not x['status'].get('cancelled'),'NOT_FINAL')
+                [(mid,h,a)]=lookup[cid,comp,time]
+                require(mid not in seen,'DUPLICATE')
+                m=cf.metadata(db,mid)
+                require(all((str(x[k]['id'])==cid)==(t=='club:'+cid) and
+                        same(canon(x[k]['name']),canon(m[k+'_team'])) for k,t in [('home',h),('away',a)]),
+                        'ORDERED_NAMES')
+                scores=cf.score_fields(x['status']['scoreStr'])
+                require(len(scores)==2 and all(cf.value(db,mid,k)==(v,'VERIFIED') for k,v in scores.items()),'SCORE')
+                seen.add(mid)
+                rows[fid]=[mid,cal.roster(db,mid,int(cid))]
+            except ERRORS as err:
+                rows[fid]=[None,str(err)[:65],time,comp,x['home']['name'],x['away']['name'],
+                    [cf.metadata(db,z)[k+'_team'] for z,_,_ in lookup[cid,comp,time] for k in ('home','away')]]
+        out[cid]=dict(count=len(rows),matched=len(seen),excluded=excluded,rows=rows)
+    return out
+
+
 def align(db,calendar,index,links,archive):
     """Compare exact ordered events. Retain catalog dates and defer material disagreements."""
     out=directory(db,calendar,archive,links)
@@ -534,13 +594,85 @@ def align(db,calendar,index,links,archive):
         audit[cid]=dict(sky=len(team['items']),directory=len(events),exact=len(covered),
             outside=[[k,x['status']['utcTime'][:10],x['tournament']['name'],x['status']['finished']]
                      for k,x in events.items() if k not in covered])
-    return dict(headers=out,clubs=audit)
+    return dict(headers=out,clubs=audit,second=compare_index(db,calendar,index))
+
+
+def exact_prior(db,archive,at):
+    from squad_pipeline import pending_matches as pending
+    results=[]
+    for row in db.execute("""select * from match_retry_queue where provider='Sky' and state!='RESOLVED'
+                              and last_error like 'IdentityError:%'""").fetchall():
+        t=dict(row)
+        try:
+            candidate=json.loads(t['candidate_json'])
+            require(candidate['url']==t['url'] and t['match_key']==dup.key(candidate),'KEY')
+            rec,body=evidence(db,t,archive)
+            require(rec['transport_mode']=='REAL_HTTP' and rec['http_status']==200 and rec['url']==t['url'],'SCOPE')
+            f,ss=sky_detail(body.decode(),dict(rec,catalog_candidate=candidate))
+            club=t['club_id']
+            [sheet]=[s for s in ss if s['club_id']==club]
+            [mid]=auto.registered_on(db,club,t['match_date'])
+            require(f['match_date']==t['match_date'] and t['canonical_match_id'] in (None,mid),'FIXTURE')
+            verified_fixture(db,mid,club,f)
+            require(pending.unchanged_verified_side(db,candidate,rec,f,sheet,reviewed_mid=mid)==mid,'SIGNATURE')
+            retain(db,rec,body)
+            proof=dict(rule='ACCEPTED_IDENTICAL_TEAM_SHEET',match_id=mid,source=rec['sha256'],url=t['url'])
+            db.execute("insert or ignore into canonical_revalidation_events values(?,?,?,?,?,?,?)",
+                       (cf.digest([t['match_key'],proof]),'match_retry_queue',t['match_key'],t['failure_classification'],
+                        'RESOLVED','VERIFIED_PRIOR_SHEET',cf.encoded(proof)))
+            db.execute("""update match_retry_queue set state='RESOLVED',canonical_match_id=?,resolved_at=?,
+                       next_retry_at=NULL,escalation_status='RESOLVED' where match_key=? and state=?""",
+                       (mid,at.isoformat(),t['match_key'],t['state']))
+            results.append([t['match_key'],mid])
+        except ERRORS:continue
+    return results
+
+
+def dependency(db,scope):
+    """Invalidate closed and held work when facts, identities, inputs or rules change."""
+    def rows(sql,args=()):return [tuple(r) for r in db.execute(sql,args)]
+    identity=cf.digest([rows('select * from '+t+' order by rowid') for t in
+                        ('verified_identity_links','verified_name_aliases','player_affiliations')])
+    evidence=[]
+    for club,native,mid in scope['legacy']:
+        sig=old.fingerprint(db,club,mid)
+        evidence.append((sig,old.certified(db,str(club),native,mid)))
+    inputs=[]
+    for club,day in scope['dates']:
+        ids=sorted(auto.registered_on(db,club,day))
+        inputs.append([club,day,rows("""select match_key,state,canonical_match_id,evidence_json,candidate_json
+            from match_retry_queue where club_id=? and match_date=? order by 1""",(club,day)),
+            [[m,cf.metadata(db,m),rows('select * from player_match_minutes where match_id=? order by player_id',(m,)),
+              rows('select version_sha from live_sheets where match_id=? order by 1',(m,))] for m in ids]])
+    return cf.digest([identity,evidence,inputs,scope])
+
+
+def replay_calendar(calendar,stored):
+    if not calendar:return
+    for cid,team in calendar['clubs'].items():
+        for row in team['items']:
+            entry=stored.get(cid,{}).get(row[0])
+            if not entry or entry[0]!=row[:4]:continue
+            current=team['details'].get(row[0],{})
+            if current.get('sha256') and current['sha256']!=entry[1].get('sha256'):continue
+            team['details'][row[0]]=entry[1]
+            if row[-1]=='STATUS_PENDING':row[-1]=entry[1]['status']
 
 
 def replay(database,work,at,calendar,*,pin=None):
     if pin is None:
         if not PIN.is_file():return {'status':'DISABLED'}
         pin=json.loads(PIN.read_text())
+    key=cf.digest([pin,auto.PIN.read_text(),'club-recovery-005-v1'])
+    with closing(sqlite3.connect(database)) as db:
+        db.row_factory=sqlite3.Row
+        if cf.exists(db,'club_source_checks'):
+            hit=db.execute("select signature,detail from club_source_checks where scope=? and unit='_scope'",(key,)).fetchone()
+            if hit:
+                saved=json.loads(hit[1])
+                if dependency(db,saved)==hit[0]:
+                    replay_calendar(calendar,saved['details'])
+                    return dict(status='UNCHANGED',digest=pin['sha256'],groups=[],review_run=saved['run'])
     try:
         plan,path=auto.download(pin,work,scope=SCOPE)
         archive,links=bundle(path)
@@ -580,6 +712,18 @@ def replay(database,work,at,calendar,*,pin=None):
             out['D']=align(db,calendar,index,links,archive) if calendar else {}
             keys=[r[0] for r in db.execute("select match_key,url from match_retry_queue where provider='Torlytics'") if r[1] in plan['duplicates']]
             out['B']=associate(db,keys,archive,at)
+            out['identical']=exact_prior(db,archive,at)
+            dates={(x['club'],x['day']) for x in plan['groups']}
+            dates.update((int(cid),v[0]['status']['utcTime'][:10]) for (cid,fid),v in index.items()
+                         if any(url.endswith('#'+fid) for url in plan['cups']))
+            dates.update((c,d) for c,d,u in db.execute('select club_id,match_date,url from match_retry_queue')
+                         if u in plan['duplicates'])
+            dates.update((r[0],r[1]) for r in db.execute("select club_id,match_date from match_retry_queue where provider='Sky' and last_error like 'IdentityError:%'"))
+            details={cid:{row[0]:[row[:4],team['details'][row[0]]] for row in team['items']
+                         if team['details'].get(row[0],{}).get('status') in ('FT','DISPUTED')}
+                     for cid,team in (calendar or {}).get('clubs',{}).items()}
+            saved=dict(dates=sorted(dates),legacy=plan['legacy'],details=details,run=os.environ['GITHUB_RUN_ID'])
+            certificate(db,key,'_scope','REVIEWED',dependency(db,saved),saved)
             if db.execute('pragma foreign_key_check').fetchone() or db.execute('pragma integrity_check').fetchone()[0]!='ok':
                 raise RuntimeError('RECOVERY_INTEGRITY')
         return out

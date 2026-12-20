@@ -138,7 +138,7 @@ def unchanged_pair(db, candidate, source, fixture):
                  (row[0],proof['club'])).fetchone()[0]
     return row[0] if n and n==sum(proof['squad'].values()) else None
 
-def unchanged_verified_side(db,candidate,source,fixture,sheet):
+def unchanged_verified_side(db,candidate,source,fixture,sheet,*,reviewed_mid=None):
     """Retain a prior exact decision only when every typed input still agrees."""
     if candidate.get('provider')!='Sky' or not sheet.get('complete_squad') or sheet.get('issues') or not sheet.get('complete_events'):
         return None
@@ -150,6 +150,7 @@ def unchanged_verified_side(db,candidate,source,fixture,sheet):
     club=candidate['club_id']
     hit=db.execute("""SELECT canonical_match_id FROM match_retry_queue WHERE match_key=?
         AND state='RESOLVED' AND url=? AND club_id=?""",(key(candidate),source.get('url'),club)).fetchone()
+    if reviewed_mid and not hit:hit=(reviewed_mid,)
     if not hit or not hit[0] or not re.fullmatch('[a-f0-9]{64}',source.get('sha256') or ''):
         return None
     mid=hit[0]

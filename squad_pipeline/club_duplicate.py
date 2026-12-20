@@ -96,10 +96,27 @@ def verify(db,t,src,raw,*,names=None):
     f,sheets=torly_detail(raw.decode(),src)
     require(f['match_date']==candidate['date']==t['match_date'], 'DATE')
     mid=match(db,f,club,names=names)
-    require(t['canonical_match_id'] in (None,mid) and roster(db,mid,club)=='COMPLETE', 'SIDE_NOT_VERIFIED')
+    state=roster(db,mid,club)
+    require(t['canonical_match_id'] in (None,mid) and (state=='COMPLETE' or (names and state=='PARTIAL')), 'SIDE_NOT_VERIFIED')
     [original]=[s for s in sheets if s['club_id']==club]
-    [independent]=[json.loads(r[0]) for r in db.execute(
-        "SELECT payload_json FROM live_sheets WHERE club_id=? AND match_id=? AND provider='Sky'",(club,mid))]
+    if state=='PARTIAL':
+        [saved]=db.execute("""select detail from club_source_checks where scope='club-partial-v1' and unit=?
+                         and state='PARTIAL'""",(str(club)+'/'+mid,)).fetchall()
+        detail=json.loads(saved[0])
+        require(detail['mid']==mid and detail['club']==club and detail['source']['provider']=='Sky','PARTIAL_SCOPE')
+        independent=dict(match_id=mid,club_id=club,source=detail['source'],players=detail['primary'],
+                         complete_squad=True,complete_events=True)
+        require(src['sha256'] in detail['source']['crosscheck']['hashes'],'CHANGED_SOURCE')
+        for p in independent['players']:
+            if p['player_id'] is None:
+                require(p['status']=='UNUSED_SUBSTITUTE' and p['role']=='bench','ACTIVE_PLAYER_MISSING')
+                continue
+            row=db.execute('select participation_status,minutes from player_match_minutes where match_id=? and club_id=? and player_id=?',
+                           (mid,club,p['player_id'])).fetchone()
+            require(row and row[:]==(p['status'],p['derived_minutes']),'PARTIAL_FACT')
+    else:
+        [independent]=[json.loads(r[0]) for r in db.execute(
+            "SELECT payload_json FROM live_sheets WHERE club_id=? AND match_id=? AND provider='Sky'",(club,mid))]
     sky=independent['source']
     require(sky['provider']=='Sky' and independent['match_id']==mid and
             re.fullmatch('[a-f0-9]{64}',sky['sha256']) and sky['sha256']!=src['sha256'], 'INDEPENDENT_SOURCE')
