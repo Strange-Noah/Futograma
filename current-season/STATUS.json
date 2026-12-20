@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-20T17:31:12+08:00",
+  "updated_at": "2026-12-20T17:37:44+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "CUR-20261220-003",
-  "next_task": "CUR-20261220-003",
+  "business_task": "CUR-20261220-004",
+  "next_task": "CUR-20261220-004",
   "tasks": {
     "CUR-20261218-001": {
       "version": 1,
@@ -134,7 +134,7 @@
       "version": 1,
       "instruction": "instructions/CUR-20261220-003.md",
       "instruction_commit": "eda2bb90ecfe33dc2856e35bcbddd6fd7f662fce",
-      "status": "READY",
+      "status": "SUPERSEDED",
       "supersedes": "CUR-20261220-002",
       "latest_receipt": null,
       "decision": "decisions/20261220-club-closure-ad.md",
@@ -142,7 +142,22 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "复核现有执行与交付检查点，按既有规程完成匹配版本 Pages 验收，并行推进旧阵容证据、来源绑定、身份与六队赛历。"
+      "next_action": "由 CUR-20261220-004 统一接续 A–D 和 Pages 方案 A，不再单独执行 003。",
+      "superseded_by": "CUR-20261220-004"
+    },
+    "CUR-20261220-004": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261220-004.md",
+      "instruction_commit": "e69ea460466e6dc94c57144e5e9260b06e7fb25b",
+      "status": "READY",
+      "supersedes": "CUR-20261220-003",
+      "latest_receipt": null,
+      "decision": "decisions/20261220-pages-interface-compatibility.md",
+      "authority": [
+        "CURRENT",
+        "INSTALL-2"
+      ],
+      "next_action": "合并执行 Pages 方案 A 与俱乐部 A–D。隔离验收通过后直接安装，独立验证公网，等待期间继续数据收尾。"
     }
   },
   "latest_receipt": "receipts/CUR-20261220-002-v1-002.md",
