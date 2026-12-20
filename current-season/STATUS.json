@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-20T21:05:40+08:00",
+  "updated_at": "2026-12-20T21:28:45+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261220-005",
   "next_task": "CUR-20261220-005",
@@ -165,19 +165,19 @@
       "version": 1,
       "instruction": "instructions/CUR-20261220-005.md",
       "instruction_commit": "a3d77a95607cce52394d3676da73f5b3e94157cd",
-      "status": "RUNNING",
+      "status": "CHECKPOINT",
       "supersedes": "CUR-20261220-004",
-      "latest_receipt": "receipts/CUR-20261220-005-v1-004.md",
+      "latest_receipt": "receipts/CUR-20261220-005-v1-005.md",
       "decision": "decisions/20261220-concentrated-club-recovery.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "继续核官方比赛事件、名单未用证据和剩余争议。正式生产及部署仍待独立自然作业。",
+      "next_action": "12 月 21 日北京时间 08:17 计划采集后，按实际父版验收正式差集、恢复与传输。核对 08:47、09:47、10:47 独立 Pages 和公网。只重核新证据及变化依赖，切勿为发布重复生产。",
       "checkpoint_review": "decisions/20261220-concentrated-recovery-review.md"
     }
   },
-  "latest_receipt": "receipts/CUR-20261220-005-v1-004.md",
+  "latest_receipt": "receipts/CUR-20261220-005-v1-005.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
