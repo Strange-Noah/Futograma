@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-20T20:47:54+08:00",
+  "updated_at": "2026-12-20T21:05:40+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261220-005",
   "next_task": "CUR-20261220-005",
@@ -167,17 +167,17 @@
       "instruction_commit": "a3d77a95607cce52394d3676da73f5b3e94157cd",
       "status": "RUNNING",
       "supersedes": "CUR-20261220-004",
-      "latest_receipt": "receipts/CUR-20261220-005-v1-003.md",
+      "latest_receipt": "receipts/CUR-20261220-005-v1-004.md",
       "decision": "decisions/20261220-concentrated-club-recovery.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "继续查恢复后 23 键及目录差异。按正式自然生产后的实际父版核对增量、传输、独立 Pages 与公网。",
+      "next_action": "继续核官方比赛事件、名单未用证据和剩余争议。正式生产及部署仍待独立自然作业。",
       "checkpoint_review": "decisions/20261220-concentrated-recovery-review.md"
     }
   },
-  "latest_receipt": "receipts/CUR-20261220-005-v1-003.md",
+  "latest_receipt": "receipts/CUR-20261220-005-v1-004.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
