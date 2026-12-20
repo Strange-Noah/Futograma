@@ -779,6 +779,12 @@ def profile(row):
     return name,result
 
 
+def calendar_side(pair,label):
+    """Keep provider spelling and order. Only case can differ within one directory."""
+    indices=[i for i,name in enumerate(pair) if name.casefold()==label.casefold()]
+    if len(pair)==2 and len(indices)==1:return indices[0]
+
+
 def _season_table(raw,label,year,lo,hi):
     # The season headline alone does not establish a date range.
     heading=re.findall(rb'(?is)<h1\b[^>]*>(.*?)</h1>',raw)
@@ -792,10 +798,11 @@ def _season_table(raw,label,year,lo,hi):
         day=datetime.strptime(cells[0],'%d %b %Y').date().isoformat()
         require(len(cells)>=4 and cells[2] in ('W','D','L'),'UNRESOLVED_RESULT')
         pair=cells[1].split(' v ')
-        require(len(pair)==2 and pair.count(label)==1,'TEAM_PAIR')
+        side=calendar_side(pair,label)
+        require(side is not None,'TEAM_PAIR')
         score=re.match(r'^(\d+)-(\d+)(?:\s|$)',cells[3])
         require(score,'MATCH_SCORE')
-        diff=(int(score[1])-int(score[2]))*(1 if pair[0]==label else -1)
+        diff=(int(score[1])-int(score[2]))*(1 if side==0 else -1)
         require(not diff or cells[2]==('W' if diff>0 else 'L'),'RESULT_CONFLICT')
         records.append([day,*pair,score[1]+'-'+score[2]])
     days=[r[0] for r in records]
@@ -908,7 +915,7 @@ def annual(raw,label,year):
         m=re.match(r'^(\d{1,2} [A-Z][a-z]{2} \d{4}) (.+?) v (.+?) [WDL] (\d+-\d+)',part)
         if not m:continue
         day=datetime.strptime(m[1],'%d %b %Y').date().isoformat()
-        if label in (m[2],m[3]):entries.append([day,m[2],m[3],m[4]])
+        if calendar_side((m[2],m[3]),label) is not None:entries.append([day,m[2],m[3],m[4]])
     require(entries,'NO_APPLICABLE_YEAR')
     return entries
 
@@ -1184,7 +1191,7 @@ def match_links(raw,label,start,end):
         cells=re.findall(rb'(?is)<td\b[^>]*>(.*?)</td>',row)
         if len(cells)<4:continue
         pair=flatten(cells[1]).split(' v ')
-        if len(pair)!=2 or label not in pair:continue
+        if calendar_side(pair,label) is None:continue
         if not re.fullmatch(r'\d{1,2} [A-Z][a-z]{2} \d{4}',flatten(cells[0])):continue
         day=datetime.strptime(flatten(cells[0]),'%d %b %Y').date().isoformat()
         if not start<=day<end:continue
@@ -1351,8 +1358,8 @@ def calendar_team(db,label,links,start,end):
     if not candidates:return None
     hits=[]
     for event in links:
-        if not start<=event['day']<end or event['teams'].count(label)!=1:continue
-        side=event['teams'].index(label)
+        side=calendar_side(event['teams'],label)
+        if not start<=event['day']<end or side is None:continue
         native=event['url'].rstrip('/').split('-')[-1]
         rows=db.execute("""SELECT m.home_team_key,m.away_team_key FROM international_matches m
             JOIN international_match_provider_ids i USING(match_id)
@@ -1369,6 +1376,33 @@ def due_profiles(work, previous, now):
         return old is None or (old.get('status') == 'RETRY'
                                and old.get('retry_after', 0) <= now and old.get('attempts', 0) < 3)
     return {pid: items for pid, items in work.items() if due(pid)}
+
+
+def prioritize_children(db, children, scope, freezes, preferred):
+    """Rank pending discovery only. Team labels can never authorize a fixture."""
+    if not children or not scope:return children
+    rank={}
+    for unit in preferred if isinstance(preferred,list) else []:
+        if isinstance(unit,str) and unit in scope:rank.setdefault(unit,len(rank))
+    targets={}
+    for unit,record in scope.items():
+        if unit not in freezes:continue
+        window=freezes[unit]['unit']
+        for gap in record.get('missing',[]):
+            if not gap or gap[0]!='INDEPENDENT_TEAM_CALENDAR':continue
+            row=db.execute("""SELECT display_name FROM football_teams WHERE team_key=?
+                AND level='SENIOR' AND team_type='NATIONAL'""",(gap[1],)).fetchone()
+            if not row:continue
+            names={normalized(row[0])}
+            for aliases in ({'southkorea','korearepublic'},{'czechrepublic','czechia'}):
+                if names & aliases:names.update(aliases)
+            for name in names:
+                targets.setdefault(name,[]).append((window['start'],window['end_exclusive'],unit))
+    def priority(child):
+        hits={unit for team in child.get('teams',[]) for lo,hi,unit in targets.get(normalized(team),[])
+              if lo<=child.get('day','')<hi}
+        return min((rank.get(k,len(rank)) for k in hits),default=len(rank)+1),-len(hits)
+    return sorted(children,key=priority)
 
 
 def calendar_children(directories, reviewed, fixtures):
@@ -1447,6 +1481,15 @@ def historical_detail(raw,item,zones):
                 duration=90,score=item['score'],local_zone=zones[venue])
 
 
+def frozen_witness(db,candidates,keys,day):
+    """Check the exact team keys resolved inside the per-fixture savepoint."""
+    return any(p in candidates for p, in db.execute("""
+        SELECT DISTINCT a.player_id FROM international_appearances a
+        JOIN international_matches m USING(match_id)
+        WHERE a.represented_team_key IN (?,?) AND a.minutes>0
+        AND abs(julianday(m.madrid_date)-julianday(?))<=100""",(*keys,day)))
+
+
 def consume_children(db,directories,refs,capture,zones,freezes,careers=()):
     from squad_pipeline.cloud.quality import sha
     outcomes=[]
@@ -1464,13 +1507,10 @@ def consume_children(db,directories,refs,capture,zones,freezes,careers=()):
                 event=historical_detail(path.read_bytes(),item,fixture_zones(item,zones,careers))
                 candidates={int(pid) for unit in freezes.values() if unit['unit']['start']<=event['day']<unit['unit']['end_exclusive']
                             for pid in unit['player_ids']}
-                require(any(p in candidates for p, in db.execute("""SELECT DISTINCT a.player_id FROM international_appearances a
-                        JOIN football_teams t ON t.team_key=a.represented_team_key JOIN international_matches m USING(match_id)
-                        WHERE t.display_name IN (?,?) AND t.level='SENIOR' AND abs(julianday(m.madrid_date)-julianday(?))<=100
-                        AND a.minutes>0""",(*item['teams'],event['day']))),'NO_FROZEN_TEAM_LINK')
                 event['source']=dict(ref,directory=directory['url'],directory_sha256=refs[directory['url']]['sha256'],
                                      scope='FIXTURE_ONLY')
-                mid,_=fixture(db,event)
+                mid,keys=fixture(db,event)
+                require(frozen_witness(db,candidates,keys,event['day']),'NO_FROZEN_TEAM_LINK')
                 outcomes.append(dict(url=url,status='BOUND',match=mid))
             except (KeyError,ValueError,TypeError,sqlite3.IntegrityError) as exc:
                 db.execute('ROLLBACK TO calendar_child')

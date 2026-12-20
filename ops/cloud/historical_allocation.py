@@ -102,9 +102,9 @@ def profile_order(work, distances, scope=None):
     """Prioritize distinct dated management gaps before speculative surveys."""
     required={}
     for unit,record in (scope or {}).items():
-        for category,player in record.get('missing',[]):
-            if category=='PLAYER_HISTORY_REQUIRED':
-                required.setdefault(str(player),set()).add(unit)
+        for row in record.get('missing',[]):
+            if len(row)==2 and row[0]=='PLAYER_HISTORY_REQUIRED':
+                required.setdefault(str(row[1]),set()).add(unit)
     def priority(pid):
         demand=work[pid]
         dates={(x['unit'],x['date']) for x in demand if x.get('player') is not None}

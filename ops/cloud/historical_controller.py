@@ -525,8 +525,11 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 outcome=acquired.outcome,artifact=asdict(acquired.artifact) if acquired.artifact else None,observation=None))
             if acquired.outcome in ('ACCESS_RESTRICTED','ROBOTS_DISALLOWED','RATE_LIMITED'):break
     source_clock=time.monotonic()
-    reviewed,exceptional=collect(sources,
-                                 service,ROOT/'.cloud',prior,ledger,work,ceiling)
+    with closing(sqlite3.connect(candidate)) as scan:
+        ordered_children=nt.prioritize_children(scan,prior.get('calendar_children',[]),baseline,
+                                                freezes,sources.get('diagnostic_units'))
+    reviewed,exceptional=collect(sources,service,ROOT/'.cloud',
+                                 dict(prior,calendar_children=ordered_children),ledger,work,ceiling)
     source_seconds=round(time.monotonic()-source_clock,3)
     # Opening a minutes obligation must not hide the remaining catalogue gaps.
     tracked=set(prior.get('directory_units',[]))|{k for k,v in prior.get('checks',{}).items() if v.get('unknown')==0}

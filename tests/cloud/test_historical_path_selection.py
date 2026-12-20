@@ -1,5 +1,8 @@
 """Historical scheduling and evidence boundaries. All fixtures are synthetic."""
 import sqlite3
+from unittest.mock import patch
+from pathlib import Path
+from squad_pipeline.cloud.quality import sha
 import unittest
 
 from ops.cloud import historical_allocation as pool
@@ -94,3 +97,23 @@ class HistoricalPath(unittest.TestCase):
         self.assertFalse(match({8}, ['k','other']))
         self.assertFalse(match({7}, ['another','other']))
         self.assertFalse(match({7}, ['k','other'], '2025-07-01'))
+
+    def test_no_frozen_link_rolls_back_the_entire_child(self):
+        self.db.executescript("""
+            CREATE TABLE international_match_provider_ids(provider,provider_match_id);
+            CREATE TABLE international_matches(match_id,madrid_date);
+            CREATE TABLE international_appearances(match_id,player_id,represented_team_key,minutes);
+        """)
+        body = Path(__file__)
+        ref = dict(status='FOUND', url='child-12/', sha256=sha(body))
+        refs = {'directory': dict(sha256='source'), ref['url']:ref}
+        directories = [dict(url='directory', match_links=[dict(url=ref['url'])])]
+        def write_fixture(db, event):
+            db.execute("INSERT INTO international_matches VALUES ('test',?)", (event['day'],))
+            return 'test',['k','other']
+        with patch.object(nt, 'fixture_zones', return_value={}), \
+             patch.object(nt, 'historical_detail', return_value=dict(day='2025-01-02')), \
+             patch.object(nt, 'fixture', side_effect=write_fixture):
+            rows = nt.consume_children(self.db, directories, refs, lambda token:body, {}, {})
+        self.assertEqual(rows[0]['reason'], 'NO_FROZEN_TEAM_LINK')
+        self.assertEqual(self.db.execute("SELECT count(*) FROM international_matches").fetchone()[0], 0)

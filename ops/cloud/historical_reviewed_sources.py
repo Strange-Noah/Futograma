@@ -154,6 +154,15 @@ def request_due(record,now):
                          and not saved.get('retry_state') and saved['retry_after']<=now)
 
 
+def review_order(due, discovery, by_url, previous, now):
+    """Interleave a due season page with details under the same transport ceiling."""
+    first=list(due)[:3]
+    annual=next((u for u in discovery if u.startswith('https://www.11v11.com/teams/')
+                 and u not in by_url and request_due(previous.get(u),now)),None)
+    if annual:first.insert(1,annual)
+    return first
+
+
 def collect(source,service,root,prior,ledger,work,ceiling=None):
     if not source:return {},dict(by_url={},reports=[])
     if source.get('role')!='DISCOVERY_ONLY' or source.get('schema')!=1:raise ValueError('UNTRUSTED_LEADS')
@@ -220,10 +229,11 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
     # A cooling-down child must not occupy a slot ahead of a ready source.
     due = dict.fromkeys(d['url'] for d in prior.get('calendar_children', [])
                         if d['url'] not in by_url and request_due(previous.get(d['url']),time.time()))
-    from itertools import islice
-    for url in islice(due, 3):
-        fetch(url)
-    for url in source.get('discovery',[])[1:]:fetch(url)
+    discovery=source.get('discovery',[])[1:]
+    front=review_order(due,discovery,by_url,previous,time.time())
+    for url in front:fetch(url)
+    for url in discovery:
+        if url not in front:fetch(url)
     for url in source.get('single_finals',[]):
         fetch(url)
     for item in source.get('sheets',[]):
