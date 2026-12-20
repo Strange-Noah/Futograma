@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-20T18:30:54+08:00",
+  "updated_at": "2026-12-20T18:37:57+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261220-004",
   "next_task": "CUR-20261220-004",
@@ -157,7 +157,8 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "从 INSTALL-2 的 installation.json 恢复。下一次自然生产后复核正式差集、前版恢复和传输，独立 Pages 自然发布后逐项验证公网。未变证据不重扫，禁止为网站重复采集。"
+      "next_action": "按 INSTALL-2 最新安装交接接续 004。自然运行后核对 U07、U52、来源键及 A 跨轮进展，验证恢复、传输与独立 Pages 公网交付。未变证据不重扫。",
+      "checkpoint_review": "decisions/20261220-pages-closure-checkpoint-review.md"
     }
   },
   "latest_receipt": "receipts/CUR-20261220-004-v1-003.md",
