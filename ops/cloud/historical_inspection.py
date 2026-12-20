@@ -173,10 +173,16 @@ def audit_exclusion(item):
 def minute_routes(db, rows, tasks, discovery):
     """Count remaining player rows, not jobs. Discovery alone proves no minute."""
     states=defaultdict(Counter)
+    held=defaultdict(list)
     for job in tasks:
         if job['task_type'] not in ('RESTORE_MINUTES','PARSE_EVIDENCE'):continue
         mid,club,_=job['entity']
-        states[job['unit'],mid,club][job['task_type']+'/'+job['status']]+=1
+        key=job['unit'],mid,club
+        states[key][job['task_type']+'/'+job['status']]+=1
+        detail=(job.get('result') or {}).get('details') or {}
+        if isinstance(detail,dict) and detail.get('reason'):
+            held[key].append(dict(task=job['task_type'],status=job['status'],proof=job['entity'][2],
+                                  reason=str(detail['reason'])[:160]))
     result={}
     for key,row in rows.items():
         if row['data_accepted'] or row['source_ready']:continue
@@ -195,6 +201,7 @@ def minute_routes(db, rows, tasks, discovery):
             route='REPLAY_TASK' if work else 'DISCOVERY_ONLY' if (mid,key) in discovery else 'NO_MINUTE_ROUTE'
             counts[route]+=sum(roles.values())
             matches.append(dict(match=mid,roles=dict(roles),tasks=dict(work),route=route))
+            if held[key,mid,w['club_id']]:matches[-1]['holds']=held[key,mid,w['club_id']]
         result[key]=dict(sql_unknown=sum(counts.values()),matrix_unknown=row['unknown_minutes'],
                          by_route=dict(counts),matches=matches)
     return result

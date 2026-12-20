@@ -262,6 +262,43 @@ def shared_squad(db,team,mid,pid,day,token,roster,opponent):
             return dict(match=match,team=team,player=pid,prior_appearances=sorted(peers.items()))
 
 
+def joint_witness(db,team,mid,pid,day,token,roster,opponent):
+    """For an exact listed full name, allow an independently verified joint appearance."""
+    if not re.fullmatch('[a-f0-9]{64}',token or '') or min(len(roster),len(opponent))<11:return
+    own=[normalized(p['name']) for p in roster.values()]
+    away={normalized(p['name']) for p in opponent.values()}
+    if not all(own) or len(set(own))!=len(own):return
+    labels={normalized(x['name']) for x in roster.values()
+            if sum(len(normalized(word))>1 for word in x['name'].split())>=2}-away
+    by_name=defaultdict(set)
+    query='SELECT player_id,display_name FROM players WHERE display_name IS NOT NULL'
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='verified_name_aliases'").fetchone():
+        query+=' UNION ALL SELECT player_id,source_name FROM verified_name_aliases WHERE source_name IS NOT NULL'
+    for p,label in db.execute(query):
+        key=normalized(label)
+        if key in labels:by_name[key].add(p)
+    exclusive={next(iter(ids)) for ids in by_name.values() if len(ids)==1}
+    if pid not in exclusive or len(exclusive)<3:return
+    if db.execute("""SELECT 1 FROM international_appearances a JOIN international_matches m USING(match_id)
+        WHERE a.player_id=? AND m.madrid_date=? AND a.match_id<>? AND a.minutes>0""",(pid,day,mid)).fetchone():return
+    groups=defaultdict(dict)
+    for match,p,body in db.execute("""SELECT a.match_id,a.player_id,s.body_sha256
+        FROM international_appearances a JOIN international_matches m USING(match_id)
+        JOIN international_fact_evidence e USING(match_id,player_id)
+        JOIN persistent_source_evidence s USING(evidence_id)
+        WHERE a.represented_team_key=? AND a.match_id<>? AND e.accepted=1
+        AND a.minutes>0 AND a.participation_status IN ('STARTER','SUBSTITUTE_USED')
+        AND m.match_state IN ('FINISHED','COMPLETED')
+        AND abs(julianday(m.madrid_date)-julianday(?)) BETWEEN 1 AND 365
+        ORDER BY abs(julianday(m.madrid_date)-julianday(?)),a.match_id,a.player_id,s.body_sha256""",
+        (team,mid,day,day)):
+        if p in exclusive and re.fullmatch('[a-f0-9]{64}',body or '') and body!=token:
+            groups[match][p]=body
+    for match,group in groups.items():
+        if pid in group and len(group)>=3:
+            return dict(match=match,team=team,player=pid,prior_appearances=sorted(group.items()))
+
+
 def listed(db,ctx,source,sides,team,pid,side,hits):
     """Positive identification on a verified complete ledger. Never turn ambiguity into absence."""
     from ops.cloud.historical_national import write_fact
@@ -309,6 +346,7 @@ def listed(db,ctx,source,sides,team,pid,side,hits):
         if minutes>0 and token and token!=source['sha256']:
             require(peers.setdefault(label,other)==other,'AMBIGUOUS_TEAMMATE')
     # A second independent same-team match can replace the second peer, not a contradictory peer.
+    history=[]
     if len(peers)==1:
         history=list(db.execute("""SELECT DISTINCT a.match_id FROM international_appearances a
             JOIN international_fact_evidence e USING(match_id,player_id)
@@ -319,9 +357,12 @@ def listed(db,ctx,source,sides,team,pid,side,hits):
             AND s.body_sha256 IS NOT NULL AND s.body_sha256<>? AND
             abs(julianday(m.madrid_date)-julianday(?))<=365 ORDER BY a.match_id""",
             (pid,team,mid,source['sha256'],ctx['madrid_date'])))
-        require(len(history)>=2,'UNCONFIRMED_TEAMMATES')
-        source=dict(source,independent_appearances=[x[0] for x in history])
-    else:require(len(peers)>=2,'UNCONFIRMED_TEAMMATES')
+        if len(history)>=2:source=dict(source,independent_appearances=[x[0] for x in history])
+    if not peers or (len(peers)==1 and len(history)<2):
+        group=joint_witness(db,team,mid,pid,ctx['madrid_date'],source['sha256'],sides[side],
+                            sides['away' if side=='home' else 'home'])
+        require(group,'UNCONFIRMED_TEAMMATES')
+        source=dict(source,joint_witness=group)
     require(person['status'] in ('STARTER','SUBSTITUTE_USED','UNUSED_SUBSTITUTE') and
             type(person['minutes']) is int and 0<=person['minutes']<=ctx['duration_minutes'],'SKY_PANEL_MINUTES')
     proof=dict(source,location='Final teams/'+side+'/'+str(number),match_id=mid,team=team,

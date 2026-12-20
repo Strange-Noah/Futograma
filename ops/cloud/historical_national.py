@@ -1484,6 +1484,9 @@ def calendar_children(directories, reviewed, fixtures):
 # Exact published venue labels and IANA tzdb keys, never inferred from a team's nationality.
 # https://data.iana.org/time-zones/tzdb/zone.tab
 VENUE_ZONES={
+    # Exact venue labels from retained directories. IANA zone.tab, GA/EE/AZ/SK.
+    'Franceville':'Africa/Libreville','Tallinn':'Europe/Tallinn','Baku':'Asia/Baku',
+    'Košice':'Europe/Bratislava','Trnava':'Europe/Bratislava',
     'Montevideo':'America/Montevideo','Barranquilla':'America/Bogota',
     'Yongin':'Asia/Seoul','Kuwait City':'Asia/Kuwait','Copenhagen':'Europe/Copenhagen',
     'Leskovac':'Europe/Belgrade','Rio de Janeiro':'America/Sao_Paulo','El Alto':'America/La_Paz',
@@ -1593,6 +1596,30 @@ def frozen_witness(db,candidates,keys,day):
         AND abs(julianday(m.madrid_date)-julianday(?))<=100""",(*keys,day)))
 
 
+def unit_team_witness(db,freezes,keys,day):
+    """A verified selection in this half-season establishes calendar relevance only."""
+    windows={k:f for k,f in freezes.items() if f['unit']['start']<=day<f['unit']['end_exclusive']}
+    if not windows or not db.execute("SELECT 1 FROM sqlite_master WHERE name='international_fact_evidence'").fetchone():
+        return []
+    result=[]
+    for unit,f in sorted(windows.items()):
+        w=f['unit']
+        members=set(map(int,f['player_ids']))
+        if not members:continue
+        for match,team,pid,eid in db.execute("""SELECT a.match_id,a.represented_team_key,a.player_id,e.evidence_id
+            FROM international_appearances a JOIN international_matches m USING(match_id)
+            JOIN international_fact_evidence e USING(match_id,player_id)
+            WHERE a.represented_team_key IN (?,?) AND a.represented_team_key IN (m.home_team_key,m.away_team_key)
+            AND m.madrid_date>=? AND m.madrid_date<? AND m.match_state IN ('COMPLETED','FINISHED')
+            AND a.participation_status IN ('STARTER','SUBSTITUTE_USED','UNUSED_SUBSTITUTE','PLAYED_ROLE_UNKNOWN')
+            AND e.evidence_id IS NOT NULL AND e.accepted=1
+            ORDER BY m.madrid_date,a.match_id,a.player_id,e.evidence_id""",(*keys,w['start'],w['end_exclusive'])):
+            if pid in members:
+                result.append(dict(unit=unit,match=match,team=team,player=str(pid),evidence=eid))
+                break
+    return result
+
+
 def calendar_witnesses(required,freezes,keys,day):
     """An existing calendar gap warrants fixture work only, never an individual appearance."""
     hits=[]
@@ -1630,8 +1657,11 @@ def consume_children(db,directories,refs,capture,zones,freezes,careers=(),requir
                                      scope='FIXTURE_ONLY')
                 mid,keys=fixture(db,event)
                 calendar=calendar_witnesses(required,freezes,keys,event['day'])
-                require(calendar or frozen_witness(db,candidates,keys,event['day']),'NO_FROZEN_TEAM_LINK')
+                witnessed=calendar or frozen_witness(db,candidates,keys,event['day'])
+                selections=[] if witnessed else unit_team_witness(db,freezes,keys,event['day'])
+                require(witnessed or selections,'NO_FROZEN_TEAM_LINK')
                 outcomes.append(dict(url=url,status='BOUND',match=mid,calendar=calendar))
+                if selections:outcomes[-1]['unit_selections']=selections
             except (KeyError,ValueError,TypeError,sqlite3.IntegrityError) as exc:
                 db.execute('ROLLBACK TO calendar_child')
                 hold=dict(url=url,status='HELD',reason=str(exc)[:120])

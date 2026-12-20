@@ -81,6 +81,27 @@ class Occurrences(unittest.TestCase):
         self.db.execute('INSERT INTO international_matches SELECT * FROM international_matches')
         with self.assertRaisesRegex(ValueError,'MULTIPLE_SAME_TEAM'):ordered_occurrence(self.db,self.f)
 
+    def test_unit_witness_requires_same_freeze_team_and_accepted_selection(self):
+        from ops.cloud.historical_national import unit_team_witness
+        self.db.executescript("""
+            CREATE TABLE international_appearances(match_id,player_id,represented_team_key,participation_status);
+            CREATE TABLE international_fact_evidence(match_id,player_id,evidence_id,accepted);
+            INSERT INTO international_appearances VALUES('m',7,'a','UNUSED_SUBSTITUTE');
+            INSERT INTO international_fact_evidence VALUES('m',7,'proof',1);
+        """)
+        unit=dict(start='2025-07-01',end_exclusive='2026-01-01')
+        def check(player=7,day='2025-12-29',team='a'):
+            return unit_team_witness(self.db,{'k':dict(unit=unit,player_ids=[player])},[team,'x'],day)
+        self.assertEqual(check()[0]['evidence'],'proof')
+        self.assertFalse(check(8))
+        self.assertFalse(check(day='2026-01-01'))
+        self.assertFalse(check(team='b'))
+        self.db.execute("UPDATE international_fact_evidence SET accepted=0")
+        self.assertFalse(check())
+        self.db.execute("UPDATE international_fact_evidence SET accepted=1")
+        self.db.execute("UPDATE international_appearances SET participation_status='NOT_IN_MATCHDAY_SQUAD'")
+        self.assertFalse(check())
+
     def test_cold_directory_does_not_starve_profiles(self):
         from ops.cloud.historical_controller import profile_window
         due={'a':[],'b':[]}
@@ -120,6 +141,39 @@ class SharedScope(unittest.TestCase):
         roster[3]['name']='Another Person'
         db.execute("UPDATE international_fact_evidence SET accepted=0 WHERE player_id=3")
         self.assertIsNone(witness())
+
+    def test_listed_witness_requires_joint_independent_positive_selection(self):
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""
+        CREATE TABLE players(player_id,display_name);
+        CREATE TABLE international_matches(match_id,madrid_date,match_state);
+        CREATE TABLE international_appearances(match_id,player_id,represented_team_key,minutes,participation_status);
+        CREATE TABLE international_fact_evidence(match_id,player_id,evidence_id,accepted);
+        CREATE TABLE persistent_source_evidence(evidence_id,body_sha256);
+        INSERT INTO players VALUES(1,'Player One'),(2,'Player Two'),(3,'Player Three');
+        INSERT INTO international_matches VALUES('old','2025-03-10','COMPLETED');
+        INSERT INTO international_appearances SELECT 'old',player_id,'a',55,'STARTER' FROM players;
+        INSERT INTO international_fact_evidence SELECT 'old',player_id,1,1 FROM players;
+        """)
+        db.execute("INSERT INTO persistent_source_evidence VALUES(1,?)",('b'*64,))
+        home={i:dict(name='Home '+str(i)) for i in range(11)}
+        away={i:dict(name='Away '+str(i)) for i in range(11)}
+        for n,label in db.execute('SELECT * FROM players'):home[n]['name']=label
+        def witness(day='2025-03-13',token='a'*64):
+            return sky.joint_witness(db,'a','new',1,day,token,home,away)
+        self.assertEqual(witness()['match'],'old')
+        self.assertFalse(witness('2025-03-10'))
+        self.assertFalse(witness('2026-03-11'))
+        self.assertFalse(witness(token='b'*64))
+        away[0]['name']='Player Two'
+        self.assertFalse(witness())
+        away[0]['name']='Someone Else'
+        db.execute("UPDATE international_fact_evidence SET accepted=0 WHERE player_id=3")
+        self.assertFalse(witness())
+        db.execute("UPDATE international_fact_evidence SET accepted=1")
+        db.execute("INSERT INTO players VALUES(4,'Player Two')")
+        self.assertFalse(witness())
 
     def test_walk_only_observed_older_same_team_calendars(self):
         root='https://www.skysports.com/alpha-scores-fixtures'
