@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-20T16:17:12+08:00",
+  "updated_at": "2026-12-20T17:31:12+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "CUR-20261220-002",
-  "next_task": "CUR-20261220-002",
+  "business_task": "CUR-20261220-003",
+  "next_task": "CUR-20261220-003",
   "tasks": {
     "CUR-20261218-001": {
       "version": 1,
@@ -118,7 +118,7 @@
       "version": 1,
       "instruction": "instructions/CUR-20261220-002.md",
       "instruction_commit": "6b9df2a9c6cf212851b73a868cde1c825323ec47",
-      "status": "RUNNING",
+      "status": "SUPERSEDED",
       "supersedes": "CUR-20261220-001",
       "latest_receipt": "receipts/CUR-20261220-002-v1-002.md",
       "decision": "decisions/20261220-automatic-club-backfill.md",
@@ -126,8 +126,23 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "首次自然补录已核，按 002 原范围复核正式差集及恢复、传输字节，推进 Pages 匹配版本和公网验收，继续余项。",
-      "checkpoint_review": "decisions/20261220-natural-backfill-review.md"
+      "next_action": "由 CUR-20261220-003 从首次自然生产后的检查点接续，保留原交付及验收要求，不重复执行。",
+      "checkpoint_review": "decisions/20261220-natural-backfill-review.md",
+      "superseded_by": "CUR-20261220-003"
+    },
+    "CUR-20261220-003": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261220-003.md",
+      "instruction_commit": "eda2bb90ecfe33dc2856e35bcbddd6fd7f662fce",
+      "status": "READY",
+      "supersedes": "CUR-20261220-002",
+      "latest_receipt": null,
+      "decision": "decisions/20261220-club-closure-ad.md",
+      "authority": [
+        "CURRENT",
+        "INSTALL-2"
+      ],
+      "next_action": "复核现有执行与交付检查点，按既有规程完成匹配版本 Pages 验收，并行推进旧阵容证据、来源绑定、身份与六队赛历。"
     }
   },
   "latest_receipt": "receipts/CUR-20261220-002-v1-002.md",
