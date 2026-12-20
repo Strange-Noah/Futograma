@@ -288,3 +288,22 @@ class PathTests(unittest.TestCase):
                     self.assertEqual(len(result['clubs']),2)
                 self.assertEqual([call.args[2] for call in engine.call_args_list[2:]],
                     ['2026-08-01','2026-09-01','2026-09-01','2026-09-01'])
+
+    def test_held_sheet_expires_but_new_input_is_immediately_due(self):
+        from ops.cloud.independent_sheet import due_review
+        catalog={'sha256':'one'}
+        hold=('signature','HELD',json.dumps(dict(checked='2026-09-01',catalog=catalog)))
+        self.assertFalse(due_review(hold,'signature',catalog,'2026-09-02'))
+        self.assertTrue(due_review(hold,'signature',catalog,'2026-09-04'))
+        self.assertTrue(due_review(hold,'signature',{'sha256':'two'},'2026-09-02'))
+        self.assertTrue(due_review(hold,'corrected',catalog,'2026-09-02'))
+
+    def test_distinct_match_or_ambiguous_offset(self):
+        from ops.cloud import club_side_review as side
+        from squad_pipeline import canonical_fixture as cf
+        fx=dict(match_date='2026-09-01',home_team='home',away_team='away',kickoff='2026-09-01T12:00:00Z')
+        with (patch.object(side,'registered_on',return_value={'m'}),
+              patch.object(cf,'value',return_value=('2026-09-01T12:15:00+00:00','VERIFIED')),
+              patch.object(cf,'metadata',return_value=dict(home_team='home',away_team='away'))):
+            with self.assertRaises(ValueError):side.require_distinct(self.db,1,fx)
+            side.require_distinct(self.db,1,dict(fx,away_team='other'))

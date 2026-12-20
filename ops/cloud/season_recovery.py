@@ -325,6 +325,8 @@ def group(db,item,archive,scope,day,index):
     club,when=item['club'],item['day']
     tasks=[dict(r) for r in db.execute("""select * from match_retry_queue where match_date=? and club_id=?
            and provider in ('Sky','Torlytics') order by provider""",(when,club))]
+    unrelated=[t for t in tasks if t['url'] not in item['urls']]
+    tasks=[t for t in tasks if t['url'] in item['urls']]
     require(tasks and {t['url'] for t in tasks}==set(item['urls']),'SOURCE_SET_CHANGED')
     rows=[]
     for t in tasks:
@@ -343,7 +345,13 @@ def group(db,item,archive,scope,day,index):
         require(str(g['competition_id'])==str(f['competition_id']) and g['score']==f['score'] and
                 cf.instant(g['kickoff'])==cf.instant(f['kickoff']) and all(same(g[k+'_team'],f[k+'_team'])
                 for k in ('home','away')),'SECONDARY_MATCH')
-    [(fid,claims)]=gap.shortlist(scope,club,when).items()
+    for other in unrelated:
+        other_mid=other['canonical_match_id']
+        require(other_mid and other_mid not in (item.get('mid'),t['canonical_match_id']) and
+                cf.value(db,other_mid,'kickoff')[1]=='VERIFIED' and
+                cf.value(db,other_mid,'kickoff')[0]!=cf.instant(f['kickoff']),'UNSCOPED_NEW_SOURCE')
+    [(fid,claims)]=[(i,v) for i,v in gap.shortlist(scope,club,when).items()
+                    if cf.instant(v[0]['kickoff'])==cf.instant(f['kickoff'])]
     claim=claims[0]
     require(len({r['player_provider_id'] for r in claims})>=2 and
             all(all(x[k]==claim[k] for k in ('home','away','kickoff','competition_key','url')) for x in claims)
@@ -359,6 +367,10 @@ def group(db,item,archive,scope,day,index):
     require(all(entry[k]['score']==scores[k+'_score'] for k in ('home','away')) or
             entry['status'].get('scoreStr','').replace(' ','')==f['score'],'DIRECTORY_SCORE')
     mids=side.registered_on(db,club,when)
+    if mids and not item.get('mid') and not t['canonical_match_id'] and all(
+            cf.value(db,m,'kickoff')[0]!=cf.instant(f['kickoff']) for m in mids):
+        side.require_distinct(db,club,f)
+        mids=set()
     if len(mids)>1:
         mids=exact_kickoff(db,mids,f)
     require(len(mids)<=1,'SAME_DAY_AMBIGUITY')

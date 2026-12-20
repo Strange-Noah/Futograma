@@ -247,7 +247,8 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show,*,active=None,s
         return dict(fid=native,card=proof['card'],previous=str(pid),sha=rec['sha256'],profile=person.source_sha256,official=card.source_sha256)
 
     def obtain(n,club,day,mid,fx,sheet,entry,f):
-        [(fid,claims)]=shortlist(scope,club,day).items()
+        [(fid,claims)]=[(i,v) for i,v in shortlist(scope,club,day).items()
+                        if cross.instant(v[0]['kickoff'])==cross.instant(fx['kickoff'])]
         claim=claims[0]
         detail=retained.get((claim['url'],str(fid)))
         alternate=inputs.get(('Torlytics',n))
@@ -321,7 +322,11 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show,*,active=None,s
                 assert sr['status']=='SUCCESS' and sr['url']==url and sr['sha256']==hashlib.sha256(b).hexdigest()
                 descriptors[club,month]=(sr,list(catalogs(b.decode(),'Sky',club,month)))
             sr,entries=descriptors[club,month]
-            [cat]=[x for x in entries if x['date']==day]
+            choices=[x for x in entries if x['date']==day]
+            if len(choices)>1 and mid:
+                choices=[x for x in choices if all(x['catalog_'+k]==target[mid,club][k+'_team']
+                                                   for k in ('home','away'))]
+            [cat]=choices
             rec,detail=cl.fetch(cat['url'],'match_detail',conditional=False)
             fx,ss=final_sheet(cat,sr,rec,detail)
             [sheet]=[s for s in ss if s['club_id']==club]
@@ -390,7 +395,7 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show,*,active=None,s
             elif mid:
                 out=side.apply_verified(db,mid,fx,sheet,players,src,last)
             else:
-                assert not side.registered_on(db,club,day)
+                side.require_distinct(db,club,fx)
                 c=claims[0];s=sheet
 
                 other='away' if fx['home_id']==club else 'home'
@@ -400,7 +405,6 @@ def batch(db,cl,units,plan,inputs,scope,retained,first,last,show,*,active=None,s
                 assert len(set(item['player_provider_id'] for item in claims if str(item['represented_team_provider_id'])==str(club)))>=2
 
                 import uuid
-                assert not rows("select 1 from matches join canonical_fixtures using(match_id) where local_date=? and ? in (home_key,away_key)",(day,'club:'+str(club)))
                 ev=dict(sha256=src['sha256'],primary=s['source']['sha256'],match=fid,source=src['url'],status='VERIFIED_EXACT_PAIR')
                 alias=(fx.get('source_team_names') or {}).get(other,fx[other+'_team'])
                 entity=cf.resolve_entity(db,'TEAM','FotMob',alias=peer['name'],provider_id=str(peer['id'])) or cf.resolve_entity(db,'TEAM',s['provider'],alias)

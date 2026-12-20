@@ -200,6 +200,18 @@ def isolated_scope(db,mid,club,fx,sheet,players,claims):
                 registered=fx[other+'_team'],starters=len(starters))
 
 
+def require_distinct(db,club,fx):
+    """Never create a sibling solely on an offset to the same scheduled fixture."""
+    from squad_pipeline import canonical_fixture as cf
+    for mid in registered_on(db,club,fx['match_date']):
+        time,state=cf.value(db,mid,'kickoff')
+        meta=cf.metadata(db,mid)
+        require(state=='VERIFIED' and time and time!=cf.instant(fx['kickoff']) and
+                all(meta[k+'_team'] for k in ('home','away')) and
+                any(canon(meta[k+'_team'])!=fx[k+'_team'] for k in ('home','away')),
+                'POSSIBLE_SAME_FIXTURE')
+
+
 def registered_on(db,club,day):
     """Include registered fixtures with no materialized match yet. Keep disputed dates blocking."""
     team='club:'+str(club)

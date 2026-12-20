@@ -123,6 +123,18 @@ def check(db,club,mid,entry,catalog,rec,raw,*,review=None):
                 catalog=catalog,previous=sorted(previous),rows=len(facts),squad=len(new))
 
 
+def due_review(prior,signature,catalog,day):
+    """A failed source snapshot is not a certificate for all future snapshots."""
+    from datetime import date
+    if not prior or prior[0]!=signature or prior[1]!='HELD':return True
+    detail=json.loads(prior[2])
+    checked=detail.get('checked')
+    if detail.get('catalog')!=catalog or not checked:return True
+    from squad_pipeline.pending_matches import policy
+    elapsed=(date.fromisoformat(day)-date.fromisoformat(checked)).days*24
+    return elapsed>=policy()['alternative_after_hours']
+
+
 def collect(db,client,calendar,entries):
     if not all(cf.exists(db,t) for t in ('club_source_checks','cloud_evidence_blobs','raw_artifacts')):
         return {}
@@ -141,8 +153,8 @@ def collect(db,client,calendar,entries):
             sig=fingerprint(db,club,mid)
             if not sig:
                 continue
-            prior=db.execute('select signature from club_source_checks where scope=? and unit=?',(RULE,unit)).fetchone()
-            if prior and prior[0]==sig:
+            prior=db.execute('select signature,state,detail from club_source_checks where scope=? and unit=?',(RULE,unit)).fetchone()
+            if not due_review(prior,sig,catalog,calendar['as_of']):
                 results['UNCHANGED']+=1
                 continue
             url=item['url']
@@ -169,11 +181,16 @@ def collect(db,client,calendar,entries):
                 state='VERIFIED'
             except (ValueError,KeyError,TypeError,AttributeError,AssertionError,IndexError,StopIteration) as exc:
                 state='HELD'
-                detail=dict(reason=str(exc)[:100] or type(exc).__name__,digest=digest,source=url)
+                detail=dict(reason=str(exc)[:100] or type(exc).__name__,digest=digest,source=url,
+                            checked=calendar['as_of'],catalog=catalog)
             results[state]+=1
             detail.update(club=club,mid=mid,native=native)
             db.execute('SAVEPOINT independent_side')
             try:
+                if prior:
+                    prior_detail=json.loads(prior[2])
+                    db.execute('insert or ignore into club_source_checks values(?,?,?,?,?,?)',
+                        (RULE+'-history',cf.digest([unit,prior_detail]),prior[1],prior[0],prior[2],os.environ['GITHUB_RUN_ID']))
                 db.execute('insert or ignore into cloud_evidence_blobs values(?,?)',(digest,gzip.compress(raw,mtime=0)))
                 db.execute('insert or replace into club_source_checks values(?,?,?,?,?,?)',
                     (RULE,unit,state,sig,cf.encoded(detail),os.environ['GITHUB_RUN_ID']))
