@@ -392,7 +392,14 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         sky_jobs=sky.routes(scan,match_targets(baseline),archive_index,hints)
     event_refs=[dict(url=r['url'],sha256=r['sha256'],event=r['native']) for items in hints.values()
                 for r in items if r['url'].startswith('https://www.bundesliga.com/')]
-    if sources and sky_jobs:sources['sky_jobs']=sky_jobs
+    if sources and sky_jobs:
+        preferred=sources.get('diagnostic_units') or []
+        def sky_order(mid):
+            requests=sky_jobs[mid]['requests']
+            return (min((i for i,key in enumerate(preferred) if any(x[3]==key for x in requests)),default=len(preferred)),
+                    -len(requests),mid)
+        sky_jobs={mid:sky_jobs[mid] for mid in sorted(sky_jobs,key=sky_order)}
+        sources['sky_jobs']=sky_jobs
     remaining_profiles=nt.due_profiles(addressable,prior_profiles,time.time())
     national_requests=nt.discover(sources.get('national',{}),sources)
     report_only=[u for u in national_requests if not u.startswith('extract:')]
@@ -403,21 +410,32 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     previous_reports={url:retry_record(r) for url,r in prior.get('reviewed_sources',{}).items()}
     report_urls.update(d['url'] for d in prior.get('calendar_children',[]))
     pending_reports={url for url in report_urls if request_due(previous_reports.get(url),time.time())}
-    live_profiles={} if 'profiles' in resting or 'www.fotmob.com' in service.holds else remaining_profiles
+    targeted=collection.profile_demand(remaining_profiles,baseline)
+    live_profiles={} if 'profiles' in resting or 'www.fotmob.com' in service.holds else targeted
+    if (not targeted and not pending_reports and 'profiles' not in resting and 'www.fotmob.com' not in service.holds
+            and not any(not j['refs'] or any(not x.get('token') for x in j['refs'].values()) for j in sky_jobs.values())):
+        live_profiles=remaining_profiles
     live_urls={url for url in pending_reports if collection.family(url) not in resting}
     slots=collection.allocation(service.deadline,live_profiles,live_urls,{} if 'sky' in resting else sky_jobs,
                                 budget_preview,waiting,time.time())
     service.client.budget=slots['transport_capacity']
-    if live_profiles:
+    slots.update(targeted_profiles=len(targeted),survey_profiles=len(remaining_profiles)-len(targeted))
+    if live_profiles and slots['profile']:
         with closing(sqlite3.connect(candidate))as conn:
             # Put the nearest eligible unit first, sharing its profiles across dates.
             from ops.cloud import historical_allocation as pool
             distances={k:sum(v['national']['missing'].values()) for k,v in prior.get('plans',{}).items()}
-            ordered_profiles=pool.profile_order(remaining_profiles,distances,baseline)
+            ordered_profiles=pool.profile_order(live_profiles,distances,baseline)
             service.profile_limit=slots['profile']
-            limited={pid:remaining_profiles[pid] for pid in ordered_profiles}
-            recovered,batches=profile_batches(conn,limited,source.get('directory_archives',{}),
-                         store,work,service,handoff,receipt.release_id)
+            limited={pid:live_profiles[pid] for pid in ordered_profiles}
+            end=service.deadline
+            moment=time.monotonic()
+            service.deadline=moment+slots['profile_share']*max(0,end-moment)
+            service.profile_bytes=slots['profile_share']*service.max_bytes
+            try:
+                recovered,batches=profile_batches(conn,limited,source.get('directory_archives',{}),
+                             store,work,service,handoff,receipt.release_id)
+            finally:service.deadline=end
         for pid in list(recovered):
             if recovered[pid].get('reason')=='BUDGET_EXHAUSTED':del recovered[pid]
         for pid,v in recovered.items():

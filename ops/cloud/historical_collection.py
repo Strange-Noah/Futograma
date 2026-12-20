@@ -46,6 +46,16 @@ class HistoricalService(SourceService):
         return records
 
 
+def profile_demand(work,scope):
+    """Keep every dated responsibility. Defer speculative profiles until targeted work clears."""
+    if not scope:return work
+    history={(str(m[1]),unit) for unit,record in scope.items() for m in record.get('missing',[])
+             if len(m)==2 and m[0]=='PLAYER_HISTORY_REQUIRED'}
+    return {pid:items for pid,items in work.items() if any(
+            item.get('player') is not None or (str(pid),item['unit']) in history or item['unit'] not in scope
+            for item in items)}
+
+
 def allocation(deadline,profiles,urls,sky_jobs,preview,windows,now):
     # Each live URL competes once. Redirects and robots share the client budget.
     routine=sum(t['task_type'].endswith('_SOURCE') and t['status'] in ('READY','RETRY','DEFERRED')
@@ -58,10 +68,14 @@ def allocation(deadline,profiles,urls,sky_jobs,preview,windows,now):
     # Ordinary work runs last and automatically inherits any unused slots.
     total=cap if routine else min(cap,sum(demand))
     ratio=min(1,cap/max(1,sum(demand)))
-    people=int(ratio*demand[0])
+    # Shared match pages can discharge many players. Allocate by those requests too.
+    sheet_work=sum(len(j.get('requests',[])) for j in sky_jobs.values()
+                   if not j['refs'] or any(not r.get('token') for r in j['refs'].values()))
+    share=demand[0]/max(1,sum(demand)+sheet_work)
+    people=min(int(cap*share),int(ratio*demand[0]))
     review=int(ratio*sum(demand[:2]))
     return dict(profile=people,review=review,routine=total-review,total=total,
-                waiting=routine,windows=windows,sky=sky,transport_capacity=cap)
+                waiting=routine,windows=windows,sky=sky,transport_capacity=cap,profile_share=share)
 
 
 def yield_state(prior,software,delta,attempts,closed):

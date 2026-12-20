@@ -79,3 +79,14 @@ class Collection(unittest.TestCase):
             with self.assertRaises(ValueError):nt.profile_identity(db,dict(row,raw=json.dumps(dict(record,**bad))),'Test Alpha')
         db.execute("INSERT INTO verified_identity_links VALUES(2,'FotMob','123')")
         with self.assertRaises(ValueError):nt.profile_identity(db,row,'Test Alpha')
+
+    def test_profile_demand_preserves_other_units_and_reserves_panel_capacity(self):
+        work={'1':[dict(unit='a')],'2':[dict(unit='b',player=2)],'3':[dict(unit='c')],'4':[dict(unit='b')]}
+        scope={'a':dict(missing=[['PLAYER_HISTORY_REQUIRED',1]]),'b':dict(missing=[])}
+        self.assertEqual(set(flow.profile_demand(work,scope)),{'1','2','3'})
+        self.assertEqual(flow.profile_demand(work,{}),work)
+        with patch.object(flow.time,'monotonic',return_value=50):
+            job=dict(refs={},requests=list(range(12)))
+            result=flow.allocation(150,list(range(20)),['a'],{'m':job},[],0,0)
+            self.assertLess(result['profile_share'],.8)
+            self.assertGreater(result['review'],result['profile'])

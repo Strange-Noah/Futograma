@@ -310,7 +310,8 @@ def registered_profiles(db,groups,assets,store,work,service):
                     pid,n,url,stamp=eligible[tag][token]
                     if str(pid)not in result or result[str(pid)]['observed']<stamp:capture(pid,n,url,stamp,b,tag)
     for n,pid in sorted(native.items(),key=lambda row:(list(groups).index(str(row[1])),row[0])):
-        if service.client.calls>=getattr(service,'profile_limit',10):break
+        if (service.client.calls>=getattr(service,'profile_limit',10)
+                or ('profile_bytes' in vars(service) and service.bytes>=service.profile_bytes)):break
         if str(pid)in result:continue
         url='https://www.fotmob.com/players/'+n
         dates=[item['date']for item in groups[str(pid)]]
@@ -362,7 +363,9 @@ def profile_batches(db,groups,archives,store,work,service,handoff,release_id):
         assets.update({a['name']:a for a in rows})
         if len(rows)<100:break
     else:raise ValueError('CHECKPOINT_LIST_TRUNCATED')
-    while remaining and service.client.calls<getattr(service,"profile_limit",10) and service.bytes<service.max_bytes:
+    while (remaining and service.client.calls<getattr(service,"profile_limit",10)
+           and service.bytes<vars(service).get('profile_bytes',service.max_bytes)
+           and time.monotonic()<vars(service).get('deadline',float('inf'))):
         requested={}
         for pid in entries:
             if pid in remaining:requested[pid]=remaining[pid]
