@@ -113,9 +113,12 @@ def apply_periods(db,record,obligations):
             ev=matches[0]
             prior=decision(db,cid,ev.player_id,day)
             if prior['state']=='INCLUDED':continue
-            require(prior['state']=='UNKNOWN' and prior.get('status')!='RETURN_UNVERIFIED','MANAGEMENT_CONFLICT')
+            from ops.cloud.historical_scope_policy import loan_scope
+            ruling=loan_scope(db,cid,ev.player_id,day,prior)
+            require(ruling['state']=='UNKNOWN' and ruling.get('status') not in
+                    ('RETURN_UNVERIFIED','LOAN_CONFLICT'),'MANAGEMENT_CONFLICT')
             require(not db.execute("""SELECT 1 FROM club_management_events WHERE player_id=? AND club_id!=?
-                AND status IN ('FIRST_TEAM','LOAN_IN','CLUB_MANAGED_DEVELOPMENT') AND verification_status='VERIFIED'
+                AND status IN ('FIRST_TEAM','FIRST_TEAM_INJURED','LOAN_IN','CLUB_MANAGED_DEVELOPMENT') AND verification_status='VERIFIED'
                 AND coalesce(effective_from,observed_on)<=? AND (end_exclusive IS NULL OR end_exclusive>?)""",
                 (ev.player_id,cid,day,day)).fetchone(),'COUNTERPART_CONFLICT')
             # Attribute only applicable observations inside the documented retrospective senior period.
@@ -236,6 +239,8 @@ def senior_periods(db,record,cid):
                 and start<end<=datetime.date.fromisoformat(record['observed'][:10]),'AMBIGUOUS_SENIOR_PERIOD')
         # Retain only dates strictly inside the documented spell and outside
         # every competing spell, including both of its transition days.
+        # A different club's end cannot restart the original tenure. A new
+        # independent spell can still qualify on its own evidence.
         step=datetime.timedelta(days=1)
         spans=[(start+step,end)] if start+step<end else []
         for a,b,other in periods:
@@ -247,7 +252,8 @@ def senior_periods(db,record,cid):
                     keep.append((lo,hi))
                     continue
                 if lo<a:keep.append((lo,a))
-                if b is not None and b<hi-step:keep.append((b+step,hi))
+                if other.get('teamId')==cid and b is not None and b<hi-step:
+                    keep.append((b+step,hi))
             spans=keep
         require(spans,'OVERLAPPING_CLUB_PERIOD')
         for lo,hi in spans:

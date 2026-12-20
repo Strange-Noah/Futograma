@@ -99,11 +99,16 @@ class CareerWindows(unittest.TestCase):
             record=dict(task=dict(native='21',player=1),url='https://www.fotmob.com/players/21',observed='2025-01-01',
                         body=base64.b64encode(gzip.compress(raw)).decode(),sha256=hashlib.sha256(raw).hexdigest())
             return [(x.effective_from,x.end_exclusive) for x in membership.senior_periods(db,record,club)]
-        self.assertEqual(run(),[('2024-01-02','2024-04-01'),('2024-07-02','2024-12-31')])
+        # A distinct receiving club requires explicit return evidence.
+        self.assertEqual(run(),[('2024-01-02','2024-04-01')])
+        other['teamId']=club
+        # The second row also overlaps completely, so hold the ambiguous history.
+        from ops.cloud.historical_match_report import Hold
+        with self.assertRaisesRegex(Hold,'OVERLAPPING_CLUB_PERIOD'):run()
+        other['teamId']=99
         other['endDate']=None
         self.assertEqual(run(),[('2024-01-02','2024-04-01')])
         other['startDate']='2023-01-01'
-        from ops.cloud.historical_match_report import Hold
         with self.assertRaisesRegex(Hold,'OVERLAPPING_CLUB_PERIOD'):run()
 
 
@@ -157,3 +162,20 @@ class OperationalReceipts(unittest.TestCase):
             self.assertEqual(ctl.directory_cache(Path(td),dict(dfb_directory=ref)),{'key':1})
             path.write_bytes(b'changed')
             with self.assertRaises(ValueError):ctl.directory_cache(Path(td),dict(dfb_directory=ref))
+
+
+    def test_scheduled_end_on_receiving_side_is_not_a_return(self):
+        from squad_pipeline import managed_roster
+        from ops.cloud.historical_match_report import Hold
+        db=sqlite3.connect(':memory:')
+        db.row_factory=sqlite3.Row
+        self.addCleanup(db.close)
+        managed_roster.migrate(db)
+        managed_roster.add_event(db,2,3,'LOAN_IN','2024-07-01','2024-07-01',[{'proof':'registered'}],
+                                 'signed',end_exclusive='2025-01-01')
+        proof=membership.MembershipEvidence(3,1,'FIRST_TEAM','2024-01-01','2026-01-01','url','hash')
+        with patch.object(membership,'senior_periods',return_value=[proof]):
+            with self.assertRaisesRegex(Hold,'MANAGEMENT_CONFLICT'):
+                membership.apply_periods(db,dict(task=dict(provider='FotMob'),observed='2026-01-01'),
+                                         [dict(unit='1:window',date='2025-02-01')])
+        self.assertEqual(db.execute('SELECT COUNT(*) FROM club_management_events').fetchone()[0],1)
