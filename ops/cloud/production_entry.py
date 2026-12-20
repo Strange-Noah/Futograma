@@ -13,13 +13,34 @@ def roster_day(at=None):
     return (at or datetime.now(timezone.utc)).astimezone(ZoneInfo(settings['timezone'])).date().isoformat()
 
 def publish_site(s,work,code_commit):
+    from urllib.error import URLError
+    from http.client import IncompleteRead
+    # Retry transport only. An ambiguous commit must be reconciled by readback.
+    original,pointer=s.head()
+    site=s.api('GET',s.base+'/git/ref/heads/site')['object']['sha']
+    for attempt in range(2):
+        try:
+            return transport(s,work if not attempt else work.with_name(work.name+'-retry'),code_commit,original)
+        except (TimeoutError,ConnectionError,URLError,IncompleteRead,RuntimeError) as exc:
+            if isinstance(exc,RuntimeError) and not str(exc).startswith(
+                    ('GITHUB_HTTP_500 ','GITHUB_HTTP_502 ','GITHUB_HTTP_503 ','GITHUB_HTTP_504 ')):
+                raise
+            if attempt or s.head()!=(original,pointer):raise
+            if site!=s.api('GET',s.base+'/git/ref/heads/site')['object']['sha']:
+                raise RuntimeError('TRANSPORT_CHANGED_CHECK_BEFORE_RETRY') from exc
+
+
+def transport(s,work,code_commit,expected):
     work.mkdir(parents=True,exist_ok=False);head,p=s.restore(work/'source.sqlite')
+    if head!=expected:raise RuntimeError('TRANSPORT_BASE_CHANGED')
     if s.ref=='main':
         head=s.api('GET',s.base+'/commits?path=current.json&sha='+head+'&per_page=1')[0]['sha']
     p=dict(p,dataset_ref=s.ref);m=export_all_matches(work/'source.sqlite',work/'site',head,p,roster_day(),False);application.ensure_ref(s,'site',head)
     files={str(x.relative_to(work/'site')):x.read_bytes() for x in (work/'site').rglob('*') if x.is_file()}
     files['publication.json']=json.dumps(dict(data_commit=head,version=m['version'],code_commit=code_commit,roster_reference_timezone='Asia/Shanghai')).encode()
-    if s.head()[1]!=dict((k,v) for k,v in p.items() if k!='dataset_ref'):
+    from squad_pipeline.cloud.release_gate import verify_frontend
+    verify_frontend(m,p,head,code_commit,files['data/browser.json'])
+    if s.head()!=(expected,{k:v for k,v in p.items() if k!='dataset_ref'}):
         raise RuntimeError('TRANSPORT_PARENT_CHANGED')
     commit=application.commit_tree(s,'site',files,'site: '+m['version']['data_version'])
     return dict(commit=commit,version=m['version'])

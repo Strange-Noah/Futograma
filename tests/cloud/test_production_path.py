@@ -229,7 +229,7 @@ class PathTests(unittest.TestCase):
             config=root/'settings.json'
             config.write_text(json.dumps(dict(first_formal_run='2020-01-01T00:00:00Z',timezone='Asia/Shanghai',lookback_hours=72)))
             with (patch.dict(os.environ,{'FUTBOL_SETTINGS_PATH':str(config),'FUTBOL_RUN_ORIGIN':'test'}),
-                  patch.multiple(live,ROOT=root,DB=path,OUT=root,Client=Client,CLUBS=[],
+                  patch.multiple(live,ROOT=root,DB=path,OUT=root,Client=Client,CLUBS=[],write=lambda p,v:p.write_text(json.dumps(v)),
                                  CLUB_FEEDS={1:('a','b'),2:('c','d')},catalogs=catalog,sky_detail=detail,
                                  apply_sheet=apply,stage_sheet=lambda *a:None,weekend_report=lambda *a:None),
                   contextlib.redirect_stdout(io.StringIO())):
@@ -240,3 +240,51 @@ class PathTests(unittest.TestCase):
                 self.assertEqual([r[0] for r in db.execute('select club_id from player_match_minutes')],[2])
                 self.assertEqual(dict(db.execute('select club_id,status from live_tasks')),{1:'VALIDATION_FAILED',2:'UPDATED_MATCH'})
             finally:db.close()
+
+    def test_transport_only_retry(self):
+        from unittest.mock import Mock
+        client=Mock()
+        client.head.return_value=('parent',{})
+        client.api.return_value={'object':{'sha':'prior'}}
+        with patch.object(entry,'transport',side_effect=[TimeoutError(),{'commit':'sent'}]) as publish:
+            self.assertEqual(entry.publish_site(client,Path('site'),'app'),{'commit':'sent'})
+            self.assertEqual(publish.call_count,2)
+        client.api.side_effect=[{'object':{'sha':'prior'}},{'object':{'sha':'changed'}}]
+        with patch.object(entry,'transport',side_effect=TimeoutError()) as publish:
+            with self.assertRaisesRegex(RuntimeError,'TRANSPORT_CHANGED'):
+                entry.publish_site(client,Path('site'),'app')
+            publish.assert_called_once()
+
+    def test_deferred_download_is_retried_without_duplicate(self):
+        import os
+        from unittest.mock import patch
+        db=self.db
+        db.commit()
+        source=dict(sides=[],digest='x')
+        pin=dict(revision='a')
+        with patch.dict(os.environ,{'GITHUB_RUN_ID':'test'}),patch.object(
+                backfill,'download',side_effect=[TimeoutError(),(source,None)]) as get:
+            self.assertEqual(backfill.replay(db,None,pin,'2026-09-03')['state'],'DEFERRED')
+            out=backfill.replay(db,None,pin,'2026-09-04')
+            self.assertEqual((out['state'],out['added'],get.call_count),('CHECKED',0,2))
+
+    def test_team_error_then_resume_original_window(self):
+        from squad_pipeline.core import ROOT
+        import os
+        (ROOT/'.cloud').mkdir(exist_ok=True)
+        with TemporaryDirectory(dir=ROOT/'.cloud') as directory:
+            work=Path(directory)
+            db=sqlite3.connect(work/'audit.sqlite')
+            db.executescript('CREATE TABLE clubs(club_id INTEGER);INSERT INTO clubs VALUES(1),(2);')
+            db.close()
+            ok=dict(metrics={'resolved':1},calendar_coverage='OFFICIAL_AND_OBSERVED')
+            with (patch.dict(os.environ,{'GITHUB_RUN_ID':'test'}),
+                  patch('squad_pipeline.reconstruction.retained_adapter.RetainedAdapter'),
+                  patch('squad_pipeline.reconstruction.engine.run',side_effect=[ValueError(),ok,ok,ok,ok,ok]) as engine):
+                first,_=entry.run_audits(work/'audit.sqlite',work/'a',[],'2026-08-01','2026-08-04')
+                self.assertEqual([r['club_id'] for r in first['clubs']],[2])
+                for dest in ('b','c'):
+                    result,_=entry.run_audits(work/'audit.sqlite',work/dest,[],'2026-09-01','2026-09-04')
+                    self.assertEqual(len(result['clubs']),2)
+                self.assertEqual([call.args[2] for call in engine.call_args_list[2:]],
+                    ['2026-08-01','2026-09-01','2026-09-01','2026-09-01'])
