@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-20T16:26:27+08:00",
+  "updated_at": "2026-12-20T17:30:47+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261220-001",
   "next_task": "HIST-20261220-001",
@@ -62,15 +62,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261220-001.md",
       "instruction_commit": "b565d034d81cfb3be0975c070355b18258835bd9",
-      "status": "CHECKPOINT",
+      "status": "RUNNING",
       "supersedes": "HIST-20261219-002",
-      "latest_receipt": "receipts/HIST-20261220-001-v1-005.md",
+      "latest_receipt": "receipts/HIST-20261220-001-v1-006.md",
       "decision": "decisions/20261220-targeted-replay.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "第五组已完成，先补回执。按最新接续决定核实 824 项测试通过的历史开发版，定向验证管理日期与名单回放，再按实际净增量扩批。禁止重放已消费请求。"
+      "next_action": "新父单槽验证管理日期、已交付输入隔离、官方报告。同步按比赛核对名单和未知分钟，按净增量切换。无新增权限需求。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261220-001-v1-005.md"
+  "latest_receipt": "receipts/HIST-20261220-001-v1-006.md"
 }
