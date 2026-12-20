@@ -1,5 +1,6 @@
 """Fail closed before acceptance dispatch or exporting mismatched website/data versions."""
-import hashlib,json
+import hashlib,json,re
+from .pages_contract import decode, validate, VERSION
 
 def require_ci(runs,sha,repository='Strange-Noah/Futograma'):
     matching=[r for r in runs if r.get('head_sha')==sha and r.get('path')=='.github/workflows/ci.yml' and r.get('head_repository',{}).get('full_name')==repository]
@@ -13,14 +14,25 @@ def verify_frontend(manifest,pointer,data_head,frontend_commit,browser_bytes=Non
     expected={'data_commit':data_head,'sqlite_sha256':current['database']['sha256'],'data_version':current['version'],'code_commit':current['code_commit']}
     for k,value in expected.items():
         if v.get(k)!=value:raise ValueError('VERSION_MISMATCH:'+k)
-    # Exact pin is deliberately conservative until a tested compatibility contract exists.
-    if frontend_commit!=v['code_commit']:raise ValueError('FRONTEND_DATA_CODE_COMMIT_MISMATCH')
-    if manifest.get('schema_version') not in (2,3):raise ValueError('UNSUPPORTED_BROWSER_SCHEMA')
+    if not re.fullmatch('[0-9a-f]{40}', frontend_commit):
+        raise ValueError('FRONTEND_PIN_REQUIRED')
+    if not all(re.fullmatch('[0-9a-f]{40}',v[k]) for k in ('data_commit','code_commit')) or not re.fullmatch('[0-9a-f]{64}',v['sqlite_sha256']) or not isinstance(v['data_version'],str) or not v['data_version'].strip():
+        raise ValueError('INVALID_PROVENANCE')
+    if type(manifest.get('schema_version')) is not int or manifest['schema_version'] != VERSION:
+        raise ValueError('UNSUPPORTED_BROWSER_SCHEMA')
     if browser_bytes is None:raise ValueError('BROWSER_PAYLOAD_REQUIRED')
     if hashlib.sha256(browser_bytes).hexdigest()!=manifest.get('browser_sha256'):raise ValueError('BROWSER_HASH_MISMATCH')
-    browser=json.loads(browser_bytes)
+    browser=decode(browser_bytes)
     if browser.get('schema_version')!=manifest['schema_version'] or browser.get('version')!=v:raise ValueError('BROWSER_VERSION_MISMATCH')
-    return dict(frontend_commit=frontend_commit,export_code_commit=v['code_commit'],data_commit=data_head,sqlite_sha256=v['sqlite_sha256'],browser_sha256=manifest['browser_sha256'])
+    try:
+        stats=validate(browser, manifest)
+        if not browser['acceptance_dataset']:
+            for table,n in [('player_match_minutes',stats['club_rows']),('clubs',6),('players',len(browser['players']))]:
+                if current['database']['tables'][table]['rows']!=n:
+                    raise ValueError('ROW_COUNT_MISMATCH:'+table)
+    except (KeyError,TypeError,AttributeError,IndexError) as exc:
+        raise ValueError('INVALID_BROWSER_STRUCTURE:'+str(exc)) from exc
+    return dict(**stats,data_version=v['data_version'],frontend_commit=frontend_commit,export_code_commit=v['code_commit'],data_commit=data_head,sqlite_sha256=v['sqlite_sha256'],browser_sha256=manifest['browser_sha256'])
 
 def status_matrix(results):
     allowed={'PASS','FAIL','SKIPPED','DEGRADED','DISABLED','PENDING'}

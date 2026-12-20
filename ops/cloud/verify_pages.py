@@ -12,7 +12,11 @@ for attempt in range(8):
   if manifest==staged and all(json.loads(manifest)['version'].get(k)==v for k,v in expected.items()):
    with urllib.request.urlopen(url.rstrip('/')+'/data/browser.json',timeout=30) as r:
     if hashlib.file_digest(r,'sha256').hexdigest()==expected_browser:
-     print('Published manifest and browser match gated payload');break
+     for name in ('index.html','app.js','style.css'):
+      with urllib.request.urlopen(url.rstrip('/')+'/'+name,timeout=20) as asset:
+       if hashlib.file_digest(asset,'sha256').digest()!=hashlib.sha256((Path('.cloud/pages')/name).read_bytes()).digest():
+        raise ValueError('STATIC_ASSET_MISMATCH')
+     print('Published manifest, browser and static files match gated payload');break
  except (OSError,ValueError,KeyError):pass
  if attempt==7:raise SystemExit('Pages readback did not match the published database version')
  time.sleep(10)

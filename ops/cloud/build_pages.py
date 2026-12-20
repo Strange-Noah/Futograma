@@ -7,12 +7,13 @@ from pathlib import Path
 
 from squad_pipeline.cloud.hosted_guard import require_hosted
 from squad_pipeline.cloud.release_gate import verify_frontend
+from squad_pipeline.cloud.pages_contract import decode
 from squad_pipeline.core import ROOT
 
 
 def stage_data(source, out, pointer, head, frontend):
     manifest_bytes = (source / 'manifest.json').read_bytes()
-    manifest = json.loads(manifest_bytes)
+    manifest = decode(manifest_bytes)
     browser = (source / 'browser.json').read_bytes()
     receipt = verify_frontend(manifest, pointer, head, frontend, browser)
     out.mkdir(parents=True, exist_ok=False)
@@ -21,14 +22,6 @@ def stage_data(source, out, pointer, head, frontend):
     for name, content in [('browser.json', browser), ('manifest.json', manifest_bytes)]:
         with (data / name).open('xb') as stream:
             stream.write(content)
-    for path in source.rglob('*.json'):
-        relative = path.relative_to(source)
-        if relative in (Path('browser.json'), Path('manifest.json')):
-            continue
-        target = data / relative
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with target.open('xb') as stream:
-            stream.write(path.read_bytes())
     return receipt
 
 
@@ -41,8 +34,13 @@ def main():
     if len(head) != 40:
         raise ValueError('CURRENT_POINTER_COMMIT_NOT_FOUND')
     frontend = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()
+    if frontend != os.environ['APPROVED_PAGES_SHA']:
+        raise ValueError('UNREVIEWED_FRONTEND')
     out = ROOT / '.cloud/pages'
     receipt = stage_data(ROOT / 'private-site/data', out, pointer, head, frontend)
+    manifest = decode((out / 'data/manifest.json').read_bytes())
+    if manifest['acceptance_dataset'] is not False or manifest['dataset_ref'] != 'main':
+        raise ValueError('PRODUCTION_ONLY')
     for name in ['index.html', 'app.js', 'style.css']:
         shutil.copyfile(ROOT / 'web' / name, out / name)
     (out / '.nojekyll').touch()

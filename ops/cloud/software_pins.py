@@ -24,10 +24,17 @@ def render(sha, tree, runs, review):
     return files
 
 
-def pages(workflow, review, pointer, head, manifest, browser):
+def pages(workflow, review, pointer, head, manifest, browser, *, runs, tree):
     """Use the reviewed SHA only after the existing byte-level cutover gate."""
     if review['state']!='approved' or not re.fullmatch('[0-9a-f]{40}',review['sha']):
         raise ValueError('REVIEW_REQUIRED')
+    if (review['tree'] != tree or not re.fullmatch('[0-9a-f]{40}', tree)
+            or review['run'] != require_ci(runs, review['sha'])
+            or review['workflow'] != '.github/workflows/ci.yml' or review['python'] != '3.14'
+            or review['conclusion'] != 'success'):
+        raise ValueError('FRONTEND_REVIEW_MISMATCH')
+    if manifest.get('acceptance_dataset') is not False or manifest.get('dataset_ref') != 'main':
+        raise ValueError('PRODUCTION_ONLY')
     verify_frontend(manifest,pointer,head,review['sha'],browser)
     result=json.loads(json.dumps(workflow))
     for job in ('publish','health'):

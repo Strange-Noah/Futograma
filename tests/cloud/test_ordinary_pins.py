@@ -35,25 +35,23 @@ class OrdinaryPins(unittest.TestCase):
             with self.assertRaises(ValueError):
                 render(run,review)
 
-    def test_no_mixed_pages_version(self):
+    def test_independent_reviewed_pages_version(self):
         ref='${{ env.APPROVED_PAGES_SHA }}'
         job=lambda ref:dict(steps=[{'with':dict(ref=ref)}])
         flow=dict(env={},jobs=dict(publish=job(ref),health=job(ref)))
-        pointer=dict(current=dict(version='one',code_commit=self.sha,database=dict(sha256='hash')))
-        v=dict(data_commit=self.tree,sqlite_sha256='hash',data_version='one',code_commit=self.sha)
-        body=json.dumps(dict(version=v,schema_version=3)).encode()
-        manifest=dict(version=v,schema_version=3,browser_sha256=hashlib.sha256(body).hexdigest())
+        from pages_samples import sample
+        manifest,pointer,body=sample('c'*40,self.tree)
         args=(pointer,self.tree,manifest,body)
         approved=dict(self.review,state='approved')
-        result=pins.pages(flow,approved,*args)
+        result=pins.pages(flow,approved,*args,runs=[self.ci],tree=self.tree)
         self.assertEqual(result['env']['APPROVED_PAGES_SHA'],self.sha)
         with self.assertRaises(ValueError):
-            pins.pages(flow,self.review,*args)
+            pins.pages(flow,self.review,*args,runs=[self.ci],tree=self.tree)
         with self.assertRaises(ValueError):
-            pins.pages(flow,dict(approved,sha='c'*40),*args)
+            pins.pages(flow,dict(approved,sha='c'*40),*args,runs=[self.ci],tree=self.tree)
         flow['jobs']['health']=job('main')
         with self.assertRaises(ValueError):
-            pins.pages(flow,approved,*args)
+            pins.pages(flow,approved,*args,runs=[self.ci],tree=self.tree)
 
     @patch('ops.cloud.pages_readiness.time.sleep')
     @patch('ops.cloud.pages_readiness.urllib.request.urlopen')

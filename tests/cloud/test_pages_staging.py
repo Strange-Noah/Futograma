@@ -13,11 +13,9 @@ class StagingTest(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             source = Path(tmp) / 'source'
             source.mkdir()
-            version = dict(code_commit='code', data_commit='head', data_version='v', sqlite_sha256='db')
-            pointer = dict(current=dict(code_commit='code', database=dict(sha256='db'), version='v'))
-            payload = dict(version=version, schema_version=3)
-            browser = json.dumps(payload).encode()
-            manifest = json.dumps(dict(payload, browser_sha256=hashlib.sha256(browser).hexdigest())).encode()
+            from pages_samples import sample
+            obj, pointer, browser = sample()
+            manifest = json.dumps(obj).encode()
             (source / 'browser.json').write_bytes(browser)
             (source / 'manifest.json').write_bytes(manifest)
             (source / 'extra.json').write_bytes(b'{}')
@@ -33,8 +31,8 @@ class StagingTest(unittest.TestCase):
                 return receipt
 
             with patch('ops.cloud.build_pages.verify_frontend', side_effect=verify):
-                receipt = stage_data(source, out, pointer, 'head', 'code')
-            self.assertEqual(receipt['sqlite_sha256'], 'db')
+                receipt = stage_data(source, out, pointer, 'b'*40, 'a'*40)
+            self.assertEqual(receipt['sqlite_sha256'], 'd'*64)
             self.assertEqual((out / 'data/browser.json').read_bytes(), browser)
             self.assertEqual((out / 'data/manifest.json').read_bytes(), manifest)
-            self.assertEqual((out / 'data/extra.json').read_bytes(), b'{}')
+            self.assertFalse((out / 'data/extra.json').exists())
