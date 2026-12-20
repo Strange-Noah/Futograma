@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-20T20:14:08+08:00",
+  "updated_at": "2026-12-20T23:28:29+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261220-002",
   "next_task": "HIST-20261220-002",
@@ -78,11 +78,11 @@
       "status": "CHECKPOINT",
       "supersedes": "HIST-20261220-001",
       "latest_receipt": "receipts/HIST-20261220-002-v1-005.md",
-      "decision": "decisions/20261220-checkpoint-path-review.md",
+      "decision": "decisions/20261220-collection-repair.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "回执 5 阶段增量已核实，未新增整单元。所有者启动后按路径复核决定接续。核 13fbda7 与精确 CI，按唯一交接新建隔离单槽，复核 63 个原键、曼城日期冲突、拜仁名单和 16 份详情实际接纳。禁止重发旧请求。"
+      "next_action": "所有者启动后沿采集修复决定与前次复核接续。核 2865d5ce 精确 CI，按唯一交接登记并新建隔离单槽。优先核原 63 键、曼城管理冲突、留存名单及 401 条未知分钟的实际差集。禁止重发旧请求。"
     }
   },
   "latest_receipt": "receipts/HIST-20261220-002-v1-005.md"
