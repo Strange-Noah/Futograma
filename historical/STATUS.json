@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-20T18:15:04+08:00",
+  "updated_at": "2026-12-20T18:33:09+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261220-001",
-  "next_task": "HIST-20261220-001",
+  "business_task": "HIST-20261220-002",
+  "next_task": "HIST-20261220-002",
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -62,14 +62,27 @@
       "version": 1,
       "instruction": "instructions/HIST-20261220-001.md",
       "instruction_commit": "b565d034d81cfb3be0975c070355b18258835bd9",
-      "status": "CHECKPOINT",
+      "status": "SUPERSEDED",
       "supersedes": "HIST-20261219-002",
       "latest_receipt": "receipts/HIST-20261220-001-v1-008.md",
       "decision": "decisions/20261220-pipeline-review.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "回执 8 阶段复核通过。按最新决定从唯一交接恢复，先核全单元缺项与真实可消费证据，验证目录、分钟路径和预算修复。保留 CHECKPOINT，禁止照旧请求盲目扩批。"
+      "next_action": "回执 8 已阶段复核。由 HIST-20261220-002 接续，不再领取或重发旧请求。"
+    },
+    "HIST-20261220-002": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261220-002.md",
+      "instruction_commit": "eff31d43fcbcdab29fa87ce6a8570efb1c729ca5",
+      "status": "READY",
+      "supersedes": "HIST-20261220-001",
+      "latest_receipt": null,
+      "decision": "decisions/20261220-pipeline-review.md",
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "所有者启动后领取。按最新交接核对实际状态，使用精确 CI 通过的修复版单槽验证。拜仁 2024/25 H1 主攻、曼城 2024/25 H2 对照，优先完成第八个单元验收和静态交付，跑通后直接向 24/24 推广。"
     }
   },
   "latest_receipt": "receipts/HIST-20261220-001-v1-008.md"
