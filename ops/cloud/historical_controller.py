@@ -326,16 +326,18 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     stage={}
     stage.update(parser=[sha(Path(__file__).with_name('historical_'+s+'.py'))for s in ('bitmap','match_report','routes','official_minutes','material_index')],
                  membership=sha(Path(__file__).with_name('historical_membership.py')))
-    # Only resume a previously stopped provider when the policy or the evidence changes.
-    persisted=prior.get('provider_hold')
-    if persisted and persisted['policy']==sha(ROOT/'squad_pipeline/source_interface.py'):
-        stage['paused']=persisted['reason']
+    from ops.cloud import historical_collection as collection
+    previous_yield=prior.get('route_yield',{}) if prior.get('code')==software else {}
+    resting={k for k,v in previous_yield.items() if v['empty']>=2}
     archive=source.get('retained_match_reports')
     cache={}
     routes={}
     hopstore=EvidenceStore(work/'hops')
     from ops.cloud.historical_reviewed_sources import HOSTS,collect,retry_record,request_due
-    service=SourceService(hopstore,'foundation-hops',{'www.fotmob.com','www.skysports.com'}|HOSTS,max_calls=12,max_bytes=32000000)
+    service=collection.HistoricalService(hopstore,'foundation-hops',{'www.fotmob.com','www.skysports.com'}|HOSTS,
+                                         max_calls=0,max_bytes=32000000)
+    service.configure(prior,sha(ROOT/'squad_pipeline/source_interface.py'),time.monotonic()+(q.until-time.monotonic())/2)
+    service.resting=resting
     from ops.cloud import historical_catalogue as catalogues, historical_inputs
     prior_sets=prior.get('source_sets',[])
     recovered_sources=historical_inputs.recover(store,[source.get('competition_archive'),*prior_sets],work/'previous-captures')
@@ -399,16 +401,19 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     previous_reports={url:retry_record(r) for url,r in prior.get('reviewed_sources',{}).items()}
     report_urls.update(d['url'] for d in prior.get('calendar_children',[]))
     pending_reports={url for url in report_urls if request_due(previous_reports.get(url),time.time())}
-    sky_due=any(not j['refs'] or any(not r.get('token') for r in j['refs'].values()) for j in sky_jobs.values())
-    slots=pool.distribute(budget_preview,service.client.budget-1,waiting,remaining_profiles,pending_reports or sky_due)
-    if remaining_profiles and not stage.get('paused'):
+    live_profiles={} if 'profiles' in resting or 'www.fotmob.com' in service.holds else remaining_profiles
+    live_urls={url for url in pending_reports if collection.family(url) not in resting}
+    slots=collection.allocation(service.deadline,live_profiles,live_urls,{} if 'sky' in resting else sky_jobs,
+                                budget_preview,waiting,time.time())
+    service.client.budget=slots['transport_capacity']
+    if live_profiles:
         with closing(sqlite3.connect(candidate))as conn:
             # Put the nearest eligible unit first, sharing its profiles across dates.
             from ops.cloud import historical_allocation as pool
             distances={k:sum(v['national']['missing'].values()) for k,v in prior.get('plans',{}).items()}
             ordered_profiles=pool.profile_order(remaining_profiles,distances,baseline)
             service.profile_limit=slots['profile']
-            limited={pid:remaining_profiles[pid] for pid in ordered_profiles[:10]}
+            limited={pid:remaining_profiles[pid] for pid in ordered_profiles}
             recovered,batches=profile_batches(conn,limited,source.get('directory_archives',{}),
                          store,work,service,handoff,receipt.release_id)
         for pid in list(recovered):
@@ -416,9 +421,6 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         for pid,v in recovered.items():
             v['attempts']=prior_profiles.get(pid,{}).get('attempts',0)+int(bool(v.get('target_requests')))
             if v['attempts']>=3 and v['status']=='RETRY':v['status']='EXHAUSTED'
-        for record in recovered.values():
-            if record.get('reason')in ('ACCESS_RESTRICTED','ROBOTS_DISALLOWED','RATE_LIMITED'):
-                stage['paused']=record['reason']
         prior_profiles.update(recovered)
     write(work/'senior-directory.json',prior_profiles)
     config['profile_directory']=str(work/'senior-directory.json')
@@ -546,9 +548,9 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         for key,row in rows.items():
             if not row['source_ready'] and not row['data_accepted']:
                 _,replay_stats[key]=squads.discover(scan,row,archive_index,offline,squad_lead_refs())
-    ceiling=service.client.calls if stage.get('paused') else slots['review']
+    ceiling=slots['review']
     needed=any(not d.get('verified') and d['located']<d['rows'] for s in replay_stats.values() for d in s['details'])
-    if needed:
+    if needed and 'club' not in resting:
         for url in spec.get('leads',[]):
             if not any(url in d['sources'] and not d.get('verified') and not d['errors'] for s in replay_stats.values() for d in s['details']):continue
             if url in leads or service.client.calls>=ceiling:continue
@@ -606,6 +608,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     def capture(token):
         if len(token)!=64 or any(c not in 'abcdef0123456789'for c in token):
             raise RuntimeError('INVALID_CAPTURE_DIGEST')
+        if token in archive_index[0]:return archive_index[0][token]
         if token not in lookup:
             lookup[token]=next((ROOT/'.cloud').rglob(token+'.response'),None)
         if lookup[token] and not lookup[token].resolve().is_relative_to((ROOT/'.cloud').resolve()):
@@ -615,7 +618,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         row,entry,detail=material[t['task_id']]
         try:
             value=catalogues.replay_gap(db,row,entry,catalogues_by_key,detail,capture,work/t['task_id'])
-        except (ValueError,ParseError) as exc:
+        except (ValueError,ParseError,KeyError,TypeError,IndexError) as exc:
             reason=str(exc)[:200]
             reviews.append(dict(unit=t['unit'],match=t['entity'],reason=reason))
             return Result('CONFLICT' if 'CONFLICT' in reason else 'BLOCKED',details=reviews[-1])
@@ -889,17 +892,14 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         if cached:
             artifact=hopstore.import_body(request,retained.read(acquired.artifact),acquired.artifact.metadata,acquired.artifact.authority)
             acquired,obs=service.observe(request,artifact)
-        elif stage.get('paused'):
-            return Result('BLOCKED' if stage['paused'] in ('ACCESS_RESTRICTED','ROBOTS_DISALLOWED') else 'RETRY',
-                          details=dict(reason=stage['paused'],attempted=False))
-        elif service.client.calls>=11 or service.bytes>=service.max_bytes:
+        elif 'club' in resting and not t.get('audit_links'):
+            return Result('DEFERRED',details=dict(reason='NO_INCREMENT_TWO_WINDOWS',attempted=False))
+        elif service.client.calls>=service.client.budget or service.bytes>=service.max_bytes:
             return Result('DEFERRED',details=dict(reason='REQUEST_BUDGET',attempted=False))
         else:acquired,obs=service.observe(request)
         sent=transport_count(service.client.records[start_record:])
         if acquired.outcome=='BUDGET_EXHAUSTED' and not sent:
             return Result('DEFERRED',details=dict(reason='REQUEST_BUDGET',attempted=False))
-        if acquired.outcome in {'ACCESS_RESTRICTED','ROBOTS_DISALLOWED','RATE_LIMITED'}:
-            stage['paused']=acquired.outcome
         if not cached and not sent:
             return Result('DEFERRED',details=dict(attempted=False,reason=acquired.reason or acquired.outcome))
         item=dict(request=asdict(request),obligations=targets,cached=cached,target_requests=sent,outcome=acquired.outcome,reason=acquired.reason,
@@ -1177,16 +1177,32 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     write(work/'scope-ledger.json',dict(groups=remaining,units=after,plans=plans,checks=checks))
     original=sum(map(len,groups.values()))
     left=sum(len(x['dates'])for x in remaining.values())
-    # Four existing bounded jobs at most. A deferred URL has not made an attempt.
-    changed=bool(national_matches or any(x.get('sha256') and url not in prior.get('reviewed_sources',{})
-                   for url,x in exceptional['by_url'].items()) or dated_audit['verified'] or national_delta or additions or last[1]-first[1] or events or any(b['verified_responses'] and b['requests'] for b in batches) or q.progress['evidence_progress'] or q.progress['delivery_progress'])
+    graded_scope={}
+    for k,v in plans.items():
+        detail=load(work/('scope-'+v['national']['fingerprint']+'.json'))
+        graded_scope[k]=dict(missing=detail['missing'],conflicts=detail['conflicts'],counts=v['national']['counts'],
+           summary=v['national']['missing'],status=v['status'],obligations=v['missing'],coverage=detail['coverage'])
+    delta=workload_delta(baseline,graded_scope) if baseline else None
+    # Do not treat response hashes, diagnostic runs or duplicate fetches as business gains.
+    attempts=Counter(collection.family(x['request']['url']) for x in ledger if not x.get('cached'))
+    attempts['profiles']=sum(b['requests'] for b in batches)
+    bound=sum(x['status']=='BOUND' for x in observed['child_details'])
+    gained=dict(sky=len(sky_rows),calendar=bound,profiles=len(events),
+                reports=len(dated_audit['verified'])+national_delta-len(sky_rows),
+                club=len(additions)+len(changes)+len(promotions))
+    route_yield=collection.yield_state(prior,software,delta,attempts,gained)
+    changed=bool(national_matches or national_delta or events or additions or changes or promotions
+                 or dated_audit['verified'] or q.progress['data_progress'] or q.progress['delivery_progress']
+                 or (delta and any(delta[k]['before']>delta[k]['after'] for k in ('missing','conflicts'))))
+    discovery=any(x['attempts'] and x['empty']==1 for x in route_yield.values())
     index=int(os.environ.get('HIST_BATCH','0'))
     reviewed_index={**previous_reports,**exceptional['by_url']}
     children=nt.calendar_children(directory_diff,reviewed_index,observed['fixtures'])
     now=time.time()
     due_profiles=nt.due_profiles(addressable,prior_profiles,now)
-    state=finish_batch(q,index,max_jobs,changed or new_audit_work,exceptional.get('deferred',[]),
-                       children,reviewed_index,due_profiles,stage.get('paused'),now)
+    state=finish_batch(q,index,max_jobs,changed or new_audit_work or discovery,exceptional.get('deferred',[]),
+                       children,reviewed_index,due_profiles,False,now)
+    state['route_yield']=route_yield
     state['response_bundles']=bundle_refs
     state['diagnostic_visits']=visits
     state['directory_units']=sorted(comparisons)
@@ -1198,8 +1214,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                  original_rows=original,units=after,plans=plans,checks=checks,profiles=prior.get('profiles'),
                  recovery=dict(epoch=prior.get('epoch'),parent=parent,from_fault=prior.get('fault_run')==run,
                                cache=len(profiles),refetches=calls),workflow=sha(root/'.github/workflows/data-platform.yml'))
-    if stage.get('paused') in ('ACCESS_RESTRICTED','ROBOTS_DISALLOWED'):
-        state['provider_hold']=dict(policy=sha(ROOT/'squad_pipeline/source_interface.py'),reason=stage['paused'])
+    state['origin_holds']=service.checkpoint(prior,now)
     # Partial summaries are not independent acceptance evidence.
     state['static_queue']=prior.get('static_queue',{})
     for key in list(audit.get('verified_reviews',{})):
@@ -1239,12 +1254,11 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     report['membership_review']={t['entity']:t.get('result') for t in state['tasks']
         if t['task_type']=='RESOLVE_MEMBERSHIP' and str(t['entity']) in groups and t['status']!='DONE'}
     report['national_production']=observed
-    report['graded_scope']={}
-    for k,v in plans.items():
-        detail=load(work/('scope-'+v['national']['fingerprint']+'.json'))
-        report['graded_scope'][k]=dict(missing=detail['missing'],conflicts=detail['conflicts'],counts=v['national']['counts'],
-           summary=v['national']['missing'],status=v['status'],obligations=v['missing'],coverage=detail['coverage'])
-    delta=workload_delta(baseline,report['graded_scope']) if baseline else None
+    report['graded_scope']=graded_scope
+    report['route_yield']=state['route_yield']
+    report['business_progress']=bool(changed)
+    report['resting_routes']=sorted(resting)
+    report['origin_holds']=state['origin_holds']
     report['graded_delta']=delta
     report['sheet_targets']=match_targets(report['graded_scope'])
     report['national_replay']=dict(recovered=recovered_national,held=held_national,

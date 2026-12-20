@@ -225,6 +225,19 @@ def check_fixture_columns(row,keys,f,compatible):
         raise error
 
 
+def competition_agrees(existing,f):
+    incoming=f['competition']
+    if existing==incoming:return True
+    if f['provider']!='11v11' or f.get('level')!='SENIOR':return False
+    if incoming=='INTERNATIONAL_FRIENDLY':
+        return existing=='OFFICIAL_COMPETITION:SENIOR_FRIENDLY'
+    if not incoming.startswith('FIFA_WORLD_CUP_QUALIFYING:'):return False
+    if existing=='OFFICIAL_COMPETITION:FIFA_WCQ_CAF':
+        return bool(re.fullmatch(r'FIFA_WORLD_CUP_QUALIFYING:FIFA World Cup Africa 1st round group [A-I]',incoming)
+                    and '2023-11-01'<=f['day']<'2025-11-01')
+    return bool(re.fullmatch(r'(?:OFFICIAL_COMPETITION:)?(?:FIFA_)?WORLD_CUP_QUALIF(?:YING|IERS)(?::[A-Z_]+)?',existing or ''))
+
+
 def fixture(db,f):
     source=dict(f['source'],provider=f['provider'],location='match/'+f['native'])
     eid=evidence(db,source,'OFFICIAL_FIXTURE','RENDERED_FACT_LINES_VERIFIED' if source.get('method') else 'RAW_RESPONSE_VERIFIED')
@@ -262,8 +275,7 @@ def fixture(db,f):
     if existing:
         row=existing[0]
         competition=row['competition_key']
-        compatible=competition==f['competition'] or (f['provider']=='11v11' and f['competition'].startswith('FIFA_WORLD_CUP_QUALIFYING:')
-            and re.fullmatch(r'(?:OFFICIAL_COMPETITION:)?(?:FIFA_)?WORLD_CUP_QUALIF(?:YING|IERS)(?::[A-Z_]+)?',competition or ''))
+        compatible=competition_agrees(competition,f)
         check_fixture_columns(row,keys,f,compatible)
         mid=row['match_id']
         require(not prior or prior[0]==mid,'PROVIDER_CONFLICT')
@@ -497,6 +509,7 @@ def produce(db,checked,freezes,profiles):
                     register(event,[(event['side'],row['name'],event['role'],event['minutes'],int(row['player']))])
                 continue
             person,events=profile(row)
+            profile_identity(db,row,person)
             pid=int(row['player'])
             require(any(normalized(row['club'])==normalized(name) for cid,name in db.execute('SELECT club_id,name FROM clubs')
                         if any(x['unit']['club_id']==cid and pid in map(int,x['player_ids']) for x in freezes.values())),
@@ -727,6 +740,23 @@ def extract_profiles(folder,work,requests):
         profiles.append(dict(item,source=dict(url=item.get('url',url),sha256=token,method='PUBLIC_RENDERED_FACT_LINES_V1'),
                              raw=raw,asset=str(dest.relative_to(ROOT))))
     return profiles
+
+
+def profile_identity(db,row,person):
+    """Same proof at ingestion and audit. A prefix match alone is never an alias."""
+    pid,native=int(row['player']),str(row['provider_id'])
+    links={tuple(v) for v in db.execute("""SELECT i.player_id,i.provider_player_id,p.display_name
+        FROM verified_identity_links i JOIN players p USING(player_id) WHERE i.provider='FotMob'
+        AND i.provider_player_id IS NOT NULL AND (i.player_id=? OR i.provider_player_id=?)""",(pid,native))}
+    require(len(links)==1,'PROFILE_ID_CONFLICT')
+    player,external,label=links.pop()
+    require(player==pid and str(external)==native and label and person,'PROFILE_ID_CONFLICT')
+    if label==person:return True
+    require(row['source'].get('method')=='PUBLIC_RENDERED_FACT_LINES_V1','PROFILE_DISPLAY_NAME')
+    record=json.loads(row['raw'])
+    require(bridge(record,person,native)==person and normalized(record['title'])==normalized(label),
+            'PROFILE_FEDERATION_NAME_CONFLICT')
+    return True
 
 
 def profile(row):
@@ -1459,12 +1489,20 @@ def historical_detail(raw,item,zones):
             require(cols[0] not in rows,'DETAIL_DUPLICATE')
             rows[cols[0]]=' '.join(cols[1:])
     cup=rows.get('Competition','').rstrip(' -')
-    if cup == 'UEFA Nations League Play-off 1st leg' or re.fullmatch(
-            r'UEFA Nations League (?:League )?([A-D]) [Gg]roup (?:\1)?[1-9]\d*', cup):
+    if (cup == 'UEFA Nations League Play-off 1st leg' or
+        (cup=='UEFA Nations League Play-off 2nd leg' and item['day']=='2025-03-23') or re.fullmatch(
+            r'UEFA Nations League (?:League )?([A-D]) [Gg]roup (?:\1)?[1-9]\d*', cup)):
         competition = CUPS['UNL']
     else:
         competition = group_competition(cup, day)
-        require(competition, 'DETAIL_CUP')
+        # Explicit group matches only. Knockout duration must be independently proved.
+        if ('2026-06-11'<=item['day']<='2026-06-27' and
+                re.fullmatch(r'FIFA World Cup (?:finals )?[Gg]roup [A-L]',cup)):
+            competition='OFFICIAL_COMPETITION:FIFA_WORLD_CUP'
+        if not competition:
+            exc=ValueError('DETAIL_CUP')
+            exc.cup=cup[:160]
+            raise exc
     score=rows.get('Score','').split(' to ')
     a,b=map(int,item['score'].split('-'))
     if a==b:require(score==[item['score']],'DETAIL_DRAW')
@@ -1493,8 +1531,12 @@ def frozen_witness(db,candidates,keys,day):
 def consume_children(db,directories,refs,capture,zones,freezes,careers=()):
     from squad_pipeline.cloud.quality import sha
     outcomes=[]
+    seen=set()
     for directory in directories:
         for item in directory.get('match_links',[]):
+            signature=(item['url'],item['day'],tuple(item['teams']),item['score'])
+            if signature in seen:continue
+            seen.add(signature)
             url=item['url']
             ref=refs.get(url)
             if not ref or ref.get('status')!='FOUND' or not ref.get('sha256'):continue
@@ -1515,6 +1557,7 @@ def consume_children(db,directories,refs,capture,zones,freezes,careers=()):
             except (KeyError,ValueError,TypeError,sqlite3.IntegrityError) as exc:
                 db.execute('ROLLBACK TO calendar_child')
                 hold=dict(url=url,status='HELD',reason=str(exc)[:120])
+                if hasattr(exc,'cup'):hold['competition_label']=exc.cup
                 if hasattr(exc,'differences'):hold['differences']=exc.differences
                 outcomes.append(hold)
             finally:db.execute('RELEASE calendar_child')

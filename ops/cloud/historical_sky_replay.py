@@ -35,6 +35,12 @@ def context(db,mid):
 def routes(db,targets,index,hints):
     """Never synthesize a provider match id or derive a football result from a URL."""
     jobs={}
+    archived=defaultdict(list)
+    for token,records in index[1].items():
+        if token not in index[0]:continue
+        for url in records:
+            m=SKY.fullmatch(url)
+            if m:archived[m[1]].append((url,token))
     for task in targets:
         mid=task['match']
         ctx=context(db,mid)
@@ -53,10 +59,10 @@ def routes(db,targets,index,hints):
             url=item['url']
             if SKY.fullmatch(url) and SKY.fullmatch(url)[1] in ids and str(item['native']) in ids:
                 refs.setdefault(url,dict(url=url))['token']=item['sha256']
-        for token,records in index[1].items():
-            for url in records:
-                if SKY.fullmatch(url) and SKY.fullmatch(url)[1] in ids and token in index[0]:
-                    refs.setdefault(url,dict(url=url,token=token))
+        for native in ids:
+            for url,token in archived[native]:
+                v=refs.setdefault(url,dict(url=url))
+                if not v.get('token'):v['token']=token
         jobs[mid]=dict(ctx=ctx,refs=refs,ids=sorted(ids),requests=task['requests'])
     return jobs
 

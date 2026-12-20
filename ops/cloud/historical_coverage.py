@@ -143,7 +143,9 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
                 proof=json.loads(meta[0])['source']
                 item=proof['profile']
                 path=local_path(ROOT/item['asset'])
-                person,events=nt.profile(dict(item,raw=path.read_bytes()))
+                replay_item=dict(item,raw=path.read_bytes())
+                person,events=nt.profile(replay_item)
+                nt.profile_identity(db,replay_item,person)
                 event,=[x for x in events if x['day']==day]
                 row=db.execute("""SELECT t.level,t.display_name,m.score,m.competition_key,h.display_name,a.display_name
                      FROM international_matches m JOIN football_teams t ON t.team_key=?
@@ -151,10 +153,7 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
                      WHERE m.match_id=?""",(team,mid)).fetchone()
                 if (not row or list(row)!=[event['level'],event['teams'][event['side']],event['score'],event['competition'],*event['teams']]
                       or int(item['player'])!=pid or event['role']!=status or minutes!=event['minutes']
-                      or item['start']>start or item['end_exclusive']<end or not db.execute(
-                      """SELECT 1 FROM verified_identity_links i JOIN players p USING(player_id)
-                      WHERE player_id=? AND provider='FotMob' AND provider_player_id=? AND p.display_name=?""",
-                      (pid,str(item['provider_id']),person)).fetchone()):
+                      or item['start']>start or item['end_exclusive']<end):
                     raise ValueError('PROFILE_FACT_MISMATCH')
                 limited[pid,team,day]=item['source']['sha256']
                 coverage['limited'].append([pid,team,day,nt.classify(row[0],True,False,1,False,False),item['source']['sha256']])

@@ -186,7 +186,9 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
                 if not path or sha(path)!=old['sha256']:raise ValueError('REVIEW_SOURCE_CHANGED')
             by_url[url]=old
             return old
-        if service.client.calls>=(service.client.budget-1 if ceiling is None else ceiling) or service.bytes>=service.max_bytes:
+        from ops.cloud.historical_collection import family
+        if (family(url) in getattr(service,'resting',set()) or
+                service.client.calls>=(service.client.budget-1 if ceiling is None else ceiling) or service.bytes>=service.max_bytes):
             if url not in deferred:deferred.append(url)
             return None
         req=SourceRequest('Sky' if sky else 'UEFA' if host=='www.uefa.com' else 'Official','historical_report',url,
@@ -206,7 +208,17 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
             outcome=acq.outcome,artifact=asdict(acq.artifact) if acq.artifact else None,observation=None))
         by_url[url]=ref
         return ref
+    # Share the front of the queue with dated obligations. A long Sky directory
+    # must not consume the entire season window before the first other origin.
     if source.get('sky_jobs'):
+        for child in prior.get('calendar_children',[]):
+            if request_due(previous.get(child['url']),time.time()):
+                fetch(child['url'])
+                break
+        for item in source.get('sheets',[]):
+            if item.get('day') and request_due(previous.get(item['url']),time.time()):
+                fetch(item['url'])
+                break
         from ops.cloud.historical_sky_replay import discover
         def sky_body(token):
             path=next(root.rglob(token+'.response'),None)
@@ -276,6 +288,8 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
                                pages=len(doc.pages),source=ref,text_fingerprint=digest(page),selection=selection))
         except (ValueError,PdfReadError,IndexError,KeyError):
             report.append(dict(status='UNREADABLE_REPORT',source=ref))
+    for url in due:
+        if url not in by_url:fetch(url)
     return selected,dict(by_url=by_url,reports=report,deferred=deferred)
 
 
