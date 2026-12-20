@@ -91,13 +91,14 @@ def main():
     tasks=[dict(r) for r in db.execute("select * from match_retry_queue where state!='RESOLVED'")]
     for task in tasks:
         if task['provider'] not in ('Sky','Torlytics','FotMob'):continue
-        src=json.loads(task['evidence_json']).get('source',{})
+        src=json.loads(task['evidence_json']).get('source') or {}
         saved=rows('select 1 from cloud_evidence_blobs where payload_sha256=?',(src.get('sha256'),))
         if not saved or task['provider']=='FotMob':add(task['url'],'independent_club_directory' if task['provider']=='FotMob' else 'match_detail')
         for fid,claims in gap.shortlist(scope,task['club_id'],task['match_date']).items():
             if task['last_error']!=dup.ERROR:add(claims[0]['url'],'independent_club_directory')
     for cid,(slug,_) in CLUB_FEEDS.items():
         add('https://torlytics.de/verein/'+slug,'schedule_'+str(cid))
+    for url in conf.get('outside',[]):add(url,'independent_club_directory')
     for url in conf.get('review',[]):add(url,'match_detail')
     for url in conf.get('extra',[]):add(url,'official_identity')
     client=Client('batch-'+env['GITHUB_RUN_ID'],budget=len(wanted)*4+32,allowed_hosts={'www.fotmob.com','www.skysports.com','www.psg.fr','www.fcbarcelona.com','www.inter.it','www.mancity.com','torlytics.de','fcbayern.com','www.uefa.com'},timeout=12)
