@@ -49,6 +49,34 @@ class HistoryIntervals(unittest.TestCase):
             sky.positive_only(db,ctx,{},dict(home={1:dict(name='Home Peer')},away={1:dict(name='Away Peer')}),'h',7)
 
 
+class SharedScope(unittest.TestCase):
+    def test_calendar_matches_only_current_exact_team_obligations(self):
+        from ops.cloud.historical_national import calendar_witnesses,competition_agrees
+        scope={'u':dict(missing=[['INDEPENDENT_TEAM_CALENDAR','home'],['MANAGEMENT_INTERVAL','away']])}
+        freezes={'u':dict(unit=dict(start='2025-01-01',end_exclusive='2025-07-01'),player_ids=[123])}
+        self.assertEqual(calendar_witnesses(scope,freezes,['home','other'],'2025-01-01'),[['u','home']])
+        self.assertFalse(calendar_witnesses(scope,freezes,['away','other'],'2025-01-01'))
+        self.assertFalse(calendar_witnesses(scope,freezes,['home','other'],'2025-07-01'))
+        event=dict(competition='OFFICIAL_COMPETITION:AFCON',level='SENIOR',provider='11v11',day='2025-12-28')
+        self.assertTrue(competition_agrees('OFFICIAL_COMPETITION:CAF_AFCON',event))
+        self.assertFalse(competition_agrees('OFFICIAL_COMPETITION:CAF_AFCON',dict(event,day='2024-12-28')))
+
+    def test_only_listed_names_in_active_freezes_enter_secondary_review(self):
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""CREATE TABLE players(player_id,display_name);
+          INSERT INTO players VALUES(1,'First Last'),(2,'Held Name'),(3,'Absent Name'),(4,'Else Where');
+          CREATE TABLE verified_name_aliases(player_id,source_name);
+          INSERT INTO verified_name_aliases VALUES(1,'Distinct Alias');""")
+        ctx=dict(madrid_date='2025-03-18',home_team_key='H',away_team_key='A')
+        sides=dict(home={1:dict(name='Distinct Alias'),2:dict(name='Held Name')},away={3:dict(name='Else Where')})
+        scope={'u':dict(unit=dict(start='2025-01-01',end_exclusive='2025-07-01'),player_ids=['1',2,3])}
+        self.assertEqual(sky.roster_opportunities(db,ctx,sides,scope,{2}),[('H',1)])
+        sides['away'][4]=dict(name='First Last')
+        self.assertFalse(sky.roster_opportunities(db,ctx,sides,scope,{2}))
+        self.assertFalse(sky.roster_opportunities(db,dict(ctx,madrid_date='2025-07-01'),sides,scope,set()))
+
+
 class SpecialClocks(unittest.TestCase):
     def fixture(self,subs=1):
         players=[]

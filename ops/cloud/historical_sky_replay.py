@@ -16,6 +16,10 @@ LABELS={
     **{k:('International Match','International Friendly') for k in ('114','OFFICIAL_COMPETITION:SENIOR_FRIENDLY',
         'INTERNATIONAL_FRIENDLY','OFFICIAL_COMPETITION:INTERNATIONAL_FRIENDLY')},
     'OFFICIAL_COMPETITION:UEFA_EURO':('European Championships',),
+    **{k:('Africa Cup of Nations Group',) for k in ('OFFICIAL_COMPETITION:CAF_AFCON','OFFICIAL_COMPETITION:AFCON')},
+    'OFFICIAL_COMPETITION:COPA_AMERICA':('Copa America Group',),
+    'OFFICIAL_COMPETITION:AFCON_QUALIFYING':('Africa Cup of Nations Qualifying',),
+    'OFFICIAL_COMPETITION:FIFA_WCQ_CAF':('World Cup African Qualifying','World Cup Qualifying - African'),
     'OFFICIAL_COMPETITION:FIFA_WORLD_CUP':('World Cup Group','World Cup Round','World Cup Quarter','World Cup Semi','World Cup Final'),
     'OFFICIAL_COMPETITION:FIFA_WCQ_UEFA':('World Cup European Qualifying','World Cup Qualifying - European'),
     'OFFICIAL_COMPETITION:FIFA_WCQ_CONMEBOL':('World Cup South American Qualifying','World Cup Qualifying - South American')}
@@ -216,6 +220,12 @@ def listed(db,ctx,source,sides,team,pid,side,hits):
         ORDER BY abs(julianday(m.madrid_date)-julianday(?)),a.match_id LIMIT 1""",
         (pid,team,mid,ctx['madrid_date'])).fetchone()
     require(previous,'PLAYER_TEAM_SCOPE')
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='national_affiliation_events'").fetchone():
+        contrary=db.execute("""SELECT 1 FROM national_affiliation_events e JOIN football_teams t USING(team_key)
+            WHERE e.player_id=? AND e.evidence_id IS NOT NULL AND t.level='SENIOR' AND t.team_key<>?
+            AND e.effective_from IS NOT NULL AND substr(e.effective_from,1,10)<=?
+            AND (e.end_exclusive IS NULL OR substr(e.end_exclusive,1,10)>?)""",(pid,team,ctx['madrid_date'],ctx['madrid_date'])).fetchone()
+        require(not contrary,'CONFLICTING_TEAM_INTERVAL')
     roster={normalized(p['name']):p for p in sides[side].values()}
     peers={}
     for other,label,status,minutes,token in db.execute("""SELECT a.player_id,p.display_name,a.participation_status,
@@ -299,7 +309,27 @@ def exclude(db,ctx,source,sides,team,pid,reports):
     return [mid,pid,eid]
 
 
-def replay(db,jobs,requested,held,reports,read):
+def roster_opportunities(db,ctx,sides,scope,blocked):
+    """A complete retained sheet may also prove listed facts outside the initial absence queue."""
+    day=ctx['madrid_date']
+    people={int(pid) for f in scope.values() if f['unit']['start']<=day<f['unit']['end_exclusive']
+            for pid in f['player_ids']}
+    labels=defaultdict(set)
+    for side,roster in sides.items():
+        for person in roster.values():
+            labels[normalized(person['name'])].add(ctx[side+'_team_key'])
+    if not labels or not people:return []
+    hits=defaultdict(set)
+    query='SELECT player_id,display_name FROM players WHERE display_name IS NOT NULL'
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='verified_name_aliases'").fetchone():
+        query+=' UNION ALL SELECT player_id,source_name FROM verified_name_aliases WHERE source_name IS NOT NULL'
+    for pid,label in db.execute(query):
+        if pid in people and pid not in blocked:
+            hits[pid].update(labels.get(normalized(label),()))
+    return [(next(iter(v)),p) for p,v in sorted(hits.items()) if len(v)==1]
+
+
+def replay(db,jobs,requested,held,reports,read,scope=None):
     result=[]
     review=[]
     reasons={(x[0],x[1]):x[2] for x in held if isinstance(x,(tuple,list)) and len(x)==3 and isinstance(x[1],int)}
@@ -307,7 +337,7 @@ def replay(db,jobs,requested,held,reports,read):
         people=[(team,pid) for (team,m,day),ids in requested.items() if m==mid and day==job['ctx']['madrid_date']
                 for pid in sorted(ids) if reasons.get((m,pid),'').startswith('NO_REPORT_BINDING:')
                 or reasons.get((m,pid)) in ('POSSIBLE_SHEET_PLAYER','UNCONFIRMED_TEAMMATES','AMBIGUOUS_PLAYER_NAME')]
-        if not people:continue
+        if not people and not (scope and any(v.get('token') for v in job['refs'].values())):continue
         try:
             refs=[r for r in job['refs'].values() if r.get('token')]
             require(len(refs)==1,'SKY_NOT_UNIQUE' if refs else 'SKY_NO_BODY')
@@ -319,11 +349,14 @@ def replay(db,jobs,requested,held,reports,read):
         except (ValueError,TypeError,KeyError,IndexError,AttributeError) as exc:
             review.append([mid,None,str(exc)[:120]])
             continue
+        if scope:
+            blocked={p for m,p in reasons if m==mid}|{p for _,p in people}
+            people.extend(roster_opportunities(db,job['ctx'],sides,scope,blocked))
         for team,pid in people:
             if db.execute('SELECT 1 FROM international_appearances WHERE match_id=? AND player_id=?',(mid,pid)).fetchone():continue
             db.execute('SAVEPOINT sky_appearance')
             try:
-                if reasons[mid,pid].startswith('NO_REPORT_BINDING:'):
+                if reasons.get((mid,pid),'').startswith('NO_REPORT_BINDING:'):
                     result.append(exclude(db,job['ctx'],source,sides,team,pid,reports))
                 else:
                     result.append(positive_only(db,job['ctx'],source,sides,team,pid))

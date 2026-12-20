@@ -229,6 +229,8 @@ def competition_agrees(existing,f):
     incoming=f['competition']
     if existing==incoming:return True
     if f['provider']!='11v11' or f.get('level')!='SENIOR':return False
+    if incoming=='OFFICIAL_COMPETITION:AFCON':
+        return existing=='OFFICIAL_COMPETITION:CAF_AFCON' and '2025-12-21'<=f.get('day','')<='2025-12-31'
     if incoming=='INTERNATIONAL_FRIENDLY':
         return existing=='OFFICIAL_COMPETITION:SENIOR_FRIENDLY'
     if not incoming.startswith('FIFA_WORLD_CUP_QUALIFYING:'):return False
@@ -1569,7 +1571,19 @@ def frozen_witness(db,candidates,keys,day):
         AND abs(julianday(m.madrid_date)-julianday(?))<=100""",(*keys,day)))
 
 
-def consume_children(db,directories,refs,capture,zones,freezes,careers=()):
+def calendar_witnesses(required,freezes,keys,day):
+    """An existing calendar gap warrants fixture work only, never an individual appearance."""
+    hits=[]
+    for unit,freeze in freezes.items():
+        window=freeze['unit']
+        if not (window['start']<=day<window['end_exclusive'] and freeze['player_ids']):continue
+        for gap in (required or {}).get(unit,{}).get('missing',[]):
+            if len(gap)==2 and gap[0]=='INDEPENDENT_TEAM_CALENDAR' and gap[1] in keys:
+                hits.append([unit,gap[1]])
+    return hits
+
+
+def consume_children(db,directories,refs,capture,zones,freezes,careers=(),required=None):
     from squad_pipeline.cloud.quality import sha
     outcomes=[]
     seen=set()
@@ -1593,8 +1607,9 @@ def consume_children(db,directories,refs,capture,zones,freezes,careers=()):
                 event['source']=dict(ref,directory=directory['url'],directory_sha256=refs[directory['url']]['sha256'],
                                      scope='FIXTURE_ONLY')
                 mid,keys=fixture(db,event)
-                require(frozen_witness(db,candidates,keys,event['day']),'NO_FROZEN_TEAM_LINK')
-                outcomes.append(dict(url=url,status='BOUND',match=mid))
+                calendar=calendar_witnesses(required,freezes,keys,event['day'])
+                require(calendar or frozen_witness(db,candidates,keys,event['day']),'NO_FROZEN_TEAM_LINK')
+                outcomes.append(dict(url=url,status='BOUND',match=mid,calendar=calendar))
             except (KeyError,ValueError,TypeError,sqlite3.IntegrityError) as exc:
                 db.execute('ROLLBACK TO calendar_child')
                 hold=dict(url=url,status='HELD',reason=str(exc)[:120])

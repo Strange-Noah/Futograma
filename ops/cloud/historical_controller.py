@@ -718,7 +718,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         routed={**prior.get('reviewed_sources',{}),**exceptional['by_url']}
         zones=sources.get('national',{}).get('venue_zones',{})
         careers=[record for record in history if record.get('kind')=='career']
-        observed['child_details']=nt.consume_children(db,directory_diff,routed,capture,zones,scope,careers)
+        observed['child_details']=nt.consume_children(db,directory_diff,routed,capture,zones,scope,careers,required=baseline)
         if any(d['status']=='BOUND' for d in observed['child_details']):
             new_matches={d['match'] for d in observed['child_details'] if d['status']=='BOUND'}
             additions_by_team={}
@@ -739,7 +739,13 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
             if not path or sha(path)!=token:raise ValueError('SKY_MISSING_CAPTURE')
             return path.read_bytes()
         # Use only still-open panel obligations, after all official positive evidence.
-        sky_rows,sky_review=sky.replay(db,sky_jobs,requested,held_national,verified,sky_bytes)
+        # Reuse exact archived panels without creating discovery requests for completed gaps.
+        archived_ids={m for m,items in hints.items() if any('skysports.com/' in x['url'] for x in items)}
+        if archived_ids:
+            retained_jobs=sky.routes(db,[dict(match=m,requests=[]) for m in sorted(archived_ids-set(sky_jobs))],
+                                     archive_index,hints)
+            sky_jobs.update({m:t for m,t in retained_jobs.items() if any(x.get('token') for x in t['refs'].values())})
+        sky_rows,sky_review=sky.replay(db,sky_jobs,requested,held_national,verified,sky_bytes,scope=scope)
         closed={(mid,pid) for mid,pid,_ in sky_rows}
         held_national=[r for r in held_national if not (isinstance(r,list) and len(r)==3 and (r[0],r[1]) in closed)]
         recovered_national.extend(sky_rows)
@@ -749,7 +755,7 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         national_matches,national_delta,national_minutes=nt.increment(db,prior_national)
         check(national_delta==len(recovered_national)+len(observed['accepted']),'NATIONAL_ROW_DIFFERENCE')
         replay=nt.produce(db,verified,scope,active_history)
-        again=nt.consume_children(db,directory_diff,routed,capture,zones,scope,careers)
+        again=nt.consume_children(db,directory_diff,routed,capture,zones,scope,careers,required=baseline)
         check(not any(x['status']=='BOUND' for x in again) and not replay['accepted'] and nt.increment(db,prior_national)==[national_matches,national_delta,national_minutes],
               'NON_IDEMPOTENT_NATIONAL_REPLAY')
         observed.update(replayed=len(replay['verified']),directories=directory_diff,
