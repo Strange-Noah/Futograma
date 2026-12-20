@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-21T00:11:00+08:00",
+  "updated_at": "2026-12-21T00:25:08+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261220-003",
   "next_task": null,
@@ -91,11 +91,11 @@
       "status": "CHECKPOINT",
       "supersedes": "HIST-20261220-002",
       "latest_receipt": "receipts/HIST-20261220-003-v1-002.md",
-      "decision": "decisions/20261220-single-slot-review.md",
+      "decision": "decisions/20261221-single-slot-assessment.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "本次请求已消费，暂停扩批，等待历史决策 Chat 复核。建议优先核巴黎官方来源关联、德甲双侧编号及曼城管理有效期。不得重领或重发。"
+      "next_action": "单槽业务增量已核实，整单元无新增。保持暂停。第八单元建议优先拜仁 2024/25 H1 的 21 项，俱乐部补量另列。等待所有者决定，不重领、不重发。"
     }
   },
   "latest_receipt": "receipts/HIST-20261220-003-v1-002.md"
