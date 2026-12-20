@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-20T19:40:19+08:00",
+  "updated_at": "2026-12-20T20:14:08+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261220-002",
   "next_task": "HIST-20261220-002",
@@ -78,11 +78,11 @@
       "status": "CHECKPOINT",
       "supersedes": "HIST-20261220-001",
       "latest_receipt": "receipts/HIST-20261220-002-v1-005.md",
-      "decision": "decisions/20261220-pipeline-review.md",
+      "decision": "decisions/20261220-checkpoint-path-review.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "请历史决策侧优先修复 roster_policy.dated_roster_decision 对未来管理摘要的回退、历史 Sky 接纳、DFL 与巴黎比赛级回放，以及 annual_binding 的原生号与时区核验。样本、反例及出口已归档。新依赖通过复验后从唯一交接新开单槽，禁止重发旧请求。"
+      "next_action": "回执 5 阶段增量已核实，未新增整单元。所有者启动后按路径复核决定接续。核 13fbda7 与精确 CI，按唯一交接新建隔离单槽，复核 63 个原键、曼城日期冲突、拜仁名单和 16 份详情实际接纳。禁止重发旧请求。"
     }
   },
   "latest_receipt": "receipts/HIST-20261220-002-v1-005.md"
