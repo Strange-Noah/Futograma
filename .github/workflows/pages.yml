@@ -44,6 +44,14 @@
           }
         },
         {
+          "name": "Verify reviewed frontend CI before loading transport",
+          "run": "python -m ops.cloud.phase3_ci_gate",
+          "env": {
+            "EXPECTED_CODE_SHA": "${{ env.APPROVED_PAGES_SHA }}",
+            "GITHUB_TOKEN": "${{ github.token }}"
+          }
+        },
+        {
           "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
           "with": {
             "repository": "Strange-Noah/Futograma-data",
@@ -146,6 +154,6 @@
     }
   },
   "env": {
-    "APPROVED_PAGES_SHA": "ddee92cd0196198153456ad790ff9c726b13a524"
+    "APPROVED_PAGES_SHA": "8d1802e44aeb42548b4fe9836b611ec30452f702"
   }
 }
