@@ -187,7 +187,7 @@ def collect(source,service,root,prior,ledger,work,ceiling=None):
             by_url[url]=old
             return old
         from ops.cloud.historical_collection import family
-        if (family(url) in getattr(service,'resting',set()) or
+        if (family(url) in vars(service).get('resting',set()) or
                 service.client.calls>=(service.client.budget-1 if ceiling is None else ceiling) or service.bytes>=service.max_bytes):
             if url not in deferred:deferred.append(url)
             return None

@@ -30,6 +30,9 @@ def dfl(match,panel,source,row,club,side):
     native=source['provider_match_id']
     require(match['matchId']==native==match['dflDatalibraryMatchId'] and match['matchStatus']=='FINAL_WHISTLE'
             and match['matchDateFixed'] and match['dflDatalibraryCompetitionId']=='DFL-COM-000001','DFL_EVENT')
+    if source.get('via')=='REGISTERED_EVENT':
+        require(all(match['teams'][s]['dflDatalibraryClubId']==source['declared'][s] for s in ('home','away'))
+                and club==9823 and match['teams'][side]['dflDatalibraryClubId']=='DFL-CLU-00000G','DFL_TEAM')
     result(row,match['plannedKickOff'],[match['score'][k]['fulltime'] for k in ('home','away')])
     entries=sorted(match['liveBlogEntries'].values(),key=lambda r:r['order'])
     require(any(r['entryType']=='finalWhistle' for r in entries),'DFL_CLOCK_END')
@@ -122,7 +125,8 @@ def paris(match,source,row,club,side):
             clock=min(sub['timeMin'],90) if isinstance(sub,dict) else 90
             expected=90-clock if used else clock
             require(clock>=0 and abs(played[0]-expected)<=1,'PSG_CLOCK_CONFLICT')
-        players.append(dict(name=name,role='bench' if bench else 'starters',shirt=p.get('shirtNumber'),
+        aliases=[x for x in (p.get('knownName'),p.get('matchName')) if isinstance(x,str) and x and '$' not in x]
+        players.append(dict(name=name,aliases=aliases,role='bench' if bench else 'starters',shirt=p.get('shirtNumber'),
             provider_key=pid,status=status,derived_minutes=played[0] if played else 0))
     require(ends['in']==ends['out'] and 0<len(ends['in'])<=5,'PSG_SUBS')
     require(len(players)>11 and sum(x['role']=='starters' for x in players)==11 and
@@ -134,10 +138,19 @@ def bind_roster(db,mid,club,source,sheet):
     rows=list(db.execute("""SELECT o.player_id,o.role,o.source_name,o.shirt_number,a.sha256
         FROM squad_observations o JOIN raw_artifacts a ON a.artifact_id=o.artifact_id
         WHERE o.match_id=? AND o.club_id=?""",(mid,club)))
-    require(len(rows)==len(sheet['players']) and all(x[4]==source['sha256'] for x in rows),'ROSTER_ORIGIN')
+    separate=source.get('via')=='REGISTERED_EVENT' and source['provider']=='BUNDESLIGA'
+    if separate:
+        require(only(db.execute("""SELECT match_id FROM canonical_fixture_sources WHERE domain='CLUB'
+            AND provider='BUNDESLIGA' AND provider_match_id=?""",(source['provider_match_id'],)),
+            'DFL_REGISTERED_ID')[0]==mid,'DFL_REGISTERED_ID')
+        require(all(x[4] for x in rows),'DFL_ROSTER_REFERENCE')
+        source['roster_sha256']=sorted({x[4] for x in rows})
+    else:require(all(x[4]==source['sha256'] for x in rows),'ROSTER_ORIGIN')
+    require(len(rows)==len(sheet['players']),'OFFICIAL_PANEL_SIZE')
     seen=set()
     for p in sheet['players']:
-        pid,role,name,shirt,_=only((r for r in rows if r[1]==p['role'] and r[2] and normalized(r[2])==normalized(p['name'])),
+        names={normalized(x) for x in (p['name'],*p.get('aliases',[]))}
+        pid,role,name,shirt,_=only((r for r in rows if r[1]==p['role'] and r[2] and normalized(r[2]) in names),
                                   'OFFICIAL_ROSTER_NAME')
         require(pid is not None and pid not in seen and (shirt in (None,'') or str(shirt)==str(p['shirt'])),'OFFICIAL_ROSTER_ID')
         seen.add(pid)
@@ -161,6 +174,7 @@ def replay(db,mid,club,source,text,row,side):
             sheet=paris(data,source,row,club,side)
         bind_roster(db,mid,club,source,sheet)
         source=dict(source,events=sheet['events'],complete_events=True,side=side,duration=90,
+                    minute_convention=sheet.get('minute_convention','OFFICIAL_REPORTED'),
                     scope='EXISTING_IDENTITY_BOUND_ROWS_ONLY',roster_replayed=True)
     except Hold:raise
     except (KeyError,ValueError,AttributeError,IndexError,TypeError) as exc:

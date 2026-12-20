@@ -1534,7 +1534,7 @@ def consume_children(db,directories,refs,capture,zones,freezes,careers=()):
     seen=set()
     for directory in directories:
         for item in directory.get('match_links',[]):
-            signature=(item['url'],item['day'],tuple(item['teams']),item['score'])
+            signature=digest(item)
             if signature in seen:continue
             seen.add(signature)
             url=item['url']

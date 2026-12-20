@@ -134,3 +134,30 @@ class Material(unittest.TestCase):
         with self.assertRaisesRegex(Hold,'PSG_SUBS'):replay()
         own['players'][-1]['stat']=[]
         with self.assertRaisesRegex(Hold,'PSG_UNRESOLVED_BENCH'):replay()
+
+
+    def test_distinct_dfl_feed_requires_registered_match_and_complete_roster(self):
+        from ops.cloud.historical_official_minutes import bind_roster,Hold
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""CREATE TABLE squad_observations(club_id,match_id,player_id,role,source_name,shirt_number,artifact_id);
+          CREATE TABLE raw_artifacts(artifact_id,sha256,source_id);
+          CREATE TABLE acquisition_sources(source_id,url);
+          CREATE TABLE canonical_fixture_sources(domain,match_id,provider,provider_match_id);
+          INSERT INTO squad_observations VALUES(9823,'m',42,'bench','Example',NULL,1);
+          INSERT INTO raw_artifacts VALUES(1,'roster',4);
+          INSERT INTO acquisition_sources VALUES(4,'roster_url');
+          INSERT INTO canonical_fixture_sources VALUES('CLUB','m','BUNDESLIGA','n');""")
+        ref=dict(native='n',url='https://www.bundesliga.com/en/bundesliga/matchday/2024-2025/2/a-vs-b/liveticker',
+                 sha256='feed',pack='p',declared_ids=dict(match='n'))
+        ref['metadata']=dict(url=ref['url'],sha256='feed',http_status=200)
+        src,=packs.roster_sources(db,'m',9823,{'m':[ref]})
+        sheet=dict(players=[dict(name='Example',shirt=0,role='bench')])
+        bind_roster(db,'m',9823,src,sheet)
+        self.assertEqual(sheet['players'][0]['player_id'],42)
+        self.assertEqual(src['roster_sha256'],['roster'])
+        sheet['players'][0]['role']='starters'
+        with self.assertRaises(Hold):bind_roster(db,'m',9823,src,sheet)
+        db.execute("INSERT INTO canonical_fixture_sources VALUES('CLUB','other','BUNDESLIGA','n')")
+        self.assertEqual(list(packs.roster_sources(db,'m',9823,{'m':[ref]})),[])
+        with self.assertRaises(Hold):bind_roster(db,'m',9823,src,sheet)

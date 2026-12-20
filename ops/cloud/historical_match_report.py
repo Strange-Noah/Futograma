@@ -196,7 +196,9 @@ def reconcile(db,mid,club,sheet,source):
         old_evidence=json.loads(old['evidence_json'])
         # The entire side was re-bound against the exact raw roster digest.
         original_panel=(source['provider'] in ('PSG','BUNDESLIGA') and source.get('roster_replayed') is True
-                        and source.get('complete_events') is True and source.get('via')=='ROSTER')
+                        and source.get('complete_events') is True and (source.get('via')=='ROSTER' or
+                            (source['provider']=='BUNDESLIGA' and source.get('via')=='REGISTERED_EVENT'
+                             and source.get('roster_sha256'))))
         verified_alternative=(source['provider']=='Sky' and source.get('identity_replayed') is True
                               and source.get('complete_events') is True and source.get('via')=='PACK')
         require((original_panel or verified_alternative or source['provider']=='FotMob' or

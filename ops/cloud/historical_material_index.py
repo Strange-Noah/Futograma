@@ -96,6 +96,19 @@ def roster_sources(db,mid,club,hints):
             yield dict(provider=provider,sha256=token,url=url,provider_match_id=native,
                        via='ROSTER',pack=item['pack'],registered=(provider,native) in keys)
     for item in hints.get(mid,[]):
+        # DFL's official event feed and roster are distinct documents.
+        # The independent feed must be registered for this exact canonical match.
+        meta=item.get('metadata') or {}
+        declared=item.get('declared_ids') or {}
+        if (('BUNDESLIGA',str(item['native'])) in keys
+            and re.fullmatch(r'https://www\.bundesliga\.com/en/bundesliga/matchday/\d{4}-\d{4}/\d+/[a-z0-9-]+/liveticker',item['url'])
+            and (meta.get('url'),meta.get('http_status'),meta.get('sha256'),declared.get('match'))==
+                (item['url'],200,item['sha256'],item['native'])
+            and not db.execute("""SELECT 1 FROM canonical_fixture_sources WHERE domain='CLUB'
+                AND provider='BUNDESLIGA' AND ((provider_match_id=? AND match_id<>?) OR
+                (provider_match_id<>? AND match_id=?))""",(item['native'],mid,item['native'],mid)).fetchone()):
+            yield dict(provider='BUNDESLIGA',provider_match_id=item['native'],via='REGISTERED_EVENT',
+                       pack=item['pack'],url=item['url'],sha256=item['sha256'],declared=declared)
         match=SKY.fullmatch(item['url'])
         if match and str(item['native'])==match[1]:
             yield dict(provider='Sky',sha256=item['sha256'],url=item['url'],via='PACK',pack=item['pack'])
