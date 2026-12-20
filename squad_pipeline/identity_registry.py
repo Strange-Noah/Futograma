@@ -2,7 +2,10 @@
 import json
 from .identity_pipeline import variants
 
-def forms(name):return set(variants(name)['forms'].values())
+from functools import lru_cache
+
+@lru_cache(maxsize=8192)
+def forms(name):return frozenset(variants(name)['forms'].values())
 def lookup(db,club_id,player):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='verified_identity_links'").fetchone():return None
     provider_key=player.get('provider_key','');stable=None

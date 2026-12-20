@@ -47,6 +47,19 @@ def main():
     from squad_pipeline.international_fotmob import payload
     conf=json.loads(env['SUPPLEMENT'])
     prior,path=auto.download(conf['prior'],root,scope='reports/production/season-recovery.json')
+    origins=conf['origins']
+    with gzip.open(path,'rt',encoding='utf-8') as prior_stream:
+        next(prior_stream)
+        wanted={r['sha256'] for k,r,_ in map(json.loads,prior_stream) if k=='catalog'}
+    if wanted-set(origins):
+        report=json.loads(base64.b64decode(store.api('GET',store.base+'/contents/reports/production/latest.json?ref=production-reports')['content']))
+        assert p['current']['version']==report['after']['version']
+        with tarfile.open(pa.retrieve(store,pa.metadata(store,'daily-evidence-'+str(report['run_id'])),root)) as arc:
+            for member in arc:
+                if not member.isfile() or not member.name.endswith('.json') or member.size>500000:continue
+                try:m=json.load(arc.extractfile(member))
+                except ValueError:continue
+                if isinstance(m,dict) and m.get('sha256') in wanted:origins[m['sha256']]=m['url']
     client=Client('sources-'+env['GITHUB_RUN_ID'],budget=4*len(conf['requests'])+20,
                   allowed_hosts={'www.fotmob.com','torlytics.de','www.psg.fr','www.uefa.com','www.inter.it','fcbayern.com','www.fcbarcelona.com'},timeout=10)
     urls=set()
