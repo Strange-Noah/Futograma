@@ -190,6 +190,15 @@ def reconcile(db,mid,club,sheet,source):
         old=rows[pid]
         status=player['status']
         value=player['derived_minutes']
+        gap=source.get('panel_exception') or {}
+        if gap.get('reason')=='PSG_CLOCK_CONFLICT' and status!='UNUSED_SUBSTITUTE':
+            # A disputed clock never supplies a value. Only explicit unused
+            # bench slots may pass, with all active rows already resolved.
+            require(source['provider']=='PSG' and old['minutes'] is not None and
+                    old['participation_status']==status,'PSG_ACTIVE_UNRESOLVED')
+            if player['provider_key']==gap['key']:
+                require(status=='SUBSTITUTE_USED' and old['minutes']>0,'PSG_ENTRY_CONFLICT')
+                continue
         require(compatible_clock(old,status,value),'PRIOR_STATUS_OR_VALUE_CONFLICT')
         if old['minutes'] is not None:
             continue

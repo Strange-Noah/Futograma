@@ -95,7 +95,7 @@ def dfl(match,panel,source,row,club,side):
     return ledgers[side]
 
 
-def paris(match,source,row,club,side):
+def paris(match,source,row,club,side,*,separate_unused=False):
     require(match['id']==source['provider_match_id'] and match['matchStatus']=='Played'
             and match['currentPeriod']['state']=='fullTime' and match['currentPeriod']['baseTime']==90
             and match['lineupStatus']['available'] is True and match['lineupStatus']['show'] is True,'PSG_SCOPE')
@@ -158,7 +158,10 @@ def paris(match,source,row,club,side):
                 require((not isinstance(sub,dict) or used) and (not used or clock<=sent[pid]),'PSG_CARD_ENDPOINT')
                 expected=sent[pid]-(clock if used else 0)
             else:expected=90-clock if used else clock
-            require(clock>=0 and abs(played[0]-expected)<=1,'PSG_CLOCK_CONFLICT')
+            if abs(played[0]-expected)>1 and separate_unused and used and not sent and clock>=0:
+                require('panel_exception' not in source or source['panel_exception'].get('key')==pid,'PSG_CLOCK_CONFLICT')
+                source['panel_exception']=dict(reason='PSG_CLOCK_CONFLICT',key=pid,reported=played[0],expected=expected)
+            else:require(clock>=0 and abs(played[0]-expected)<=1,'PSG_CLOCK_CONFLICT')
         aliases=[x for x in (p.get('knownName'),p.get('matchName')) if isinstance(x,str) and x and '$' not in x]
         players.append(dict(name=name,aliases=aliases,role='bench' if bench else 'starters',shirt=p.get('shirtNumber'),
             provider_key=pid,status=status,derived_minutes=played[0] if played else 0))
@@ -188,13 +191,24 @@ def bind_roster(db,mid,club,source,sheet):
     else:require(all(x[4]==source['sha256'] for x in rows),'ROSTER_ORIGIN')
     if len(rows)<len(sheet['players']) and source.get('ordered_clubs') and source['provider']=='BUNDESLIGA':
         # The full event ledger and team minutes were checked before this projection.
-        # Omit only demonstrably unused extras without any prior identity or shirt collision.
-        extras=[p for p in sheet['players'] if p['role']=='bench' and p.get('status')=='UNUSED_SUBSTITUTE'
-                and p.get('derived_minutes')==0 and p.get('name') and not any(
+        # Preserve any extra participant as a separate explicit obligation.
+        extras=[p for p in sheet['players'] if p['role']=='bench' and
+                ((p.get('status')=='UNUSED_SUBSTITUTE' and p.get('derived_minutes')==0)
+                 or (p.get('status')=='SUBSTITUTE_USED' and 0<p.get('derived_minutes',0)<90))
+                and p.get('name') and not any(
                     not r[2] or normalized(r[2])==normalized(p['name']) or
                     (r[3] not in (None,'',0,'0') and str(r[3])==str(p['shirt'])) for r in rows)]
         if extras and len(rows)+len(extras)==len(sheet['players']):
-            source['unlinked_unused_panel']=extras
+            source['unlinked_unused_panel']=[p for p in extras if not p['derived_minutes']]
+            active=[p for p in extras if p['derived_minutes']]
+            if active:
+                require(len(active)==1 and len(extras)==1 and
+                        len({str(p['shirt']) for p in sheet['players']})==len(sheet['players'])
+                        and len({normalized(p['name']) for p in sheet['players']})==len(sheet['players'])
+                        and any(e['type']=='sub' and e['provider_key']==active[0]['provider_key']
+                                for e in sheet['events']),'DFL_EXTRA_IDENTITY')
+                source['panel_exception']=dict(reason='DFL_ACTIVE_OUTSIDE_ROSTER',entry=active[0],
+                    total=sum(p['derived_minutes'] for p in sheet['players']))
             sheet['players']=[p for p in sheet['players'] if p not in extras]
     require(len(rows)==len(sheet['players']),'OFFICIAL_PANEL_SIZE')
     seen=set()
@@ -221,7 +235,7 @@ def replay(db,mid,club,source,text,row,side):
         else:
             data=only((v['initialMatchData'] for _,_,_,v in flight_objects(text)
                        if v.get('matchId')==source['provider_match_id'] and isinstance(v.get('initialMatchData'),dict)),'PSG_MATCH')
-            sheet=paris(data,source,row,club,side)
+            sheet=paris(data,source,row,club,side,separate_unused=True)
         bind_roster(db,mid,club,source,sheet)
         source=dict(source,events=sheet['events'],complete_events=True,side=side,duration=90,
                     minute_convention=sheet.get('minute_convention','OFFICIAL_REPORTED'),

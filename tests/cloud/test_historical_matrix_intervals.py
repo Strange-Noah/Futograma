@@ -208,6 +208,48 @@ class SpecialClocks(unittest.TestCase):
         self.team['players'][1]['stat'][1]['value']='90'
         with self.assertRaisesRegex(Hold,'PSG_CARD_PLAYER'):self.replay()
 
+    def test_unmatched_clock_never_becomes_an_unused_player(self):
+        self.fixture()
+        self.team['players'][11]['stat'][0]['value']='1'
+        with self.assertRaisesRegex(Hold,'PSG_CLOCK_CONFLICT'):self.replay()
+        panel=official.paris(self.match,self.source,self.row,9847,'home',separate_unused=True)
+        self.assertEqual(self.source['panel_exception']['expected'],30)
+        self.assertEqual(panel['players'][11]['status'],'SUBSTITUTE_USED')
+        self.assertEqual(panel['players'][12]['status'],'UNUSED_SUBSTITUTE')
+
+    def test_only_expired_overlap_outside_both_anchors(self):
+        from unittest.mock import patch
+        from datetime import date
+        d=date.fromisoformat
+        row=dict(teamId=1)
+        args=(None,5,1,d('2025-02-10'),d('2023-07-01'),d('2026-01-01'))
+        with patch.object(member,'club_anchors',return_value=[('2025-02-02',1,'m1'),('2025-02-20',1,'m2')]):
+            for end,ok in [('2025-02-01',True),('2025-02-02',False),('2025-02-11',False)]:
+                span=[(d('2023-04-01'),d(end),dict(teamId=2))]
+                self.assertEqual(member.bracketed_day(*args,span,row),ok)
+        with patch.object(member,'club_anchors',return_value=[]):
+            self.assertFalse(member.bracketed_day(*args,[],row))
+
+    def test_extra_used_is_a_separate_obligation_and_needs_its_own_event(self):
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE squad_observations(match_id,club_id,player_id,role,source_name,shirt_number,artifact_id);
+            CREATE TABLE raw_artifacts(artifact_id,sha256);
+            INSERT INTO raw_artifacts VALUES(1,'abc');
+            INSERT INTO squad_observations VALUES('m',1,23,'starters','First Player',6,1);
+        """)
+        src=dict(provider='BUNDESLIGA',sha256='abc',ordered_clubs=['a','b'])
+        sheet=dict(players=[dict(name='First Player',role='starters',shirt=6,derived_minutes=83),
+                            dict(name='Second Player',role='bench',status='SUBSTITUTE_USED',shirt=4,
+                                 derived_minutes=7,provider_key=77)],events=[])
+        with self.assertRaisesRegex(Hold,'DFL_EXTRA_IDENTITY'):official.bind_roster(db,'m',1,src,sheet)
+        sheet['events'].append(dict(type='sub',provider_key=77))
+        official.bind_roster(db,'m',1,src,sheet)
+        self.assertEqual(src['panel_exception']['total'],90)
+        self.assertEqual(src['panel_exception']['entry']['derived_minutes'],7)
+        self.assertEqual([p['player_id'] for p in sheet['players']],[23])
+
     def test_complete_sixth_pair_and_unmatched_endpoint(self):
         self.fixture(6)
         self.assertEqual(len(self.replay()['events']),6)

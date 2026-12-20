@@ -516,6 +516,10 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         if p.get('unlinked_unused_panel'):
             item['unlinked_unused_panel']=[r['provider_key'] for r in p['unlinked_unused_panel']]
         if p.get('ordered_clubs'):item['ordered_clubs']=p['ordered_clubs']
+        if p.get('panel_exception') and delta:
+            item['panel_exception']=p['panel_exception']
+            track.setdefault('panel_exceptions',{}).setdefault(mid,{})[str(club)]=dict(
+                source=p['sha256'],issue=p['panel_exception'],state='OPEN')
         if delta:
             item['player_facts']=[[str(pid),minutes,db.execute(
                 'SELECT participation_status FROM player_match_minutes WHERE match_id=? AND club_id=? AND player_id=?',
@@ -537,7 +541,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
                 except Hold as e:
                     db.execute('ROLLBACK TO adapter')
                     errors.append(str(e))
-                    held.append(dict(unit=unit,date=day,reason=str(e),source=v.get('sha256'),periods=getattr(e,'periods',None)))
+                    held.append(dict(unit=unit,date=day,reason=str(e),source=v.get('sha256'),periods=getattr(e,'periods',None),
+                                     anchors=getattr(e,'anchor_dates',None)))
                 finally:db.execute('RELEASE adapter')
         events.extend(additions)
         severe=next((e for e in errors if 'CONFLICT' in e),None)
@@ -837,6 +842,9 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
         key=t['unit']
         row=rows[key]
         missing=[]
+        for line in lines:
+            gap=track.get('panel_exceptions',{}).get(line[1],{}).get(str(row['club_id']))
+            if gap and gap['state']=='OPEN':missing.append(gap['issue']['reason']+':'+line[1])
         if row['unknown_minutes']:missing.append('UNKNOWN_MINUTES')
         if not lines or any(x[3]!=11 or x[5] for x in lines):missing.append('INCOMPLETE_SHEET')
         if not binding and not missing:

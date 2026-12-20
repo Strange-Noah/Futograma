@@ -238,6 +238,19 @@ def club_anchors(db,pid,cid,day):
     return [tuple(x) for x in (lo,hi)]
 
 
+def bracketed_day(db,pid,cid,day,start,end,periods,row):
+    """A dated request strictly inside a documented spell and two independent appearances."""
+    if not start<day<end:return False
+    marks=club_anchors(db,pid,cid,day.isoformat())
+    if not marks or len({m[2] for m in marks})!=2:return False
+    left,right=[datetime.date.fromisoformat(m[0]) for m in marks]
+    if not start<left<day<right<end:return False
+    for a,b,other in periods:
+        if other is row or a>right or (b is not None and b<left):continue
+        if not internal_spell(row,other,cid):return False
+    return True
+
+
 def senior_periods(db,record,cid,days=None):
     """Retrospective senior-team intervals only. Never infer a return or a departure."""
     import gzip,base64
@@ -317,6 +330,9 @@ def senior_periods(db,record,cid,days=None):
                 if other.get('teamId')==cid and b is not None and b<hi-step:
                     keep.append((b+step,hi))
             spans=keep
+        for d in sorted(targets or ()):
+            if not any(lo<=d<hi for lo,hi in spans) and bracketed_day(db,pid,cid,d,start,end,periods,row):
+                spans.append((d,d+step))
         if not spans or (targets and not any(lo<=d<hi for lo,hi in spans for d in targets)):
             error=Hold('OVERLAPPING_CLUB_PERIOD')
             if targets:
@@ -324,7 +340,8 @@ def senior_periods(db,record,cid,days=None):
                     [r.get('teamId'),r.get('teamName') or r.get('name'),a.isoformat(),
                      b.isoformat() if b else None,r.get('active'),r.get('hasUncertainData'),
                      r.get('transferType'),r.get('onLoan') or r.get('isLoan'),r.get('appearances')]
-                    for a,b,r in periods if any(a<=d and (not b or d<=b) for d in targets)]
+                    for a,b,r in periods if any(a<=d and (not b or b>=start) for d in targets)]
+                error.anchor_dates={d.isoformat():club_anchors(db,pid,cid,d.isoformat()) for d in targets}
             raise error
         for lo,hi in spans:
             yield MembershipEvidence(pid,cid,'FIRST_TEAM',lo.isoformat(),hi.isoformat(),
