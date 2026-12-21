@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-22T03:49:00+08:00",
+  "updated_at": "2026-12-22T04:13:11+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261221-003",
-  "next_task": "HIST-20261221-003",
+  "business_task": "HIST-20261222-001",
+  "next_task": "HIST-20261222-001",
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -127,14 +127,27 @@
       "version": 1,
       "instruction": "instructions/HIST-20261221-003.md",
       "instruction_commit": "464a42eca5807b4e3409e7f041d275cd5e61d526",
-      "status": "BLOCKED",
+      "status": "SUPERSEDED",
       "supersedes": "HIST-20261221-002",
       "latest_receipt": "receipts/HIST-20261221-003-v1-015.md",
       "decision": "decisions/20261222-workload-implementation.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "[第十批两次启动失败](https://github.com/Strange-Noah/Futograma-data/blob/f952878a6f0878d08f5b76eade6a6f4c44f861a0/reports/historical/20261222/workload-003-b10-blocked.md)，确认原预算内私仓运行器恢复后，从最新已核父版以唯一新请求验证已登记的 [6bccdf24](https://github.com/Strange-Noah/Futograma/commit/6bccdf2497dfa5336780fcacdad472299b37009a)，优先复核 74 项已绑定但无目标观察的阵容任务。"
+      "next_action": "由 HIST-20261222-001 接替。保留第九批父版与第十批未执行范围，停止等待运行器、提交请求和重跑工作流。"
+    },
+    "HIST-20261222-001": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261222-001.md",
+      "instruction_commit": "83fc54a2e22c102a80870ca09d0e05bf4dd3ce5e",
+      "status": "READY",
+      "supersedes": "HIST-20261221-003",
+      "latest_receipt": null,
+      "decision": "decisions/20261222-local-execution.md",
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "领取后直接迁移历史执行入口，隔离恢复第九批，完成真实第十批、私仓交付与回读，核实历史全程 Actions 零触发。有效路径继续扩批。"
     }
   },
   "latest_receipt": "receipts/HIST-20261221-003-v1-015.md"
