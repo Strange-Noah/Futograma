@@ -388,7 +388,7 @@ def profiles(db,supplemental=None):
     for p,d in db.execute("""SELECT a.player_id,m.madrid_date FROM international_appearances a
                 JOIN international_matches m USING(match_id) WHERE a.minutes>0 AND m.madrid_date IS NOT NULL"""):
         national[str(p)].add(d)
-    diagnostics = {}
+    diagnostics,external = {},{}
     for k,rec in records.items():
         try:
             native = str(rec['task']['native'])
@@ -408,6 +408,10 @@ def profiles(db,supplemental=None):
                 if a<'2026-07-01' and b>'2024-07-01':
                     spells.append([c,int(k),a,b,rec['sha256'],status])
             senior = data['careerHistory']['careerItems']['senior']['teamEntries']
+            outside = {r.get('teamId') for r in senior if type(r.get('teamId')) is int
+                       and r['teamId']>0 and r['teamId'] not in CLUBS}
+            external[k] = [[c,a,b,kind,rec['sha256']] for c,a,b,kind in periods(data,native,rec['observed'],outside)
+                           if a<'2026-07-01' and b>'2024-07-01']
             need = [(d,c,m) for d,c,m in anchors[k] if not any(cid==c and a<=d<b for cid,a,b,_ in valid)]
             if need and str(data.get('id'))==native and data.get('gender')=='male' and not data.get('isCoach'):
                 details = dict(source=rec['sha256'],uncovered=len(need),anchors=[],entries=[
@@ -424,7 +428,7 @@ def profiles(db,supplemental=None):
         except (ValueError,KeyError,TypeError,AttributeError,OSError) as exc:
             review.append([str(k),str(exc)[:80]])
     return dict(spells=spells,captures=len(records),review=review,covered=sorted(records),careers=careers,
-                snapshot_links=supplemental or {},senior_review=diagnostics)
+                snapshot_links=supplemental or {},senior_review=diagnostics,external=external)
 
 
 def detail_zones(detail,zones):

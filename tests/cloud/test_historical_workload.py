@@ -183,6 +183,20 @@ class Workload(unittest.TestCase):
         r['roster_name'] = 'Single'
         self.assertIsNone(resolve('single','Alpha','2024-09-01'))
 
+    def test_scope_reasons_preserve_unknown_and_transition_days(self):
+        from ops.cloud.historical_workload.view import trace_scope
+        rows = [dict(reason='NO_DATED_LINK',player_id='7',day=d,follow=['management','7'])
+                for d in ('2024-09-01','2024-09-02','2024-10-01','2024-10-03')]
+        rows.append(dict(reason='MISSING_ROSTER',player_id='8',day='2024-09-02',follow=['management','8']))
+        source = dict(careers={},covered=['7'],spells=[[2,7,'2024-10-03','2024-10-05','s','FIRST_TEAM']],
+                      external={'7':[[3,'2024-09-02','2024-10-01','FIRST_TEAM','t']]})
+        trace_scope(rows,source)
+        self.assertEqual([r['scope_check']['state'] for r in rows],[
+            'OTHER_PERIOD_ONLY','EXTERNAL_SENIOR_EVIDENCE','OTHER_PERIOD_ONLY',
+            'TARGET_PERIOD_NOT_PROJECTED','NO_VERIFIED_PROFILE'])
+        self.assertEqual(rows[1]['reason'],'NO_DATED_LINK')
+        self.assertEqual(rows[1]['follow'],['management','7'])
+
     def test_internal_team_observation(self):
         from ops.cloud.historical_workload.collect import senior_days
         main = dict(teamId=9825,participantId=8,teamGender='male',teamName='Arsenal',

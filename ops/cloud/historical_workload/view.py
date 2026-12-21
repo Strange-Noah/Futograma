@@ -349,6 +349,26 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None):
     return result,totals,dirty
 
 
+def trace_scope(records,dated):
+    """Evidence for non-projection is independent of a formal exclusion decision."""
+    spells = defaultdict(list)
+    for c,p,a,b,token,kind in dated['spells']:
+        spells[str(p)].append([c,a,b,kind,token])
+    for r in records:
+        if r['reason'] not in ('MISSING_ROSTER','NO_DATED_LINK','MANAGEMENT_PENDING'):
+            continue
+        p,day = r['player_id'],r['day']
+        target = spells[p]
+        active = [x for x in target if day and x[1]<=day<x[2]]
+        other = [x for x in dated.get('external',{}).get(p,[]) if day and x[1]<=day<x[2]]
+        state = ('DATE_UNKNOWN' if not day else 'CONFLICTING_SPELLS' if active and other else
+                 'TARGET_PERIOD_NOT_PROJECTED' if active else
+                 'EXTERNAL_SENIOR_EVIDENCE' if len({x[0] for x in other})==1 else
+                 'CONFLICTING_SPELLS' if other else 'OTHER_PERIOD_ONLY' if target else
+                 'NO_VERIFIED_PROFILE' if p not in dated['covered'] else 'NO_DATED_SPELL')
+        r['scope_check'] = dict(state=state,targets=target,external=other)
+
+
 def destinations(db, view, domains, previous, *, retained=False):
     reverse, indexed, ledger = defaultdict(list), defaultdict(list), {}
     def index(groups):

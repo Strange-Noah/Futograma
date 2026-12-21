@@ -533,6 +533,9 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
         routing = destinations(db,view,diff['domains'],previous)
         flows = destinations(db,view,origin,current,retained=True)
         pending = flows['records']+routing['records']
+        from .view import trace_scope
+        trace_scope(pending,dated)
+        flows['scope_checks'] = dict(Counter(r['scope_check']['state'] for r in flows['records'] if 'scope_check' in r))
         for domain,items in diff['domains'].items():
             more.setdefault(domain,[]).extend(r for r in items['facts'] if r[0]=='ADD')
         persist(db,'later-keys',more)
