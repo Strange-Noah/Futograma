@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-21T16:13:37+08:00",
+  "updated_at": "2026-12-21T18:05:38+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261220-006",
   "next_task": "CUR-20261220-006",
@@ -190,7 +190,7 @@
         "INSTALL-2"
       ],
       "next_action": "12 月 21 日自然入库、传输及公网已核验，无需重采。006 余项为来源未决差集、关联异常及最终交接复核。日检缺报与暂停单独处理。",
-      "checkpoint_review": "decisions/20261221-natural-production-review.md"
+      "checkpoint_review": "decisions/20261221-source-and-monitoring-review.md"
     }
   },
   "latest_receipt": "receipts/CUR-20261220-006-v1-003.md",
