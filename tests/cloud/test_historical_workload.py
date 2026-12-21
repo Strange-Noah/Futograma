@@ -137,3 +137,15 @@ class Workload(unittest.TestCase):
         index = out.pop('observations')
         self.assertEqual(index['rows'],7)
         self.assertEqual(index['digest'],digest([x for key in sorted(out) for x in out[key]]))
+
+    def test_closed_side(self):
+        from ops.cloud.historical_workload.facts import closed_side
+        side = {n:[(str(n),'Starting lineup')] for n in range(11)}
+        side[12] = [('12','On the bench')]
+        ledger = {'Substitutions':['12 for 5 65'],'Cards':['8 33 Y']}
+        swaps = [(12,5,65)]
+        self.assertTrue(closed_side(side,ledger,swaps))
+        self.assertFalse(closed_side(side,ledger,[]))
+        self.assertFalse(closed_side(side,ledger,[(12,13,65)]))
+        for bad in (['8 72 R'],['8 33 Y','8 72 Y'],['unreadable']):
+            self.assertFalse(closed_side(side,dict(ledger,Cards=bad),swaps))

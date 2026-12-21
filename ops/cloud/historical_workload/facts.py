@@ -440,6 +440,50 @@ def swaps_from_text(rows,indices):
     return result
 
 
+def scoped_occurrence(db,row,event):
+    """Recheck a prior appearance without changing the match or linking competing team IDs."""
+    info = row['differences']
+    if not info.get('fields') or not set(info['fields']) <= {'home_team_key','away_team_key'}:
+        return
+    m = db.execute('''SELECT m.*,h.display_name home,a.display_name away FROM international_matches m
+                    JOIN football_teams h ON m.home_team_key=h.team_key
+                    JOIN football_teams a ON m.away_team_key=a.team_key
+                    WHERE m.match_id=? AND h.level='SENIOR' AND a.level='SENIOR' ''',(info['match'],)).fetchone()
+    if (not m or m['duration_minutes']!=event['duration'] or m['madrid_date']!=event['day']
+            or [identity(m[k]) for k in ('home','away')]!=list(map(identity,event['teams']))):
+        return
+    other = db.execute('SELECT match_id FROM international_match_provider_ids WHERE provider=? AND provider_match_id=?',
+                       (event['provider'],event['native'])).fetchone()
+    if other and other[0]!=info['match']:
+        return
+    row.update(match=info['match'],teams=info['existing_keys'],day=event['day'],scope='EXISTING_PLAYER_ONLY')
+
+
+def closed_side(indices,timeline,swaps):
+    """Derive only from an explicit regulation sheet with a consistent entire substitution ledger."""
+    if any(len(v)!=1 for v in indices.values()):
+        return False
+    if len({identity(v[0][0]) for v in indices.values()})!=len(indices):
+        return False
+    starts = {native for native,v in indices.items() if v[0][1]=='Starting lineup'}
+    incoming = {i for i,j,m in swaps}
+    outgoing = {j for i,j,m in swaps}
+    cards = timeline.get('Cards')
+    if (len(starts)!=11 or not swaps or len(swaps)!=len(timeline.get('Substitutions',[]))
+            or len(incoming)!=len(swaps) or len(outgoing)!=len(swaps) or not incoming<=indices.keys()-starts
+            or not outgoing<=starts or any(not 0<n<=90 for i,j,n in swaps) or cards is None):
+        return False
+    cautions = []
+    for line in cards:
+        if not line.strip():
+            continue
+        card = re.fullmatch(r'(.+?)\s+\d+(?:\+\d+)?\s+Y',line.strip())
+        if not card:
+            return False
+        cautions.append(identity(card[1]))
+    return len(cautions)==len(set(cautions))
+
+
 def appearances(db, row, data, names, affiliation, records):
     item = row['item']
     row['headings'] = data['headings']
@@ -463,12 +507,18 @@ def appearances(db, row, data, names, affiliation, records):
         explicit = swaps_from_text(row['timelines'].get(header,{}).get('Substitutions',[]),indices)
         swaps = sorted(set(swaps+explicit))
         row.setdefault('timed_changes',{})[header] = len(swaps)
+        closed = closed_side(indices,row['timelines'].get(header,{}),swaps)
+        row.setdefault('ledger_verified',{})[header] = closed
         counts = Counter(identity(name) for values in indices.values() for name,_ in values)
         for native,values in indices.items():
             name,group = values[0]
             xi = group=='Starting lineup'
             events = [['sub-off' if j==native else 'sub-on',dict(base=n)] for i,j,n in swaps if native in (i,j)]
             role,mins = played(xi,events,90)
+            if closed and mins is None and role!='LISTED':
+                start = 0 if xi else next(n for i,j,n in swaps if i==native)
+                if start<90:
+                    mins = 90-start
             result = dict(match=row.get('match'),team=None,name=name,side=header,
                           native=native,candidates=sorted(map(str,names.get(identity(name),()))),
                           role=role,minutes=mins,events=events,sha256=row['sha256'],
@@ -484,7 +534,13 @@ def appearances(db, row, data, names, affiliation, records):
             result.update(player=str(p),outcome='OBSERVED')
             if role=='LISTED':
                 continue
-            proof = dict(provider='11v11',url=row['url'],sha256=row['sha256'],location='players/'+native,
+            if row.get('scope')=='EXISTING_PLAYER_ONLY':
+                prior = db.execute('SELECT represented_team_key,participation_status,minutes FROM international_appearances '
+                                   'WHERE match_id=? AND player_id=?',(row['match'],p)).fetchone()
+                if not prior or prior[0]!=own or prior[1]!=role or prior[2] is not None:
+                    result.update(outcome='OCCURRENCE_REVIEW')
+                    continue
+            proof = dict(provider='11v11',closed_side=closed,scope_review=row.get('differences'),url=row['url'],sha256=row['sha256'],location='players/'+native,
                          label=name,events=events,provider_match_id=row['url'].rstrip('/').split('-')[-1],
                          player_key='11v11:'+native.split('-')[-1])
             try:
@@ -540,6 +596,9 @@ def replay(db, baseline, refs, index, hints, zones, cache):
                     row.update(match=mid, teams=teams, status='BOUND', day=event['day'])
                 except (ValueError, KeyError, TypeError, IndexError, sqlite3.IntegrityError) as exc:
                     row.update(status=str(exc)[:100])
+                    if hasattr(exc,'differences'):
+                        row['differences'] = exc.differences
+                        scoped_occurrence(db,row,event)
     for item in baseline['club']:
         result = item['result']
         token = result.get('sha256')
