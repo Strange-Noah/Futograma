@@ -180,7 +180,7 @@ def side_dependencies(db,club,day):
     data=[CLUB_RULE,dup.RULE]
     if cf.exists(db,'club_source_checks'):
         data.append([r[:] for r in db.execute("""select signature from club_source_checks where scope=?
-            and json_extract(detail,'$.club')=? and json_extract(detail,'$.date')<=? order by 1""",(CLUB_RULE,club,day))])
+            and json_extract(detail,'$.club')=? order by 1""",(CLUB_RULE,club))])
     for table in ('player_affiliations','club_management_events'):
         data.append(rows(table,'club_id=?',(club,)))
         if cf.exists(db,table):
@@ -190,7 +190,7 @@ def side_dependencies(db,club,day):
     if cf.exists(db,'matches'):
         if cf.exists(db,'live_sheets'):
             data.append([r[:] for r in db.execute("""select match_id,version_sha from live_sheets
-                      where club_id=? and match_id in (select match_id from matches where local_date<=?)
+                      where club_id=? and (match_id in (select match_id from matches where local_date=?) or payload_json like '%match_crosscheck%')
                       order by match_id,version_sha""",(club,day))])
         data.append(rows('minute_policy_decisions',"domain='CLUB' and match_id in (select match_id from matches where local_date=?)",(day,)))
         data.append(rows('player_match_minutes','club_id=? and match_id in (select match_id from matches where local_date=?)',(club,day)))
@@ -543,6 +543,19 @@ def group(db,item,archive,scope,day,index):
     for z in sheet['players']:
         try:
             pid=resolved(db,club,z,when,mid=mid,context=contexts[sheet['provider']])
+            # A historic label alone is insufficient. A same-match stable
+            # actor must independently identify this exact role and slot.
+            if pid is None and sheet['provider']=='Sky' and extra:
+                prior=history(db,club,z['name'])
+                for others in extra:
+                    peer=others.get(slot(z))
+                    if not prior or not peer or peer['status']!=z['status']:continue
+                    from squad_pipeline.identity_registry import stable_id
+                    if (stable_id(db,peer.get('provider_key',''))==prior['pid']
+                            and resolved(db,club,peer,when,mid=mid,context=contexts['peer'])==prior['pid']):
+                        pid=prior['pid']
+                        z=dict(z,identity_basis=dict(method='SAME_MATCH_STABLE_AND_PRIOR_LABEL',
+                               provider_key=peer['provider_key'],prior=prior['evidence']))
             external=aux.get(slot(z))
             if pid is None and external and len(z['name'].split())>=2 and key(external['name'])==key(z['name']):
                 pid=known(db,'FotMob',str(external['provider_player_id']))

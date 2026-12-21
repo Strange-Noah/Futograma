@@ -76,7 +76,21 @@ def corroboration(db, tasks, sheets, secondary, fixture, club):
     """Bind exact, unique shirt-role identities to independently verified provider URLs."""
     links={}
     context={}
-    for task in tasks:
+    # A successful second source has no open retry row. Include its retained
+    # detail in the same match check without creating another task.
+    candidates=list(tasks)
+    seen={t['url'] for t in candidates if t['provider']=='Torlytics'}
+    from squad_pipeline.club_calendar import effective_sheets
+    rows=db.execute("""select s.version_sha,s.payload_json from live_sheets s join matches m using(match_id)
+            where s.club_id=? and m.local_date=? and s.provider='Torlytics'""",(club,fixture['match_date']))
+    for h,payload in effective_sheets(rows):
+        saved=json.loads(payload)
+        src=saved['source']
+        if h not in sheets or src['url'] in seen or h!=src['sha256']:continue
+        if saved['club_id']!=club or saved['provider']!=src['provider'] or saved.get('issues'):continue
+        candidates.append(dict(provider='Torlytics',url=src['url'],candidate_json='{}',
+                               evidence_json=json.dumps(dict(source=src))))
+    for task in candidates:
         if task['provider']!='Torlytics':
             continue
         c=json.loads(task['candidate_json'])
@@ -89,9 +103,12 @@ def corroboration(db, tasks, sheets, secondary, fixture, club):
         f,ss=torly_detail(raw,dict(record,catalog_candidate=c))
         if (instant(f['kickoff'])!=instant(fixture['kickoff']) or f['score']!=fixture['score']
                 or f['competition_id']!=fixture['competition_id']
-                or f['home_id']!=fixture['home_id'] or f['away_id']!=fixture['away_id']):
+                or f['home_id']!=fixture['home_id'] or f['away_id']!=fixture['away_id']
+                or any(f[side+'_id'] is None and f[side+'_team']!=fixture[side+'_team'] for side in ('home','away'))):
             continue
-        [own]=[x for x in ss if x['club_id']==club]
+        from squad_pipeline.club_duplicate import one_side
+        own=one_side([x for x in ss if x['club_id']==club],'SECONDARY_SIDE')
+        if own.get('issues') or not own['complete_squad'] or not own['complete_events']:continue
         for person in own['players']:
             pid,_=resolve_club_player(db,club,fixture['match_date'],'Torlytics',person,context=context)
             if pid is None:
@@ -102,6 +119,10 @@ def corroboration(db, tasks, sheets, secondary, fixture, club):
             if not hit:
                 print('SECONDARY_ALIAS',person['name'],pid,person['shirt'],flush=True)
             if hit and hit[0]==pid:
+                prior=links.get(person['provider_key'])
+                if prior and (prior[1]!=pid or any(prior[0][k]!=person[k] for k in
+                        ('name','shirt','role','status','derived_minutes'))):
+                    raise ValueError('SECONDARY_VERSION_CONFLICT')
                 links[person['provider_key']]=(person,pid,record['sha256'])
     return links
 

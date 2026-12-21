@@ -107,13 +107,23 @@ def _dated_index(db,club,day,provider,mid):
     if 'live_sheets' in tables and 'matches' in tables:
         rows=db.execute("""select s.match_id,m.local_date,s.version_sha,s.payload_json
             from live_sheets s join matches m using(match_id)
-            where s.club_id=? and s.provider=? and m.local_date<=?""",(club,provider,day))
+            where s.club_id=? and s.provider=?""",(club,provider))
         for match,date,digest,raw in effective_sheets(rows):
             s=json.loads(raw)
             src=s.get('source',{})
             cross=src.get('match_crosscheck') or {}
             if (s.get('match_id')!=match or s.get('club_id')!=club
                     or src.get('provider')!=provider or src.get('sha256')!=digest):continue
+            # Reconstruct the original side even when an already verified
+            # player's name was stored without a separate crosscheck binding.
+            if (match==mid and s.get('complete_squad') and s.get('complete_events')
+                    and not s.get('issues') and provider=='Sky'):
+                for p in s['players']:
+                    if p.get('player_id') is not None:
+                        original=p.get('original_provider_key') or p.get('provider_key')
+                        local[original,p['name'],str(p['shirt']),p['role']].add(p['player_id'])
+            # Historical backfill can be earlier than a recorded correction.
+            # The two dates must belong to the same verified tenure.
             for b in proofs[match,digest]:
                 if b['url']!=src['url'] or b['date']!=date or stable_id(db,b['verified'])!=b['player_id']:continue
                 if match==mid:
@@ -130,13 +140,14 @@ def _dated_index(db,club,day,provider,mid):
                 if match==mid:
                     local[b['original'],z['name'],str(z['shirt']),z['role']].add(pid)
                 # Same provider, independent stable bridge, uninterrupted tenure.
-                elif (active.get(pid) and active[pid]<=date and b.get('support_sha256')
+                elif (active.get(pid) and active[pid]<=min(date,day) and b.get('support_sha256')
+                      and decision(db,club,pid,date)['included']
                       and b.get('scope','DATED_TENURE')=='DATED_TENURE'
                       and b['support_sha256']!=digest and cross['source'].get('provider')=='FotMob'
                       and cross['source'].get('sha256') and b.get('locator')
                       and not db.execute("""select 1 from club_management_events where player_id=? and club_id=?
                          and verification_status='VERIFIED' and status in ('LOAN_OUT','TRANSFERRED_OUT','MANAGEMENT_ENDED')
-                         and coalesce(effective_from,observed_on) between ? and ?""",(pid,club,date,day)).fetchone()):
+                         and coalesce(effective_from,observed_on) between ? and ?""",(pid,club,min(date,day),max(date,day))).fetchone()):
                     add(pid,z['name'])
     return names,blocked,local
 

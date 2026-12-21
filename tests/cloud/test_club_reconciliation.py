@@ -166,3 +166,31 @@ class CrosscheckLifetime(unittest.TestCase):
         mr.add_event(db,1,2,'TRANSFERRED_OUT','2026-10-03','2026-10-03',['verified'],'test')
         self.assertIsNone(hit('n'))
         self.assertEqual(db.execute('select count(*) from verified_name_aliases').fetchone()[0],0)
+
+    def test_corroboration_also_uses_successful_provider_without_retry(self):
+        import sqlite3,json
+        from unittest.mock import patch
+        from ops.cloud import club_reconciliation as cr
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.row_factory=sqlite3.Row
+        db.executescript("""
+           create table matches(match_id,local_date);
+           insert into matches values('m','2026-10-02');
+           create table live_sheets(club_id,match_id,provider,version_sha,payload_json);
+           create table verified_identity_links(provider,provider_player_id,player_id);
+           insert into verified_identity_links values('Torlytics','https://torlytics.de/spieler/person',20);
+        """)
+        fixture=dict(match_date='2026-10-02',kickoff='2026-10-02T17:00:00Z',score='1-0',competition_id=2,
+                     home_id=1,away_id=2)
+        digest='d'*64
+        person=dict(name='Test Player',provider_key='https://torlytics.de/spieler/person',
+                    role='starters',status='STARTER',shirt='6',derived_minutes=90)
+        src=dict(url='https://torlytics.de/spiel/one',sha256=digest,provider='Torlytics')
+        side=dict(club_id=1,provider='Torlytics',match_id='m',source=src,complete_squad=True,complete_events=True,
+                  players=[person])
+        db.execute("insert into live_sheets values(1,'m','Torlytics',?,?)",(digest,json.dumps(side)))
+        with patch.object(cr,'torly_detail',return_value=(fixture,[side])):
+            links=cr.corroboration(db,[],{digest:(src,'body')},[],fixture,1)
+            self.assertEqual(links[person['provider_key']][1:],(20,digest))
+            self.assertEqual(cr.corroboration(db,[],{digest:(src,'body')},[],dict(fixture,score='1-1'),1),{})
