@@ -44,6 +44,40 @@ def bound_panel(players,roster):
     return result
 
 
+def aliases_for_panel(db,club,mid,players,roster):
+    """Replay only exact aliases corroborated by the same shirt in this fixture."""
+    from ops.cloud.historical_uefa_sheet import normalized as name_key
+    require(len(players)==len(roster) and len({str(p['shirt']) for p in players})==len(players),
+            'ALTERNATIVE_SCOPE')
+    known={}
+    query='SELECT player_id,display_name FROM players WHERE display_name IS NOT NULL'
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='verified_name_aliases'").fetchone():
+        query+=' UNION ALL SELECT player_id,source_name FROM verified_name_aliases WHERE source_name IS NOT NULL'
+    for pid,label in db.execute(query):
+        known.setdefault(name_key(label),set()).add(pid)
+    for pid,label in db.execute("""SELECT o.player_id,o.source_name FROM squad_observations o
+            JOIN player_match_minutes p USING(player_id,match_id,club_id)
+            WHERE o.club_id=? AND o.match_id<>? AND o.source_name IS NOT NULL AND p.minutes>0
+            AND p.participation_status IN ('STARTER','SUBSTITUTE_USED')""",(club,mid)):
+        known.setdefault(name_key(label),set()).add(pid)
+    mapped=[]
+    proof=[]
+    for pid,role,label,shirt in roster:
+        exact=[p for p in players if p['role']==role and label and normalized(p['name'])==normalized(label)
+               and (shirt in (None,'') or str(p['shirt'])==str(shirt))]
+        if len(exact)==1:
+            mapped.append((pid,role,label,shirt))
+            continue
+        require(label and str(shirt).isdigit() and int(shirt)>0,'PANEL_MISSING_NUMBER')
+        entry=only((p for p in players if p['role']==role and str(p['shirt'])==str(shirt)),'PANEL_NUMBER_ROLE')
+        key=name_key(entry['name'])
+        require(key and known.get(key)=={pid} and not (known.get(name_key(label),set())-{pid}),
+                'PANEL_ALIAS_UNPROVEN')
+        proof.append(dict(player=str(pid),shirt=shirt,observed=label,listed=entry['name']))
+        mapped.append((pid,role,entry['name'],shirt))
+    return bound_panel(players,mapped),proof
+
+
 def match_side(db,mid,club,source,body):
     if hashlib.sha256(body).hexdigest()!=source['sha256']:
         raise ValueError('RETAINED_FIXTURE_DIGEST')
@@ -100,7 +134,12 @@ def match_side(db,mid,club,source,body):
             from ops.cloud.historical_match_report import project_panel
             full=project_panel(full,roster,request)
             if request.get('panel_exception'):source['panel_exception']=request['panel_exception']
-        players=bound_panel(full,roster)
+        try:
+            players=bound_panel(full,roster)
+        except Hold as exc:
+            if str(exc)!='SQUAD_NUMBER':raise
+            players,aliases=aliases_for_panel(db,club,mid,full,roster)
+            source=dict(source,exact_alias_links=aliases)
         source=dict(source,events=selected['events'],complete_events=True)
     else:
         raise Hold('NO_SUPPORTED_RETAINED_ADAPTER')

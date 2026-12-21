@@ -369,6 +369,52 @@ class SpecialClocks(unittest.TestCase):
         self.assertEqual(src['panel_exception']['entry']['derived_minutes'],7)
         self.assertEqual([p['player_id'] for p in sheet['players']],[23])
 
+    def test_duplicate_labels_need_distinct_native_ids_and_events(self):
+        from copy import deepcopy
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE squad_observations(match_id,club_id,player_id,role,source_name,shirt_number,artifact_id);
+            CREATE TABLE raw_artifacts(artifact_id,sha256);
+            CREATE TABLE canonical_fixture_sources(domain,provider,match_id,provider_match_id);
+            INSERT INTO raw_artifacts VALUES(1,'abc');
+            INSERT INTO canonical_fixture_sources VALUES('CLUB','BUNDESLIGA','m','n');
+            INSERT INTO squad_observations VALUES('m',1,23,'starters','First Player',6,1),
+                ('m',1,25,'bench','Other Player',6,1);
+        """)
+        src=dict(provider='BUNDESLIGA',via='REGISTERED_EVENT',provider_match_id='n',ordered_clubs=['a','b'])
+        data=dict(players=[dict(name='First Player',role='starters',shirt=6,derived_minutes=83,provider_key='a'),
+                           dict(name='Other Player',role='bench',shirt=6,derived_minutes=0,provider_key='b'),
+                           dict(name='Second Player',role='bench',status='SUBSTITUTE_USED',shirt=4,
+                                derived_minutes=7,provider_key='c')],events=[dict(type='sub',provider_key='c')])
+        selected=deepcopy(data)
+        official.bind_roster(db,'m',1,src,selected)
+        self.assertEqual(src['panel_exception']['duplicate_shirts'],{'6':['a','b']})
+        self.assertEqual([p['player_id'] for p in selected['players']],[23,25])
+        data['players'][1]['provider_key']='a'
+        with self.assertRaisesRegex(Hold,'DFL_DUPLICATE_SHIRT'):official.bind_roster(db,'m',1,src,data)
+
+    def test_panel_alias_requires_unique_owner_role_and_number(self):
+        from ops.cloud.historical_routes import aliases_for_panel
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""
+            CREATE TABLE players(player_id,display_name);
+            CREATE TABLE squad_observations(match_id,club_id,player_id,source_name);
+            CREATE TABLE player_match_minutes(match_id,club_id,player_id,minutes,participation_status);
+            INSERT INTO players VALUES(7,'First Name'),(8,'Other Name');
+            INSERT INTO squad_observations VALUES('old',1,7,'Earlier Name');
+            INSERT INTO player_match_minutes VALUES('old',1,7,55,'STARTER');
+        """)
+        panel=[dict(role='bench',name='Earlier Name',shirt=11)]
+        def check(label='First Name',role='bench',shirt=11):
+            return aliases_for_panel(db,1,'now',panel,[(7,role,label,shirt)])
+        self.assertEqual(check()[0][0]['player_id'],7)
+        for change in (dict(role='starters'),dict(shirt=12),dict(label='Other Name')):
+            with self.assertRaises(Hold):check(**change)
+        db.execute("INSERT INTO players VALUES(9,'Earlier Name')")
+        with self.assertRaisesRegex(Hold,'PANEL_ALIAS_UNPROVEN'):check()
+
     def test_complete_sixth_pair_and_unmatched_endpoint(self):
         self.fixture(6)
         self.assertEqual(len(self.replay()['events']),6)

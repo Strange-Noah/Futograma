@@ -175,6 +175,13 @@ def paris(match,source,row,club,side,*,separate_unused=False):
     return dict(players=players,events=sorted(ends['in']),complete_squad=True,complete_events=True)
 
 
+def duplicate_shirts(players):
+    by_number={}
+    for player in players:
+        by_number.setdefault(str(player['shirt']),[]).append(player.get('provider_key'))
+    return {n:keys for n,keys in by_number.items() if len(keys)>1}
+
+
 def bind_roster(db,mid,club,source,sheet):
     rows=list(db.execute("""SELECT o.player_id,o.role,o.source_name,o.shirt_number,a.sha256
         FROM squad_observations o LEFT JOIN raw_artifacts a ON a.artifact_id=o.artifact_id
@@ -204,12 +211,21 @@ def bind_roster(db,mid,club,source,sheet):
             if active:
                 require(all(sum(e['type']=='sub' and e['provider_key']==p['provider_key']
                                 for e in sheet['events'])==1 for p in active),'DFL_EXTRA_IDENTITY')
-                require(len({str(p['shirt']) for p in sheet['players']})==len(sheet['players']),
-                        'DFL_DUPLICATE_SHIRT')
+                # The event ledger is keyed by DFL person IDs, never by shirt.
+                # Keep duplicate shirt labels open, and require independent ID and
+                # exact roster name agreement for the full side.
+                repeated=duplicate_shirts(sheet['players'])
+                if repeated:
+                    require(source.get('via')=='REGISTERED_EVENT' and source.get('roster_sha256')
+                            and all(p.get('provider_key') for p in sheet['players'])
+                            and len({p['provider_key'] for p in sheet['players']})==len(sheet['players']),
+                            'DFL_DUPLICATE_SHIRT')
+                    source['duplicate_shirts']=repeated
                 require(len({normalized(p['name']) for p in sheet['players']})==len(sheet['players']),
                         'DFL_DUPLICATE_NAME')
                 source['panel_exception']=dict(reason='DFL_ACTIVE_OUTSIDE_ROSTER',entry=active[0],entries=active,
                     total=sum(p['derived_minutes'] for p in sheet['players']))
+                if repeated:source['panel_exception']['duplicate_shirts']=repeated
             sheet['players']=[p for p in sheet['players'] if p not in extras]
     require(len(rows)==len(sheet['players']),'OFFICIAL_PANEL_SIZE')
     seen=set()
