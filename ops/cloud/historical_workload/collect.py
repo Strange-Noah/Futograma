@@ -146,7 +146,7 @@ def profiles(db):
                     spells.append([c,int(k),a,b,rec['sha256'],status])
         except (ValueError,KeyError,TypeError,AttributeError,OSError) as exc:
             review.append([str(k),str(exc)[:80]])
-    return dict(spells=spells,captures=len(records),review=review)
+    return dict(spells=spells,captures=len(records),review=review,covered=sorted(records))
 
 
 def venue_map():
@@ -159,6 +159,9 @@ def venue_map():
     values = {city:next(iter(z)) for city,z in labels.items() if len(z)==1}
     additional = {
         'America/Guayaquil':['Quito','Guayaquil'],
+        'Europe/Stockholm':['Solna','Gothenburg'],'Europe/Vilnius':['Kaunas'],
+        'America/Denver':['Salt Lake City'],'America/Bogota':['Bogotá'],
+        'Asia/Tbilisi':['Batumi'],'Africa/Dakar':['Diamniadio'],
         'Europe/London':['Glasgow','Wembley Stadium','Emirates Stadium','Villa Park','Cardiff City Stadium'],
         'Europe/Rome':['Milan','Udine','Reggio Emilia','Bergamo'],
         'Europe/Lisbon':['Porto','Faro-Loulé'],
@@ -168,15 +171,65 @@ def venue_map():
         'Europe/Amsterdam':['Eindhoven','Groningen','Rotterdam'],
         'Europe/Paris':['Décines-Charpieu','Nantes','Lille'],
         'Europe/Berlin':['Munich','Düsseldorf','Stuttgart','Mainz'],
-        'Europe/Vienna':['Linz'],'Europe/Budapest':['Debrecen'],'Europe/Istanbul':['Konya'],
+        'Europe/Vienna':['Linz','Salzburg'],'Europe/Budapest':['Debrecen','Zalaegerszeg'],'Europe/Istanbul':['Konya'],
         'Europe/Sarajevo':['Zenica'],'Europe/Malta':["Ta'Qali"],'Europe/Chisinau':['Chișinău'],
         'Asia/Seoul':['Goyang','Suwon'],'Asia/Baghdad':['Basra'],'Asia/Almaty':['Astana'],
-        'America/New_York':['Tampa FL','Orlando FL','Foxborough MA','Philadelphia PA','Miami Gardens FL'],
+        'America/New_York':['Charlotte NC','Tampa FL','Orlando FL','Foxborough MA','Philadelphia PA','Miami Gardens FL'],
         'America/Chicago':['Houston TX'],'America/Sao_Paulo':['São Paulo','Brasilia'],
-        'America/Caracas':['Maturín'],'Africa/Casablanca':['Berkane'],'Atlantic/Reykjavik':['Reykjavík']}
+        'America/Caracas':['Maturín'],'Africa/Casablanca':['Berkane','Fès'],'Atlantic/Reykjavik':['Reykjavík']}
     for zone,cities in additional.items():
         if zone in available:
             values.update({city:zone for city in cities})
     for name in ('Cordoba','Santa Cruz','Santiago','Freiburg','Landover'):
         values.pop(name,None)
     return values
+
+
+def acquire_histories(db,store,work,source,previous,prior,history,covered):
+    """Resolve unknown dates from stored native IDs and signed profile captures."""
+    from ops.cloud.historical_membership import registered_profiles
+    from ops.cloud.historical_batch import write
+    days = defaultdict(set)
+    priority = Counter()
+    visited = set(covered)
+    for row in history.get('profile_records',{}).values():
+        if row['status'] not in ('RETRY','FOUND'):
+            visited.add(str(row['task']['player']))
+    natives = defaultdict(set)
+    for native,pid in db.execute("SELECT provider_player_id,player_id FROM verified_identity_links WHERE provider='FotMob'"):
+        if re.fullmatch(r'[1-9]\d*',str(native)):
+            natives[str(pid)].add(native)
+    for group in previous.values():
+        for k,r in group.items():
+            if k in visited or len(natives[k])!=1:
+                continue
+            for d,kind,mid,value,role in r['unattributed']:
+                days[k].add(d)
+                priority[k] += (value or 0)+1
+    tasks = {k:[dict(date=d) for d in sorted(days[k])] for k in sorted(days,key=lambda k:(-priority[k],k))}
+    counters = dict(requested=len(tasks),calls=0,found=0,remaining=0)
+    if not tasks:
+        return counters
+    service = HistoricalService(EvidenceStore(work/'career-captures'),'historical-senior',
+                                {'www.fotmob.com'},max_calls=115,max_bytes=32000000)
+    state = dict(prior,origin_holds=history.get('holds',{}))
+    service.configure(state,sha(ROOT/'squad_pipeline/source_interface.py'),time.monotonic()+300)
+    service.profile_limit = 114
+    service.profile_bytes = service.max_bytes
+    folder = work/'career-material'
+    folder.mkdir(exist_ok=True)
+    try:
+        records = registered_profiles(db,tasks,source.get('directory_archives',{}),store,folder,service)
+    except (ValueError,OSError,KeyError,TypeError) as exc:
+        counters['reason'] = str(exc)[:100]
+        records = {}
+    found = {k:r for k,r in records.items() if r.get('status')=='FOUND'}
+    if found:
+        write(work/'senior-directory.json',found)
+    history['profile_records'] = {**history.get('profile_records',{}),
+        **{k:{f:v for f,v in r.items() if f!='body'} for k,r in records.items()}}
+    history['holds'].update(service.checkpoint(state,int(time.time())))
+    history['calls'] += service.client.calls
+    history['bytes'] += service.bytes
+    counters.update(calls=service.client.calls,found=len(found),remaining=len(tasks.keys()-records.keys()))
+    return counters

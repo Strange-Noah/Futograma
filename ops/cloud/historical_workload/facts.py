@@ -154,6 +154,30 @@ def played(xi, events, duration):
     return role, hi-lo if None not in (lo, hi) and hi >= lo else None
 
 
+def side_clocks(people,duration):
+    """A closed side ledger supports end-of-game minutes. Individual exits stand alone."""
+    from squad_pipeline.international_parse import minutes_from_events
+    grouped = defaultdict(list)
+    for side,label,xi,events in people:
+        grouped[side].append((label,xi,events))
+    complete = {}
+    for side,rows_for_side in grouped.items():
+        players,ledger = [],[]
+        if any(k=='?' for _,_,events in rows_for_side for k,_ in events):
+            continue
+        for name,xi,events in rows_for_side:
+            key = identity(name)
+            players.append(dict(role='starters' if xi else 'bench',provider_key=key))
+            ledger.extend(dict(type=k,clock=c,provider_key=key) for k,c in events)
+        try:
+            for p in minutes_from_events(players,ledger,duration):
+                if p['participation_status'] in ('STARTER','SUBSTITUTE_USED') and p['derived_minutes']:
+                    complete[side,p['provider_key']] = p['derived_minutes']
+        except (ValueError,KeyError,TypeError,IndexError):
+            continue
+    return complete
+
+
 def sky_rows(db, parsed, m, url, token, names, affiliation, record):
     labels = [m['home'], m['away']]
     require(list(map(canon, parsed['teams'])) == list(map(canon, labels)), 'WRONG_TEAMS')
@@ -162,6 +186,7 @@ def sky_rows(db, parsed, m, url, token, names, affiliation, record):
     if m['score'] and parsed['score'].strip('-'):
         require(parsed['score'] == re.sub(r'\s+', '', m['score']).replace(':', '-'), 'SCORE')
     counts = Counter(identity(p[1]) for p in parsed['people'])
+    clocks = side_clocks(parsed['people'],m['duration_minutes']) if parsed['status'] in ('4','8') else {}
     for side, label, xi, events in parsed['people']:
         which = [i for i, s in enumerate(labels) if canon(s) == canon(side)]
         team = [m['home_team_key'], m['away_team_key']]
@@ -171,7 +196,11 @@ def sky_rows(db, parsed, m, url, token, names, affiliation, record):
             own = team[which[0]]
             pid = bind(label, names, affiliation[own], affiliation[team[1-which[0]]], counts)
         role, minutes = played(xi, events, m['duration_minutes'] if parsed['status'] in ('4','8') else None)
+        from_side = clocks.get((side,identity(label)))
+        if minutes is None and role!='LISTED':
+            minutes = from_side
         proof = dict(provider='Sky', url=url, sha256=token, label=label, events=events,
+                     side_ledger_minutes=from_side,
                      location='lineup/'+side+'/'+label, provider_match_id=SKY.fullmatch(url)[1])
         outcome = 'TEAM_LABEL' if not own else 'UNRESOLVED_IDENTITY'
         if pid is not None:
@@ -361,20 +390,29 @@ def eleven(raw):
             if name not in ('Goals','Comments','Penalties','Penalty shoot-out'):
                 label = re.sub(r'^\d+\s+','',name)
             continue
-        for r in re.findall(rb'(?is)<tr\b[^>]*>(.*?)</tr>',body):
-            entries = []
-            for href,text in re.findall(rb'(?is)<a\b[^>]*href=["\x27]([^"\x27]*)["\x27][^>]*>(.*?)</a>',r):
-                hit = re.fullmatch(rb'(?:https://www\.11v11\.com)?/players/([a-z0-9-]+-\d+)/',href)
-                if hit:
-                    entries.append([nt.flatten(text),hit[1].decode()])
-            if entries:
-                teams[label or ''][name].append([nt.flatten(r),entries])
+        def anchors(chunk):
+            out = []
+            for href,raw_label in re.findall(rb'(?is)<a\b[^>]*href\s*=\s*["\x27]([^"\x27]*)["\x27][^>]*>(.*?)</a>',chunk):
+                hit = re.fullmatch(rb'(?:(?:https?:)?//(?:www\.)?11v11\.com)?/players/([^/?#]+-\d+)/?',href)
+                if hit and nt.flatten(raw_label):
+                    out.append([nt.flatten(raw_label),hit[1].decode()])
+            return out
+        lines = re.findall(rb'(?is)<(?:tr|li|p)\b[^>]*>(.*?)</(?:tr|li|p)>',body)
+        if name in ('Starting lineup','On the bench'):
+            for entry in anchors(body):
+                teams[label or ''][name].append([entry[0],[entry]])
+        else:
+            for r in lines:
+                entries = anchors(r)
+                if entries:
+                    teams[label or ''][name].append([nt.flatten(r),entries])
     return dict(teams={k:dict(v) for k,v in teams.items()},headings=headings[:25])
 
 
 def appearances(db, row, data, names, affiliation, records):
     item = row['item']
     row['headings'] = data['headings']
+    row['sections'] = {k:{s:len(rows) for s,rows in v.items()} for k,v in data['teams'].items()}
     for header,sections in data['teams'].items():
         side = [i for i,t in enumerate(item['teams']) if canon(t)==canon(header)]
         indices = {}
@@ -499,7 +537,7 @@ def replay(db, baseline, refs, index, hints, zones, cache):
     for row in fixtures:
         if row.get('sha256') and row['sha256'] in paths:
             try:
-                data = parse('eleven2',row['sha256'],eleven)
+                data = parse('eleven3',row['sha256'],eleven)
                 appearances(db,row,data,names,affiliation,observations)
             except (ValueError,KeyError,TypeError,AttributeError,IndexError) as exc:
                 row['panel_review'] = str(exc)[:100]

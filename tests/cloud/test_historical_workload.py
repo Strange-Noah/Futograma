@@ -106,3 +106,17 @@ class Workload(unittest.TestCase):
         side = b'<h3>1 Alpha</h3><h4>Goals:</h4><h4>Starting lineup:</h4><tr><td><a href="/players/an-example-5/">An Example</a></td></tr>'
         markup = side+b'<h3>0 Beta</h3>'
         self.assertEqual(eleven(markup+markup)['teams']['Alpha']['Starting lineup'],[['An Example',[['An Example','an-example-5']]]])
+
+    def test_one_team_end_minutes(self):
+        from ops.cloud.historical_workload.facts import side_clocks
+        team = [('A',str(k),True,[]) for k in range(11)]
+        self.assertFalse(side_clocks(team,90))
+        ledger = side_clocks(team+[('A','12',False,[]),('B','40',True,[])],90)
+        self.assertEqual(ledger['A','2'],90)
+        self.assertNotIn(('A','12'),ledger)
+        self.assertNotIn(('B','40'),ledger)
+
+    def test_div_sections(self):
+        from ops.cloud.historical_workload.facts import eleven
+        data = eleven(b'<h3>1 Alpha</h3><h4>Starting lineup:</h4><div><a href="https://www.11v11.com/players/name-17/">Sample Player</a></div>')
+        self.assertEqual(data['teams']['Alpha']['Starting lineup'][0][1][0][0],'Sample Player')
