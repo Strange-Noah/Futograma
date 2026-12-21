@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-22T03:05:32+08:00",
+  "updated_at": "2026-12-22T03:49:00+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261221-003",
   "next_task": "HIST-20261221-003",
@@ -127,15 +127,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261221-003.md",
       "instruction_commit": "464a42eca5807b4e3409e7f041d275cd5e61d526",
-      "status": "RUNNING",
+      "status": "BLOCKED",
       "supersedes": "HIST-20261221-002",
-      "latest_receipt": "receipts/HIST-20261221-003-v1-014.md",
+      "latest_receipt": "receipts/HIST-20261221-003-v1-015.md",
       "decision": "decisions/20261222-workload-implementation.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "[第十批](https://github.com/Strange-Noah/Futograma-data/actions/runs/50876339381)使用[934 项 CI 版](https://github.com/Strange-Noah/Futograma/actions/runs/50874275219)接续 19 项延后任务并复核管理期证据。"
+      "next_action": "[第十批两次启动失败](https://github.com/Strange-Noah/Futograma-data/blob/f952878a6f0878d08f5b76eade6a6f4c44f861a0/reports/historical/20261222/workload-003-b10-blocked.md)，确认原预算内私仓运行器恢复后，从最新已核父版以唯一新请求验证已登记的 [6bccdf24](https://github.com/Strange-Noah/Futograma/commit/6bccdf2497dfa5336780fcacdad472299b37009a)，优先复核 74 项已绑定但无目标观察的阵容任务。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261221-003-v1-014.md"
+  "latest_receipt": "receipts/HIST-20261221-003-v1-015.md"
 }
