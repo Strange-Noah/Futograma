@@ -209,6 +209,12 @@ class CheckpointTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,"retained_digest"):
             list(retained(db))
 
+    def test_squad_and_verified_profile_tie(self):
+        from squad_pipeline.workload.evidence import profile_order
+        rows={"z":("",0,0,None),"a":("",0,0,337),"x":("",-2,-180,18)}
+        for items in (rows,dict(reversed(list(rows.items())))):
+            self.assertEqual(profile_order(items),["x","a","z"])
+
     def test_late_team_row(self):
         import json
         from collections import Counter

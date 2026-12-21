@@ -94,6 +94,11 @@ def retained(db):
         yield dict(record,url=url,sha256=digest,asset="cloud_evidence_blobs"),raw
 
 
+def profile_order(candidates):
+    # Native-only entries have no internal player id. Use the URL on ties.
+    return sorted(candidates, key=lambda url: (*candidates[url][:3], url))
+
+
 class Evidence:
     def __init__(self,db,scope,client,tag):
         self.db,self.scope,self.client,self.tag=db,scope,client,tag
@@ -222,7 +227,7 @@ class Evidence:
         for native in sorted(squad_ids):
             candidates.setdefault("https://www.fotmob.com/players/"+native,("",0,0,None))
         team_urls=set()
-        for url in sorted(candidates,key=candidates.get):
+        for url in profile_order(candidates):
             pid=candidates[url][-1]
             if scope.mode=="backfill" and url in self.done:
                 self.health["profiles_reused"]+=1
