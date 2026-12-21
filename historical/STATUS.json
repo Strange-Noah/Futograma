@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-21T18:33:37+08:00",
+  "updated_at": "2026-12-21T18:49:50+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261221-003",
   "next_task": "HIST-20261221-003",
@@ -129,13 +129,13 @@
       "instruction_commit": "464a42eca5807b4e3409e7f041d275cd5e61d526",
       "status": "RUNNING",
       "supersedes": "HIST-20261221-002",
-      "latest_receipt": "receipts/HIST-20261221-003-v1-001.md",
+      "latest_receipt": "receipts/HIST-20261221-003-v1-002.md",
       "decision": "decisions/20261221-workload-pipeline.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "直接实现新负荷入口，逐项写入和验证，再扩大至全部 24 个半赛季。"
+      "next_action": "核验实际入库、重复执行、七份只读快照及各项回归，随后扩展缺证路径。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261221-003-v1-001.md"
+  "latest_receipt": "receipts/HIST-20261221-003-v1-002.md"
 }
