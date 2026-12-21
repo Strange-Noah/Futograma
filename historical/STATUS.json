@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-22T02:26:35+08:00",
+  "updated_at": "2026-12-22T02:35:39+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261221-003",
   "next_task": "HIST-20261221-003",
@@ -129,13 +129,13 @@
       "instruction_commit": "464a42eca5807b4e3409e7f041d275cd5e61d526",
       "status": "RUNNING",
       "supersedes": "HIST-20261221-002",
-      "latest_receipt": "receipts/HIST-20261221-003-v1-011.md",
+      "latest_receipt": "receipts/HIST-20261221-003-v1-012.md",
       "decision": "decisions/20261222-workload-implementation.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "已登记[932 项 CI 版本](https://github.com/Strange-Noah/Futograma/actions/runs/50867858398)，[第八批](https://github.com/Strange-Noah/Futograma-data/actions/runs/50869099973) 核实冻结身份、履历比赛和跨来源重复。"
+      "next_action": "监测[新请求的单槽复验](https://github.com/Strange-Noah/Futograma-data/actions/runs/50870418384)。按实际候选核实归属、跨来源重叠及履历增量，禁止重发已消费请求。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261221-003-v1-011.md"
+  "latest_receipt": "receipts/HIST-20261221-003-v1-012.md"
 }
