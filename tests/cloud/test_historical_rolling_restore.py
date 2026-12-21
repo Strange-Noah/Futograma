@@ -35,6 +35,42 @@ class RollingRestore(unittest.TestCase):
                 verification.verify(store,self.handoff,Path(tmp)/'root',Path(tmp),stream_delivered=automatic)
             return restore.call_args.args[4]
 
+    def test_verified_responses_share_space_before_candidate_unpack(self):
+        payload=b'original evidence'
+        token=hashlib.sha256(payload).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            paths=[root/f'cache{i}'/(token+'.response') for i in range(2)]
+            for path in paths:
+                path.parent.mkdir()
+                path.write_bytes(payload)
+            manifest=dict(files=[dict(path=str(p.relative_to(root)),size=len(payload),sha256=token)
+                                 for p in paths])
+            def unpack(candidate):
+                self.assertTrue(paths[0].samefile(paths[1]))
+                self.assertEqual(paths[0].read_bytes(),payload)
+                self.assertEqual(candidate,root/'candidate.sqlite')
+                return 'head',{}
+            store=Mock()
+            store.restore.side_effect=unpack
+            self.assertEqual(verification.restore_candidate(store,root/'candidate.sqlite',root,manifest,True),
+                             ('head',{},len(payload)))
+
+    def test_deduplication_refuses_damaged_copy_before_unpack(self):
+        token=hashlib.sha256(b'good').hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            files=[]
+            for n,body in enumerate((b'good',b'changed')):
+                path=root/str(n)/(token+'.response')
+                path.parent.mkdir()
+                path.write_bytes(body)
+                files.append(dict(path=str(path.relative_to(root)),size=len(body),sha256=token))
+            store=Mock()
+            with self.assertRaisesRegex(ValueError,'IMMUTABLE_RESPONSE_HASH'):
+                verification.restore_candidate(store,root/'db',root,dict(files=files),True)
+            store.restore.assert_not_called()
+
     def test_six_old_and_one_new_then_reuse(self):
         self.assertEqual(set(self.planned()),{s['database'] for k,s in self.snapshots.items() if k!='6'})
         self.assertEqual(self.planned(False),{})

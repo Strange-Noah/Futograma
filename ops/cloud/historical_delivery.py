@@ -236,9 +236,8 @@ def stage(store, handoff, source, temp, automatic=False):
     directory = temp / 'restore'
     verified = verify(store, handoff, directory, source, stream_delivered=automatic)
     if automatic:
-        from ops.cloud.historical_layers import immutable_cache
         parent_manifest=read(directory/'manifest.json')
-        verified['shared_bytes']=immutable_cache(directory,parent_manifest)
+        # The verifier has already shared the immutable cache before SQLite extraction.
         # The verified working DB and current Release are retained. The transport
         # gzip is excluded from the archive and no subsequent stage reads it.
         transient=directory/relative_path(parent_manifest['candidate']+'.download.gz')

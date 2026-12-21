@@ -110,6 +110,16 @@ class EvidenceArchiveReader:
             self.path = None
 
 
+def restore_candidate(store, candidate, root, manifest, automatic):
+    """Share only verified immutable responses before allocating SQLite and its transport."""
+    saved=0
+    if automatic:
+        from ops.cloud.historical_layers import immutable_cache
+        saved=immutable_cache(root,manifest)
+    head,pointer=store.restore(candidate)
+    return head,pointer,saved
+
+
 def verify(store, handoff, root, code, *, stream_delivered=False):
     streamed={}
     root.mkdir(exist_ok=False)
@@ -148,7 +158,7 @@ def verify(store, handoff, root, code, *, stream_delivered=False):
         raise ValueError('EVIDENCE_ARCHIVE_HASH_OR_SIZE_MISMATCH')
 
     candidate = root / relative_path(manifest['candidate'])
-    head, pointer = store.restore(candidate)
+    head, pointer, shared = restore_candidate(store, candidate, root, manifest, stream_delivered)
     if pointer['current']['code_commit'] != executed or pointer['current']['database']['sha256'] != manifest['candidate_sha256']:
         raise ValueError('RESTORED_POINTER_MISMATCH')
     checkpoint = root / relative_path(handoff['checkpoint'])
@@ -198,7 +208,7 @@ def verify(store, handoff, root, code, *, stream_delivered=False):
     proof['request']['policy'] = 'ARCHIVE_ONLY'
     stored.read(artifact(proof))
     export(candidate, root / 'isolated-export', head, pointer, code / 'web')
-    return dict(status='PASS', streamed=streamed, code_commit=executed, data_commit=head, database_sha256=sha(candidate),
+    return dict(status='PASS', streamed=streamed, shared_bytes=shared, code_commit=executed, data_commit=head, database_sha256=sha(candidate),
                 evidence_sha256=evidence_sha, evidence_files=len(manifest['files']), accepted=accepted,
                 source_ready=source_ready, total=manifest['units'], accepted_snapshots_reused=reused,
                 ordinary_export='PASS', evidence_replay='PASS', next_scope=witnesses['unit'],
