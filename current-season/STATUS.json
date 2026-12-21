@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-22T02:57:14+08:00",
+  "updated_at": "2026-12-22T03:13:02+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261221-002",
   "next_task": "CUR-20261221-002",
@@ -221,7 +221,8 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "用获授权的 Actions 客户端重查私仓 main 父版、双仓队列和锁，未变化则仅派发一次 data-platform.yml 的 mode=update，记录 run ID。若父版变化先重算计划。"
+      "next_action": "用获授权的 Actions 客户端重查私仓 main 父版、双仓队列和锁，未变化则仅派发一次 data-platform.yml 的 mode=update，记录 run ID。若父版变化先重算计划。",
+      "checkpoint_review": "decisions/20261222-workload-backend-review.md"
     }
   },
   "latest_receipt": "receipts/CUR-20261221-002-v1-004.md",
