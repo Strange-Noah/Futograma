@@ -87,3 +87,20 @@ class LiveTests(unittest.TestCase):
   raw=(ROOT/self.probes[0]['path']).read_text().replace('match-score__state">Ende','match-score__state">20:30')
   with self.assertRaises(Pending):torly_detail(raw,self.probes[0])
 if __name__=='__main__':unittest.main(verbosity=2)
+
+
+class ClubIdentityTests(unittest.TestCase):
+ def test_unknown_name_cannot_register_and_stable_key_wins(self):
+  from squad_pipeline.source_player_registration import register
+  db=sqlite3.connect(':memory:')
+  self.addCleanup(db.close)
+  db.row_factory=sqlite3.Row
+  db.executescript("""
+   create table verified_identity_links(provider,provider_player_id,player_id);
+   insert into verified_identity_links values('FotMob','123',33);
+   create table verified_name_aliases(player_id,source_name,evidence_json);
+  """)
+  p=dict(name='Fixture Person',provider_key='sky-name:1:fixtureperson')
+  with self.assertRaises(IdentityError):resolve_player(db,1,p,'2026-12-01','Sky')
+  with self.assertRaisesRegex(ValueError,'REAL_STABLE'):register(db,1,p,{})
+  self.assertEqual(resolve_player(db,1,dict(p,provider_key='fotmob:123'),'2026-12-01','FotMob'),33)

@@ -15,11 +15,16 @@ class RecoveryTests(unittest.TestCase):
     def test_new_archive_does_not_replace_the_failed_source(self):
         db=sqlite3.connect(':memory:')
         db.execute('create table cloud_evidence_blobs(payload_sha256 text primary key,payload_gzip blob)')
-        t={'url':'https://example.org/report','evidence_json':json.dumps({'source':{'sha256':'old'}})}
-        source=dict(url=t['url'],sha256=hashlib.sha256(b'new').hexdigest())
-        found=sr.evidence(db,t,{t['url']:(source,b'new')})
+        original=dict(url='https://example.org/report',sha256=hashlib.sha256(b'old').hexdigest(),
+                      response_timestamp='2026-11-01T00:00:00Z')
+        t=dict(provider='Sky',url=original['url'],candidate_json='{}',evidence_json=json.dumps(dict(source=original)))
+        source=dict(url=t['url'],sha256=hashlib.sha256(b'new').hexdigest(),http_status=200,status='SUCCESS',
+                    transport_mode='REAL_HTTP',response_timestamp='2026-11-02T00:00:00Z')
+        with patch.object(sr,'sky_detail'):
+            found=sr.evidence(db,t,{t['url']:(source,b'new')})
+        self.assertEqual(found[0]['revalidated_version_of'],original['sha256'])
         sr.retain(db,*found)
-        self.assertEqual(json.loads(t['evidence_json'])['source']['sha256'],'old')
+        self.assertEqual(json.loads(t['evidence_json'])['source']['sha256'],original['sha256'])
         self.assertEqual(gzip.decompress(db.execute('select payload_gzip from cloud_evidence_blobs').fetchone()[0]),b'new')
         with self.assertRaises(ValueError):
             sr.retain(db,source,b'edited')
@@ -106,7 +111,7 @@ class RecoveryTests(unittest.TestCase):
         sheet=dict(complete_events=True,complete_squad=True,provider='Sky',players=players)
         for z in players:
             db.execute('insert into player_match_minutes values(?,?,?,1,2)',(z['shirt'],z['status'],z['derived_minutes'] or 1))
-        with patch.object(sr,'resolved',side_effect=lambda db,c,z,d:z['shirt']):
+        with patch.object(sr,'resolved',side_effect=lambda db,c,z,d,*scope:z['shirt']):
             self.assertEqual(sr.check_workload(db,1,2,sheet,'')[11][-2:], [1,0])
             players[-1]['derived_minutes']=10
             with self.assertRaisesRegex(ValueError,'CLOCK'):

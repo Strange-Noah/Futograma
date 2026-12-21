@@ -172,3 +172,31 @@ class FailureIsolation(unittest.TestCase):
             self.assertEqual([r['retry_state'] for r in isolated],['QUARANTINED','PENDING'])
             self.assertEqual(isolated[0]['kind'],'SIDE_CONFLICT')
             self.assertEqual(self.db.execute('select n from facts').fetchone()[0],7)
+
+
+class InputBinding(unittest.TestCase):
+    def test_original_304_and_terminal_precedence(self):
+        import sqlite3,json
+        from ops.cloud import season_recovery as sr
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute('create table cloud_evidence_blobs(payload_sha256 primary key,payload_gzip)')
+        r=dict(url='https://www.skysports.com/teams/1',sha256=hashlib.sha256(b'final').hexdigest(),
+               status='SUCCESS',http_status=200,transport_mode='REAL_HTTP',response_timestamp='2026-11-02T00:00:00Z')
+        t=dict(url=r['url'],provider='Sky',candidate_json='{}',evidence_json=json.dumps(dict(source=r)))
+        old=dict(r,sha256=hashlib.sha256(b'old').hexdigest(),response_timestamp='2026-11-01T00:00:00Z')
+        inputs=sr.Responses(archive={r['url']:(old,b'old')})
+        with self.assertRaisesRegex(ValueError,'BODY_MISSING'):sr.evidence(db,t,inputs)
+        inputs.add(r,b'bad')
+        with self.assertRaisesRegex(ValueError,'BODY_DIGEST'):sr.evidence(db,t,inputs)
+        inputs=sr.Responses(archive=inputs.archive)
+        inputs.add(r,b'final')
+        with patch.object(sr,'sky_detail'):
+            self.assertEqual(sr.evidence(db,t,inputs),(r,b'final'))
+            sr.retain(db,r,b'final')
+            reused=dict(r,http_status=304,reused_source=r,reused_body_sha256=r['sha256'],
+                        response_timestamp='2026-11-03T00:00:00Z',sha256=hashlib.sha256(b'').hexdigest())
+            t.update(evidence_json=json.dumps(dict(source=reused)))
+            self.assertEqual(sr.evidence(db,t,{}),(r,b'final'))
+            with self.assertRaisesRegex(ValueError,'BINDING'):
+                sr.evidence(db,dict(t,url='https://www.skysports.com/teams/2'),{})

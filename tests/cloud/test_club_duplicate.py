@@ -91,3 +91,32 @@ class DuplicateTests(unittest.TestCase):
             self.assertFalse(audit.certified(self.db,'1','3','m'))
         with patch.object(audit,'fingerprint',return_value='changed'):
             self.assertFalse(audit.certified(self.db,'1','3','m'))
+
+
+class Versions(unittest.TestCase):
+    def test_order_ties_streams_and_wrong_digest(self):
+        import json
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.execute('create table live_sheets(club_id,match_id,provider,version_sha,payload_json)')
+        def put(h,day,pid=1,url='teams/1',digest=None):
+            src=dict(sha256=(digest or h)*64,provider='Sky',url='https://www.skysports.com/'+url,acquired_at=day)
+            p=dict(player_id=pid,role='starters',status='STARTER',shirt=10,derived_minutes=90)
+            s=dict(complete_squad=True,complete_events=True,source=src,club_id=1,match_id='m',provider='Sky',players=[p])
+            db.execute("insert into live_sheets values(1,'m','Sky',?,?)",(h*64,json.dumps(s)))
+        get=lambda:dup.independent_sheets(db,1,'m')
+        with self.assertRaisesRegex(ValueError,'MISSING_SKY'):get()
+        day='2026-11-02T00:00:00Z'
+        put('b',day)
+        put('a','2026-11-01T00:00:00Z',2)
+        self.assertEqual(len(get()),1)
+        put('c',day)
+        put('d',None)
+        self.assertEqual(len(get()),3)
+        db.commit()
+        for args in [('e',day,2),('e',None,2),('e',day,2,'teams/2')]:
+            put(*args)
+            with self.assertRaisesRegex(ValueError,'CONFLICTING'):get()
+            db.rollback()
+        put('e',day,digest='f')
+        with self.assertRaisesRegex(ValueError,'DIGEST'):get()

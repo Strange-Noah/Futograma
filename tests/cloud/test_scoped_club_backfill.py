@@ -38,6 +38,40 @@ class ScopedBackfill(unittest.TestCase):
                            primary_digest='a'*64, digest='b'*64)
         self.sheet = dict(club_id=1, source=self.primary)
 
+    def test_original_key_savepoint_and_late_revalidation(self):
+        from ops.cloud import season_recovery as sr
+        import hashlib
+        db=self.db
+        db.executescript("""
+            create table if not exists canonical_fixture_sources(domain,provider,provider_match_id,match_id,detail);
+            create table if not exists canonical_revalidation_events(event_id primary key,queue,task_key,old,new,action,evidence_json);
+            create table cloud_evidence_blobs(payload_sha256 primary key,payload_gzip);
+            create trigger interrupt before update on match_retry_queue when new.state='RESOLVED'
+            begin select raise(ignore); end;
+        """)
+        db.execute("update match_retry_queue set state='HUMAN_REVIEW',escalation_status='MAX_RETRY_AGE_REACHED'")
+        rec=dict(url=self.candidate['url'],sha256=hashlib.sha256(b'real').hexdigest(),http_status=200,
+                 transport_mode='REAL_HTTP',status='SUCCESS',response_timestamp='2025-01-02T00:00:00Z')
+        sheet=dict(provider='Sky',source=rec,club_id=1)
+        fixture=dict(match_state='COMPLETED',match_date='2025-01-01',source_team_names=dict(home='A',away='B'))
+        def run():
+            return sr.reconcile_sources(db,{},self.at+timedelta(hours=1),keys={self.key})
+        with (patch.object(sr,'evidence',return_value=(rec,b'real')), patch.object(
+                sr,'sky_detail',return_value=(fixture,[sheet])),patch.object(sr,'verified_fixture'),patch.object(
+                sr.auto,'registered_on',return_value=['m7']),patch.object(sr.cf,'metadata',return_value=dict(home_team_id='A',away_team_id='B')),
+                patch.object(sr.cf,'resolve_entity',return_value=None),patch.object(sr.cal,'roster',return_value='COMPLETE'),
+                patch.object(sr,'check_workload',return_value=[[1,2]])):
+            self.assertEqual(run()[0][2],'STALE')
+            self.assertEqual(db.execute('select count(*) from canonical_revalidation_events').fetchone()[0],0)
+            self.assertEqual(db.execute('select count(*) from cloud_evidence_blobs').fetchone()[0],0)
+            db.execute('drop trigger interrupt')
+            self.assertEqual(run()[0][1],'LINKED')
+            self.assertEqual(run(),[])
+            self.assertEqual(db.execute('select count(*) from canonical_revalidation_events').fetchone()[0],1)
+            self.assertIsNone(self.read()['next_retry_at'])
+            self.assertEqual(self.read()['evidence_json'],self.row['evidence_json'])
+            self.assertEqual(db.execute("select count(*) from match_retry_queue where state='HUMAN_REVIEW'").fetchone()[0],1)
+
     def read(self):
         return dict(self.db.execute('SELECT * FROM match_retry_queue WHERE match_key=?',
                                     (self.key,)).fetchone())

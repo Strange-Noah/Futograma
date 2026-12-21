@@ -121,3 +121,48 @@ class RetainedScope(unittest.TestCase):
         db.execute("UPDATE squad_observations SET shirt_number=NULL")
         db.execute("INSERT INTO players VALUES(3,'Eric Test')")
         self.assertIsNone(academy_anchor(db,2,p))
+
+
+class CrosscheckLifetime(unittest.TestCase):
+    def test_rebuild_verified_bridge_without_promoting_the_name(self):
+        import json,sqlite3
+        from squad_pipeline import managed_roster as mr
+        from squad_pipeline.identity_registry import resolve_club_player
+        db=sqlite3.connect(':memory:')
+        db.row_factory=sqlite3.Row
+        self.addCleanup(db.close)
+        mr.migrate(db)
+        db.executescript("""
+            create table matches(match_id,local_date);
+            insert into matches values('m','2026-10-02');
+            create table live_sheets(club_id,match_id,provider,version_sha,payload_json);
+            create table verified_identity_links(provider,provider_player_id,player_id);
+            insert into verified_identity_links values('FotMob','20',2);
+            create table verified_name_aliases(player_id,source_name,evidence_json);
+        """)
+        mr.add_event(db,1,2,'FIRST_TEAM','2026-10-01','2026-10-01',['verified'],'test')
+        db.commit()
+        person=dict(name='Other Spelling',provider_key='sky-name:1:otherspelling',role='bench',shirt='7')
+        bound=dict(person,original_provider_key=person['provider_key'],player_id=2,provider_key='fotmob:20')
+        def save(scope):
+            b=dict(original=person['provider_key'],verified='fotmob:20',player_id=2,role='bench',shirt='7',
+                   support_sha256='a'*64,locator='slot',scope=scope)
+            src=dict(provider='Sky',url='https://www.skysports.com/teams/1',sha256='b'*64,
+                     match_crosscheck=dict(bindings=[b],source=dict(provider='FotMob',sha256='c'*64)))
+            payload=dict(club_id=1,provider='Sky',match_id='m',players=[bound],source=src)
+            db.execute("insert into live_sheets values(1,'m','Sky',?,?)",('b'*64,json.dumps(payload)))
+        def hit(mid,provider='Sky',shirt='7'):
+            return resolve_club_player(db,1,'2026-10-03',provider,dict(person,shirt=shirt),match_id=mid)[0]
+        save('MATCH_ONLY')
+        self.assertEqual(hit('m'),2)
+        self.assertIsNone(hit('n'))
+        self.assertIsNone(hit('m',shirt='9'))
+        db.rollback()
+        self.assertIsNone(hit('m'))
+        save('DATED_TENURE')
+        db.commit()
+        self.assertEqual(hit('n',shirt='9'),2)
+        self.assertIsNone(hit('n','Torlytics'))
+        mr.add_event(db,1,2,'TRANSFERRED_OUT','2026-10-03','2026-10-03',['verified'],'test')
+        self.assertIsNone(hit('n'))
+        self.assertEqual(db.execute('select count(*) from verified_name_aliases').fetchone()[0],0)
