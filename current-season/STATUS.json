@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-22T03:28:09+08:00",
+  "updated_at": "2026-12-22T03:45:08+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261222-001",
   "next_task": "CUR-20261222-001",
@@ -229,18 +229,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261222-001.md",
       "instruction_commit": "b9d91771f9f4a83732d6708b1d9b38bf9c337b93",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "CUR-20261221-002",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/CUR-20261222-001-v1-001.md",
       "decision": "decisions/20261222-workload-repair-and-release.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "原生产工程 Agent 完成四项 P0、真实回放与上线兼容修复，按需开发非浏览器上线工具，达标后受控执行一次补录和日更，验收正式交付。"
+      "next_action": "先核清比赛侧、管理范围和原始证据，再完成四项修复、独立回放及受控上线工具。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261221-002-v1-004.md",
+  "latest_receipt": "receipts/CUR-20261222-001-v1-001.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
