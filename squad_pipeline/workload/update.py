@@ -305,6 +305,9 @@ def run(scope, db, evidence, clock):
                     raise ValueError("duplicate_or_opponent")
                 rows=select_actor_versions(db,items)
                 state,n,method=decide(rows)
+                claims=[k for k in claims if not one(db,"SELECT 1 FROM wl_superseded WHERE old=?",(k,))]
+                if not claims:
+                    raise ValueError("no_active_claim")
                 with group(db):
                     state_change=apply(db,domain,mid,team,pid,state,n,method,claims,day,scope.stamp)
                 changes[domain+"_"+state_change]+=1
@@ -359,6 +362,13 @@ def select_actor_versions(db,items):
         revisions={f["source"]["sha256"]:(f,r) for f,r in versions}
         removed=set()
         for f,r in versions:
+            if f.get("revision") and f.get("replaces_revision") and f["revision"]!=f["replaces_revision"]:
+                matches=[v for v in revisions.values() if v[0].get("revision")==f["replaces_revision"]
+                    and v[0]["ids"]==f["ids"] and v[0]["kickoff"]==f["kickoff"]
+                    and v[0]["source"].get("acquired_at") and f["source"].get("acquired_at")
+                    and instant(v[0]["source"]["acquired_at"])<instant(f["source"]["acquired_at"])]
+                if len(matches)==1:
+                    f=dict(f,replaces=matches[0][0]["source"]["sha256"],revision_verified=True)
             old=revisions.get(f.get("replaces"))
             if old and old[0]["claim"]!=f["claim"] and f.get("revision_verified") is True:
                 db.execute("INSERT OR IGNORE INTO wl_superseded VALUES(?,?,?)",

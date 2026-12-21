@@ -95,6 +95,7 @@ class Repair(unittest.TestCase):
         CREATE TABLE match_retry_queue(canonical_match_id,url,state);
         CREATE TABLE international_acquisition_queue(match_id,url,state);
         CREATE TABLE canonical_fixture_sources(match_id,provider,provider_match_id);
+        CREATE TABLE verified_identity_links(player_id,provider,provider_player_id);
         INSERT INTO match_retry_queue VALUES('m','https://www.skysports.com/football/a/teams/1','PENDING');
         INSERT INTO international_acquisition_queue VALUES('n','https://www.fotmob.com/matches/b#2','PENDING');
         """)
@@ -170,6 +171,55 @@ class Repair(unittest.TestCase):
         repeated=run(self.s,db,stream,clock)
         self.assertEqual(repeated["delta"],dict(added={},revised={},disappeared=[]))
         self.assertEqual(db.execute("SELECT count(*) FROM player_match_minutes").fetchone()[0],2)
+
+
+    def test_explicit_revision_and_independent_dispute(self):
+        from squad_pipeline.workload.update import select_actor_versions
+        from squad_pipeline.workload.repository import apply
+        db=self.db
+        db.executescript("""
+        CREATE TABLE player_match_minutes(club_id,match_id,player_id,minutes,minutes_status,x,y,
+             participation_status,reported_minutes,derived_minutes,method,evidence_json,revision,PRIMARY KEY(club_id,match_id,player_id));
+        CREATE TABLE validation_fact_revisions(id primary key,c,m,p,d,r,b,a);
+        """)
+        def item(i,n,old=None):
+            return (9825,dict(provider="FotMob",native="1",ids=["9825","3"],kickoff="k",claim=str(i),
+                revision=i,replaces_revision=old,source=dict(url="u",sha256=str(i),acquired_at=f"2026-10-0{i}T01:00:00Z")),
+                src.actor("Test",1,"starters",minutes=n),0)
+        before=item(1,69)
+        later=item(2,70)
+        self.assertEqual(decide(select_actor_versions(db,[before,later]))[2],"disputed")
+        def post(n,proof):
+            return apply(db,"CLUB","m",9825,7,"STARTER",n,"reported",[proof],"2026-10-01",self.s.stamp)
+        self.assertEqual(post(69,"1"),"added")
+        with self.assertRaisesRegex(ValueError,"prior_minutes"):
+            post(70,"2")
+        corrected=item(3,70,1)
+        self.assertEqual(decide(select_actor_versions(db,[before,corrected]))[1],70)
+        self.assertEqual(post(70,"3"),"revised")
+        self.assertEqual(db.execute("SELECT count(*) FROM validation_fact_revisions").fetchone()[0],1)
+
+    def test_replay_does_not_net_extra_or_role(self):
+        from ops.cloud.replay_workload import compare
+        def connect(label,state,player):
+            db=sqlite3.connect(":memory:")
+            self.addCleanup(db.close)
+            db.executescript("""
+            CREATE TABLE player_match_minutes(club_id,player_id,match_id,participation_status,minutes);
+            CREATE TABLE matches(match_id,kickoff,metadata_json,competition_id,home_id,away_id);
+            CREATE TABLE canonical_fixture_sources(match_id,provider,provider_match_id,domain);
+            INSERT INTO canonical_fixture_sources VALUES('m','FotMob','7','CLUB');
+            CREATE TABLE wl_support(mid,pid,claim,rule);
+            CREATE TABLE wl_claim(id,response,locator);
+            CREATE TABLE wl_response(id,digest);
+            """)
+            if player:
+                db.execute("INSERT INTO matches VALUES('m','2026-11-01T14:00:00Z',?,'47',9825,NULL)",(dump(dict(away_team=label)),))
+                db.executemany("INSERT INTO player_match_minutes VALUES(9825,?,'m',?,20)",[(1,'STARTER'),(2,state),(player,'SUBSTITUTE_USED')])
+            return db
+        result=compare(connect('',None,None),connect("Other","APPEARED",3),connect("Opponent","STARTER",4))
+        self.assertEqual(result["counts"],dict(alias=1,role=1,missing=1))
+        self.assertEqual(len(result["extra"]),1)
 
 
 class PlanAndDispatch(unittest.TestCase):

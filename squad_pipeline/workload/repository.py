@@ -75,7 +75,24 @@ def apply(db, domain, mid, team, pid, state, n, mode, claims, day, stamp):
         if state=="APPEARED":
             state=was
         if old["minutes"] is not None and n not in (None,old["minutes"]):
-            raise ValueError("prior_minutes")
+            # An accepted external decision cannot be silently displaced. Only replace
+            # our own earlier report when every supporting claim has an explicit successor.
+            from . import one
+            prior=json.loads(old["evidence_json" if domain=="CLUB" else "metadata_json"] or "{}")
+            previous=prior.get("claims",[]) if isinstance(prior,dict) else []
+            def authorized(uid):
+                seen=set()
+                while uid not in seen:
+                    seen.add(uid)
+                    uid=one(db,"SELECT new FROM wl_superseded WHERE old=?",(uid,))
+                    if not uid:
+                        return False
+                    if uid in claims:
+                        return True
+                return False
+            if (not previous or prior.get("parser")!=ENGINE or mode!="reported" or
+                not all(authorized(x) for x in previous)):
+                raise ValueError("prior_minutes")
         if n is None:
             n=old["minutes"]
     for claim in claims:

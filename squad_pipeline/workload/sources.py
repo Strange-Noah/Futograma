@@ -208,6 +208,7 @@ def fot(raw, url):
     code = (status.get("reason") or {}).get("short")
     national = [g.get(k+"TeamIsNationalTeam") for k in ("home","away")]
     return dict(provider="FotMob",native=native,ids=ids,names=[t["name"] for t in teams],
+                revision=g.get("revisionId"),replaces_revision=g.get("correctsRevisionId"),
                 comp=competition(g.get("parentLeagueId") or g.get("leagueId"),g.get("leagueName")), label=g.get("leagueName"),
                 score=status.get("scoreStr"),final=bool(g.get("finished") and status.get("finished")),
                 duration={"FT":90,"AET":120}.get(code),kickoff=g["matchTimeUTCDate"],
@@ -225,8 +226,11 @@ def personal(d, m):
     played, bench = m.get("playedInMatch"), m.get("onBench")
     n = m.get("minutesPlayed")
     state = "APPEARED" if played is True else UNUSED if played is False and bench is True and n==0 else None
-    if played is True and type(m.get("started")) is bool:
-        state=START if m["started"] else SUB
+    flags={m[k] for k in ("started","isStarter","inStartingLineup") if type(m.get(k)) is bool}
+    if played is True and len(flags)==1:
+        state=START if flags.pop() else SUB
+    if played is True and len(flags)>1:
+        state="APPEARED"
     if played is False and bench is False and m.get("inMatchdaySquad") is False and n==0:
         state="NOT_IN_MATCHDAY_SQUAD"
     if state is None:
