@@ -120,7 +120,7 @@ def restore_candidate(store, candidate, root, manifest, automatic):
     return head,pointer,saved
 
 
-def verify(store, handoff, root, code, *, stream_delivered=False):
+def verify(store, handoff, root, code, *, stream_delivered=False, observers=None):
     streamed={}
     root.mkdir(exist_ok=False)
     executed = subprocess.check_output(['git', '-C', str(code), 'rev-parse', 'HEAD'], text=True).strip()
@@ -136,7 +136,7 @@ def verify(store, handoff, root, code, *, stream_delivered=False):
         from ops.cloud.historical_layers import restore, stream_plan
         if stream_delivered:
             streamed = stream_plan(handoff, manifest)
-        evidence_sha, evidence_size = restore(store, root, manifest, handoff['evidence_assets'],streamed)
+        evidence_sha, evidence_size = restore(store, root, manifest, handoff['evidence_assets'],streamed,observers=observers)
     elif 'evidence_assets' in handoff:
         parts = handoff['evidence_assets']
         description = [{key: r[key] for key in ('name', 'size', 'sha256')} for r in parts]

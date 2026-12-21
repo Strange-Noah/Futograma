@@ -232,9 +232,9 @@ def overlay_retained_batch(store, handoff, staging, temp):
     return True
 
 
-def stage(store, handoff, source, temp, automatic=False):
+def stage(store, handoff, source, temp, automatic=False, observers=None):
     directory = temp / 'restore'
-    verified = verify(store, handoff, directory, source, stream_delivered=automatic)
+    verified = verify(store, handoff, directory, source, stream_delivered=automatic,observers=observers)
     if automatic:
         parent_manifest=read(directory/'manifest.json')
         # The verifier has already shared the immutable cache before SQLite extraction.
@@ -1989,7 +1989,11 @@ def run_delivery(request_path, entry_path, base_checkout):
     if follow_head:
         receipt.number = 1000 * int(os.environ.get("HIST_BATCH","1"))
     receipt('restore-start', evidence_bytes=handoff['evidence_asset']['size'])
-    verified, adopted = stage(store, handoff, base_checkout, temp, automatic)
+    observers = None
+    if automatic and request.get('workload')=='player-v1':
+        from ops.cloud.historical_workload.engine import stream_observers
+        observers = stream_observers(handoff,temp)
+    verified, adopted = stage(store, handoff, base_checkout, temp, automatic, observers)
     receipt('restore-done', evidence_files=verified['evidence_files'], streamed_snapshots=sum(k.endswith('.sqlite') and '/batch-' not in k for k in verified.get('streamed',{})),
             archived_trials=sum('/batch-' in k and k.endswith('.sqlite') for k in verified.get('streamed',{})),
             streamed_transport=sum(k.endswith('.tar.gz') for k in verified.get('streamed',{})),
@@ -2153,7 +2157,7 @@ def run_delivery(request_path, entry_path, base_checkout):
         raise ValueError('UNKNOWN_WORKLOAD_PIPELINE')
     extra_records = {}
     if workload:
-        modules = {"__init__.py":"f0c0e39a26a00874d804af1cab47ae789cf87d548b44d1266e3d01ead55d5df7","collect.py":"5abdf70f2c0c8efbb3f8b73e5f2e18ea653963c8ca2dd14412b2f84b6c4d71b1","engine.py":"6983a8fd33cd2dee407306f8cb876cf9c0eb83e4a7f8479ca520b09118c1b6b4","facts.py":"053164d69f25a46e52023f71ff38d4a03360c73fcb9dda2faa82f4dc6179622c","view.py":"992444a0b8fea8120c80a0ca0333609563af9cb2139e76958f5b1df2e5c548de"}
+        modules = {"__init__.py":"f0c0e39a26a00874d804af1cab47ae789cf87d548b44d1266e3d01ead55d5df7","collect.py":"5abdf70f2c0c8efbb3f8b73e5f2e18ea653963c8ca2dd14412b2f84b6c4d71b1","engine.py":"75e5bf6b9fc16e3685c9844d5cd893c5bcafa45e94731e9b42cdc72ec87b3537","facts.py":"053164d69f25a46e52023f71ff38d4a03360c73fcb9dda2faa82f4dc6179622c","view.py":"a0b2fbcb60c023e459619bb019ca34bceb43c5c3cc0b464502496594109a03f1"}
         folder = Path(__file__).parent / 'historical_workload'
         if {p.name:sha(p) for p in folder.glob('*.py')} != modules:
             raise ValueError('WORKLOAD_BINDING')

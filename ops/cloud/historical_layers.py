@@ -96,7 +96,7 @@ def stream_plan(handoff, manifest):
     return {path: token for path, token in plan.items() if path not in required}
 
 
-def restore(store, root, manifest, assets, streamed=None):
+def restore(store, root, manifest, assets, streamed=None, observers=None):
     import hashlib
     streamed=streamed or {}
     retained_files(manifest['files'],streamed,[])
@@ -124,8 +124,23 @@ def restore(store, root, manifest, assets, streamed=None):
                     # Extract once when another path needs this object. A snapshot
                     # without consumers is still verified byte-for-byte in transit.
                     if targets and all(d['path'] in streamed for d in targets):
-                        with tar.extractfile(member) as data:
-                            token=hashlib.file_digest(data,'sha256').hexdigest()
+                        inspect = [d for d in targets if d['path'] in (observers or {})]
+                        if inspect:
+                            from tempfile import NamedTemporaryFile
+                            with NamedTemporaryFile(dir=root,suffix='.sqlite') as copy:
+                                with tar.extractfile(member) as data:
+                                    shutil.copyfileobj(data,copy)
+                                copy.flush()
+                                from pathlib import Path
+                                file = Path(copy.name)
+                                token = sha(file)
+                                if any(d['size']!=member.size or d['sha256']!=token for d in targets):
+                                    raise ValueError('STREAMED_SNAPSHOT_HASH_MISMATCH')
+                                for d in inspect:
+                                    observers[d['path']](file,token)
+                        else:
+                            with tar.extractfile(member) as data:
+                                token=hashlib.file_digest(data,'sha256').hexdigest()
                         if any(d['size']!=member.size or d['sha256']!=token for d in targets):
                             raise ValueError('STREAMED_SNAPSHOT_HASH_MISMATCH')
                         continue
@@ -137,6 +152,8 @@ def restore(store, root, manifest, assets, streamed=None):
                         if dest['path'] in streamed:
                             if not source or sha(source)!=dest['sha256']:
                                 raise ValueError('STREAMED_SNAPSHOT_ALIAS')
+                            if dest['path'] in (observers or {}):
+                                observers[dest['path']](source,dest['sha256'])
                             continue
                         with path.open('xb') as output:
                             with (source.open('rb') if source else tar.extractfile(member)) as inp:

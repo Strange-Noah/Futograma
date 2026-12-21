@@ -9,7 +9,7 @@ from .facts import rows
 
 
 def plus(day, n):
-    return (date.fromisoformat(day)+timedelta(days=n)).isoformat()
+    return (date.fromisoformat(day[:10])+timedelta(days=n)).isoformat()
 
 
 def active(events, day):
@@ -152,6 +152,24 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None):
         events[p].append([c,start,end,kind[0] if kind else 'FIRST_TEAM',token])
     for r in rows(db,'player_eligibility'):
         elig[r['club_id'],r['player_id']].append(r)
+    evidence_rows = [r for items in elig.values() for r in items]
+    for obj in frozen.values():
+        evidence_rows.extend(obj['facts'].get('eligibility',[]))
+        for r in obj['facts'].get('management',[]):
+            start = r.get('effective_from') or r.get('first_seen')
+            if start:
+                leads[r['club_id'],r['player_id']].append([start[:10],r.get('effective_to'),'frozen_membership',digest(r)])
+    for r in evidence_rows:
+        status = r['classification']
+        if not (r.get('verification_status')=='VERIFIED' and status in POSITIVE|NEGATIVE and
+                r.get('source_json') and json.loads(r['source_json'])):
+            continue
+        start = r.get('start_date') or r.get('verified_as_of')
+        if start:
+            end = r.get('end_date') if r.get('start_date') else plus(start,1)
+            item = [r['club_id'],start,end,status,r['eligibility_id']]
+            if item not in events[r['player_id']]:
+                events[r['player_id']].append(item)
     for table in ('validation_roster_membership','player_affiliations','roster_verification_dossiers'):
         for r in rows(db,table):
             day = r.get('start_date') or r.get('effective_from') or r.get('observed_at') or r.get('verified_as_of') or r.get('observed_on') or r.get('first_seen')
@@ -171,8 +189,12 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None):
     for r in rows(db,'national_affiliation_events'):
         start = r['effective_from'] or r['observed_on']
         if start and r.get('evidence_id'):
+            try:
+                start = date.fromisoformat(start[:10]).isoformat()
+            except ValueError:
+                continue
             end = r['end_exclusive'] if r['effective_from'] and str(r.get('verification_status')).startswith('VERIFIED') else None
-            teams[r['player_id']].append([r['team_key'],start,end or plus(start,1),r['evidence_id']])
+            teams[r['player_id']].append([r['team_key'],start,end[:10] if end else plus(start,1),r['evidence_id']])
     if careers:
         from squad_pipeline.live_parse import canon
         labels = defaultdict(list)
@@ -216,7 +238,7 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None):
             # Nearby fixtures are exploratory leads, never obligations.
             explore = sorted({tuple(x) for t,a,b,_ in refs for x in fixtures[t]
                               if x[0] and lo<=x[0]<hi and x[1] not in known and x not in possible
-                              and plus(a,-12)<=x[0]<=plus(a,12)})
+                              and lo[:4]<=a[:4]<=hi[:4] and plus(a,-12)<=x[0]<=plus(a,12)})
             explore = [list(x) for x in explore]
             obs = [x for x in seen[k] if x[0] and lo<=x[0]<hi]
             if not obs:
@@ -288,7 +310,7 @@ def destinations(db, view, domains, previous):
             elif any(t=='unattributed' for t,u in paths):
                 reason = 'MANAGEMENT_PENDING'
             elif paths:
-                reason = 'SUPPLEMENTARY'
+                reason = 'VERIFIED_OUTSIDE' if options and all(x[3]=='EXCLUDED' for x in options) else 'SUPPLEMENTARY'
             else:
                 reason = 'MISSING_ROSTER' if not reverse[p] else 'NO_DATED_LINK'
             table = 'player_match_minutes' if kind=='C' else 'international_appearances'
@@ -298,7 +320,7 @@ def destinations(db, view, domains, previous):
                 raise ValueError('CHANGE_KEY_NOT_RESTORED')
             records.append(dict(domain=domain,match_id=mid,player_id=p,day=day,minutes=mins,team=team,role=role,
                                 candidates=options,destination=after.get(k),reason=reason,evidence=digest(dict(evidence)),
-                                follow=[] if reason in ('INCLUDED','SUPPLEMENTARY') else ['management',p]))
+                                follow=[] if reason in ('INCLUDED','SUPPLEMENTARY','VERIFIED_OUTSIDE') else ['management',p]))
     changes = []
     for k in sorted(before.keys()|after.keys(),key=str):
         a,b = before.get(k),after.get(k)

@@ -194,7 +194,7 @@ class LiveRegression(unittest.TestCase):
         CREATE TABLE matches(match_id,local_date);
         CREATE TABLE player_match_minutes(match_id,player_id,club_id,minutes,participation_status);
         CREATE TABLE squad_observations(match_id,club_id,player_id);
-        CREATE TABLE international_appearances(match_id,player_id,represented_team_key,participation_status,minutes);
+        CREATE TABLE international_appearances(match_id,player_id INTEGER,represented_team_key,participation_status,minutes);
         CREATE TABLE international_matches(match_id,madrid_date,home_team_key,away_team_key,duration_minutes);
         CREATE TABLE football_teams(team_key,display_name,team_type,level);
         CREATE TABLE international_acquisition_queue(match_id,url,provider);
@@ -263,3 +263,75 @@ class LiveRegression(unittest.TestCase):
                 self.assertEqual(service.acquire.call_count,0 if cached else 1)
                 if not cached:
                     self.assertEqual(service.acquire.call_args.args[0].target_url,url)
+
+    def test_dispatch_and_reopen(self):
+        from unittest.mock import patch,MagicMock
+        from pathlib import Path
+        import time
+        from ops.cloud.historical_workload import collect as mod
+        from ops.cloud.historical_workload.engine import settle
+        target = [[self.unit,'7',0,10,[['2024-07-01','2025-01-01']],'initial']]
+        tasks = [[10,1,[kind,key],target] for kind,key in (
+            ('calendar','national:a'),('lineup','n'),('minutes','n'),('history','7'),('management','7'))]
+        service = MagicMock(bytes=0,deadline=time.monotonic()+50,max_bytes=10000)
+        service.client.calls,service.client.budget = 0,0
+        base = dict(missing=[],directories=[])
+        def run(history):
+            with patch.object(mod,'HistoricalService',return_value=service),patch.object(mod,'EvidenceStore'),patch.object(mod,'sha',return_value='t'):
+                return mod.collect(self.db,base,history,{},({},{}),Path('.'),{},tasks,{},{})
+        a = run({})
+        self.assertEqual(len(a['tasks']),5)
+        self.assertGreaterEqual(a['waiting'],1)
+        service.client.budget = 5
+        service.acquire.return_value.outcome = 'REDIRECT_REQUIRES_REVIEW'
+        b = run(a)
+        self.assertEqual(b['tasks']['lineup:n']['routes'],b['tasks']['minutes:n']['routes'])
+        self.assertEqual(b['tasks']['minutes:n']['routes'][0][2],'REDIRECT_REQUIRES_REVIEW')
+        output = dict(panels=[],fixtures=[],clubs=[],observations=[])
+        result = settle(b,tasks,output,dict(covered=['7'],spells=[]),base)
+        self.assertEqual(result['pending'],5)
+        self.assertEqual(b['tasks']['history:7']['state'],'PROFILE_READ')
+        self.assertEqual(b['tasks']['management:7']['state'],'PARTIAL')
+        self.assertTrue(b['tasks']['calendar:national:a']['routes'])
+        service.acquire.return_value.outcome = 'RETRY'
+        c = run(b)
+        self.assertTrue(c['ledger'])
+        self.assertFalse(run(c)['ledger'])
+        target[0][-1] = 'different'
+        self.assertTrue(run(c)['ledger'])
+
+    def test_damaged_snapshot(self):
+        from ops.cloud.historical_workload.engine import verify_snapshot
+        from squad_pipeline.international_store import digest
+        w = dict(club_id=2,start='2024-07-01',end_exclusive='2025-01-01')
+        f = dict(unit=w,player_ids=[7])
+        fp = f['freeze_sha256'] = digest(f)
+        facts = dict(players=[dict(player_id=7,display_name='A')],club_appearances=[],national_appearances=[])
+        obj = dict(unit=w,unit_key=self.unit,original=dict(sha256='db'),frozen_roster=f,
+                   facts=facts,facts_sha256=digest(facts),counts=dict(club_rows=0,national_rows=0),
+                   original_acceptance=dict(frozen_union_sha256=fp))
+        self.assertEqual(verify_snapshot(obj,self.unit,'db'),fp)
+        f['player_ids'].append(8)
+        with self.assertRaises(ValueError):
+            verify_snapshot(obj,self.unit,'db')
+
+    def test_routing(self):
+        from ops.cloud.historical_workload.view import views,destinations
+        self.db.execute("INSERT INTO international_appearances VALUES ('n',7,'national:a','STARTER',46)")
+        fields = dict(national=dict(facts=[['ADD','n','7','national:a','STARTER',46]]))
+        v = views(self.db,self.matrix,[],{})[0]
+        lost = destinations(self.db,v,fields,{})['records'][0]
+        self.assertEqual((lost['reason'],lost['day']),('MISSING_ROSTER','2024-09-02'))
+        v = views(self.db,self.matrix,[[2,7,'2024-09-02','2024-09-03','p']],{})[0]
+        self.assertEqual(destinations(self.db,v,fields,{})['net'],46)
+        self.assertEqual(destinations(self.db,v,fields,v)['net'],0)
+        self.assertEqual(destinations(self.db,{},fields,v)['net'],-46)
+
+    def test_affiliation_timestamp(self):
+        from ops.cloud.historical_workload.view import views
+        self.db.executescript("""
+        CREATE TABLE national_affiliation_events(player_id,team_key,effective_from,observed_on,end_exclusive,evidence_id);
+        INSERT INTO national_affiliation_events VALUES (7,'national:a','2024-09-02T00:00:00',NULL,NULL,'proof');
+        """)
+        v = views(self.db,self.matrix,[[2,7,'2024-07-01','2025-01-01','proof']],{})[0]
+        self.assertEqual([r[0] for r in v[self.unit]['7']['possible']],['2024-09-02']*2)
