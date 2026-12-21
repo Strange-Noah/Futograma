@@ -196,7 +196,7 @@ def separate_overlaps(facts,frozen,info,roles,club=None):
                 break
             else:
                 choices.append(x)
-        keep.extend(choices)
+        keep.extend(x for x in items if x in choices)
     return keep,review
 
 
