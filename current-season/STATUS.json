@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-21T18:05:38+08:00",
+  "updated_at": "2026-12-21T18:13:24+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "CUR-20261220-006",
-  "next_task": "CUR-20261220-006",
+  "business_task": "CUR-20261221-001",
+  "next_task": "CUR-20261221-001",
   "tasks": {
     "CUR-20261218-001": {
       "version": 1,
@@ -181,7 +181,7 @@
       "version": 1,
       "instruction": "instructions/CUR-20261220-006.md",
       "instruction_commit": "e2f4d727f4dc6ddea729e1734a133437ec59e95e",
-      "status": "CHECKPOINT",
+      "status": "SUPERSEDED",
       "supersedes": "CUR-20261220-005",
       "latest_receipt": "receipts/CUR-20261220-006-v1-003.md",
       "decision": "decisions/20261220-production-recovery-path.md",
@@ -189,8 +189,23 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "12 月 21 日自然入库、传输及公网已核验，无需重采。006 余项为来源未决差集、关联异常及最终交接复核。日检缺报与暂停单独处理。",
-      "checkpoint_review": "decisions/20261221-source-and-monitoring-review.md"
+      "next_action": "由 CUR-20261221-001 接续来源复核及最终交接。12 月 21 日自然交付已验，保留原回执，不重采。",
+      "checkpoint_review": "decisions/20261221-source-and-monitoring-review.md",
+      "superseded_by": "CUR-20261221-001"
+    },
+    "CUR-20261221-001": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261221-001.md",
+      "instruction_commit": "57bd33d829371189e952ae17dbbb9af86ec87571",
+      "status": "READY",
+      "supersedes": "CUR-20261220-006",
+      "latest_receipt": null,
+      "decision": "decisions/20261221-club-identity-and-evidence.md",
+      "authority": [
+        "CURRENT",
+        "INSTALL-2"
+      ],
+      "next_action": "原生产工程 Agent 优先修复比赛日名单解析、已验身份复用与原键关闭、多版快照及当轮证据读取。逐键验收，沿用受控交付。日报单独处理。"
     }
   },
   "latest_receipt": "receipts/CUR-20261220-006-v1-003.md",
