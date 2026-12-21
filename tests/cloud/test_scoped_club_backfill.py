@@ -69,6 +69,9 @@ class ScopedBackfill(unittest.TestCase):
             self.assertEqual(run(),[])
             self.assertEqual(db.execute('select count(*) from canonical_revalidation_events').fetchone()[0],1)
             self.assertIsNone(self.read()['next_retry_at'])
+            for error in ('SKY_NOT_FULL_TIME','NOT_CONFIRMED_FULL_TIME'):
+                queue.observe(db,self.candidate,dict(status='PENDING',error=error),error,self.at)
+                self.assertEqual(self.read()['state'],'RESOLVED')
             self.assertEqual(self.read()['evidence_json'],self.row['evidence_json'])
             self.assertEqual(db.execute("select count(*) from match_retry_queue where state='HUMAN_REVIEW'").fetchone()[0],1)
 

@@ -200,3 +200,36 @@ class InputBinding(unittest.TestCase):
             self.assertEqual(sr.evidence(db,t,{}),(r,b'final'))
             with self.assertRaisesRegex(ValueError,'BINDING'):
                 sr.evidence(db,dict(t,url='https://www.skysports.com/teams/2'),{})
+
+    def test_offline_check_independent_of_special_package(self):
+        import sqlite3,json,os
+        from squad_pipeline import pending_matches as queue
+        from ops.cloud import season_recovery as sr
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'copy.db'
+            db=sqlite3.connect(path)
+            db.row_factory=sqlite3.Row
+            queue.migrate(db)
+            db.executescript("""
+             create table club_source_checks(scope,unit,state,signature,detail,run_id,primary key(scope,unit));
+             create table canonical_revalidation_events(event_id);
+             create table cloud_evidence_blobs(payload_sha256 primary key,payload_gzip);
+            """)
+            at=datetime.now(timezone.utc)
+            rec=dict(sha256='a'*64,url='https://example.org/1')
+            c=dict(club_id=1,provider='Sky',date='2026-01-01',url=rec['url'])
+            queue.observe(db,c,dict(status='VALIDATION_FAILED',error='IdentityError:x',source=rec),'initial',at)
+            db.commit()
+            key=queue.key(c)
+            with patch.dict(os.environ,GITHUB_RUN_ID='1'),patch.object(sr,'reconcile_sources',return_value=[[key,'HELD','BODY_MISSING']]) as check:
+                for state in ('DISABLED','DEFERRED','UNCHANGED'):
+                    with patch.object(sr,'_special',return_value=dict(status=state)):
+                        result=sr.replay(path,Path(tmp),at,None)
+                        self.assertEqual(result['daily_sources'][0][0],key)
+                self.assertEqual(check.call_count,1)
+                db.execute("insert into cloud_evidence_blobs values(?,?)",('a'*64,b'changed'))
+                db.commit()
+                with patch.object(sr,'_special',return_value=dict(status='UNCHANGED')):
+                    sr.replay(path,Path(tmp),at,None)
+                self.assertEqual(check.call_count,2)
+            db.close()

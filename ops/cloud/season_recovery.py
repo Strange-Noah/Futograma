@@ -124,10 +124,13 @@ def evidence(db,task,archive):
     rec=json.loads(task['evidence_json']).get('source') or {}
     url,h=task['url'],response_key(task)
     require(rec.get('url',url)==url and rec.get('provider',task['provider'])==task['provider'],'SOURCE_BINDING')
+    if h in inputs.errors and inputs.errors[h]!='ARCHIVE_UNAVAILABLE':
+        raise ValueError('INVALID_CURRENT_BODY')
     if h:require(re.fullmatch('[a-f0-9]{64}',h),'BAD_SUMMARY')
-    original=None
+    original=None  # Never substitute a different response after a digest failure.
     if h in inputs.index[url]:
         original=inputs.read(url,h)
+        require(original[0].get('provider',task['provider'])==task['provider'],'SOURCE_BINDING')
     elif h and cf.exists(db,'cloud_evidence_blobs'):
         row=db.execute('select payload_gzip from cloud_evidence_blobs where payload_sha256=?',(h,)).fetchone()
         if row:
@@ -138,6 +141,7 @@ def evidence(db,task,archive):
             else:require(hashlib.sha256(raw).hexdigest()==h,'BODY_DIGEST')
     supplement=inputs.archive.get(url)
     if not original and supplement and supplement[0]['sha256']==h:
+        require(supplement[0].get('provider',task['provider'])==task['provider'],'SOURCE_BINDING')
         original=validate_response(supplement[0],url,h,supplement[1])
     if original:
         r,raw=original
@@ -155,8 +159,8 @@ def evidence(db,task,archive):
         except Pending:pass
     # A later *distinct* body has to pass the caller's full fixture and side
     # verification. Never relabel it with the old hash, time or response.
-    versions=[inputs.read(url,d) for d in inputs.index[url] if d!=h]
-    if supplement and supplement[0]['sha256']!=h:
+    versions=[inputs.read(url,d) for d in inputs.index[url] if d!=h and inputs.index[url][d][0].get('provider',task['provider'])==task['provider']]
+    if supplement and supplement[0]['sha256']!=h and supplement[0].get('provider',task['provider'])==task['provider']:
         versions.append(validate_response(supplement[0],url,supplement[0]['sha256'],supplement[1]))
     for r,raw in sorted(versions,key=lambda pair:capture_time(pair[0]),reverse=True):
         if rec.get('response_timestamp') and capture_time(r)<=capture_time(rec):continue
@@ -174,6 +178,9 @@ def side_dependencies(db,club,day):
         return [tuple(r) for r in db.execute('select * from '+table+' where '+where+' order by rowid',args)]
     ids=set()
     data=[CLUB_RULE,dup.RULE]
+    if cf.exists(db,'club_source_checks'):
+        data.append([r[:] for r in db.execute("""select signature from club_source_checks where scope=?
+            and json_extract(detail,'$.club')=? and json_extract(detail,'$.date')<=? order by 1""",(CLUB_RULE,club,day))])
     for table in ('player_affiliations','club_management_events'):
         data.append(rows(table,'club_id=?',(club,)))
         if cf.exists(db,table):
@@ -185,6 +192,7 @@ def side_dependencies(db,club,day):
             data.append([r[:] for r in db.execute("""select match_id,version_sha from live_sheets
                       where club_id=? and match_id in (select match_id from matches where local_date<=?)
                       order by match_id,version_sha""",(club,day))])
+        data.append(rows('minute_policy_decisions',"domain='CLUB' and match_id in (select match_id from matches where local_date=?)",(day,)))
         data.append(rows('player_match_minutes','club_id=? and match_id in (select match_id from matches where local_date=?)',(club,day)))
     return cf.digest(data)
 
@@ -1002,37 +1010,6 @@ def align(db,calendar,index,links,archive):
     return dict(headers=out,clubs=audit,second=compare_index(db,calendar,index))
 
 
-def exact_prior(db,archive,at):
-    from squad_pipeline import pending_matches as pending
-    results=[]
-    for row in db.execute("""select * from match_retry_queue where provider='Sky' and state!='RESOLVED'
-                              and last_error like 'IdentityError:%'""").fetchall():
-        t=dict(row)
-        try:
-            candidate=json.loads(t['candidate_json'])
-            require(candidate['url']==t['url'] and t['match_key']==dup.key(candidate),'KEY')
-            rec,body=evidence(db,t,archive)
-            require(rec['transport_mode']=='REAL_HTTP' and rec['http_status']==200 and rec['url']==t['url'],'SCOPE')
-            f,ss=sky_detail(body.decode(),dict(rec,catalog_candidate=candidate))
-            club=t['club_id']
-            [sheet]=[s for s in ss if s['club_id']==club]
-            [mid]=auto.registered_on(db,club,t['match_date'])
-            require(f['match_date']==t['match_date'] and t['canonical_match_id'] in (None,mid),'FIXTURE')
-            verified_fixture(db,mid,club,f)
-            require(pending.unchanged_verified_side(db,candidate,rec,f,sheet,reviewed_mid=mid)==mid,'SIGNATURE')
-            retain(db,rec,body)
-            proof=dict(rule='ACCEPTED_IDENTICAL_TEAM_SHEET',match_id=mid,source=rec['sha256'],url=t['url'])
-            db.execute("insert or ignore into canonical_revalidation_events values(?,?,?,?,?,?,?)",
-                       (cf.digest([t['match_key'],proof]),'match_retry_queue',t['match_key'],t['failure_classification'],
-                        'RESOLVED','VERIFIED_PRIOR_SHEET',cf.encoded(proof)))
-            db.execute("""update match_retry_queue set state='RESOLVED',canonical_match_id=?,resolved_at=?,
-                       next_retry_at=NULL,escalation_status='RESOLVED' where match_key=? and state=?""",
-                       (mid,at.isoformat(),t['match_key'],t['state']))
-            results.append([t['match_key'],mid])
-        except ERRORS:continue
-    return results
-
-
 def check_workload(db,club,mid,sheet,when):
     """A source may be fully represented even when the union still needs a bench."""
     from squad_pipeline.minute_policy import select
@@ -1048,13 +1025,17 @@ def check_workload(db,club,mid,sheet,when):
     for z in people:
         pid=resolved(db,club,z,when,sheet['provider'],mid,context)
         if pid is None:pid=local_player(db,club,mid,z)
-        require(pid is not None and pid in facts and pid not in ids,'UNBOUND_PARTICIPANT')
+        require(pid is not None,'UNBOUND_PARTICIPANT:'+str(slot(z)))
+        require(pid in facts,'MISSING_PLAYER_FACT:'+str(slot(z)))
+        require(pid not in ids,'DUPLICATE_PLAYER:'+str(slot(z)))
         status,minute=facts[pid]
         require(status==z['status'] and status in ('STARTER','SUBSTITUTE_USED','UNUSED_SUBSTITUTE')
                 and minute is not None and z.get('derived_minutes') is not None,'PARTICIPATION')
         require((status=='STARTER')==(z['role']=='starters'),'ROLE')
         if status=='UNUSED_SUBSTITUTE':
             require(minute==0 and not z.get('entry') and not z.get('exit'),'BENCH')
+        from squad_pipeline.minute_policy import active
+        active(db,'CLUB',mid,pid,minute,club)
         selected=select([dict(status=status,minutes=minute,provider='RETAINED_ACCEPTED'),
                          dict(status=status,minutes=z.get('reported_minutes'),provider=sheet['provider']),
                          dict(status=status,minutes=z['derived_minutes'],provider='DERIVED_CLOCK')])
@@ -1172,7 +1153,7 @@ def replay_calendar(calendar,stored):
 
 def current_inputs(db,records,tag,work,review,allow_archive):
     """Preserve the exact input before packing, with one bounded cold read."""
-    from . import paired_recovery as paired,club_reconciliation as cross
+    from . import club_reconciliation as cross
     inputs=Responses(records)
     db.execute("""create table if not exists club_source_checks(scope text,unit text,state text,
                        signature text,detail text,run_id text,primary key(scope,unit))""")
@@ -1185,13 +1166,16 @@ def current_inputs(db,records,tag,work,review,allow_archive):
             h=response_key(t)
             if not h:continue
             url=t['url']
+            if t['last_error'] and not (t['last_error'].startswith(('IdentityError:','ValueError:VERIFIED_PROVIDER_TEAM_KEY_REQUIRED'))
+                                        or t['last_error']==dup.ERROR):
+                continue
             if db.execute('select 1 from cloud_evidence_blobs where payload_sha256=?',(h,)).fetchone():continue
             if h in inputs.index[url]:
-                try:
+                try:  # Guard both path and digest before retaining bytes.
                     r,body=inputs.read(url,h)
                     retain(db,r,body)
                     certificate(db,'club-original-input',t['match_key'],'CAPTURED',h,dict(tag=tag,url=url))
-                except (ValueError,OSError,KeyError) as err:inputs.errors[h]=type(err).__name__+':'+str(err)[:40]
+                except (ValueError,OSError,KeyError) as err:inputs.errors[h]=type(err).__name__
                 continue
             tags=set()
             for raw, in db.execute("""select detail from club_source_checks where scope='club-original-input'
@@ -1274,6 +1258,7 @@ def _special(database,work,at,calendar,inputs,*,pin=None):
         inputs.archive=archive
         info,bodies=auto.download(json.loads(auto.PIN.read_text()),work)
     except Exception as err:
+        inputs.archive={}
         return dict(status='DEFERRED',reason=type(err).__name__+':'+str(err)[:80])
     with closing(sqlite3.connect(database)) as db:
         db.row_factory=sqlite3.Row

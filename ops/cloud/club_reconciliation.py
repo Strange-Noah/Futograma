@@ -364,6 +364,21 @@ def reconcile(db, fixture, sheet, secondary, source, run, day, links, history, f
         raise Conflict('NON_IDEMPOTENT_REPLAY')
     db.execute('ROLLBACK TO repeated')
     db.execute('RELEASE repeated')
+    if bindings:
+        # The caller owns the transaction. Do not publish a reusable proof
+        # before both applications, and never replace the original snapshot.
+        from squad_pipeline import canonical_fixture as cf
+        mid=outcome['match_id']
+        db.execute("""create table if not exists club_source_checks(scope text,unit text,state text,
+                       signature text,detail text,run_id text,primary key(scope,unit))""")
+        for b in bindings:
+            stamp=dict(b,match_id=mid,url=sheet['source']['url'],
+                       independent_provider=source.get('provider'),acquired_at=sheet['source']['acquired_at'])
+            unit=cf.digest([club,mid,b['provider'],b['response'],b['original'],b['independent'],b['support_sha256']])
+            saved=db.execute("select signature from club_source_checks where scope=? and unit=?",(CLUB_RULE,unit)).fetchone()
+            if saved and saved[0]!=cf.digest(stamp):raise Conflict('CHANGED_IDENTITY_PROOF')
+            db.execute('insert or ignore into club_source_checks values(?,?,?,?,?,?)',
+                       (CLUB_RULE,unit,'VERIFIED',cf.digest(stamp),cf.encoded(stamp),run))
     return dict(outcome,bindings=len(bindings),repeat=again['status'])
 
 
@@ -575,9 +590,11 @@ def apply(db, archive, cfg, client, *, retained_cache=None):
                     out=reconcile(db,fixture,sheet,secondary,src,os.environ['GITHUB_RUN_ID'],end,links,pending,fetch)
                 history=pending
                 result.update(out)
-                from .season_recovery import reconcile_sources
-                captures={r['url']:(r,raw.encode()) for r,raw in sheets.values()
-                          if any(t['url']==r['url'] for t in relevant)}
+                from .season_recovery import reconcile_sources,Responses
+                captures=Responses()
+                for r,body in sheets.values():
+                    if any(t['url']==r['url'] for t in relevant):
+                        captures.add(r,body.encode())
                 with db:
                     result['source_checks']=reconcile_sources(db,captures,datetime.now(timezone.utc),
                                                               keys={t['match_key'] for t in relevant if 'match_key' in dict(t)})

@@ -103,7 +103,7 @@ def observe(db,candidate,result,attempt_token,at=None):
  if (old and old['state']=='RESOLVED' and old['canonical_match_id'] and old['url']==candidate['url']
      and old['match_date']==candidate['date'] and candidate['provider'] in ('Sky','Torlytics')
      and (result['status']=='SOURCE_UNAVAILABLE' or result.get('error') in
-          ('Pending:SKY_NOT_FULL_TIME','Pending:NOT_CONFIRMED_FULL_TIME'))
+          ('SKY_NOT_FULL_TIME','NOT_CONFIRMED_FULL_TIME','Pending:SKY_NOT_FULL_TIME','Pending:NOT_CONFIRMED_FULL_TIME'))
      and db.execute("select 1 from sqlite_master where name='canonical_revalidation_events'").fetchone()
      and db.execute("""select 1 from canonical_revalidation_events where task_key=? and queue='match_retry_queue'
              and action in ('VERIFIED_DUPLICATE_SOURCE','VERIFIED_RETAINED_WORKLOAD','VERIFIED_PRIOR_SHEET')

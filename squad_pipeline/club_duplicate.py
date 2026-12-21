@@ -70,8 +70,13 @@ def compare_players(db, club, left, right, *, association=None,day=None,mid=None
     context={}
     for slot,item in original.items():
         other=independent[slot]
-        require(item['status']==other['status'] and item['derived_minutes']==other['derived_minutes']
-                and item['derived_minutes'] is not None, 'PARTICIPATION')
+        require(item['status']==other['status'] and item['derived_minutes'] is not None,'PARTICIPATION')
+        if item['derived_minutes']!=other['derived_minutes']:
+            from .club_calendar import agrees
+            fact=db.execute("""select minutes,participation_status from player_match_minutes
+                    where club_id=? and match_id=? and player_id=?""",(club,mid,other['player_id'])).fetchone() if mid else None
+            require(fact and agrees(db,mid,club,left,dict(item,player_id=other['player_id']),fact[:])
+                    and agrees(db,mid,club,right,other,fact[:]),'PARTICIPATION')
         if day:
             from .identity_registry import resolve_club_player
             person,_=resolve_club_player(db,club,day,left['provider'],item,match_id=mid,context=context)
@@ -181,8 +186,9 @@ def close(db,t,mid,proof,at):
                 'VERIFIED_DUPLICATE_SOURCE',cf.encoded(proof)))
     changed=db.execute("""UPDATE match_retry_queue SET state='RESOLVED',resolved_at=?,
             canonical_match_id=?,next_retry_at=NULL,escalation_status='RESOLVED'
-            WHERE match_key=? AND state=? AND last_error=? AND evidence_json=?""",
-            (at,mid,t['match_key'],t['state'],ERROR,t['evidence_json']))
+            WHERE match_key=? AND state=? AND last_error=? AND evidence_json=?
+            AND canonical_match_id is ? AND escalation_status is ?""",
+            (at,mid,t['match_key'],t['state'],ERROR,t['evidence_json'],t.get('canonical_match_id'),t.get('escalation_status')))
     require(changed.rowcount==1,'STALE_TASK')
 
 

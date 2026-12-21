@@ -97,6 +97,13 @@ def _dated_index(db,club,day,provider,mid):
             record=json.loads(raw)
             if pid in established and record.get('method')=='UNIQUE_KNOWN_NAME_TOKENS_IN_LEGAL_SENIOR_REGISTER;NOT_JERSEY':
                 for label in record.get('names',[]):add(pid,label)
+    proofs=defaultdict(list)
+    if 'club_source_checks' in tables:
+        from .canonical_fixture import digest as proof_digest
+        for signature,raw in db.execute("select signature,detail from club_source_checks where scope=? and state='VERIFIED'",(CLUB_RULE,)):
+            b=json.loads(raw)
+            if b['club']==club and b['provider']==provider and signature==proof_digest(b):
+                proofs[b['match_id'],b['response']].append(b)
     if 'live_sheets' in tables and 'matches' in tables:
         rows=db.execute("""select s.match_id,m.local_date,s.version_sha,s.payload_json
             from live_sheets s join matches m using(match_id)
@@ -105,14 +112,20 @@ def _dated_index(db,club,day,provider,mid):
             s=json.loads(raw)
             src=s.get('source',{})
             cross=src.get('match_crosscheck') or {}
-            if (not cross or s.get('match_id')!=match or s.get('club_id')!=club
+            if (s.get('match_id')!=match or s.get('club_id')!=club
                     or src.get('provider')!=provider or src.get('sha256')!=digest):continue
-            for b in cross['bindings']:
+            for b in proofs[match,digest]:
+                if b['url']!=src['url'] or b['date']!=date or stable_id(db,b['verified'])!=b['player_id']:continue
+                if match==mid:
+                    local[b['original'],b['name'],str(b['shirt']),b['role']].add(b['player_id'])
+            for b in cross.get('bindings',[]):
                 pid=b['player_id']
                 hits=[z for z in s['players'] if z.get('original_provider_key')==b['original']
                       and z['provider_key']==b['verified'] and z['player_id']==pid
                       and str(z['shirt'])==str(b['shirt']) and z['role']==b['role']]
                 if len(hits)!=1 or stable_id(db,b['verified'])!=pid:continue
+                if b.get('rule')==CLUB_RULE and not any(
+                        all(cert.get(k)==v for k,v in b.items()) for cert in proofs[match,digest]):continue
                 z=hits[0]
                 if match==mid:
                     local[b['original'],z['name'],str(z['shirt']),z['role']].add(pid)
