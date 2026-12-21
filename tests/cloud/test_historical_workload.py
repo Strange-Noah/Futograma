@@ -198,6 +198,10 @@ class Workload(unittest.TestCase):
         self.assertFalse(check(dict(other,hasUncertainData=True)))
         self.assertNotIn('2024-08-05',[x[1] for x in check(other,dates+[('2024-08-03',9,'conflict')])])
         self.assertFalse(check(other,[]))
+        variant = dict(other,teamName=None,team='Arsenal U21')
+        self.assertEqual(check(variant),check(other))
+        self.assertFalse(check(dict(variant,team='Unrelated U21')))
+        self.assertFalse(check(dict(variant,teamName='Different')))
 
     def test_cross_source_game_aliases(self):
         from ops.cloud.historical_workload.view import separate_overlaps

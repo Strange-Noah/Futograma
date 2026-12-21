@@ -146,10 +146,14 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
         if url in done:
             return done[url]
         dep = digest(sorted(tasks[n]['dependency'] for n in links[url]))
+        # A changed rank does not refresh a missing provider page. Key the
+        # HTTP result separately from per-player parsing and attribution.
+        route = digest(['public-url-v1',url,sorted({tasks[n]['key'] for n in links[url]})])
         old = refs.get(url,{})
         if old.get('sha256') in stock[0]:
             r = dict(old,url=url,action='CACHE')
-        elif exhausted(old,dep):
+        elif exhausted(old,dep) or (old.get('reason') in ('HTTP_404','HTTP_410') and
+                                    old.get('status')=='UNAVAILABLE' and old.get('route')==route):
             r = dict(old,action='RETAINED')
         elif service.client.calls>=service.client.budget or service.bytes>=service.max_bytes or time.monotonic()>=service.deadline:
             r = dict(url=url,status='BUDGET_EXHAUSTED',action='DEFERRED')
@@ -171,7 +175,7 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
             except (OSError,ValueError,KeyError,TypeError) as exc:
                 r = dict(url=url,status='RETRY',action='REQUEST',reason=str(exc)[:90])
             if r['status']!='BUDGET_EXHAUSTED':
-                r.update(dependency=dep,tries=1+(old.get('tries',0) if old.get('dependency')==dep else 0))
+                r.update(dependency=dep,route=route,tries=1+(old.get('tries',0) if old.get('dependency')==dep else 0))
                 saved[url] = refs[url] = r
                 ledger.append(r)
         if r.get('status')=='BUDGET_EXHAUSTED':
@@ -322,6 +326,9 @@ def senior_days(rows,native,observed,anchors,national):
         return []
     spells = []
     for item in rows:
+        # Career feeds use team or teamName depending on the page schema.
+        if not item.get('teamName') and not item.get('name') and isinstance(item.get('team'),str):
+            item = dict(item,teamName=item['team'])
         try:
             a = date.fromisoformat(item['startDate'][:10]).isoformat()
             b = date.fromisoformat((item.get('endDate') or observed)[:10]).isoformat()
@@ -404,7 +411,7 @@ def profiles(db,supplemental=None):
             need = [(d,c,m) for d,c,m in anchors[k] if not any(cid==c and a<=d<b for cid,a,b,_ in valid)]
             if need and str(data.get('id'))==native and data.get('gender')=='male' and not data.get('isCoach'):
                 details = dict(source=rec['sha256'],uncovered=len(need),anchors=[],entries=[
-                    {key:r.get(key) for key in ('teamId','teamName','teamGender','active','hasUncertainData',
+                    {key:r.get(key) for key in ('teamId','teamName','team','name','teamGender','active','hasUncertainData',
                     'startDate','endDate','transferType','loan','isLoan','isOnLoan','onLoan')} for r in senior])
                 diagnostics[k] = details
                 allowed = [r for r in senior if r.get('endDate') or
