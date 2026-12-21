@@ -351,8 +351,10 @@ def settle(history,queue,output,dated,base):
             t['state'] = 'CONFLICT'
         elif any(x[2]=='BUDGET_EXHAUSTED' for x in t['routes']):
             t['state'] = 'DEFERRED'
-        elif any(x[2]=='RETRY' for x in t['routes']):
+        elif any(x[2] in ('RETRY','TEMPORARILY_FAILED') and x[1]!='RETAINED' for x in t['routes']):
             t['state'] = 'RETRY'
+        elif t['routes'] and all(x[1]=='RETAINED' for x in t['routes']):
+            t['state'] = 'EXHAUSTED'
         elif t['routes']:
             t['state'] = 'PARTIAL' if any(x[3] for x in t['routes']) else 'NO_BODY'
             if any(x[2]=='REDIRECT_REQUIRES_REVIEW' for x in t['routes']):
@@ -484,7 +486,7 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
         more = resume(db,'later-keys')
         for domain,values in more.items():
             origin[domain]['facts'].extend(values)
-        start = destinations(db,current,origin,current)
+        start = destinations(db,current,origin,current,retained=True)
         tasks = schedule(current,dated['careers'],start['records'])
         old_http = resume(db,'http')
         history = collect(db,base,old_http,refs,archive,work,prior,tasks,dated['careers'],current,matrix)
@@ -510,7 +512,7 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
         require(len(view)==len(matrix['units']) and all(k in view for k in snapshots),'SCOPE')
         checks = compare_frozen(snapshots,view)
         routing = destinations(db,view,diff['domains'],previous)
-        flows = destinations(db,view,origin,current)
+        flows = destinations(db,view,origin,current,retained=True)
         pending = flows['records']+routing['records']
         for domain,items in diff['domains'].items():
             more.setdefault(domain,[]).extend(r for r in items['facts'] if r[0]=='ADD')

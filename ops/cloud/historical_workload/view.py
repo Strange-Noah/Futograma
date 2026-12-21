@@ -270,7 +270,7 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None):
     return result,totals,dirty
 
 
-def destinations(db, view, domains, previous):
+def destinations(db, view, domains, previous, *, retained=False):
     reverse, indexed, ledger = defaultdict(list), defaultdict(list), {}
     def index(groups):
         result = {}
@@ -315,10 +315,13 @@ def destinations(db, view, domains, previous):
                 reason = 'MISSING_ROSTER' if not reverse[p] else 'NO_DATED_LINK'
             table = 'player_match_minutes' if kind=='C' else 'international_appearances'
             evidence = db.execute('SELECT * FROM '+table+' WHERE match_id=? AND player_id=?',(mid,p)).fetchone()
+            original_minutes = mins
+            if retained and evidence and mins is None and op=='ADD':
+                mins = evidence['minutes']
             if not evidence or evidence['minutes']!=mins or evidence['participation_status']!=role or (
                     str(evidence['club_id' if kind=='C' else 'represented_team_key'])!=str(team)):
                 raise ValueError('CHANGE_KEY_NOT_RESTORED')
-            records.append(dict(domain=domain,match_id=mid,player_id=p,day=day,minutes=mins,team=team,role=role,
+            records.append(dict(domain=domain,match_id=mid,player_id=p,day=day,minutes=mins,original_minutes=original_minutes,team=team,role=role,
                                 candidates=options,destination=after.get(k),reason=reason,evidence=digest(dict(evidence)),
                                 follow=[] if reason in ('INCLUDED','SUPPLEMENTARY','VERIFIED_OUTSIDE') else ['management',p]))
     changes = []

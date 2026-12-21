@@ -264,6 +264,14 @@ class LiveRegression(unittest.TestCase):
                 if not cached:
                     self.assertEqual(service.acquire.call_args.args[0].target_url,url)
 
+    def test_http_absence_is_scoped_to_the_dependency(self):
+        from ops.cloud.historical_workload.collect import exhausted
+        r = dict(status='UNAVAILABLE',reason='HTTP_404',dependency='a',tries=1)
+        self.assertTrue(exhausted(r,'a'))
+        self.assertFalse(exhausted(r,'b'))
+        self.assertFalse(exhausted(dict(r,status='TEMPORARILY_FAILED',reason='timeout'),'a'))
+        self.assertTrue(exhausted(dict(r,status='TEMPORARILY_FAILED',reason='timeout',tries=2),'a'))
+
     def test_dispatch_and_reopen(self):
         from unittest.mock import patch,MagicMock
         from pathlib import Path
@@ -296,7 +304,11 @@ class LiveRegression(unittest.TestCase):
         service.acquire.return_value.outcome = 'RETRY'
         c = run(b)
         self.assertTrue(c['ledger'])
-        self.assertFalse(run(c)['ledger'])
+        retained = run(c)
+        self.assertFalse(retained['ledger'])
+        settle(retained,tasks,output,dict(covered=['7'],spells=[]),base)
+        self.assertEqual(retained['tasks']['lineup:n']['state'],'EXHAUSTED')
+        self.assertEqual(retained['tasks']['lineup:n']['reopen'],'DEPENDENCY_OR_SOURCE_CHANGE')
         target[0][-1] = 'different'
         self.assertTrue(run(c)['ledger'])
 
@@ -314,6 +326,19 @@ class LiveRegression(unittest.TestCase):
         f['player_ids'].append(8)
         with self.assertRaises(ValueError):
             verify_snapshot(obj,self.unit,'db')
+
+    def test_routing_preserves_original_null_after_fill(self):
+        from ops.cloud.historical_workload.view import views,destinations
+        self.db.execute("INSERT INTO international_appearances VALUES ('n',7,'national:a','STARTER',46)")
+        v = views(self.db,self.matrix,[[2,7,'2024-09-02','2024-09-03','p']],{})[0]
+        def ledger(value):
+            return dict(national=dict(facts=[['ADD','n','7','national:a','STARTER',value]]))
+        with self.assertRaises(ValueError):
+            destinations(self.db,v,ledger(45),v,retained=True)
+        with self.assertRaises(ValueError):
+            destinations(self.db,v,ledger(None),v)
+        r = destinations(self.db,v,ledger(None),v,retained=True)['records'][0]
+        self.assertEqual((r['original_minutes'],r['minutes'],r['reason']),(None,46,'INCLUDED'))
 
     def test_routing(self):
         from ops.cloud.historical_workload.view import views,destinations

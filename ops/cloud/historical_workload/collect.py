@@ -38,6 +38,13 @@ def catalogue_tasks(db,matrix,queue):
     return {req.target_url:(req,items,urls[req.target_url]) for req,items in cat.gap_routes(diffs)},details,review
 
 
+def exhausted(record,dependency):
+    if record.get('dependency')!=dependency:
+        return False
+    return (record.get('status')=='NOT_FOUND' or record.get('tries',0)>=2
+            or (record.get('status')=='UNAVAILABLE' and record.get('reason') in ('HTTP_404','HTTP_410')))
+
+
 def collect(db, base, history, refs, stock, work, prior, queue, careers, previous, matrix=None):
     from ops.cloud import historical_national as national
     from squad_pipeline.international_store import digest
@@ -93,7 +100,7 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
         old = refs.get(url,{})
         if old.get('sha256') in stock[0]:
             r = dict(old,url=url,action='CACHE')
-        elif old.get('dependency')==dep and (old.get('status')=='NOT_FOUND' or old.get('tries',0)>=2):
+        elif exhausted(old,dep):
             r = dict(old,action='RETAINED')
         elif service.client.calls>=service.client.budget or service.bytes>=service.max_bytes or time.monotonic()>=service.deadline:
             r = dict(url=url,status='BUDGET_EXHAUSTED',action='DEFERRED')
