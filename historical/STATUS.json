@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-22T01:20:12+08:00",
+  "updated_at": "2026-12-22T01:29:05+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261221-003",
   "next_task": "HIST-20261221-003",
@@ -130,11 +130,11 @@
       "status": "CHECKPOINT",
       "supersedes": "HIST-20261221-002",
       "latest_receipt": "receipts/HIST-20261221-003-v1-006.md",
-      "decision": "decisions/20261222-workload-checkpoint.md",
+      "decision": "decisions/20261222-workload-implementation.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "新执行 Agent 先读本次 decision，从私仓已完成的第 5 批接续 003。核验并补记第五批，保留 915 项 CI 已通过的开发头，优先修复已验快照投影和实时任务消费，按目标负荷验证后扩批。不重发旧请求。"
+      "next_action": "按本次实现决定和所链第五批恢复点接续 003。先核实在途及版本，补记第五批。先复现再修复快照投影、按日归属、五类队列分派与按义务核验，真实隔离对照通过后扩批。"
     }
   },
   "latest_receipt": "receipts/HIST-20261221-003-v1-006.md"
