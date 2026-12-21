@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-22T03:13:02+08:00",
+  "updated_at": "2026-12-22T03:28:09+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "CUR-20261221-002",
-  "next_task": "CUR-20261221-002",
+  "business_task": "CUR-20261222-001",
+  "next_task": "CUR-20261222-001",
   "tasks": {
     "CUR-20261218-001": {
       "version": 1,
@@ -213,7 +213,7 @@
       "version": 1,
       "instruction": "instructions/CUR-20261221-002.md",
       "instruction_commit": "b97b2cdce47e3fa88e290a5fbb2ce59d2b06d3a7",
-      "status": "CHECKPOINT",
+      "status": "SUPERSEDED",
       "supersedes": "CUR-20261221-001",
       "latest_receipt": "receipts/CUR-20261221-002-v1-004.md",
       "decision": "decisions/20261221-player-workload-architecture.md",
@@ -221,8 +221,23 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "用获授权的 Actions 客户端重查私仓 main 父版、双仓队列和锁，未变化则仅派发一次 data-platform.yml 的 mode=update，记录 run ID。若父版变化先重算计划。",
-      "checkpoint_review": "decisions/20261222-workload-backend-review.md"
+      "next_action": "由 CUR-20261222-001 接续后端修复、原单次计划及交付。不得重复派发。",
+      "checkpoint_review": "decisions/20261222-workload-backend-review.md",
+      "superseded_by": "CUR-20261222-001"
+    },
+    "CUR-20261222-001": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261222-001.md",
+      "instruction_commit": "b9d91771f9f4a83732d6708b1d9b38bf9c337b93",
+      "status": "READY",
+      "supersedes": "CUR-20261221-002",
+      "latest_receipt": null,
+      "decision": "decisions/20261222-workload-repair-and-release.md",
+      "authority": [
+        "CURRENT",
+        "INSTALL-2"
+      ],
+      "next_action": "原生产工程 Agent 完成四项 P0、真实回放与上线兼容修复，按需开发非浏览器上线工具，达标后受控执行一次补录和日更，验收正式交付。"
     }
   },
   "latest_receipt": "receipts/CUR-20261221-002-v1-004.md",
