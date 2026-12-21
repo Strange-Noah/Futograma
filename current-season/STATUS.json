@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-21T19:15:11+08:00",
+  "updated_at": "2026-12-21T22:28:10+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261221-001",
   "next_task": "CUR-20261221-001",
@@ -205,7 +205,8 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "等待下一次自然生产。按 CURRENT 核对实际应用、父版、逐键差集、终态报告、传输及独立 Pages 公网送达。未触发额外生产，暂无待决。"
+      "next_action": "等待下一次自然生产。按 CURRENT 核对实际应用、父版、逐键差集、终态报告、传输及独立 Pages 公网送达。未触发额外生产，暂无待决。",
+      "checkpoint_review": "decisions/20261221-identity-installation-review.md"
     }
   },
   "latest_receipt": "receipts/CUR-20261221-001-v1-004.md",
