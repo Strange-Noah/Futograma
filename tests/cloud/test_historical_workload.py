@@ -183,6 +183,42 @@ class Workload(unittest.TestCase):
         r['roster_name'] = 'Single'
         self.assertIsNone(resolve('single','Alpha','2024-09-01'))
 
+    def test_cross_source_game_aliases(self):
+        from ops.cloud.historical_workload.view import separate_overlaps
+        a = ['2025-05-05','C','a',90,'STARTER']
+        b = [*a[:2],'b',89,'STARTER']
+        context = dict(time='2025-05-05T12:00:00+00:00',sides=['a','b'],score='1-0')
+        info = {('C','a'):context,('C','b'):dict(context)}
+        keys = {('C','b')}
+        keep,review = separate_overlaps([a,b],keys,info,{})
+        self.assertEqual(keep,[b])
+        self.assertEqual(review[0]['reason'],'PHYSICAL_ALIAS')
+        info['C','b'] = dict(context,time='2025-05-05T18:00:00+00:00')
+        self.assertEqual(separate_overlaps([a,b],keys,info,{})[0],[a,b])
+        self.assertEqual(separate_overlaps([a,b],keys,{},{}),([a,b],[]))
+        info['C','b'] = dict(context,score='2-0')
+        self.assertEqual(separate_overlaps([a,b],keys,info,{})[1][0]['reason'],'SIMULTANEOUS_REVIEW')
+
+    def test_stream_identities_are_read_only_and_bijective(self):
+        from ops.cloud.historical_workload.collect import snapshot_profiles
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""
+        CREATE TABLE verified_identity_links(provider,provider_player_id,player_id);
+        INSERT INTO verified_identity_links VALUES ('FotMob','55',1),('FotMob','44',3);
+        CREATE TABLE players(player_id,display_name);
+        INSERT INTO players VALUES (2,'Wrong Name');
+        """)
+        def snapshot(p,code):
+            return dict(frozen_roster=dict(player_ids=[p]),facts=dict(players=[dict(player_id=p,display_name='A Name')]),
+                        original=dict(sha256='original'),profiles=[dict(provider='FotMob',player_id=p,
+                        provider_player_id=code,evidence_json='{"verified":true}')])
+        cases = [(1,'12'),(2,'13'),(4,'44'),(5,'15'),(6,'16'),(6,'17'),(7,'19'),(8,'19')]
+        extra = snapshot_profiles(db,{str(i):snapshot(*x) for i,x in enumerate(cases)})
+        self.assertEqual(set(extra),{'5'})
+        self.assertEqual(extra['5']['native'],'15')
+        self.assertEqual(db.execute('SELECT count(*) FROM verified_identity_links').fetchone()[0],2)
+
     def test_personal_fixture_targets(self):
         from ops.cloud.historical_workload.collect import personal_targets
         game = dict(home=True,kickoff='2024-09-02T18:00:00Z',provider_match_id='9',

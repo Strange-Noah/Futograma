@@ -129,7 +129,79 @@ def combine(original, live):
     return sorted(merged.values(),key=lambda x:(x[0],x[1],str(x[2]))),additions,conflicts
 
 
+def occurrence_context(db,frozen):
+    from squad_pipeline.canonical_fixture import instant
+    from ops.cloud.historical_national import team_labels
+    info,roles = {},defaultdict(dict)
+    def add(kind,r,labels):
+        mid = r['match_id']
+        native = ('home_id','away_id') if kind=='C' else ('home_team_key','away_team_key')
+        sides = [str(r.get(k) or '') for k in native]
+        if kind=='N':
+            sides = [min(team_labels(labels[x])) if labels.get(x) else x for x in sides]
+        try:
+            stamp = instant(r.get('kickoff' if kind=='C' else 'kickoff_utc'))
+        except (ValueError,TypeError,AttributeError):
+            stamp = None
+        score = str(r.get('score' if kind=='N' else 'result') or '').replace(' ','').replace(':','-')
+        info[kind,mid] = dict(time=stamp,sides=sides,score=score)
+    def observe(kind,r):
+        roles[kind,r['match_id'],str(r.get('club_id',''))][str(r['player_id'])] = r.get('participation_status')
+    labels = {r['team_key']:r['display_name'] for r in rows(db,'football_teams')}
+    for kind,table in [('C','matches'),('N','international_matches')]:
+        for r in rows(db,table):
+            add(kind,r,labels)
+    for r in db.execute('SELECT club_id,match_id,player_id,participation_status FROM player_match_minutes'):
+        observe('C',dict(r))
+    for obj in frozen.values():
+        facts = obj['facts']
+        original = {r['team_key']:r['display_name'] for r in facts.get('national_teams',[])}
+        for kind,domain in [('C','club'),('N','national')]:
+            for r in facts.get(domain+'_fixtures',[]):
+                add(kind,r,original)
+        for r in facts.get('club_appearances',[]):
+            if 'club_id' in r:
+                observe('C',r)
+    return info,roles
+
+
+def separate_overlaps(facts,frozen,info,roles,club=None):
+    """Do not count simultaneous appearances twice. Preserve both claims for audit."""
+    groups = defaultdict(list)
+    for x in facts:
+        groups[x[0],x[1]].append(x)
+    keep,review = [],[]
+    for (_,kind),items in groups.items():
+        if len(items)==1:
+            keep.extend(items)
+            continue
+        choices = []
+        def priority(x):
+            return ((kind,x[2]) not in frozen,x[3] is None,not str(x[2]).startswith('source-uefa:'),str(x[2]))
+        for x in sorted(items,key=priority):
+            b = info.get((kind,x[2]),{})
+            for y in choices:
+                a = info.get((kind,y[2]),{})
+                same = bool(a.get('time') and a['time']==b.get('time'))
+                sides = bool(a.get('sides') and all(a['sides']) and a['sides']==b.get('sides'))
+                score = bool(a.get('score') and a['score']==b.get('score'))
+                first = roles.get((kind,y[2],str(club)),{})
+                second = roles.get((kind,x[2],str(club)),{})
+                overlap = sum(1 for p in first.keys() & second.keys() if first[p] and first[p]==second[p])
+                if not same and not (kind=='C' and overlap>=9):
+                    continue
+                exact = same and sides and score
+                reason = ('PHYSICAL_ALIAS' if exact else 'SIMULTANEOUS_REVIEW' if same else 'SQUAD_OVERLAP_REVIEW')
+                review.append(dict(retained=y,other=x,reason=reason,first=a,second=b,common_roles=overlap))
+                break
+            else:
+                choices.append(x)
+        keep.extend(choices)
+    return keep,review
+
+
 def views(db, matrix, registrations, previous, frozen=None, careers=None):
+    context,squads = occurrence_context(db,frozen or {})
     names = {r[0]:r[1] for r in db.execute('SELECT player_id,display_name FROM players')}
     events, elig, leads = defaultdict(list), defaultdict(list), defaultdict(list)
     frozen = frozen or {}
@@ -243,15 +315,21 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None):
             obs = [x for x in seen[k] if x[0] and lo<=x[0]<hi]
             if not obs:
                 obs = [[x[0],x[2]] for x in facts if x[1]=='C']
-            args = [cid,p,lo,hi,events[p],elig[k]+extras[p],obs,facts,possible,refs+leads[k]]
+            unique,overlaps_review = separate_overlaps(facts,{(r[1],r[2]) for r in original[p]},context,squads,cid)
+            args = [cid,p,lo,hi,events[p],elig[k]+extras[p],obs,unique,possible,refs+leads[k]]
             name = names.get(p) or labels.get(p)
-            dep = digest(['dated-v3',obj.get('facts_sha256'),obj.get('frozen_roster',{}).get('freeze_sha256'),
+            dep = digest(['dated-v4',overlaps_review,obj.get('facts_sha256'),obj.get('frozen_roster',{}).get('freeze_sha256'),
                           name,args,conflicts,added,explore])
             old = previous.get(key,{}).get(str(p))
             if old and old['dependency']==dep:
                 group.append(old)
             else:
-                group.append(dict(person(*args),name=name,dependency=dep,frozen=p in roster,baseline=original[p],dynamic=added,conflicts=conflicts,explore=explore))
+                item = dict(person(*args),name=name,dependency=dep,frozen=p in roster,baseline=original[p],
+                            dynamic=added,conflicts=conflicts,explore=explore,overlaps=overlaps_review)
+                # Keep raw known totals comparable with the candidate matrix.
+                for key_name,kind in [('knownClub','C'),('knownNational','N')]:
+                    item[key_name] += sum(r['other'][3] or 0 for r in overlaps_review if r['other'][1]==kind)
+                group.append(item)
                 dirty.append([key,str(p)])
         group.sort(key=lambda x:(-x['priority'],x['player']))
         result[key] = {x['player']:x for x in group}
@@ -264,6 +342,7 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None):
                 unattributed=sum(len(x['unattributed']) for x in group),
                 **{v:sum(x[v] for x in group) for v in ('knownClub','knownNational','Club','National','Total')})
         totals[key].update(frozen=sum(x['frozen'] for x in group),dynamic_members=len(ids-roster),
+                           overlaps=sum(len(x['overlaps']) for x in group),
                            conflicts=sum(len(x['conflicts']) for x in group))
         if not group:
             totals[key]['reason']='MISSING_SNAPSHOT' if row['data_accepted'] else 'NO_DATED_EVIDENCE'
@@ -286,6 +365,9 @@ def destinations(db, view, domains, previous, *, retained=False):
     for unit,people in view.items():
         for p,x in people.items():
             reverse[p].extend([a,b,unit,status] for a,b,status,*_ in x['periods'])
+            for r in x.get('overlaps',[]):
+                d,kind,mid,v,role = r['other']
+                indexed[kind,mid,p].append(['overlap',unit])
             for field in ('included','unattributed','supplementary'):
                 for d,kind,mid,v,role in x[field]:
                     indexed[kind,mid,p].append([field,unit])
@@ -307,6 +389,8 @@ def destinations(db, view, domains, previous, *, retained=False):
             paths = indexed[k]
             if k in after:
                 reason = 'INCLUDED'
+            elif any(t=='overlap' for t,u in paths):
+                reason = 'OVERLAP_REVIEW'
             elif any(t=='unattributed' for t,u in paths):
                 reason = 'MANAGEMENT_PENDING'
             elif paths:
@@ -323,7 +407,7 @@ def destinations(db, view, domains, previous, *, retained=False):
                 raise ValueError('CHANGE_KEY_NOT_RESTORED')
             records.append(dict(domain=domain,match_id=mid,player_id=p,day=day,minutes=mins,original_minutes=original_minutes,team=team,role=role,
                                 candidates=options,destination=after.get(k),reason=reason,evidence=digest(dict(evidence)),
-                                follow=[] if reason in ('INCLUDED','SUPPLEMENTARY','VERIFIED_OUTSIDE') else ['management',p]))
+                                follow=[] if reason in ('INCLUDED','SUPPLEMENTARY','VERIFIED_OUTSIDE','OVERLAP_REVIEW') else ['management',p]))
     changes = []
     for k in sorted(before.keys()|after.keys(),key=str):
         a,b = before.get(k),after.get(k)

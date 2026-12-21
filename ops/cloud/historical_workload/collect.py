@@ -284,7 +284,35 @@ def periods(data,native,observed,targets):
     return result
 
 
-def profiles(db):
+def snapshot_profiles(db,snapshots):
+    """Read-only career locators. Don't import any links or entities into the candidate."""
+    from squad_pipeline.international_store import digest
+    local = {str(n):str(p) for n,p in db.execute("SELECT provider_player_id,player_id FROM verified_identity_links "
+                                              "WHERE provider='FotMob'")}
+    names = {str(p):n for p,n in db.execute("SELECT player_id,display_name FROM players")}
+    by_id,by_native = defaultdict(set),defaultdict(set)
+    claims = {}
+    bad = set()
+    for unit,obj in snapshots.items():
+        frozen = set(obj['frozen_roster']['player_ids'])
+        players = {x['player_id']:x.get('display_name') for x in obj['facts']['players']}
+        for r in obj.get('profiles',[]):
+            if r['player_id'] not in frozen or r['provider']!='FotMob':
+                continue
+            p,n = str(r['player_id']),str(r['provider_player_id'])
+            by_id[p].add(n)
+            by_native[n].add(p)
+            label = players.get(r['player_id'])
+            if p in names and (not label or names[p]!=label):
+                bad.add(p)
+            if not re.fullmatch('[1-9][0-9]*',n) or r.get('evidence_json') in (None,'','null','{}','[]'):
+                continue
+            claims[p] = dict(native=n,unit=unit,database=obj['original']['sha256'],link=digest(r))
+    return {p:r for p,r in claims.items() if p not in bad and p not in local.values() and r['native'] not in local
+            and len(by_id[p])==1 and len(by_native[r['native']])==1}
+
+
+def profiles(db,supplemental=None):
     import base64
     import gzip
     import hashlib
@@ -298,6 +326,7 @@ def profiles(db):
                 if r.get('status')=='FOUND' and str(r.get('observed'))>=str(records.get(key,{}).get('observed','')):
                     records[key] = r
     links = {str(n):p for n,p in db.execute("SELECT provider_player_id,player_id FROM verified_identity_links WHERE provider='FotMob'")}
+    links.update({v['native']:int(p) for p,v in (supplemental or {}).items()})
     spells,review,careers = [],[],{}
     for k,rec in records.items():
         try:
@@ -318,7 +347,8 @@ def profiles(db):
                     spells.append([c,int(k),a,b,rec['sha256'],status])
         except (ValueError,KeyError,TypeError,AttributeError,OSError) as exc:
             review.append([str(k),str(exc)[:80]])
-    return dict(spells=spells,captures=len(records),review=review,covered=sorted(records),careers=careers)
+    return dict(spells=spells,captures=len(records),review=review,covered=sorted(records),careers=careers,
+                snapshot_links=supplemental or {})
 
 
 def detail_zones(detail,zones):
@@ -377,7 +407,7 @@ def venue_map():
     return values
 
 
-def acquire_histories(db,store,work,source,previous,prior,history,covered):
+def acquire_histories(db,store,work,source,previous,prior,history,covered,supplemental=None):
     """Resolve unknown dates from stored native IDs and signed profile captures."""
     from ops.cloud.historical_membership import registered_profiles
     from ops.cloud.historical_batch import write
@@ -391,6 +421,8 @@ def acquire_histories(db,store,work,source,previous,prior,history,covered):
     for native,pid in db.execute("SELECT provider_player_id,player_id FROM verified_identity_links WHERE provider='FotMob'"):
         if re.fullmatch(r'[1-9]\d*',str(native)):
             natives[str(pid)].add(native)
+    for p,r in (supplemental or {}).items():
+        natives[p].add(r['native'])
     for task in history['tasks'].values():
         if task['kind'] not in ('management','history'):
             continue
@@ -419,6 +451,34 @@ def acquire_histories(db,store,work,source,previous,prior,history,covered):
         counters['reason'] = str(exc)[:100]
         records = {}
     history['profile_deferred'] = sorted(tasks.keys()-records.keys())
+    import base64,gzip
+    for p in tasks:
+        if p not in (supplemental or {}) or p in records or service.client.calls>=service.profile_limit:
+            continue
+        link = supplemental[p]
+        native = link['native']
+        days = [x['date'] for x in tasks[p]]
+        url = 'https://www.fotmob.com/players/'+native
+        task = dict(player=int(p),native=native,provider='FotMob',snapshot=link)
+        req = SourceRequest('FotMob','player_history',url,'Verified historical roster identity',
+            expected_ids={'player':native},context=dict(start=min(days),cutoff=max(days),include_club=True),
+            policy='LIVE_ALLOWED')
+        try:
+            got = service.acquire(req)
+            if got.outcome=='BUDGET_EXHAUSTED':
+                break
+            if got.outcome=='FOUND':
+                artifact = got.artifact
+                meta = artifact.metadata
+                raw = service.store.read(artifact)
+                records[p] = dict(task=task,status='FOUND',url=meta.get('returned_resource_url') or url,
+                    observed=meta['response_timestamp'],sha256=artifact.content_sha256,origin='FROZEN_PROFILE',
+                    body=base64.b64encode(gzip.compress(raw,mtime=0)).decode())
+            else:
+                retry = got.outcome in ('TEMPORARILY_FAILED','RATE_LIMITED')
+                records[p] = dict(task=task,status='RETRY' if retry else 'EXHAUSTED',reason=got.outcome)
+        except (ValueError,OSError,TypeError,KeyError) as exc:
+            records[p] = dict(task=task,status='RETRY',reason=str(exc)[:80])
     found = {k:r for k,r in records.items() if r.get('status')=='FOUND'}
     if found:
         write(work/'senior-directory.json',found)

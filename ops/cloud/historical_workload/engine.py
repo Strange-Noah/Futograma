@@ -46,7 +46,8 @@ def stream_observers(handoff,temp):
                          'national':[list(r) for r in db.execute(
                     'SELECT represented_team_key,match_id,player_id,madrid_date,participation_status,minutes '
                     'FROM international_appearances JOIN international_matches USING(match_id)')]}
-                write(temp/('readonly-'+token+'.json'),dict(events=events,facts=facts,sha256=token))
+                profiles = [r for r in rows(db,'verified_identity_links') if r['provider']=='FotMob']
+                write(temp/('readonly-'+token+'.json'),dict(events=events,facts=facts,sha256=token,profiles=profiles))
         callbacks[meta['database']] = inspect
     return callbacks
 
@@ -116,6 +117,7 @@ def snapshot(store,handoff,work):
                     require(digest(baseline)==obj['facts_sha256'],'ORIGINAL_PROJECT')
                     with closing(sqlite3.connect(original.as_uri()+'?mode=ro',uri=True)) as db:
                         db.row_factory = sqlite3.Row
+                        obj['profiles'] = [r for r in rows(db,'verified_identity_links') if r['provider']=='FotMob']
                         obj['events'] = [r for r in rows(db,'club_management_events')
                                          if r['player_id'] in obj['frozen_roster']['player_ids']
                                          and r['club_id']==obj['unit']['club_id']]
@@ -125,10 +127,15 @@ def snapshot(store,handoff,work):
                 elif 'RUNNER_TEMP' in os.environ:
                     file = Path(os.environ['RUNNER_TEMP'])/'historical-delivery'/('readonly-'+meta['sha256']+'.json')
                     if file.is_file():
-                        obj['events'] = compare_stream(obj,read(file))
+                        checked = read(file)
+                        obj['events'] = compare_stream(obj,checked)
+                        obj['profiles'] = checked.get('profiles',[])
                         report.update(original='STREAM_EQUIVALENT',events=len(obj['events']))
                         if obj['events']:
                             report['management']='DATED_EVENTS'
+                ids = set(obj['frozen_roster']['player_ids'])
+                obj['profiles'] = [r for r in obj.get('profiles',[]) if r['player_id'] in ids]
+                report['profile_links'] = len(obj['profiles'])
                 inputs[key],result[key] = obj,report
             except (KeyError,ValueError,OSError,TypeError,EOFError,sqlite3.Error) as exc:
                 result[key] = dict(status='UNVERIFIED',reason=str(exc)[:100])
@@ -148,6 +155,7 @@ def compare_frozen(frozen,view):
             x = group[str(p)]
             require(x['baseline']==values,'FROZEN_FACT_DRIFT')
             actual = {(v[1],v[2]):v for field in ('included','unattributed','supplementary') for v in x[field]}
+            actual.update({(r['other'][1],r['other'][2]):r['other'] for r in x.get('overlaps',[])})
             for row in values:
                 merged = actual[row[1],row[2]]
                 require(merged==row or (row[3] is None and merged[:3]==row[:3] and merged[4]==row[4]),'FROZEN_VALUE')
@@ -480,8 +488,9 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
                 registrations.append([int(ev['official_clubs'][0]),int(pid),ev['effective_from'],
                                       ev['end_exclusive'],ev['source_sha256']])
         from .collect import collect
-        from .collect import profiles,venue_map
-        dated = profiles(db)
+        from .collect import profiles,venue_map,snapshot_profiles
+        supplemental = snapshot_profiles(db,snapshots)
+        dated = profiles(db,supplemental)
         zones = {**venue_map(),**zones}
         audit = read(root/'historical-workload-origin.json')
         origin = {domain:dict(facts=[r for b in audit for r in b['delta'][domain]['facts']])
@@ -496,9 +505,9 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
         history = collect(db,base,old_http,refs,archive,work,prior,tasks,dated['careers'],current,matrix)
         from .collect import acquire_histories
         history['career_batch'] = acquire_histories(db,store,work,read(root/'historical-source-inputs.json'),
-                                                    current,prior,history,dated['covered'])
+                                                    current,prior,history,dated['covered'],supplemental)
         if history['career_batch']['found']:
-            dated = profiles(db)
+            dated = profiles(db,supplemental)
         registrations.extend(dated['spells'])
         db.execute('BEGIN IMMEDIATE')
         receipt('workload-acquired',calls=history['calls'],bytes=history['bytes'],waiting=history['waiting'])
