@@ -140,7 +140,13 @@ def match_side(db,mid,club,source,body):
             if str(exc)!='SQUAD_NUMBER':raise
             players,aliases=aliases_for_panel(db,club,mid,full,roster)
             source=dict(source,exact_alias_links=aliases)
-        source=dict(source,events=selected['events'],complete_events=True)
+        # Both verified canonical captures and newly ordered reports reached
+        # this point through the full score, kickoff, XI and event checks.
+        replay=dict(match=mid,club=club,side=side,sha256=source['sha256'],
+                    binding='CANONICAL_CAPTURE' if bound else 'ORDERED_FIXTURE',
+                    members=sorted(str(p['player_id']) for p in players),
+                    total=sum(p['derived_minutes'] for p in selected['players']))
+        source=dict(source,events=selected['events'],complete_events=True,side_replay=replay)
     else:
         raise Hold('NO_SUPPORTED_RETAINED_ADAPTER')
     return reconcile(db,mid,club,dict(players=players),source)

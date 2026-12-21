@@ -214,6 +214,19 @@ def compatible_clock(old,status,value):
     return minute_policy.select(observations+[dict(provider='DERIVED_CLOCK',minutes=value,status=status)])['accepted']
 
 
+def verified_replay(source,mid,club,players):
+    """Admit a separately checked full Sky sheet even when the original row came from UEFA."""
+    if source.get('provider')!='Sky' or source.get('complete_events') is not True:return False
+    if source.get('via')=='PACK' and source.get('identity_replayed') is True:return True
+    proof=source.get('side_replay') or {}
+    return (proof.get('binding') in ('CANONICAL_CAPTURE','ORDERED_FIXTURE')
+            and proof.get('match')==mid and proof.get('club')==club
+            and proof.get('side') in ('home','away') and proof.get('total')==990
+            and bool(re.fullmatch('[a-f0-9]{64}',source.get('sha256') or ''))
+            and proof.get('sha256')==source['sha256']
+            and proof.get('members')==sorted(str(pid) for pid in players))
+
+
 def reconcile(db,mid,club,sheet,source):
     date,state=db.execute('SELECT local_date,match_state FROM matches WHERE match_id=?',(mid,)).fetchone()
     require(state=='COMPLETED' and not db.execute('SELECT 1 FROM live_conflicts WHERE match_id=? AND NOT resolved',(mid,)).fetchone(),'MATCH_REVIEW')
@@ -244,8 +257,7 @@ def reconcile(db,mid,club,sheet,source):
                             (source.get('via')=='REGISTERED_EVENT' and source.get('roster_sha256')
                              and (source['provider']=='BUNDESLIGA' or (source.get('registered')
                                   and source.get('declared',{}).get('team'))))))
-        verified_alternative=(source['provider']=='Sky' and source.get('identity_replayed') is True
-                              and source.get('complete_events') is True and source.get('via')=='PACK')
+        verified_alternative=verified_replay(source,mid,club,rows)
         require((original_panel or verified_alternative or source['provider']=='FotMob' or
                  old_evidence.get('source',{}).get('report_sha256' if source['provider']=='UEFA' else 'sha256')==source['sha256']) and
                 old_evidence.get('verification',{}).get('state')!='CONFLICTED','PRIOR_SOURCE_SCOPE')

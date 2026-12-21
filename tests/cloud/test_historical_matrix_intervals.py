@@ -394,6 +394,22 @@ class SpecialClocks(unittest.TestCase):
         data['players'][1]['provider_key']='a'
         with self.assertRaisesRegex(Hold,'DFL_DUPLICATE_SHIRT'):official.bind_roster(db,'m',1,src,data)
 
+    def test_cross_report_scope_is_bound_to_exact_existing_side_and_capture(self):
+        from ops.cloud.historical_match_report import verified_replay
+        token='e'*64
+        proof=dict(binding='CANONICAL_CAPTURE',match='fixture',club=11,side='away',total=990,
+                   sha256=token,members=['1','2'])
+        source=dict(provider='Sky',via='MATCH',complete_events=True,sha256=token,side_replay=proof)
+        def accepts(**overrides):
+            return verified_replay(dict(source,**overrides),'fixture',11,{1,2})
+        self.assertTrue(accepts())
+        self.assertTrue(accepts(via='OPPONENT',side_replay=dict(proof,binding='ORDERED_FIXTURE')))
+        for change in [dict(match='wrong'),dict(club=12),dict(members=['1']),dict(sha256='c'*64),
+                       dict(total=900),dict(binding='DISCOVERED')]:
+            self.assertFalse(accepts(side_replay=dict(proof,**change)))
+        self.assertFalse(accepts(complete_events=False))
+        self.assertFalse(accepts(side_replay=None))
+
     def test_panel_alias_requires_unique_owner_role_and_number(self):
         from ops.cloud.historical_routes import aliases_for_panel
         db=sqlite3.connect(':memory:')
