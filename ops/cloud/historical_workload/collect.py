@@ -312,6 +312,49 @@ def snapshot_profiles(db,snapshots):
             and len(by_id[p])==1 and len(by_native[r['native']])==1}
 
 
+def senior_days(rows,native,observed,anchors,national):
+    """Confirm individual days inside a documented senior spell with internal team overlap."""
+    from datetime import date
+    from .view import plus
+    from ops.cloud.historical_membership import internal_spell
+    from squad_pipeline.six_club_validation import CLUBS
+    if not anchors:
+        return []
+    spells = []
+    for item in rows:
+        try:
+            a = date.fromisoformat(item['startDate'][:10]).isoformat()
+            b = date.fromisoformat((item.get('endDate') or observed)[:10]).isoformat()
+            if b<a or not item.get('teamId'):
+                return []
+            spells.append((a,b,item))
+        except (ValueError,TypeError,KeyError):
+            return []
+    result = []
+    for a,b,row in spells:
+        cid = row['teamId']
+        if (cid not in CLUBS or str(row.get('participantId'))!=native or row.get('teamGender')!='male'
+                or row.get('hasUncertainData') is not False or b>observed[:10]
+                or row.get('active') is not (not bool(row.get('endDate')))):
+            continue
+        others = [(s,e,r) for s,e,r in spells if r is not row and s<=b and e>=a and r.get('teamId')!=cid]
+        if not any(internal_spell(row,r,cid) for _,_,r in others):
+            continue
+        positives = sorted({d for d,c,m in anchors if c==cid and a<d<b})
+        for d in sorted(set(positives)|national):
+            if not a<d<b:
+                continue
+            left = max((x for x in positives if x<=d),default=None)
+            right = min((x for x in positives if x>=d),default=None)
+            if not left or not right or any(left<=t<=right and c!=cid for t,c,m in anchors):
+                continue
+            if any(s<=right and e>=left and not internal_spell(row,r,cid) for s,e,r in others):
+                continue
+            refs = sorted({m for t,c,m in anchors if c==cid and t in (left,right)})
+            result.append([cid,d,plus(d,1),refs])
+    return result
+
+
 def profiles(db,supplemental=None):
     import base64
     import gzip
@@ -328,6 +371,17 @@ def profiles(db,supplemental=None):
     links = {str(n):p for n,p in db.execute("SELECT provider_player_id,player_id FROM verified_identity_links WHERE provider='FotMob'")}
     links.update({v['native']:int(p) for p,v in (supplemental or {}).items()})
     spells,review,careers = [],[],{}
+    anchors,national = defaultdict(list),defaultdict(set)
+    for p,d,c,m in db.execute("""SELECT p.player_id,m.local_date,p.club_id,m.match_id
+                FROM player_match_minutes p JOIN matches m USING(match_id)
+                WHERE p.minutes>0 AND p.participation_status IN ('STARTER','SUBSTITUTE_USED')
+                AND m.match_state='COMPLETED' AND p.club_id IN (m.home_id,m.away_id)
+                AND m.local_date IS NOT NULL ORDER BY m.local_date,m.match_id"""):
+        anchors[str(p)].append((d,c,m))
+    for p,d in db.execute("""SELECT a.player_id,m.madrid_date FROM international_appearances a
+                JOIN international_matches m USING(match_id) WHERE a.minutes>0 AND m.madrid_date IS NOT NULL"""):
+        national[str(p)].add(d)
+    diagnostics = {}
     for k,rec in records.items():
         try:
             native = str(rec['task']['native'])
@@ -342,13 +396,28 @@ def profiles(db,supplemental=None):
                 careers[str(k)] = national_rows(raw,native,k,rec)
             except (ValueError,KeyError,TypeError,AttributeError,IndexError) as error:
                 review.append([str(k),'international:'+str(error)[:72]])
-            for c,a,b,status in periods(data,native,rec['observed'],CLUBS):
+            valid = periods(data,native,rec['observed'],CLUBS)
+            for c,a,b,status in valid:
                 if a<'2026-07-01' and b>'2024-07-01':
                     spells.append([c,int(k),a,b,rec['sha256'],status])
+            senior = data['careerHistory']['careerItems']['senior']['teamEntries']
+            need = [(d,c,m) for d,c,m in anchors[k] if not any(cid==c and a<=d<b for cid,a,b,_ in valid)]
+            if need and str(data.get('id'))==native and data.get('gender')=='male' and not data.get('isCoach'):
+                details = dict(source=rec['sha256'],uncovered=len(need),anchors=[],entries=[
+                    {key:r.get(key) for key in ('teamId','teamName','teamGender','active','hasUncertainData',
+                    'startDate','endDate','transferType','loan','isLoan','isOnLoan','onLoan')} for r in senior])
+                diagnostics[k] = details
+                allowed = [r for r in senior if r.get('endDate') or
+                     str((data.get('primaryTeam') or {}).get('teamId',(data.get('primaryTeam') or {}).get('id')))==str(r.get('teamId'))]
+                if len(allowed)==len(senior):
+                    for c,a,b,refs in senior_days(senior,native,rec['observed'],anchors[k],national[k]):
+                        if a<'2026-07-01' and b>'2024-07-01' and not any(cid==c and lo<=a<hi for cid,lo,hi,_ in valid):
+                            spells.append([c,int(k),a,b,rec['sha256'],'FIRST_TEAM'])
+                            details['anchors'].append([c,a,refs])
         except (ValueError,KeyError,TypeError,AttributeError,OSError) as exc:
             review.append([str(k),str(exc)[:80]])
     return dict(spells=spells,captures=len(records),review=review,covered=sorted(records),careers=careers,
-                snapshot_links=supplemental or {})
+                snapshot_links=supplemental or {},senior_review=diagnostics)
 
 
 def detail_zones(detail,zones):

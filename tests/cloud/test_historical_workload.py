@@ -183,6 +183,22 @@ class Workload(unittest.TestCase):
         r['roster_name'] = 'Single'
         self.assertIsNone(resolve('single','Alpha','2024-09-01'))
 
+    def test_internal_team_observation(self):
+        from ops.cloud.historical_workload.collect import senior_days
+        main = dict(teamId=9825,participantId=8,teamGender='male',teamName='Arsenal',
+                    hasUncertainData=False,startDate='2024-07-01',endDate='2025-01-01',active=False)
+        other = dict(main,teamId=20001,teamName='Arsenal U21')
+        dates = [('2024-07-01',9825,'start'),('2024-08-01',9825,'first'),
+                 ('2024-08-10',9825,'second'),('2025-01-01',9825,'end')]
+        def check(alt,marks=dates):
+            return senior_days([main,alt],'8','2025-02-01',marks,{'2024-08-05','2024-12-31'})
+        self.assertEqual([x[1] for x in check(other)],['2024-08-01','2024-08-05','2024-08-10'])
+        self.assertFalse(check(dict(other,teamName='Different')))
+        self.assertFalse(check(dict(other,onLoan=True)))
+        self.assertFalse(check(dict(other,hasUncertainData=True)))
+        self.assertNotIn('2024-08-05',[x[1] for x in check(other,dates+[('2024-08-03',9,'conflict')])])
+        self.assertFalse(check(other,[]))
+
     def test_cross_source_game_aliases(self):
         from ops.cloud.historical_workload.view import separate_overlaps
         a = ['2025-05-05','C','a',90,'STARTER']
