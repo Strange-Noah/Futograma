@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-22T04:41:12+08:00",
+  "updated_at": "2026-12-22T04:57:15+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261222-003",
   "next_task": "HIST-20261222-003",
@@ -166,15 +166,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261222-003.md",
       "instruction_commit": "a61c575b0c82d9fff9ba5d0bd4eb0d9f19197b44",
-      "status": "RUNNING",
+      "status": "BLOCKED",
       "supersedes": "HIST-20261222-002",
-      "latest_receipt": "receipts/HIST-20261222-003-v1-001.md",
+      "latest_receipt": "receipts/HIST-20261222-003-v1-002.md",
       "decision": "decisions/20261222-continuous-local.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "继续本机连续执行改造、证据复核和中断演练。取得私仓资产和来源访问后从已核父版一次恢复，执行第十批及后续有效批次。"
+      "next_action": "需恢复 Mac 项目终端网络和可读取私仓资产的 gh 登录。恢复后核对最新父版及独占权，按私仓命令启动一次恢复、连续扩批和合并交付。不得重投旧请求或启动 Actions。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261222-003-v1-001.md"
+  "latest_receipt": "receipts/HIST-20261222-003-v1-002.md"
 }
