@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-22T02:51:48+08:00",
+  "updated_at": "2026-12-22T03:05:32+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261221-003",
   "next_task": "HIST-20261221-003",
@@ -129,13 +129,13 @@
       "instruction_commit": "464a42eca5807b4e3409e7f041d275cd5e61d526",
       "status": "RUNNING",
       "supersedes": "HIST-20261221-002",
-      "latest_receipt": "receipts/HIST-20261221-003-v1-013.md",
+      "latest_receipt": "receipts/HIST-20261221-003-v1-014.md",
       "decision": "decisions/20261222-workload-implementation.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "[第九批](https://github.com/Strange-Noah/Futograma-data/actions/runs/50873812989) 使用已登记[修复版](https://github.com/Strange-Noah/Futograma/actions/runs/50873568033)接续 56 个延后任务，核实履历队名、管理期与实际收益。"
+      "next_action": "[第十批](https://github.com/Strange-Noah/Futograma-data/actions/runs/50876339381)使用[934 项 CI 版](https://github.com/Strange-Noah/Futograma/actions/runs/50874275219)接续 19 项延后任务并复核管理期证据。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261221-003-v1-013.md"
+  "latest_receipt": "receipts/HIST-20261221-003-v1-014.md"
 }
