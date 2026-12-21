@@ -378,6 +378,7 @@ def eleven(raw):
     label = None
     teams = defaultdict(lambda:defaultdict(list))
     headings = []
+    tables = {}
     pairs = list(zip(segments[1::2],segments[2::2]))
     # Responsive markup repeats the two columns. Read the labelled mobile sections once.
     markers = [i for i,(t,_) in enumerate(pairs) if re.fullmatch(r'\d+\s+.+',nt.flatten(t))]
@@ -398,6 +399,18 @@ def eleven(raw):
                     out.append([nt.flatten(raw_label),hit[1].decode()])
             return out
         lines = re.findall(rb'(?is)<(?:tr|li|p)\b[^>]*>(.*?)</(?:tr|li|p)>',body)
+        if name in ('Substitutions','Cards'):
+            # The player columns can be plain text in this section.
+            lines = re.findall(rb'(?is)<tr\b[^>]*>(.*?)</tr>',body) or lines
+            cells = []
+            for part in lines:
+                text = nt.flatten(part)
+                if not text:
+                    continue
+                cells.append(text)
+            if not cells:
+                cells = [nt.flatten(body)[:600]]
+            tables.setdefault(label or '',{})[name] = cells
         if name in ('Starting lineup','On the bench'):
             for entry in anchors(body):
                 teams[label or ''][name].append([entry[0],[entry]])
@@ -406,12 +419,31 @@ def eleven(raw):
                 entries = anchors(r)
                 if entries:
                     teams[label or ''][name].append([nt.flatten(r),entries])
-    return dict(teams={k:dict(v) for k,v in teams.items()},headings=headings[:25])
+    return dict(teams={k:dict(v) for k,v in teams.items()},headings=headings[:25],tables=tables)
+
+
+def swaps_from_text(rows,indices):
+    """Admit only explicit 'incoming for outgoing clock' records on the stated side."""
+    lookup = defaultdict(list)
+    for native,entries in indices.items():
+        if len(entries)==1:
+            lookup[identity(entries[0][0])].append(native)
+    result = []
+    for line in rows:
+        hit = re.fullmatch(r"(.+?)\s+for\s+(.+?)\s*(?:[|]\s*)?(\d{1,3})(?:\+\d+)?\s*['’′]?",line.strip())
+        if not hit:
+            continue
+        i,j = [lookup[identity(hit[k].strip())] for k in (1,2)]
+        minute = int(hit[3])
+        if len(i)==len(j)==1 and i!=j and minute<=90:
+            result.append((i[0],j[0],minute))
+    return result
 
 
 def appearances(db, row, data, names, affiliation, records):
     item = row['item']
     row['headings'] = data['headings']
+    row['timelines'] = data.get('tables',{})
     row['sections'] = {k:{s:len(rows) for s,rows in v.items()} for k,v in data['teams'].items()}
     for header,sections in data['teams'].items():
         side = [i for i,t in enumerate(item['teams']) if canon(t)==canon(header)]
@@ -428,6 +460,9 @@ def appearances(db, row, data, names, affiliation, records):
             hit = re.fullmatch(re.escape(a)+r'\s+for\s+'+re.escape(b)+r'\s+(\d{1,2})(?:\+\d+)?(?:[′\x27])?',text)
             if hit and int(hit[1])<=90:
                 swaps.append((i,j,int(hit[1])))
+        explicit = swaps_from_text(row['timelines'].get(header,{}).get('Substitutions',[]),indices)
+        swaps = sorted(set(swaps+explicit))
+        row.setdefault('timed_changes',{})[header] = len(swaps)
         counts = Counter(identity(name) for values in indices.values() for name,_ in values)
         for native,values in indices.items():
             name,group = values[0]
@@ -537,7 +572,7 @@ def replay(db, baseline, refs, index, hints, zones, cache):
     for row in fixtures:
         if row.get('sha256') and row['sha256'] in paths:
             try:
-                data = parse('eleven3',row['sha256'],eleven)
+                data = parse('eleven4',row['sha256'],eleven)
                 appearances(db,row,data,names,affiliation,observations)
             except (ValueError,KeyError,TypeError,AttributeError,IndexError) as exc:
                 row['panel_review'] = str(exc)[:100]

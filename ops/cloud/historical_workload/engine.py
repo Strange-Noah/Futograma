@@ -151,8 +151,34 @@ def schedule(views):
     return main
 
 
+def packages(items,limit=2500):
+    # Preserve every distinct raw observation while bounding API response sizes.
+    parts = {}
+    for i in range(0,len(items),limit):
+        parts['observations-%04d'%(i//limit)] = items[i:i+limit]
+    index = dict(rows=len(items),digest=digest(items),parts={k:digest(v) for k,v in parts.items()})
+    return dict(observations=index,**parts)
+
+
+def previous_delivery(root,handoff):
+    d = handoff.get('latest_delivery',{})
+    if d.get('pipeline')!='historical_workload':
+        return {}
+    checks = {}
+    import re
+    for key,expected in d['files'].items():
+        require(re.fullmatch('[a-zA-Z0-9_-]+',key) and d['folder']=='historical-workload-','REPORT_PATH')
+        path = root/(d['folder']+key+'.json')
+        require(path.resolve().is_relative_to(root.resolve()) and not path.is_symlink(),'REPORT_SCOPE')
+        value = read(path)
+        require(digest(value)==expected,'PRIOR_REPORT_DIGEST:'+key)
+        checks[key] = dict(sha256=sha(path),bytes=path.stat().st_size)
+    return checks
+
+
 def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
     run = os.environ['GITHUB_RUN_ID']
+    checked = previous_delivery(root,handoff)
     candidate = local_path(read(checkpoint)['candidate'])
     initial = handoff['database_sha256']
     require(sha(candidate)==initial and all(candidate.resolve()!=(ROOT/x['database']).resolve()
@@ -247,7 +273,8 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
                  examples={k:list(v.values())[:2] for k,v in view.items()},dirty=dirty,queue=queue)
     for k,v in view.items():
         files[k.replace(':','-').replace('/','_')] = v
-    files['observations'] = output['observations']
+    files.update(packages(output['observations']))
+    report['previous_files'] = checked
     report['files'] = {k:digest(v) for k,v in files.items()}
     track['workload'] = dict(code=handoff['historical_execution']['code_commit'],database=current,
                              prefix=prefix,baseline=base['database'],modules=modules)

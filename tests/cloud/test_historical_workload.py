@@ -120,3 +120,20 @@ class Workload(unittest.TestCase):
         from ops.cloud.historical_workload.facts import eleven
         data = eleven(b'<h3>1 Alpha</h3><h4>Starting lineup:</h4><div><a href="https://www.11v11.com/players/name-17/">Sample Player</a></div>')
         self.assertEqual(data['teams']['Alpha']['Starting lineup'][0][1][0][0],'Sample Player')
+
+    def test_text_clocks(self):
+        from ops.cloud.historical_workload.facts import swaps_from_text
+        ids = {'a':[('Alpha One','On the bench')],'b':[('Beta Two','Starting lineup')]}
+        lines = ['Alpha One for Beta Two 61', 'Alpha One for Third Person 76']
+        self.assertEqual(swaps_from_text(lines,ids),[('a','b',61)])
+        ids['c'] = [('Alpha One','On the bench')]
+        self.assertFalse(swaps_from_text(lines,ids))
+
+    def test_packages(self):
+        from ops.cloud.historical_workload.engine import packages
+        from squad_pipeline.international_store import digest
+        data = [dict(i=k) for k in range(7)]
+        out = packages(data,3)
+        index = out.pop('observations')
+        self.assertEqual(index['rows'],7)
+        self.assertEqual(index['digest'],digest([x for key in sorted(out) for x in out[key]]))
