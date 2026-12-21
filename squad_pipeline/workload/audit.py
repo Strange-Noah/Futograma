@@ -7,6 +7,9 @@ from .membership import roster, managed, priority
 
 
 def reconcile(db):
+    # Links are a projection of open legacy tasks, including one-to-many links.
+    # Never change their original dispositions, retry ages or source evidence.
+    db.execute("DELETE FROM wl_link")
     for r in db.execute("SELECT * FROM match_retry_queue WHERE state!='RESOLVED'"):
         links = db.execute("""SELECT DISTINCT f.mid FROM wl_response r JOIN wl_claim c ON r.id=c.response
                          JOIN wl_fixture f ON f.evidence=c.id WHERE r.url=? AND f.domain='CLUB'""",
@@ -71,7 +74,7 @@ def coverage(db, scope):
     out=[]
     for period,first,last in db.execute("SELECT period_id,start_date,end_exclusive FROM periods WHERE start_date<=? AND end_exclusive>?",(scope.end,scope.start)):
         end=min(last,(date.fromisoformat(scope.end)+timedelta(days=1)).isoformat())
-        ranks=priority(db,(date.fromisoformat(end)-timedelta(days=28)).isoformat(),scope.end)
+        ranks=priority(db,(date.fromisoformat(end)-timedelta(days=28)).isoformat(),(date.fromisoformat(end)-timedelta(days=1)).isoformat())
         members=roster(db,first,end)
         for cid, in db.execute("SELECT club_id FROM clubs ORDER BY club_id"):
             pool={p:s for (c,p),s in members.items() if c==cid}

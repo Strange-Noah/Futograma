@@ -7,6 +7,13 @@ class ActorTest(unittest.TestCase):
     def test_partial(self):
         self.assertEqual(decide([s.actor("A", 3, "starters")]), ("STARTER", None, "unknown"))
 
+    def test_no_unobserved_full_match(self):
+        unmarked=s.actor("A",1,"starters")
+        explicit=s.actor("B",2,"starters",minutes=88)
+        s.times([unmarked,explicit],90)
+        self.assertEqual(decide([unmarked]),("STARTER",None,"unknown"))
+        self.assertEqual(decide([explicit]),("STARTER",88,"reported"))
+
     def test_conflict(self):
         a,b,c=[s.actor("A",1,"starters"),s.actor("B",2,"bench"),s.actor("C",3,"starters",minutes=90)]
         a["events"]=[("out",50)]

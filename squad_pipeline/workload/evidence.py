@@ -111,7 +111,12 @@ class Evidence:
         try:
             if self.client.calls>=self.client.budget:
                 raise ValueError("budget")
-            r,b=fetch_fixture_discovery(self.client,url,kind)
+            try:
+                r,b=fetch_fixture_discovery(self.client,url,kind)
+            except RuntimeError as exc:
+                if str(exc)!="NETWORK_BUDGET_EXHAUSTED":
+                    raise
+                raise ValueError("budget") from exc
             if r.get("status")!="SUCCESS":
                 raise ValueError(r.get("error") or "http_"+str(r.get("http_status")))
             original=r.get("reused_source",r)
@@ -199,14 +204,21 @@ class Evidence:
         for (cid,pid),spans in members.items():
             if not spans:
                 continue
-            ids=list(db.execute("SELECT provider_player_id FROM verified_identity_links WHERE player_id=? AND provider='FotMob'",(pid,)))
+            ids=list(db.execute("""SELECT CAST(provider_player_id AS TEXT) FROM verified_identity_links
+                WHERE player_id=? AND provider='FotMob'
+                UNION SELECT CAST(player_id AS TEXT) FROM players
+                WHERE player_id=? AND identity_status='SOURCE_NATIVE_ONLY'
+                UNION SELECT substr(provider_key,8) FROM validation_player_aliases
+                WHERE player_id=? AND provider_key LIKE 'fotmob:%'""",(pid,pid,pid)))
             if len(ids)!=1:
                 self.health["profile_unbound"]+=1
                 continue
             starts,load=ranks.get((cid,pid),(0,0))
             url="https://www.fotmob.com/players/"+str(ids[0][0])
             checked=one(db,"SELECT stamp FROM wl_progress WHERE id=?",("profile:"+str(pid),)) or ""
-            candidates[url]=(checked[:10],-starts,-load,pid)
+            rank=(checked[:10],-starts,-load,pid)
+            if url not in candidates or rank<candidates[url]:
+                candidates[url]=rank
         for native in sorted(squad_ids):
             candidates.setdefault("https://www.fotmob.com/players/"+native,("",0,0,None))
         team_urls=set()
@@ -247,6 +259,9 @@ class Evidence:
                 except (ValueError,KeyError,TypeError,AttributeError):
                     self.health["national_unverified"]+=1
         for row in db.execute("SELECT subject,action FROM wl_gap WHERE kind='fetch' AND state='OPEN' ORDER BY first_seen").fetchall():
-            pair=self.request(json.loads(row[0]),row[1])
+            url=json.loads(row[0])
+            if row[1] in ("match_detail","national_match") and self.resolved(url):
+                continue
+            pair=self.request(url,row[1])
             if pair:
                 yield pair

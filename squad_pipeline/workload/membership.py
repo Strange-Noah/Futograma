@@ -58,6 +58,8 @@ def observe(db, cid, pid, day, source):
         return False
     if current["included"]:
         return True
+    if not source.get("squad"):
+        return False
     if one(db, "SELECT cohort FROM roster_cohort_current WHERE club_id=? AND player_id=?",
            (cid, pid)) == "YOUTH":
         return False

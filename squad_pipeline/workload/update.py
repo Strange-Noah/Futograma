@@ -12,7 +12,7 @@ from . import ENGINE, MADRID, instant, dump, one, key
 from . import sources as src
 from .membership import roster, managed, observe
 from .resolve import Registry, decide
-from .repository import DDL, group, record, apply
+from .repository import DDL, group, record, apply, fact
 
 
 @dataclass
@@ -193,6 +193,7 @@ def run(scope, db, evidence, clock):
         if len(pids)!=1:
             gap("profile",native,"binding",rec["id"])
             continue
+        db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=? AND state='OPEN'",(key("profile",native),))
         pid=next(iter(pids))
         day=(rec.get("acquired_at") or "")[:10]
         if not day or day>until:
@@ -206,6 +207,9 @@ def run(scope, db, evidence, clock):
                 and not t.get("endDate") and (t.get("startDate") or "")[:10]<=day):
                 if not observe(db,cid,pid,day,dict(rec,squad=(squad.get((native,str(cid))) or (None,None))[1])):
                     gap("management",[cid,pid],"return_or_youth",rec["id"])
+                else:
+                    db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=? AND state='OPEN'",
+                               (key("management",[cid,pid]),))
     reg.members=roster(db,scope.start,stop)
     db.commit()
     batches=defaultdict(list)
@@ -253,6 +257,9 @@ def run(scope, db, evidence, clock):
                     if domain=="NATIONAL" and not any(p==pid and managed(sp,day) for (c,p),sp in reg.members.items()):
                         gap("management",[mid,pid],"match_day",f["claim"])
                         continue
+                    if domain=="NATIONAL":
+                        db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=? AND state='OPEN'",
+                                   (key("management",[mid,pid]),))
                     if r["state"] is None and r["role"]=="bench" and r["reported"]==0 and f["provider"]=="Torlytics" and not r["events"]:
                         r=dict(r,state=src.UNUSED)
                     people[pid].append((team,f,r,i))
@@ -272,7 +279,7 @@ def run(scope, db, evidence, clock):
                 for _,orig,actor,_ in items:
                     db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=? AND state='OPEN'",
                          (key("actor",[mid,team,orig["provider"],actor["name"],actor["shirt"]]),))
-                if n is None:
+                if fact(db,domain,mid,team,pid)["minutes"] is None:
                     gap("minutes",[mid,team,pid],method,claims)
                 else:
                     db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=? AND state='OPEN'",

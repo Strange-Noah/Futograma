@@ -47,7 +47,8 @@ def times(rows, duration, *, authorized=False):
                 r["issues"].append("clock")
             if a != "red" and t in extra:
                 r["issues"].append("authorization")
-        if not duration or r["issues"] or not r["state"]:
+        # An unmarked starter alone cannot establish the end of an interval.
+        if not r["events"] or not duration or r["issues"] or not r["state"]:
             continue
         a = start[0] if start else 0
         b = end[0] if end else duration
