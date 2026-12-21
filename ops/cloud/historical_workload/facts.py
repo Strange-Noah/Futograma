@@ -154,6 +154,32 @@ def played(xi, events, duration):
     return role, hi-lo if None not in (lo, hi) and hi >= lo else None
 
 
+
+def career_identity(label,names,counts,opposite,own,day,stamp,home,away,careers):
+    """Separate provider-native career verification from a single-token match label."""
+    key = identity(label)
+    candidates = names.get(key,set())
+    if len(candidates)!=1 or counts[key]!=1 or candidates & opposite:
+        return None,None
+    pid, = candidates
+    for r in careers.get(str(pid),[]):
+        if (not r.get('roster_name') or not r['lo']<=day<=r['hi']
+                or identity(r['team'])!=identity(own) or identity(r['roster_name'])!=key):
+            continue
+        match = None
+        for game in r['games']:
+            if (identity(game['opponent'])!=identity(away if game['home'] else home)
+                    or identity(own)!=identity(home if game['home'] else away)):
+                continue
+            if stamp and datetime.fromisoformat(stamp.replace('Z','+00:00'))==datetime.fromisoformat(game['kickoff'].replace('Z','+00:00')):
+                match = game
+                break
+        if len(label.split())<2 and not match:
+            continue
+        return pid,dict(source=r['source'],identity=r['native'],path=r['path'],specific_game=match)
+    return None,None
+
+
 def side_clocks(people,duration):
     """A closed side ledger supports end-of-game minutes. Individual exits stand alone."""
     from squad_pipeline.international_parse import minutes_from_events
@@ -178,7 +204,7 @@ def side_clocks(people,duration):
     return complete
 
 
-def sky_rows(db, parsed, m, url, token, names, affiliation, record):
+def sky_rows(db, parsed, m, url, token, names, affiliation, record, careers=None):
     labels = [m['home'], m['away']]
     require(list(map(canon, parsed['teams'])) == list(map(canon, labels)), 'WRONG_TEAMS')
     require(datetime.fromisoformat(parsed['start'].replace('Z', '+00:00')) ==
@@ -191,16 +217,20 @@ def sky_rows(db, parsed, m, url, token, names, affiliation, record):
         which = [i for i, s in enumerate(labels) if canon(s) == canon(side)]
         team = [m['home_team_key'], m['away_team_key']]
         pid = None
+        bridge = None
         own = None
         if len(which) == 1:
             own = team[which[0]]
             pid = bind(label, names, affiliation[own], affiliation[team[1-which[0]]], counts)
+            if pid is None and careers:
+                pid,bridge = career_identity(label,names,counts,affiliation[team[1-which[0]]],side,m['madrid_date'],
+                                             m['kickoff_utc'],m['home'],m['away'],careers)
         role, minutes = played(xi, events, m['duration_minutes'] if parsed['status'] in ('4','8') else None)
         from_side = clocks.get((side,identity(label)))
         if minutes is None and role!='LISTED':
             minutes = from_side
         proof = dict(provider='Sky', url=url, sha256=token, label=label, events=events,
-                     side_ledger_minutes=from_side,
+                     side_ledger_minutes=from_side,career=bridge,
                      location='lineup/'+side+'/'+label, provider_match_id=SKY.fullmatch(url)[1])
         outcome = 'TEAM_LABEL' if not own else 'UNRESOLVED_IDENTITY'
         if pid is not None:
@@ -214,7 +244,7 @@ def sky_rows(db, parsed, m, url, token, names, affiliation, record):
         record.append(dict(match=m['match_id'], player=str(pid) if pid is not None else None,
                            candidates=sorted(map(str, names.get(identity(label), ()))),
                            team=own, side=side, name=label, role=role, minutes=minutes,
-                           events=events, sha256=token, outcome=outcome))
+                           events=events, sha256=token, outcome=outcome, career=bridge))
 
 
 def club_detail(raw, native):
@@ -484,7 +514,7 @@ def closed_side(indices,timeline,swaps):
     return len(cautions)==len(set(cautions))
 
 
-def appearances(db, row, data, names, affiliation, records):
+def appearances(db, row, data, names, affiliation, records, careers=None):
     item = row['item']
     row['headings'] = data['headings']
     row['timelines'] = data.get('tables',{})
@@ -528,6 +558,11 @@ def appearances(db, row, data, names, affiliation, records):
                 continue
             own,opponent = row['teams'][side[0]],row['teams'][1-side[0]]
             p = bind(name,names,affiliation[own],affiliation[opponent],counts)
+            if p is None and careers:
+                p,bridge = career_identity(name,names,counts,affiliation[opponent],header,row['day'],
+                                           row.get('kickoff'),*item['teams'],careers)
+                if bridge:
+                    result['career'] = bridge
             result.update(team=own,outcome='UNRESOLVED_IDENTITY')
             if p is None:
                 continue
@@ -540,7 +575,7 @@ def appearances(db, row, data, names, affiliation, records):
                 if not prior or prior[0]!=own or prior[1]!=role or prior[2] is not None:
                     result.update(outcome='OCCURRENCE_REVIEW')
                     continue
-            proof = dict(provider='11v11',closed_side=closed,scope_review=row.get('differences'),url=row['url'],sha256=row['sha256'],location='players/'+native,
+            proof = dict(provider='11v11',career=result.get('career'),closed_side=closed,scope_review=row.get('differences'),url=row['url'],sha256=row['sha256'],location='players/'+native,
                          label=name,events=events,provider_match_id=row['url'].rstrip('/').split('-')[-1],
                          player_key='11v11:'+native.split('-')[-1])
             try:
@@ -549,7 +584,7 @@ def appearances(db, row, data, names, affiliation, records):
                 result['outcome'] = 'REVIEW:'+str(exc)[:100]
 
 
-def replay(db, baseline, refs, index, hints, zones, cache):
+def replay(db, baseline, refs, index, hints, zones, cache, careers=None):
     paths, by_token = index
     routes = defaultdict(set)
     for token, links in by_token.items():
@@ -593,7 +628,7 @@ def replay(db, baseline, refs, index, hints, zones, cache):
                                            directory_sha256=refs.get(directory['url'], {}).get('sha256'),
                                            scope='FIXTURE_ONLY')
                     mid, teams = atomic(db, lambda: nt.fixture(db, event))
-                    row.update(match=mid, teams=teams, status='BOUND', day=event['day'])
+                    row.update(match=mid, teams=teams, status='BOUND', day=event['day'],kickoff=event['kickoff'])
                 except (ValueError, KeyError, TypeError, IndexError, sqlite3.IntegrityError) as exc:
                     row.update(status=str(exc)[:100])
                     if hasattr(exc,'differences'):
@@ -632,7 +667,7 @@ def replay(db, baseline, refs, index, hints, zones, cache):
         if row.get('sha256') and row['sha256'] in paths:
             try:
                 data = parse('eleven4',row['sha256'],eleven)
-                appearances(db,row,data,names,affiliation,observations)
+                appearances(db,row,data,names,affiliation,observations,careers)
             except (ValueError,KeyError,TypeError,AttributeError,IndexError) as exc:
                 row['panel_review'] = str(exc)[:100]
     lookup = defaultdict(set)
@@ -666,7 +701,7 @@ def replay(db, baseline, refs, index, hints, zones, cache):
                 mid, = opts
                 require(not row['bound'] or row['bound'] == [mid], 'PROVIDER_CONFLICT')
                 row.update(match=mid, issues=panel['issues'])
-                sky_rows(db, panel, contexts[mid], url, token, names, affiliation, observations)
+                sky_rows(db, panel, contexts[mid], url, token, names, affiliation, observations, careers)
                 row['status'] = 'PARSED' if panel['people'] else 'NO_LINEUP'
             except (ValueError, KeyError, TypeError, AttributeError, IndexError, UnicodeError) as exc:
                 row['status'] = str(exc)[:100]

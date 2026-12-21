@@ -2153,7 +2153,7 @@ def run_delivery(request_path, entry_path, base_checkout):
         raise ValueError('UNKNOWN_WORKLOAD_PIPELINE')
     extra_records = {}
     if workload:
-        modules = {"__init__.py":"f0c0e39a26a00874d804af1cab47ae789cf87d548b44d1266e3d01ead55d5df7","facts.py":"f840e33ce19794f8c63d44f675f9bfb7f7c39167ecf34ecf3673567d8c0ec696","collect.py":"d783e93a359220ae50aaaceb224e294782115ec47534d9df12a130149b77a19d","engine.py":"179029e52232d256726e6d100a91999d5c2b482d61e4dcd490ade9496f4dd238","view.py":"057601300a4d3a304238c9dbdb81d8772a74f9bbe315c017cd94ee90a5a4588b"}
+        modules = {"__init__.py":"f0c0e39a26a00874d804af1cab47ae789cf87d548b44d1266e3d01ead55d5df7","facts.py":"ebf39f74756f7e84013fcd47205f663a1addb07f6d23ff6f7f121158e058c2bb","collect.py":"bc58cd6b54ad309fb87c07e4fb2ca3e594145983d449c481fe4ba2d3ebc2eb82","engine.py":"dbcfc15603d2a2b4c402dba09d1afba64c3c3746e9d63fbe2c7d4e6fe5b74940","view.py":"057601300a4d3a304238c9dbdb81d8772a74f9bbe315c017cd94ee90a5a4588b"}
         folder = Path(__file__).parent / 'historical_workload'
         if {p.name:sha(p) for p in folder.glob('*.py')} != modules:
             raise ValueError('WORKLOAD_BINDING')

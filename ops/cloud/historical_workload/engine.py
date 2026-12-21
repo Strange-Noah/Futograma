@@ -221,7 +221,7 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
         dated = profiles(db)
         zones = {**venue_map(),**zones}
         history = collect(db,base,resume(db,'http'),refs,archive,work,prior,
-                          resume(db,'queue') or schedule(views(db,matrix,registrations,{})[0]))
+                          resume(db,'queue') or schedule(views(db,matrix,registrations,{})[0]),dated['careers'],previous)
         from .collect import acquire_histories
         history['career_batch'] = acquire_histories(db,store,work,read(root/'historical-source-inputs.json'),
                                                     previous,prior,history,dated['covered'])
@@ -230,7 +230,7 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
         registrations.extend(dated['spells'])
         persist(db,'http',history)
         receipt('workload-acquired',calls=history['calls'],bytes=history['bytes'],waiting=history['waiting'])
-        output = replay(db,base,refs,archive,hints,zones,cache)
+        output = replay(db,base,refs,archive,hints,zones,cache,dated['careers'])
         after = formal(db)
         diff = delta(before,after)
         club_after = club_formal(db)
@@ -248,7 +248,7 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
         persist(db,'views',view)
         persist(db,'partial',output)
         persist(db,'queue',queue)
-        replay(db,base,refs,archive,hints,zones,resume(db,'parse-v1'))
+        replay(db,base,refs,archive,hints,zones,resume(db,'parse-v1'),dated['careers'])
         require(formal(db)==after and club_formal(db)==club_after,'REPLAY_DRIFT')
         again,check,changed = views(db,matrix,registrations,resume(db,'views'))
         require(not changed and totals==check and digest(view)==digest(again) and
@@ -268,7 +268,7 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
                     parsed=len(cache),dirty=len(dirty),queue=len(queue)),
         totals=totals,samples={k:len(v) for k,v in groups.items()},snapshot_check=frozen,
         reasons={k:dict(Counter(x.get('status') or x.get('outcome') for x in v)) for k,v in output.items()},
-        career_batch=history["career_batch"],profile_spells=len(dated['spells']),profile_sources=dated['captures'],replay='PASS',resume='PASS',schema=schema,folder=prefix)
+        directory_batch=history.get('calendar_batch'),career_batch=history["career_batch"],profile_spells=len(dated['spells']),profile_sources=dated['captures'],replay='PASS',resume='PASS',schema=schema,folder=prefix)
     files = dict(spells=dated,acquisition=history,delta=diff,regression=groups,fixtures=output['fixtures'],panels=output['panels'],
                  examples={k:list(v.values())[:2] for k,v in view.items()},dirty=dirty,queue=queue)
     for k,v in view.items():

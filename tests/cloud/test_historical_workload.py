@@ -149,3 +149,26 @@ class Workload(unittest.TestCase):
         self.assertFalse(closed_side(side,ledger,[(12,13,65)]))
         for bad in (['8 72 R'],['8 33 Y','8 72 Y'],['unreadable']):
             self.assertFalse(closed_side(side,dict(ledger,Cards=bad),swaps))
+
+    def test_dated_debut(self):
+        from ops.cloud.historical_workload.facts import career_identity
+        key = 'first last'
+        r = dict(roster_name='First Last',lo='2024-07-05',hi='2025-01-31',team='Alpha',
+                 native='4',source='x',path='career',games=[])
+        def resolve(label,team,day):
+            return career_identity(label,{label:{5}},{label:1},set(),team,day,None,'Alpha','Beta',{'5':[r]})[0]
+        self.assertEqual(resolve(key,'Alpha','2024-09-01'),5)
+        self.assertIsNone(resolve(key,'Beta','2024-09-01'))
+        self.assertIsNone(resolve(key,'Alpha','2024-07-04'))
+        r['roster_name'] = 'Single'
+        self.assertIsNone(resolve('single','Alpha','2024-09-01'))
+
+    def test_career_team_lead(self):
+        import json
+        from ops.cloud.historical_workload.collect import national_rows
+        t = dict(team='Example',teamId=3,participantId=123,startDate='2024-09-01')
+        d = dict(id=123,name='Example Name',gender='male',careerHistory={'careerItems':{'national team':{'teamEntries':[t]}}})
+        raw = ('<script id="__NEXT_DATA__">'+json.dumps(dict(props=dict(pageProps=dict(data=d))))+'</script>').encode()
+        proof = dict(observed='2025-01-01',sha256='x')
+        self.assertEqual(national_rows(raw,'123',5,proof)[0]['games'],[])
+        self.assertFalse(national_rows(raw,'1',5,proof))

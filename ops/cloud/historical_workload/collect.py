@@ -11,7 +11,7 @@ from squad_pipeline.live_parse import canon
 from squad_pipeline.source_interface import EvidenceStore, SourceRequest
 
 
-def collect(db, base, history, refs, stock, work, prior, queue):
+def collect(db, base, history, refs, stock, work, prior, queue, careers, previous):
     saved = history.get('refs',{})
     refs.update(saved)
     service = HistoricalService(EvidenceStore(work/'workload-sources'),'historical-workload',
@@ -23,6 +23,57 @@ def collect(db, base, history, refs, stock, work, prior, queue):
     for total,n,(kind,key),requests in queue:
         if kind=='calendar' and key in teams:
             score[teams[key]] += total+n
+    from ops.cloud import historical_national as national
+    targets = defaultdict(set)
+    covered = {d['url'] for d in base['directories']}
+    for u,group in previous.items():
+        season,half = u.split(':')[1].split('-')
+        year = int(season[:4])
+        start,end = ((f'{year}-07-01',f'{year+1}-01-01') if half=='H1'
+                     else (f'{year+1}-01-01',f'{year+1}-07-01'))
+        for k,item in group.items():
+            if item['status'] in ('EXCLUDED','YOUTH'):
+                continue
+            for hint in careers.get(k,[]):
+                if hint['hi']<start or hint['lo']>=end:
+                    continue
+                team = hint['team']
+                score[canon(team)] += item['priority']+1
+                for url in national.routes(team,year+1):
+                    if url not in covered:
+                        targets[url].add(team)
+    directory_log = []
+    for url in sorted(targets,key=lambda u:(-sum(score[canon(t)] for t in targets[u]),u)):
+        if len(targets[url])!=1 or service.client.calls>=service.client.budget or service.bytes>=service.max_bytes:
+            continue
+        team, = targets[url]
+        ref = refs.get(url)
+        try:
+            if not ref:
+                if approved_url(url)!='www.11v11.com':
+                    continue
+                resp = service.acquire(SourceRequest('Official','historical_report',url,
+                                       'Reviewed public report',policy='LIVE_ALLOWED'))
+                if resp.outcome=='BUDGET_EXHAUSTED':
+                    continue
+                ref = dict(url=url,status=resp.outcome)
+                if resp.outcome=='FOUND':
+                    art = resp.artifact
+                    path = service.store.root/art.locator
+                    if not path.resolve().is_relative_to(work.resolve()) or sha(path)!=art.content_sha256:
+                        raise RuntimeError('CALENDAR_CAPTURE_CHANGED')
+                    ref.update(sha256=art.content_sha256,size=path.stat().st_size)
+                    stock[0][art.content_sha256] = path
+                refs[url] = saved[url] = ref
+            path = stock[0].get(ref.get('sha256'))
+            if path and sha(path)==ref['sha256']:
+                links = national.match_links(path.read_bytes(),team,'2024-07-01','2026-07-01')
+                base['directories'].append(dict(url=url,match_links=links,team=team,sha256=ref['sha256']))
+                directory_log.append([url,'LINKS',len(links)])
+            else:
+                directory_log.append([url,ref.get('status'),0])
+        except (OSError,ValueError,TypeError,KeyError) as exc:
+            directory_log.append([url,str(exc)[:80],0])
     matches = {mid:(d,teams[h],teams[a]) for mid,d,h,a in db.execute(
             'SELECT match_id,madrid_date,home_team_key,away_team_key FROM international_matches')
             if h in teams and a in teams}
@@ -74,7 +125,7 @@ def collect(db, base, history, refs, stock, work, prior, queue):
             r = dict(url=url,status=type(exc).__name__)
         ledger.append(r)
         saved[url] = refs[url] = r
-    return dict(refs=saved,holds=service.checkpoint(state,int(time.time())),ledger=ledger,
+    return dict(refs=saved,calendar_batch=directory_log,holds=service.checkpoint(state,int(time.time())),ledger=ledger,
                 calls=service.client.calls,bytes=service.bytes,waiting=len(routes)-len(ledger))
 
 def periods(data,native,observed,targets):
@@ -130,7 +181,7 @@ def profiles(db):
                 if r.get('status')=='FOUND' and str(r.get('observed'))>=str(records.get(key,{}).get('observed','')):
                     records[key] = r
     links = {str(n):p for n,p in db.execute("SELECT provider_player_id,player_id FROM verified_identity_links WHERE provider='FotMob'")}
-    spells,review = [],[]
+    spells,review,careers = [],[],{}
     for k,rec in records.items():
         try:
             native = str(rec['task']['native'])
@@ -141,12 +192,16 @@ def profiles(db):
             if hashlib.sha256(raw).hexdigest()!=rec['sha256']:
                 raise RuntimeError('PROFILE_HASH')
             data = next_data(raw.decode())['data']
+            try:
+                careers[str(k)] = national_rows(raw,native,k,rec)
+            except (ValueError,KeyError,TypeError,AttributeError,IndexError) as error:
+                review.append([str(k),'international:'+str(error)[:72]])
             for c,a,b,status in periods(data,native,rec['observed'],CLUBS):
                 if a<'2026-07-01' and b>'2024-07-01':
                     spells.append([c,int(k),a,b,rec['sha256'],status])
         except (ValueError,KeyError,TypeError,AttributeError,OSError) as exc:
             review.append([str(k),str(exc)[:80]])
-    return dict(spells=spells,captures=len(records),review=review,covered=sorted(records))
+    return dict(spells=spells,captures=len(records),review=review,covered=sorted(records),careers=careers)
 
 
 def venue_map():
@@ -233,3 +288,43 @@ def acquire_histories(db,store,work,source,previous,prior,history,covered):
     history['bytes'] += service.bytes
     counters.update(calls=service.client.calls,found=len(found),remaining=len(tasks.keys()-records.keys()))
     return counters
+
+def national_rows(raw,native,pid,record):
+    from squad_pipeline.identity_sources import next_data
+    from squad_pipeline.international_discovery import level
+    from datetime import date
+    d = next_data(raw.decode())['data']
+    if str(d.get('id'))!=native or d.get('gender')!='male' or d.get('isCoach'):
+        return []
+    timeline = []
+    through = date.fromisoformat(record['observed'][:10]).isoformat()
+    rows = list(d.get('recentMatches') or [])+list((d.get('initialMatchesPage') or {}).get('matches') or [])
+    section = (d.get('careerHistory',{}).get('careerItems',{}).get('national team') or {})
+    for i,t in enumerate(section.get('teamEntries') or []):
+        if (str(t.get('participantId'))!=native or not t.get('teamId') or not t.get('team')
+                or not t.get('startDate') or t.get('hasUncertainData') or level(t['team'])!='SENIOR'):
+            continue
+        try:
+            lo = date.fromisoformat(t['startDate'][:10]).isoformat()
+            hi = date.fromisoformat(t['endDate'][:10]).isoformat() if t.get('endDate') else through
+        except (ValueError,TypeError):
+            continue
+        if lo>hi or hi<'2024-07-01' or lo>='2026-07-01':
+            continue
+        item = dict(pid=str(pid),native=native,roster_name=d.get('name'),team=t['team'],team_id=str(t['teamId']),
+                    lo=lo,hi=min(hi,through),source=record['sha256'],path='national team/teamEntries/'+str(i),games=[])
+        for m in rows:
+            if str(m.get('teamId'))!=item['team_id'] or not m.get('id'):
+                continue
+            stamp = (m.get('matchDate') or {}).get('utcTime')
+            if not stamp or not '2024-06-30'<=stamp[:10]<'2026-07-01':
+                continue
+            name = m.get('opponentTeamName')
+            if not name or not isinstance(m.get('isHomeTeam'),bool):
+                continue
+            game = dict(provider_match_id=str(m['id']),kickoff=stamp,opponent=name,
+                        home=m['isHomeTeam'],minutes=m.get('minutesPlayed'))
+            if game not in item['games']:
+                item['games'].append(game)
+        timeline.append(item)
+    return timeline
