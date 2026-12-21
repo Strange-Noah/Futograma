@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-22T01:43:24+08:00",
+  "updated_at": "2026-12-22T02:57:14+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261221-002",
   "next_task": "CUR-20261221-002",
@@ -215,16 +215,16 @@
       "instruction_commit": "b97b2cdce47e3fa88e290a5fbb2ce59d2b06d3a7",
       "status": "CHECKPOINT",
       "supersedes": "CUR-20261221-001",
-      "latest_receipt": "receipts/CUR-20261221-002-v1-003.md",
+      "latest_receipt": "receipts/CUR-20261221-002-v1-004.md",
       "decision": "decisions/20261221-player-workload-architecture.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "读取同版验证的阶段差集及逐键对照，核实是否满足受控交付条件。"
+      "next_action": "用获授权的 Actions 客户端重查私仓 main 父版、双仓队列和锁，未变化则仅派发一次 data-platform.yml 的 mode=update，记录 run ID。若父版变化先重算计划。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261221-002-v1-003.md",
+  "latest_receipt": "receipts/CUR-20261221-002-v1-004.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
