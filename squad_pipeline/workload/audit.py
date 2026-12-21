@@ -19,9 +19,33 @@ def reconcile(db):
         for mid in mids:
             count=one(db,"SELECT count(*) FROM player_match_minutes WHERE match_id=? AND club_id=?",
                       (mid,r["club_id"]))
+            cid=r["club_id"]
+            finding="CHECK_PLAYERS" if count else "NO_SIDE" if mid else "UNBOUND"
+            proof=[]
+            if mid and len(mids)==1 and count:
+                claims=db.execute("""SELECT c.id,c.payload FROM wl_claim c JOIN wl_response x ON c.response=x.id
+                           WHERE x.url=? AND json_extract(c.payload,'$.final')=1""",(r["url"],))
+                for claim,payload in claims:
+                    f=json.loads(payload)
+                    if f.get("personal"):
+                        continue
+                    binding=one(db,"SELECT mid FROM wl_fixture WHERE source=? AND native=? AND domain='CLUB'",
+                                (f["provider"],f["native"]))
+                    if binding!=mid:
+                        continue
+                    side=one(db,"SELECT CASE WHEN home_id=? THEN 0 WHEN away_id=? THEN 1 END FROM matches WHERE match_id=?",(cid,cid,mid))
+                    if side is None:
+                        continue
+                    rows=f["sides"][side]
+                    if not rows or any(row["issues"] for row in rows):
+                        continue
+                    matched=one(db,"SELECT count(distinct pid) FROM wl_support WHERE mid=? AND team=? AND claim=?",(mid,str(cid),claim))
+                    if matched==len(rows):
+                        proof.append(claim)
+                if proof:
+                    finding="VERIFIED_ASSOCIATION"
             db.execute("INSERT OR REPLACE INTO wl_link VALUES(?,?,?,?,?)",
-                       (r["match_key"],dump([mid,r["club_id"]]),"sheet",
-                        "CHECK_PLAYERS" if count else "NO_SIDE" if mid else "UNBOUND",dump([count,r["last_error"]])))
+                       (r["match_key"],dump([mid,cid]),"sheet",finding,dump([count,r["last_error"],proof])))
     for r in db.execute("SELECT * FROM international_acquisition_queue WHERE state!='RESOLVED'"):
         native=r["url"].partition("#")[2]
         mid=one(db,"SELECT match_id FROM international_match_provider_ids WHERE provider=? AND provider_match_id=?",
@@ -74,7 +98,17 @@ def coverage(db, scope):
             counts=Counter(m for m,p in rows)
             missing.extend(games[m] for m in games if not counts[m])
             missing.extend(games[m] for (m,p),(s,n) in rows.items() if n is None)
-            detail=dict(club=cid,period=period,verified=sum(map(bool,pool.values())),
+            windows={}
+            for p,sp in pool.items():
+                if not sp:
+                    continue
+                checked=one(db,"SELECT stamp FROM wl_progress WHERE id=?",("profile:"+str(p),))
+                windows[str(p)]=dict(checked_at=checked,scanned=bool(checked and checked>=scope.stamp),
+                    appearances=sum(1 for q,d,s,n in nt if p==q and s not in ("UNUSED_SUBSTITUTE","NOT_IN_MATCHDAY_SQUAD")),
+                    explicit_nonappearance=sum(1 for q,d,s,n in nt if p==q and s in ("UNUSED_SUBSTITUTE","NOT_IN_MATCHDAY_SQUAD")))
+            detail=dict(club=cid,national_windows=windows,
+                        checked_profiles=sum(v["scanned"] for v in windows.values()),
+                        pending_profiles=sum(not v["scanned"] for v in windows.values()),period=period,verified=sum(map(bool,pool.values())),
                         unverified=sum(not s for s in pool.values()),catalog_total=None,
                         observed_sides=len(games),sides_with_facts=len(counts),
                         appeared=len(played),known=sum(n is not None for n in played),

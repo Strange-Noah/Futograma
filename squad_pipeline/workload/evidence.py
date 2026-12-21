@@ -82,6 +82,8 @@ class Evidence:
         self.calendar={}
         self.seen=set()
         self.done=set()
+        self.national={}
+        self.directory=[]
 
     def request(self,url,kind):
         if url in self.seen:
@@ -159,6 +161,7 @@ class Evidence:
                         entries=catalogs(raw,provider,cid,url[-10:] if url.endswith("-01") else scope.end)
                     selected=[m for m in entries if since<=m["date"]<=scope.end and m["catalog_completed"]]
                     self.calendar.setdefault(str(cid),{})[url]=selected
+                    self.directory.extend((cid,m["date"],m["url"],pair[0]["sha256"]) for m in selected)
                     for m in selected:
                         exists=one(db,"""SELECT count(*) FROM matches m JOIN player_match_minutes p USING(match_id)
                                    WHERE local_date=? AND club_id=?""",(m["date"],cid))
@@ -170,7 +173,7 @@ class Evidence:
             if pair:
                 yield pair
         for link in sorted(detail,key=detail.get):
-            if link not in self.done:
+            if link not in self.done and link not in self.seen:
                 pair=self.request(link,"match_detail")
                 if pair:
                     yield pair
@@ -209,6 +212,20 @@ class Evidence:
             pair=self.request(url,"national_calendar")
             if pair:
                 yield pair
+                try:
+                    from ..international_discovery import team_fixture_hints
+                    native=url.split("/")[-2]
+                    hints=team_fixture_hints(pair[1].decode(),{"sha256":pair[0]["sha256"]},
+                                dict(provider_team_id=native,level="UNVERIFIED"),since,scope.end)
+                    self.national[native]=len(hints)
+                    for m in hints:
+                        href=m["url"]
+                        if not one(db,"SELECT 1 FROM international_match_provider_ids WHERE provider='FotMob' AND provider_match_id=?",(m["provider_match_id"],)):
+                            match=self.request(href,"national_match")
+                            if match:
+                                yield match
+                except (ValueError,KeyError,TypeError,AttributeError):
+                    self.health["national_unverified"]+=1
         for row in db.execute("SELECT subject,action FROM wl_gap WHERE kind='fetch' AND state='OPEN' ORDER BY first_seen").fetchall():
             pair=self.request(json.loads(row[0]),row[1])
             if pair:

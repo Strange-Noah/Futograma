@@ -15,3 +15,127 @@ class ActorTest(unittest.TestCase):
         self.assertIsNone(decide([a])[1])
         self.assertIsNone(decide([b])[1])
         self.assertEqual(decide([c])[1],90)
+
+from datetime import datetime, timezone
+import sqlite3
+from unittest.mock import patch
+from squad_pipeline.workload.membership import intervals, managed
+from squad_pipeline.workload.repository import group, apply
+from squad_pipeline.workload.production import stages
+from squad_pipeline.workload.delivery import totals
+from squad_pipeline.workload.update import difference
+from squad_pipeline.workload.resolve import Registry
+from squad_pipeline.workload.evidence import download
+
+
+class WorkloadContract(unittest.TestCase):
+    def test_incomplete_side_and_unknown(self):
+        for others in ([],[s.actor("Youth",30,"bench")]):
+            person=s.actor("A",3,"starters",minutes=57)
+            s.times([person]+others,None)
+            self.assertEqual(decide([person])[1],57)
+        with self.assertRaises(ValueError):
+            decide([s.actor("Youth",30,"bench")])
+
+    def test_sixth_local_only(self):
+        for authorized in (False, True):
+            people=[]
+            for t in range(55,61):
+                a,b=s.actor("a",t,"starters"),s.actor("b",t+10,"bench")
+                a["events"]=[("out",t)]
+                b["events"]=[("in",t)]
+                people.extend([a,b])
+            s.times(people,90,authorized=authorized)
+            self.assertEqual(decide([people[0]])[1],55)
+            self.assertEqual(decide([people[-1]])[1],30 if authorized else None)
+            people[-1]["reported"]=30
+            self.assertEqual(decide([people[-1]])[1],30)
+
+    def test_ambiguous(self):
+        from collections import defaultdict
+        r=object.__new__(Registry)
+        r.sides=defaultdict(list)
+        r.ids={}
+        r.names={"alexgrey":{1,2}}
+        r.members={(1,p):[dict(start="2026-01-01",end="2027-01-01")] for p in (1,2)}
+        with self.assertRaises(ValueError):
+            r.person("Sky",1,"m","2026-09-01",s.actor("Alex Grey",2,"starters"),[])
+
+    def test_boundaries_and_late_national(self):
+        def assertion(day,status,precision="DAY",end=None):
+            return dict(effective_from=day,observed_on=day,status=status,
+                        date_precision=precision,end_exclusive=end,event_id=day)
+        rows=[assertion("2026-07-03","LOAN_IN"),assertion("2026-09-30","LOAN_OUT",end="2026-10-15"),
+              assertion("2026-10-16","FIRST_TEAM","OBSERVED_SNAPSHOT"),
+              assertion("2026-11-01","FIRST_TEAM","EXPLICIT_RETURN_DAY"),
+              assertion("2026-12-01","TRANSFERRED_OUT")]
+        spans=intervals(rows,"2026-07-01","2027-01-01")
+        self.assertEqual(len(spans),2)
+        self.assertTrue(managed(spans,"2026-07-03"))
+        for d in ("2026-07-02","2026-09-30","2026-10-31","2026-12-01"):
+            self.assertFalse(managed(spans,d))
+        self.assertTrue(managed(spans,"2026-11-30"))
+        d={"id":5,"careerHistory":{"careerItems":{"national team":{"teamEntries":[dict(teamId=1,participantId=5)]}}}}
+        m=dict(teamId=1,opponentTeamId=2,isHomeTeam=True,id=4,teamName="A",opponentTeamName="B",
+               playedInMatch=True,homeScore=1,awayScore=0,leagueId=7,leagueName="League",
+               matchDate=dict(utcTime="2026-11-30T12:00:00Z"))
+        f=s.personal(d,m)
+        self.assertTrue(f["national"])
+        self.assertEqual(decide(f["sides"][0])[:2],("APPEARED",None))
+
+    def test_transaction_and_repeat(self):
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory=sqlite3.Row
+        db.executescript("""CREATE TABLE player_match_minutes(club_id,match_id,player_id,
+            minutes,minutes_status,played,artifact_id,participation_status,reported_minutes,
+            derived_minutes,method,evidence_json,revision,primary key(club_id,match_id,player_id));
+            CREATE TABLE wl_support(d,m,t,p,c,r,primary key(d,m,t,p,c,r));
+            CREATE TABLE validation_fact_revisions(id primary key,c,m,p,d,r,b,a);""")
+        def insert(team,pid,n):
+            return apply(db,"CLUB","m",team,pid,"STARTER",n,"reported",["x"],"day","time")
+        with group(db):
+            insert(1,2,None)
+        with self.assertRaises(RuntimeError),group(db):
+            insert(1,3,60)
+            raise RuntimeError("loss")
+        with group(db):
+            self.assertEqual(insert(1,2,90),"revised")
+            self.assertEqual(insert(1,2,90),"same")
+            insert(2,4,77)
+        with self.assertRaises(ValueError),group(db):
+            insert(2,2,90)
+        with self.assertRaises(ValueError),group(db):
+            insert(1,2,89)
+        self.assertEqual(db.execute("SELECT count(*) FROM validation_fact_revisions").fetchone()[0],1)
+        self.assertEqual(db.execute("SELECT count(*) FROM player_match_minutes").fetchone()[0],2)
+        self.assertEqual(db.execute("SELECT count(*) FROM wl_support").fetchone()[0],2)
+
+    def test_archive_miss(self):
+        from unittest.mock import Mock
+        store=Mock(base="/")
+        store.api.return_value={"assets":[]}
+        with self.assertRaises(FileNotFoundError):
+            download(store,"daily-evidence-1","a",None)
+        store.download.assert_not_called()
+
+    def test_update_not_blanket_backfill(self):
+        plan=dict(parent="p",application="a",ticket="CUR-20261221-002",event="workflow_dispatch",mode="update")
+        self.assertEqual(stages(plan,"workflow_dispatch","a","p","2","1"),("backfill","daily"))
+        for e,p in (("schedule","p"),("workflow_dispatch","q")):
+            self.assertEqual(stages(plan,e,"a",p,"2","1"),("daily",))
+        with self.assertRaises(RuntimeError):
+            stages(plan,"workflow_dispatch","b","p","2","1")
+
+    def test_zero_and_partial(self):
+        r=dict(match_type="NATIONAL",match_id="n",minutes=None)
+        self.assertEqual(totals([r])["unknown"],1)
+        self.assertFalse(totals([r])["complete"])
+        with self.assertRaises(ValueError):
+            totals([r,r])
+        self.assertEqual(difference({"x":1},{"x":1}),dict(added={},revised={},disappeared=[]))
+
+    def test_namespace_and_stale_response(self):
+        self.assertNotEqual(s.competition("141","Coppa Italia"),s.competition("134","Coupe de France"))
+        with self.assertRaises(ValueError):
+            s.fot('{"general":{"matchId":"1"},"content":{}}',"https://www.fotmob.com/matches/a#2")

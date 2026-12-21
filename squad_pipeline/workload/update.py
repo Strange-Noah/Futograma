@@ -22,6 +22,7 @@ class RunScope:
     until: datetime
     parent: str
     run: str
+    clubs: tuple = ()
 
     @property
     def stamp(self):
@@ -54,6 +55,7 @@ def run(scope, db, evidence, clock):
     if prior:
         return json.loads(prior)
     until=scope.end
+    previous=dict(db.execute("SELECT id,state FROM wl_gap"))
     before=snapshot(db)
     seen=set()
     failures=Counter()
@@ -177,6 +179,10 @@ def run(scope, db, evidence, clock):
                 bound=reg.bind(f,scope)
             if bound:
                 domain,mid,teams,day=bound
+                if domain=="CLUB":
+                    slot=reg.by_time[instant(f["kickoff"])]
+                    if not any(x["match_id"]==mid for x in slot):
+                        slot.append(dict(db.execute("SELECT * FROM matches WHERE match_id=?",(mid,)).fetchone()))
                 batches[domain,mid,day].append((f,teams))
                 bindings[f["source"]["url"],f["native"]]=mid
         except (ValueError,TypeError,KeyError) as exc:
@@ -239,7 +245,12 @@ def run(scope, db, evidence, clock):
     diff=difference(before,after)
     if diff["disappeared"]:
         raise RuntimeError("fact_loss")
-    result=dict(engine=ENGINE,phase=scope.mode,run=scope.run,parent=scope.parent,
+    current=dict(db.execute("SELECT id,state FROM wl_gap"))
+    transitions=dict(new=sorted(current.keys()-previous.keys()),
+        closed=sorted(k for k,v in current.items() if v=="CLOSED" and previous.get(k)=="OPEN"),
+        reopened=sorted(k for k,v in current.items() if v=="OPEN" and previous.get(k)=="CLOSED"),
+        disappeared=sorted(previous.keys()-current.keys()),remaining=sorted(k for k,v in current.items() if v=="OPEN"))
+    result=dict(gaps=transitions,engine=ENGINE,phase=scope.mode,run=scope.run,parent=scope.parent,
                 start=scope.start,until=scope.stamp,finished=clock().isoformat(),
                 coverage=matrix,observed=len(touched),profiles=len(profiles),sources=dict(checks),
                 failures=dict(failures),changes=dict(changes),delta=diff)

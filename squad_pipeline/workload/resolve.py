@@ -142,7 +142,7 @@ class Registry:
                         raise ValueError("club_id")
                     if cid in self.clubs.values():
                         teams[i]=cid
-            if not any(teams):
+            if not any(teams) or scope.clubs and not any(t in scope.clubs for t in teams):
                 return
             if comp not in set(map(str,COMP.values())) | {"FIFA_INTERCONTINENTAL_CUP"} and not prior:
                 raise ValueError("competition")
@@ -191,7 +191,7 @@ class Registry:
                 db.execute("INSERT INTO matches VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                            (mid,*teams,kick.isoformat(),day,period,f["comp"],score(f["score"]),None,
                             scope.stamp,None,kick.isoformat(),"COMPLETED",dump(meta)))
-                self.by_time[kick].append(dict(db.execute("SELECT * FROM matches WHERE match_id=?",(mid,)).fetchone()))
+                # Index only after the fixture group commits.
         if prior and prior!=mid:
             raise ValueError("source_overlap")
         if not one(db,"SELECT 1 FROM canonical_fixtures WHERE match_id=?",(mid,)):

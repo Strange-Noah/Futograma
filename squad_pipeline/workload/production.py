@@ -71,6 +71,10 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None)
         db.execute("CREATE TABLE IF NOT EXISTS pipeline_checkpoints(scope TEXT PRIMARY KEY,completed_at TEXT)")
         before=snapshot(db)
         for mode in modes:
+            resumed=one(db,"SELECT result FROM wl_phase WHERE parent=? AND run=? AND phase=?",(parent,rid,mode))
+            if resumed:
+                phases.append(json.loads(resumed))
+                continue
             tick=at or now()
             year=tick.astimezone(MADRID).date()
             season=year.year-int(year.month<7)
@@ -85,6 +89,7 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None)
             live=Evidence(db,scope,client,asset)
             def inputs():
                 if mode=="backfill":
+                    # Current scope, then prior response bodies, before requesting missing detail.
                     yield from reviewed(store,work)
                     tag=plan["evidence"]
                     archive=download(store,tag,"daily-with-audits.tar.gz",work)
@@ -97,7 +102,8 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None)
             print("WORKLOAD",ENGINE,app,mode,rid,attempt,flush=True)
             result=run(scope,db,inputs(),now)
             records.extend(client.records)
-            result.update(attempt=attempt,network=dict(live.health),calls=client.calls,
+            result.update(national_calendar=live.national,directory=live.directory,
+                          attempt=attempt,network=dict(live.health),calls=client.calls,
                           since=getattr(live,"since",None),directories=len(live.calendar))
             if mode=="daily" and client.calls and len(live.calendar)==len(list(db.execute("SELECT club_id FROM clubs"))):
                 db.execute("INSERT OR REPLACE INTO pipeline_checkpoints VALUES('international',?)",(scope.stamp,))
@@ -108,6 +114,12 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None)
             print("WORKLOAD_END",mode,client.calls,result["changes"],flush=True)
         final=snapshot(db)
         rebuilt=dict(before)
+        for stage in reversed([s for s in phases if s.get("attempt")!=attempt]):
+            for k in stage["delta"]["added"]:
+                rebuilt.pop(k,None)
+            for k,(old,new) in stage["delta"]["revised"].items():
+                rebuilt[k]=old
+        before=dict(rebuilt)
         for stage in phases:
             for k,v in stage["delta"]["added"].items():
                 if k in rebuilt:

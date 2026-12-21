@@ -48,6 +48,8 @@ def export_all_matches(database,out,data_head,pointer,as_of,acceptance=True,*,au
         result['fixture_catalogue']=catalogue['accepted']
         result['fixture_pending']=catalogue['pending']
     result.update(international_discovery_policy='ACTUAL_APPEARANCES;NO_CONTINUOUS_CALENDAR_REQUIREMENT',schema_version=3,scope='RECORDED_CLUB_AND_NATIONAL_MATCHES;SEE_PLAYER_COVERAGE',national_history_complete=False)
+    from ..workload.delivery import project
+    project(db,result,as_of)
     data=out/'data';data.mkdir(parents=True,exist_ok=False);body=json.dumps(result,ensure_ascii=False,separators=(',',':')).encode()
     with (data/'browser.json').open('xb') as f:f.write(body)
     counts=dict(db.execute('SELECT integration_state,COUNT(*) FROM international_reference_bridge GROUP BY integration_state').fetchall());manifest.update(schema_version=3,club_only=False,national_history_complete=False,national_reference_bridge=counts,browser_sha256=hashlib.sha256(body).hexdigest(),scope=result['scope'])
