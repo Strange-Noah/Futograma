@@ -1,0 +1,200 @@
+"""Resolve only dependencies of the requested field. No side completeness gate."""
+from collections import defaultdict
+import json
+import re
+
+from . import ENGINE, MADRID, instant, key, one, dump
+from .sources import norm, canon, START, SUB, UNUSED, COMP
+from .membership import managed
+from .repository import group, apply
+
+
+def score(s):
+    m = re.fullmatch(r"\s*(\d+)\s*[-:–]\s*(\d+)\s*",str(s))
+    return "-".join(m.groups()) if m else None
+
+
+class Registry:
+    def __init__(self, db, members):
+        self.db, self.members = db, members
+        self.names = defaultdict(set)
+        self.ids = defaultdict(set)
+        self.clubs = {canon(n):c for c,n in db.execute("SELECT club_id,name FROM clubs")}
+        self.clubs.update({canon(n):c for c,n in db.execute("SELECT club_id,club_key FROM clubs")})
+        for pid, name in db.execute("""SELECT player_id,display_name FROM players UNION
+                SELECT player_id,source_name FROM verified_name_aliases UNION
+                SELECT player_id,source_name FROM squad_observations"""):
+            if name:
+                self.names[norm(name)].add(pid)
+        for provider,native,pid in db.execute("SELECT provider,provider_player_id,player_id FROM verified_identity_links"):
+            self.ids[provider,str(native)].add(pid)
+        for native,pid in db.execute("SELECT provider_key,player_id FROM validation_player_aliases"):
+            if native.startswith("fotmob:"):
+                self.ids["FotMob",native[7:]].add(pid)
+            if native.startswith("https://torlytics.de/spieler/"):
+                self.ids["Torlytics",native].add(pid)
+        self.sides = defaultdict(list)
+        for c,m,p,n,shirt in db.execute("SELECT club_id,match_id,player_id,source_name,shirt_number FROM squad_observations"):
+            self.sides[c,m].append((p,norm(n),str(shirt)))
+        self.by_time=defaultdict(list)
+        for r in db.execute("SELECT * FROM matches"):
+            if r["kickoff"]:
+                self.by_time[instant(r["kickoff"])].append(dict(r))
+
+    def person(self, provider, team, mid, day, row, peers):
+        stable = self.ids.get((provider,str(row.get("native"))),set())
+        name = norm(row["name"])
+        if stable:
+            if len(stable)!=1:
+                raise ValueError("ambiguous_id")
+            return next(iter(stable))
+        if not name or not isinstance(team,int):
+            raise ValueError("stable_id_needed")
+        # A same-match alias has no authority over future fixtures.
+        hits = {p for p,n,s in self.sides[team,mid] if n == name}
+        if not hits:
+            hits = {p for p in self.names[name] if managed(self.members.get((team,p),[]),day)}
+        if not hits:
+            hits = {p for p in self.names[name] if (team,p) in self.members
+                    and any(q==p for (c,m),rr in self.sides.items() if c==team for q,n,s in rr)}
+        if len(hits)==1 and len(row["name"].split())>1:
+            return next(iter(hits))
+        shirt = row["shirt"]
+        if shirt:
+            exact = {p for p,n,s in self.sides[team,mid] if s==shirt and
+                     (n==name or p in self.names[name])}
+            exact.update(p for p,n,s in peers if s==shirt and (p in self.names[name] or n==name))
+            if len(exact)==1:
+                return next(iter(exact))
+        raise ValueError("ambiguous_name" if hits else "identity")
+
+    def bind(self, f, scope):
+        db=self.db
+        provider,native=f["provider"],f["native"]
+        kick=instant(f["kickoff"])
+        day=kick.astimezone(MADRID).date().isoformat()
+        if not scope.start<=day<=scope.end or kick>scope.until or not f["final"]:
+            return
+        if len(f["names"])!=2 or not all(f["names"]) or not f["comp"]:
+            raise ValueError("fixture_fields")
+        names=list(map(canon,f["names"]))
+        if names[0]==names[1]:
+            raise ValueError("opponents")
+        comp=str(f["comp"])
+        national=f.get("national",False)
+        domain="NATIONAL" if national else "CLUB"
+        ids=f["ids"]
+        args=(provider,native,domain)
+        registered=one(db,"SELECT mid FROM wl_fixture WHERE source=? AND native=? AND domain=?",args)
+        known=one(db,"SELECT match_id FROM canonical_fixture_sources WHERE provider=? AND provider_match_id=? AND domain=?",args)
+        if known and registered and known!=registered:
+            raise ValueError("fixture_binding")
+        prior=known or registered
+        if national:
+            teams=[one(db,"SELECT team_key FROM football_team_provider_ids WHERE provider=? AND provider_team_id=? AND (valid_from IS NULL OR valid_from<=?) AND (end_exclusive IS NULL OR end_exclusive>?)",(provider,t,day,day)) for t in ids]
+            if len(teams)!=2 or not all(teams) or teams[0]==teams[1]:
+                raise ValueError("national_team_id")
+            prior=prior or one(db,"SELECT match_id FROM international_match_provider_ids WHERE provider=? AND provider_match_id=?",(provider,native))
+            options=[r for r in db.execute("SELECT * FROM international_matches WHERE home_team_key=? AND away_team_key=?",teams)
+                     if instant(r["kickoff_utc"])==kick or r["match_id"]==prior]
+            if len(options)>1:
+                raise ValueError("national_duplicate")
+            if options:
+                t=options[0]
+                if instant(t["kickoff_utc"])!=kick or str(t["competition_key"])!=comp or score(t["score"]) and score(f["score"]) and score(t["score"])!=score(f["score"]):
+                    raise ValueError("national_dispute")
+                mid=t["match_id"]
+            elif prior:
+                raise ValueError("national_order")
+            else:
+                if not any(managed(sp,day) for (c,p),sp in self.members.items()
+                           if any(p in self.ids["FotMob",r["native"]] for side in f["sides"] for r in side)):
+                    return
+                mid="nt_w_"+key(teams,comp,kick.isoformat())[:28]
+                db.execute("INSERT INTO international_matches VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   (mid,*teams,kick.isoformat(),day,comp,None,"COMPLETED",score(f["score"]),
+                    f["duration"],"UNKNOWN","PROVIDER_IDS",dump({"competition":f["label"]})))
+        else:
+            teams=[self.clubs.get(n) for n in names]
+            if provider=="FotMob":
+                for i,t in enumerate(ids):
+                    cid=int(t)
+                    if teams[i] and teams[i]!=cid:
+                        raise ValueError("club_id")
+                    if cid in self.clubs.values():
+                        teams[i]=cid
+            if not any(teams):
+                return
+            if comp not in set(map(str,COMP.values())) and not prior:
+                raise ValueError("competition")
+            here=[r for r in self.by_time[kick] if set(teams).intersection(
+                {r["home_id"],r["away_id"]}-{None})]
+            options=[]
+            for r in here:
+                meta=json.loads(r["metadata_json"] or "{}")
+                if comp!=str(r["competition_id"]):
+                    continue
+                ok=True
+                for i,k in enumerate(("home","away")):
+                    if teams[i]:
+                        ok &= r[k+"_id"]==teams[i]
+                    elif canon(meta.get(k+"_team") or "")!=names[i]:
+                        team_id=one(db,"SELECT "+k+"_key FROM canonical_fixtures WHERE match_id=?",(r["match_id"],))
+                        alias=one(db,"SELECT entity_id FROM canonical_entity_aliases WHERE kind='TEAM' AND provider=? AND alias=?",(provider,f["names"][i]))
+                        if not (team_id and team_id==alias or r["match_id"]==prior):
+                            ok=False
+                if ok:
+                    options.append(r)
+            if len(options)>1 or (prior or here) and not options:
+                raise ValueError("order_or_kickoff")
+            if options:
+                r=options[0]
+                mid=r["match_id"]
+                if score(r["result"]) and score(f["score"]) and score(r["result"])!=score(f["score"]):
+                    raise ValueError("score")
+                day=r["local_date"]
+            else:
+                if not ids and not all(teams):
+                    raise ValueError("directory_ids")
+                if not score(f["score"]):
+                    raise ValueError("final_score")
+                period=one(db,"SELECT period_id FROM periods WHERE start_date<=? AND end_exclusive>?",(day,day))
+                if not period:
+                    raise ValueError("period")
+                for rows in self.by_time.values():
+                    for r in rows:
+                        if r["local_date"]==day and set(teams).intersection({r["home_id"],r["away_id"]}-{None}):
+                            raise ValueError("schedule_change")
+                mid="fx_w_"+key(comp,names,kick.isoformat())[:28]
+                meta=dict(home_team=names[0],away_team=names[1],competition=f["label"],
+                          source_evidence=[f["source"]],duration_minutes=f["duration"])
+                db.execute("INSERT OR IGNORE INTO competitions(competition_id,name) VALUES(?,?)",(f["comp"],f["label"]))
+                db.execute("INSERT INTO matches VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                           (mid,*teams,kick.isoformat(),day,period,f["comp"],score(f["score"]),None,
+                            scope.stamp,None,kick.isoformat(),"COMPLETED",dump(meta)))
+                self.by_time[kick].append(dict(db.execute("SELECT * FROM matches WHERE match_id=?",(mid,)).fetchone()))
+        if prior and prior!=mid:
+            raise ValueError("source_overlap")
+        db.execute("INSERT OR IGNORE INTO wl_fixture VALUES(?,?,?,?,?)",
+                   (provider,native,mid,domain,f["claim"]))
+        return domain,mid,teams,day
+
+
+def decide(rows):
+    states = {r["state"] for r in rows if r["state"]}
+    if len(states)>1:
+        if states-{START,SUB,"APPEARED"} or START in states and SUB in states:
+            raise ValueError("participation")
+        states.discard("APPEARED")
+    if not states:
+        raise ValueError("unconfirmed_bench")
+    state=states.pop()
+    reports={r["reported"] for r in rows if r["reported"] is not None}
+    derived={r["derived"] for r in rows if r["derived"] is not None and not r["issues"]}
+    if any(type(n) not in (int,float) or not 0<=n<=130 for n in reports):
+        raise ValueError("minutes_range")
+    if len(reports)==1 and not any(abs(v-next(iter(reports)))>=5 for v in derived):
+        return state,reports.pop(),"reported"
+    if not reports and len(derived)==1 and not any(r["issues"] for r in rows):
+        return state,derived.pop(),"interval"
+    return state,None,"disputed" if reports or derived else "unknown"

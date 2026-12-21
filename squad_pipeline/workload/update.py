@@ -1,0 +1,235 @@
+"""The same per-claim writer handles archive replay, catch-up and daily updates."""
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+import hashlib
+import json
+import re
+import sqlite3
+from urllib.parse import urlsplit
+
+from . import ENGINE, MADRID, instant, dump, one, key
+from . import sources as src
+from .membership import roster, managed, observe
+from .resolve import Registry, decide
+from .repository import DDL, group, record, apply
+
+
+@dataclass
+class RunScope:
+    mode: str
+    start: str
+    until: datetime
+    parent: str
+    run: str
+
+    @property
+    def stamp(self):
+        return self.until.isoformat()
+
+    @property
+    def end(self):
+        return self.until.astimezone(MADRID).date().isoformat()
+
+
+def snapshot(db):
+    return {dump([domain,m,str(t),str(p)]):[s,n] for domain,m,t,p,s,n in db.execute("""
+        SELECT 'CLUB',match_id,club_id,player_id,participation_status,minutes FROM player_match_minutes
+        UNION ALL SELECT 'NATIONAL',match_id,represented_team_key,player_id,participation_status,minutes
+        FROM international_appearances""")}
+
+
+def difference(old,new):
+    return dict(added={k:new[k] for k in sorted(new.keys()-old.keys())},
+                revised={k:[old[k],new[k]] for k in sorted(old.keys()&new.keys()) if old[k]!=new[k]},
+                disappeared=sorted(old.keys()-new.keys()))
+
+
+def run(scope, db, evidence, clock):
+    db.row_factory=sqlite3.Row
+    db.execute("PRAGMA foreign_keys=ON")
+    db.executescript(DDL)
+    token=(scope.parent,scope.run,scope.mode)
+    prior=one(db,"SELECT result FROM wl_phase WHERE parent=? AND run=? AND phase=?",token)
+    if prior:
+        return json.loads(prior)
+    until=scope.end
+    before=snapshot(db)
+    seen=set()
+    failures=Counter()
+    catalog={}
+    observations=[]
+    profiles={}
+    touched=set()
+    checks=Counter()
+    changes=Counter()
+
+    def gap(kind,subject,reason,dep):
+        uid=key(kind,subject)
+        seen.add(uid)
+        failures[kind+":"+reason]+=1
+        db.execute("""INSERT INTO wl_gap VALUES(?,?,?,?,?,?,?,'OPEN',1,?)
+           ON CONFLICT(id) DO UPDATE SET reason=excluded.reason,dependency=excluded.dependency,
+           last_seen=excluded.last_seen,state='OPEN',attempts=wl_gap.attempts+1
+           WHERE wl_gap.dependency<>excluded.dependency OR wl_gap.state<>'OPEN'""",
+           (uid,kind,dump(subject),reason,key(dep,ENGINE),scope.stamp,scope.stamp,
+            "resolve "+kind+" from new evidence"))
+
+    def retain(rec, f, loc):
+        if not f:
+            return
+        f["source"]=rec
+        f["claim"]=record(db,rec,loc,f)
+        observations.append(f)
+
+    def inputs(items):
+        for meta,b in items:
+            url=meta["url"]
+            digest=hashlib.sha256(b).hexdigest()
+            if digest!=meta["sha256"]:
+                raise RuntimeError("SOURCE_DIGEST")
+            acquired=meta.get("response_timestamp") or meta.get("acquired_at") or meta.get("observed_at")
+            rid=key(url,digest,acquired)
+            if rid in touched:
+                continue
+            touched.add(rid)
+            rec=dict(id=rid,url=url,sha256=digest,acquired_at=acquired)
+            db.execute("INSERT OR IGNORE INTO wl_response VALUES(?,?,?,?,?,?)",
+                       (rid,url,digest,acquired,meta.get("asset"),ENGINE))
+            raw=b.decode("utf8","replace")
+            host=urlsplit(url).hostname
+            try:
+                if host=="www.skysports.com" and "scores-fixtures" in url:
+                    for m in re.findall(r'data-state="([^"<>]*&quot;matchURL&quot;[^"<>]*)"',raw):
+                        try:
+                            j=json.loads(src.html.unescape(m))
+                            head,last=j["matchURL"].rsplit("/",1)
+                            dest="https://www.skysports.com"+head+"/teams/"+last
+                            catalog[dest]=[str(j["teams"][i]["id"]) for i in ("home","away")]
+                        except (ValueError,TypeError,KeyError):
+                            continue
+                elif host=="www.skysports.com" and "/teams/" in url:
+                    retain(rec,src.sky(raw,url,catalog),"team-lineup")
+                elif host=="torlytics.de" and "/spiel/" in url:
+                    retain(rec,src.tor(raw,url),"lineup-col")
+                elif host=="www.fotmob.com" and "/matches/" in url:
+                    retain(rec,src.fot(raw,url),"content.lineup")
+                elif host=="www.fotmob.com" and "/players/" in url:
+                    d=src.payload(raw)
+                    native=str(d["id"])
+                    if urlsplit(url).path.split("/")[2]!=native:
+                        raise ValueError("profile_id")
+                    if native not in profiles or (acquired or "")>(profiles[native][0]["acquired_at"] or ""):
+                        profiles[native]=(rec,d)
+                    recent=(d.get("recentMatches") or [])+((d.get("initialMatchesPage") or {}).get("matches") or [])
+                    for i,m in enumerate(recent):
+                        try:
+                            day=m["matchDate"]["utcTime"][:10]
+                            if scope.start<=day<=until:
+                                retain(rec,src.personal(d,m),"history/"+str(i))
+                        except (KeyError,ValueError,TypeError,AttributeError):
+                            gap("row",[url,i],"invalid",digest)
+                checks[host]+=1
+            except (ValueError,TypeError,KeyError,StopIteration,AttributeError,IndexError) as exc:
+                gap("source",url,str(exc)[:70] or type(exc).__name__,digest)
+            if len(touched)%25==0:
+                db.commit()
+        db.commit()
+
+    inputs(evidence)
+    stop=(scope.until.astimezone(MADRID).date()+timedelta(days=1)).isoformat()
+    members=roster(db,scope.start,stop)
+    reg=Registry(db,members)
+    for native,(rec,d) in profiles.items():
+        pids=reg.ids["FotMob",native]
+        if len(pids)!=1:
+            gap("profile",native,"binding",rec["id"])
+            continue
+        pid=next(iter(pids))
+        day=(rec.get("acquired_at") or "")[:10]
+        if not day or day>until:
+            continue
+        primary=d.get("primaryTeam") or {}
+        for t in (d.get("careerHistory") or {}).get("careerItems",{}).get("senior",{}).get("teamEntries",[]):
+            cid=t.get("teamId")
+            if (cid in reg.clubs.values() and str(t.get("participantId"))==native and
+                t.get("active") is True and not t.get("hasUncertainData") and t.get("teamGender")=="male"
+                and str(primary.get("teamId") or primary.get("id"))==str(cid)
+                and not t.get("endDate") and (t.get("startDate") or "")[:10]<=day):
+                if not observe(db,cid,pid,day,rec):
+                    gap("management",[cid,pid],"return_or_youth",rec["id"])
+    reg.members=roster(db,scope.start,stop)
+    db.commit()
+    batches=defaultdict(list)
+    bindings={}
+    for f in sorted(observations,key=lambda f:(bool(f.get("personal")),not f["ids"],f["provider"]!="Sky")):
+        if f["provider"]=="Sky":
+            f["ids"]=catalog.get(f["source"]["url"],[])
+        try:
+            with group(db):
+                bound=reg.bind(f,scope)
+            if bound:
+                domain,mid,teams,day=bound
+                batches[domain,mid,day].append((f,teams))
+                bindings[f["source"]["url"],f["native"]]=mid
+        except (ValueError,TypeError,KeyError) as exc:
+            gap("fixture",[f["provider"],f["native"]],str(exc),f["claim"])
+    db.commit()
+    for (domain,mid,day),batch in sorted(batches.items()):
+        anchors=defaultdict(list)
+        people=defaultdict(list)
+        for f,teams in batch:
+            for team,side in zip(teams,f["sides"]):
+                if team:
+                    for r in side:
+                        ids=reg.ids.get((f["provider"],r["native"]),set())
+                        if len(ids)==1:
+                            anchors[team].append((next(iter(ids)),src.norm(r["name"]),r["shirt"]))
+        for f,teams in batch:
+            for team,side in zip(teams,f["sides"]):
+                if not team:
+                    continue
+                for i,r in enumerate(side):
+                    try:
+                        pid=reg.person(f["provider"],team,mid,day,r,anchors[team])
+                    except ValueError as exc:
+                        gap("actor",[mid,team,f["provider"],r["name"],r["shirt"]],str(exc),f["claim"])
+                        continue
+                    if domain=="NATIONAL" and not any(p==pid and managed(sp,day) for (c,p),sp in reg.members.items()):
+                        gap("management",[mid,pid],"match_day",f["claim"])
+                        continue
+                    people[pid].append((team,f,r,i))
+        for pid,items in people.items():
+            team=items[0][0]
+            claims=sorted({x[1]["claim"] for x in items})
+            try:
+                if any(x[0]!=team for x in items) or len(claims)<len(items):
+                    raise ValueError("duplicate_or_opponent")
+                rows=[x[2] for x in items]
+                state,n,method=decide(rows)
+                with group(db):
+                    state_change=apply(db,domain,mid,team,pid,state,n,method,claims,day,scope.stamp)
+                changes[domain+"_"+state_change]+=1
+                if n is None:
+                    gap("minutes",[mid,team,pid],method,claims)
+                else:
+                    db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=? AND state='OPEN'",
+                               (key("minutes",[mid,team,pid]),))
+                if any(r["issues"] for r in rows):
+                    gap("timeline",[mid,team,pid],",".join(sorted({i for r in rows for i in r["issues"]})),claims)
+            except (ValueError,sqlite3.IntegrityError) as exc:
+                gap("player",[mid,team,pid],str(exc),claims)
+        db.execute("INSERT OR IGNORE INTO wl_progress VALUES(?,?,?)",
+                   (key(ENGINE,mid,sorted(f["claim"] for f,_ in batch)),scope.stamp,dump([domain,mid])))
+        db.commit()
+    after=snapshot(db)
+    diff=difference(before,after)
+    if diff["disappeared"]:
+        raise RuntimeError("fact_loss")
+    result=dict(engine=ENGINE,phase=scope.mode,run=scope.run,parent=scope.parent,
+                start=scope.start,until=scope.stamp,finished=clock().isoformat(),
+                observed=len(touched),profiles=len(profiles),sources=dict(checks),
+                failures=dict(failures),changes=dict(changes),delta=diff)
+    db.execute("INSERT INTO wl_phase VALUES(?,?,?,?)",(*token,dump(result)))
+    db.commit()
+    return result

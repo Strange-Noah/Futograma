@@ -1,0 +1,229 @@
+"""Extract claims, never decide whether a sheet or a database is complete."""
+import html
+import json
+import re
+from collections import Counter
+from urllib.parse import urlsplit
+
+from ..live_parse import Tree, canon, uk_datetime, sky_competition
+from ..six_player_extract import take, text, players, clock
+from ..competition_identity import COMP
+from ..international_discovery import payload, level
+from ..multi_source_dataset import norm
+
+START, SUB, UNUSED = "STARTER", "SUBSTITUTE_USED", "UNUSED_SUBSTITUTE"
+RED = {"red", "second-yellow", "yellow-red", "red-card", "yellow-red-card"}
+
+
+def actor(name, shirt, role, native=None, minutes=None, state=None):
+    return dict(name=name, shirt=str(shirt or ""), role=role, native=native,
+                state=state or (START if role == "starters" else None),
+                reported=minutes, derived=None, issues=[], events=[])
+
+
+def times(rows, duration, *, authorized=False):
+    """A pair with inconsistent clocks invalidates only dependent intervals."""
+    ins, outs = Counter(), Counter()
+    incoming = []
+    for r in rows:
+        for action, t in r["events"]:
+            if action == "in":
+                ins[t] += 1
+                incoming.append((t or -1, r))
+            if action == "out":
+                outs[t] += 1
+    bad = {t for t in ins.keys() | outs.keys() if ins[t] != outs[t]}
+    extra = sorted(t for t, _ in incoming)[5:] if not authorized else []
+    for r in rows:
+        start = [t for a,t in r["events"] if a == "in"]
+        end = [t for a,t in r["events"] if a in ("out", "red")]
+        if start and r["role"] == "bench":
+            r["state"] = SUB
+        if (len(start) > 1 or len(end) > 1 or start and r["role"] == "starters"
+                or end and not r["state"]):
+            r["issues"].append("sequence")
+        for a,t in r["events"]:
+            if t is None or a != "red" and t in bad or t is not None and duration and t > duration:
+                r["issues"].append("clock")
+            if a != "red" and t in extra:
+                r["issues"].append("authorization")
+        if not duration or r["issues"] or not r["state"]:
+            continue
+        a = start[0] if start else 0
+        b = end[0] if end else duration
+        if a <= b:
+            r["derived"] = b-a
+        else:
+            r["issues"].append("negative")
+
+
+def minute(value):
+    c = clock(value)
+    if c:
+        return 45 if c["base"] == 46 and not c["added"] else c["base"]
+
+
+def sky(raw, url, catalog):
+    tree = Tree(raw).root
+    h = tree.one("sdc-site-match-header")
+    label = h.one("sdc-site-match-header__detail-fixture").txt()
+    names = [x.txt() for x in h.all("sdc-site-match-header__team-name-block-target")]
+    score = [x.txt() for x in h.all("sdc-site-match-header__team-score-block")]
+    final = h.attrs.get("data-status") == "4"
+    duration = 90 if final and "Extra Time" not in label else None
+    when = uk_datetime(h.one("sdc-site-match-header__detail-time").txt())
+    competition = sky_competition(label)
+    sides = [[], []]
+    for col in tree.all("sdc-site-team-lineup__col"):
+        title = canon(col.one("sdc-site-team-lineup__team-name").txt())
+        choices = [i for i,n in enumerate(names) if canon(n) == title]
+        if len(choices) != 1 or choices[0] > 1:
+            continue
+        rows = sides[choices[0]]
+        for group in col.all("sdc-site-team-lineup__players"):
+            role = "bench" if "players--subs" in group.attrs.get("class","") else "starters"
+            numbers = group.all("sdc-site-team-lineup__player-number")
+            people = group.all("sdc-site-team-lineup__player-name")
+            for i, node in enumerate(people):
+                shirt = numbers[i].txt() if len(numbers) == len(people) else ""
+                name = " ".join((node.one("sdc-site-team-lineup__player-initial").attrs.get("title",""),
+                                 node.one("sdc-site-team-lineup__player-surname").txt())).strip()
+                r = actor(name, shirt, role)
+                for e in node.all("sdc-site-team-lineup__event"):
+                    icon = e.one("sdc-site-team-lineup__item-event-icon")
+                    marks = re.findall(r"icon--([\w-]+)", icon.attrs.get("class",""))
+                    if len(marks) != 1:
+                        r["issues"].append("untyped")
+                        continue
+                    typ = marks[0]
+                    kind = "red" if typ in RED else {"sub-on":"in", "sub-off":"out"}.get(typ)
+                    if kind:
+                        r["events"].append((kind, minute(e.one("sdc-site-team-lineup__event_time").txt())))
+                rows.append(r)
+        times(rows, duration)
+    return dict(provider="Sky", native=url.rsplit("/",1)[-1], names=names,
+                ids=catalog.get(url, []), comp=COMP.get(competition), label=competition,
+                kickoff=when, score="-".join(score), final=final, duration=duration, sides=sides)
+
+
+def tor(raw, url):
+    event = next(e for e in (json.loads(s) for s in re.findall(
+        r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>',raw,re.S))
+                 if isinstance(e,dict) and e.get("@type") == "SportsEvent")
+    names = [event[k+"Team"]["name"] for k in ("home","away")]
+    label = event.get("organizer",{}).get("name")
+    final = text(take(r'match-score__state">(.*?)</span>',raw)) == "Ende"
+    duration = 90 if final and not re.search(r"Verlängerung|nach Verl|120\s*\+",raw,re.I) else None
+    score = text(take(r'match-score__value">(.*?)</span>',raw))
+    stats = {}
+    for tab in re.findall(r'<table class="data-table werte-table">(.*?)</table>',raw,re.S):
+        for tr in re.findall(r"<tr>(.*?)</tr>",tab,re.S):
+            n = text(take(r'<td class="num">(.*?)</td>',tr))
+            if n.isdigit():
+                stats[html.unescape(take(r'<a href="([^"]+)"',tr))] = int(n)
+    sides = [[],[]]
+    for side, body in re.findall(r'<div class="lineup-col lineup-col--(home|away)">(.*?)(?=<div class="lineup-col lineup-col--|\Z)',raw,re.S):
+        i = int(side == "away")
+        if canon(text(take(r'<h3 class="lineup-col__title">(.*?)<span',body))) != canon(names[i]):
+            continue
+        rows = sides[i]
+        for role,section in (("starters","lineup-section--xi"),("bench","lineup-list--bench")):
+            for p in players(take(r'<ol class="lineup-list '+section+r'">(.*?)</ol>', body)):
+                u = p["provider_player_url"]
+                rows.append(actor(p["name"],p["shirt"],role,u,stats.get(u)))
+        for ev in re.findall(r'<li class="event event--'+side+r'">(.*?)</li>',raw,re.S):
+            typ = take(r'event__icon--([a-z-]+)',ev)
+            u = html.unescape(take(r'event__name">.*?<a href="([^"]+)"',ev))
+            at = minute(text(take(r'event__minute">(.*?)</span>',ev)))
+            if typ == "sub":
+                name = text(take(r'event__sub-out">(.*?)</span>',ev)).replace("↓ raus:","")
+                hits = [r for r in rows if norm(r["name"]) == norm(name)]
+                for r in hits:
+                    r["events"].append(("out",at if len(hits)==1 else None))
+                for r in rows:
+                    if r["native"] == u:
+                        r["events"].append(("in",at))
+            if typ in RED:
+                for r in rows:
+                    if r["native"] == u:
+                        r["events"].append(("red",at))
+        times(rows,duration)
+    return dict(provider="Torlytics",native=url,names=names,ids=[],comp=COMP.get(label),
+                label=label,kickoff=event["startDate"],score=score,final=final,
+                duration=duration,sides=sides)
+
+
+def fot(raw, url):
+    d = payload(raw)
+    g, h, c = d["general"], d.get("header",{}), d["content"]
+    native = str(g["matchId"])
+    if urlsplit(url).fragment != native or g.get("gender") != "male":
+        raise ValueError("wrong_fixture")
+    teams = [g[k+"Team"] for k in ("home","away")]
+    ids = [str(t["id"]) for t in teams]
+    status = h.get("status") or {}
+    if h.get("teams") and [str(t["id"]) for t in h["teams"]] != ids:
+        raise ValueError("ordered_teams")
+    if status.get("utcTime") and status["utcTime"] != g["matchTimeUTCDate"]:
+        from . import instant
+        if instant(status["utcTime"]) != instant(g["matchTimeUTCDate"]):
+            raise ValueError("kickoff")
+    l = c.get("lineup") or {}
+    sides = [[],[]]
+    for i,k in enumerate(("homeTeam","awayTeam")):
+        side = l.get(k) or {}
+        if str(l.get("matchId")) != native or str(side.get("id")) != ids[i]:
+            continue
+        for section,role in (("starters","starters"),("subs","bench")):
+            for p in side.get(section) or []:
+                if not isinstance(p,dict):
+                    continue
+                pid = str(p.get("id") or "")
+                stat = (c.get("playerStats") or {}).get(pid) or {}
+                r = actor(p.get("name",""),p.get("shirtNumber"),role,pid)
+                if pid and str(stat.get("id")) == pid and str(stat.get("teamId")) == ids[i]:
+                    vals = {v["stat"].get("value") for group in stat.get("stats") or []
+                            for v in (group.get("stats") or {}).values() if v.get("key") ==
+                            "minutes_played" and v.get("stat")}
+                    if len(vals)==1:
+                        r["reported"] = vals.pop()
+                    elif vals:
+                        r["issues"].append("stat_conflict")
+                if role == "bench" and isinstance(r["reported"],(int,float)) and r["reported"] > 0:
+                    r["state"] = SUB
+                sides[i].append(r)
+    code = (status.get("reason") or {}).get("short")
+    national = [g.get(k+"TeamIsNationalTeam") for k in ("home","away")]
+    return dict(provider="FotMob",native=native,ids=ids,names=[t["name"] for t in teams],
+                comp=g.get("parentLeagueId") or g.get("leagueId"), label=g.get("leagueName"),
+                score=status.get("scoreStr"),final=bool(g.get("finished") and status.get("finished")),
+                duration={"FT":90,"AET":120}.get(code),kickoff=g["matchTimeUTCDate"],
+                national=national==[True,True],sides=sides)
+
+
+def personal(d, m):
+    own, other = str(m["teamId"]), str(m["opponentTeamId"])
+    national = (d.get("careerHistory") or {}).get("careerItems",{}).get("national team",{})
+    nt = any(str(t.get("participantId"))==str(d["id"]) and str(t.get("teamId"))==own
+             for t in national.get("teamEntries",[]))
+    if type(m.get("isHomeTeam")) is not bool or own == other:
+        raise ValueError("team")
+    i = int(not m["isHomeTeam"])
+    played, bench = m.get("playedInMatch"), m.get("onBench")
+    n = m.get("minutesPlayed")
+    state = "APPEARED" if played is True else UNUSED if played is False and bench is True and n==0 else None
+    if state is None:
+        return
+    p = actor(d.get("name",""),None,"unknown",str(d["id"]),n,state)
+    sides = [[],[]]
+    sides[i].append(p)
+    names, ids = [m["teamName"],m["opponentTeamName"]], [own,other]
+    if i:
+        names.reverse()
+        ids.reverse()
+    score = [m.get("homeScore"),m.get("awayScore")]
+    if not all(type(s) is int and s>=0 for s in score):
+        return
+    return dict(provider="FotMob",native=str(m["id"]),ids=ids,names=names,comp=m["leagueId"],
+                label=m["leagueName"],score="-".join(map(str,score)),final=True,duration=None,
+                kickoff=m["matchDate"]["utcTime"],national=nt,sides=sides,personal=True)

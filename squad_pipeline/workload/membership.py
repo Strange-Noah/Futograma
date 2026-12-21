@@ -1,0 +1,77 @@
+"""Intersect verified event boundaries with a period. Never infer a departure."""
+import json
+from collections import defaultdict
+
+from . import dump, key, one, ENGINE
+
+IN = {"FIRST_TEAM", "FIRST_TEAM_INJURED", "LOAN_IN", "CLUB_MANAGED_DEVELOPMENT"}
+OUT = {"LOAN_OUT", "TRANSFERRED_OUT", "MANAGEMENT_ENDED"}
+
+
+def intervals(rows, start, stop):
+    changes = sorted({start, stop} | {x for r in rows for x in
+                     (r["effective_from"] or r["observed_on"], r["end_exclusive"])
+                     if x and start < x < stop})
+    spans = []
+    for a, b in zip(changes, changes[1:]):
+        prior = [r for r in rows if (r["effective_from"] or r["observed_on"]) <= a]
+        left = max((r["effective_from"] or r["observed_on"] for r in prior
+                    if r["status"] in OUT), default=None)
+        if left and not any(r["status"] in IN and r["date_precision"] in
+                            ("EXPLICIT_RETURN_DAY", "EXPLICIT_SIGNING_DAY") and
+                            (r["effective_from"] or r["observed_on"]) > left for r in prior):
+            continue
+        positive = [r for r in prior if r["status"] in IN and
+                    (not left or (r["effective_from"] or r["observed_on"]) > left)
+                    and (not r["end_exclusive"] or r["end_exclusive"] > a)]
+        if not positive:
+            continue
+        event = max(positive, key=lambda r: (r["effective_from"] or r["observed_on"],
+                                            r["observed_on"], r["event_id"]))
+        if spans and spans[-1]["end"] == a and spans[-1]["status"] == event["status"]:
+            spans[-1].update(end=b, last_observed=event["observed_on"])
+        else:
+            spans.append(dict(start=a, end=b, status=event["status"],
+                              observed=event["observed_on"], last_observed=event["observed_on"],
+                              precision=event["date_precision"], event=event["event_id"]))
+    return spans
+
+
+def roster(db, start, stop):
+    events = defaultdict(list)
+    for row in db.execute("SELECT * FROM club_management_events WHERE verification_status='VERIFIED'"):
+        events[row["club_id"], row["player_id"]].append(row)
+    for row in db.execute("SELECT club_id,player_id FROM roster_cohort_current UNION SELECT club_id,player_id FROM player_match_minutes"):
+        events.setdefault(tuple(row), [])
+    return {k: intervals(rows, start, stop) for k, rows in events.items()}
+
+
+def managed(spans, day):
+    return any(s["start"] <= day < s["end"] for s in spans)
+
+
+def observe(db, cid, pid, day, source):
+    # Apply a dated squad assertion only for a verified first team identity.
+    from ..managed_roster import decision
+    current = decision(db, cid, pid, day)
+    if current["state"] == "EXCLUDED" or current["status"] == "RETURN_UNVERIFIED":
+        return False
+    if current["included"]:
+        return True
+    if one(db, "SELECT cohort FROM roster_cohort_current WHERE club_id=? AND player_id=?",
+           (cid, pid)) == "YOUTH":
+        return False
+    db.execute("INSERT OR IGNORE INTO club_management_events VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+               (key(cid, pid, day, source), cid, pid, "FIRST_TEAM", None, None, day,
+                "VERIFIED", "OBSERVED_SNAPSHOT", dump([source]), ENGINE))
+    return True
+
+
+def priority(db, first, last):
+    ranks = {}
+    for c, p, starts, load in db.execute("""
+          SELECT club_id,player_id,sum(participation_status='STARTER'),sum(minutes)
+          FROM player_match_minutes JOIN matches USING(match_id)
+          WHERE local_date BETWEEN ? AND ? GROUP BY club_id,player_id""", (first, last)):
+        ranks[c,p] = (starts, load or 0)
+    return ranks
