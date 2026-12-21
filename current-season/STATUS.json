@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-21T23:19:49+08:00",
+  "updated_at": "2026-12-22T01:43:24+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261221-002",
   "next_task": "CUR-20261221-002",
@@ -215,16 +215,16 @@
       "instruction_commit": "b97b2cdce47e3fa88e290a5fbb2ce59d2b06d3a7",
       "status": "CHECKPOINT",
       "supersedes": "CUR-20261221-001",
-      "latest_receipt": "receipts/CUR-20261221-002-v1-002.md",
+      "latest_receipt": "receipts/CUR-20261221-002-v1-003.md",
       "decision": "decisions/20261221-player-workload-architecture.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "核对真实差集、重复运行和网站构建，逐项解除发布阻塞。"
+      "next_action": "读取同版验证的阶段差集及逐键对照，核实是否满足受控交付条件。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261221-002-v1-002.md",
+  "latest_receipt": "receipts/CUR-20261221-002-v1-003.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
