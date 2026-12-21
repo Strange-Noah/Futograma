@@ -7,6 +7,7 @@ from datetime import datetime
 from ops.cloud import historical_national as nt
 from ops.cloud.historical_squad_material import SKY
 from squad_pipeline.cloud.quality import sha
+from squad_pipeline.core import ROOT
 from squad_pipeline.identity_sources import next_data
 from squad_pipeline.international_parse import nominal, clock
 from squad_pipeline.international_store import digest, evidence, put_appearance, encoded
@@ -68,7 +69,7 @@ def promote(db, mid, pid, team, day, role, minutes, proof):
                  verification_status='VERIFIED_PROVIDER_RECORD', evidence_scope=scope,
                  minutes_precision='DERIVED_CLOCK', revision=1,
                  metadata_json=encoded(dict(source=proof, policy='workload-v1')))
-    native = 'sky-name:'+team+':'+canon(proof['label']).replace(' ', '')
+    native = proof.get('player_key') or 'sky-name:'+team+':'+canon(proof['label']).replace(' ', '')
     result = verify_participation(db, mid, dict(claim, provider_player_id=native), proof, day, 'BACKFILL')
     require(result['decision'] == 'ACCEPT', 'PARTICIPATION_REVIEW')
     eid = evidence(db, proof, scope, 'RAW_RESPONSE_VERIFIED')
@@ -194,18 +195,222 @@ def club_detail(raw, native):
     require(str(g['matchId']) == native, 'NATIVE_ID')
     content = data.get('content') or {}
     lineup = content.get('lineup') or {}
+    stats = content.get('playerStats') or {}
     people = []
-    for side in ('homeTeam', 'awayTeam'):
+    for side in ('homeTeam','awayTeam'):
         team = lineup.get(side) or {}
-        for kind in ('starters', 'subs', 'bench'):
-            for p in team.get(kind) or []:
-                if not isinstance(p, dict):
+        same = (str(lineup.get('matchId')) == native and team.get('id') is not None
+                and str(team['id']) == str((g.get(side) or {}).get('id')))
+        for group in ('starters','subs','bench'):
+            for i,p in enumerate(team.get(group) or []):
+                if not isinstance(p,dict):
                     continue
-                val = (p.get('performance') or {}).get('minutesPlayed', p.get('minutesPlayed'))
-                people.append(dict(side=side, native=str(p.get('id') or ''), name=p.get('name'),
-                                   group=kind, minutes=val if type(val) is int and 0 <= val <= 120 else None,
-                                   events=p.get('events')))
-    return dict(native=native, general=g, players=people, fields=list(lineup))
+                pid = str(p.get('id') or '')
+                row = dict(side=side,native=pid,name=p.get('name'),group=group,club=team.get('id'),
+                           path=side+'.'+group+'['+str(i)+']',minutes=None,
+                           role='STARTER' if group=='starters' else 'LISTED',state='OBSERVED')
+                people.append(row)
+                if not same or not pid.isdigit() or int(pid)<=0:
+                    row.update(state='IDENTITY_REVIEW')
+                    continue
+                try:
+                    stat = stats.get(pid)
+                    if any(e.get('type')=='subIn' for e in (p.get('performance') or {}).get('substitutionEvents') or []):
+                        if group!='starters':
+                            row.update(role='SUBSTITUTE_USED')
+                    if not stat:
+                        continue
+                    require(str(stat['id'])==pid and str(stat['teamId'])==str(team['id']),'STAT_ID')
+                    values = {v['stat']['value'] for block in stat.get('stats') or []
+                              for v in (block.get('stats') or {}).values()
+                              if v.get('key')=='minutes_played' and 'value' in (v.get('stat') or {})}
+                    if not values:
+                        continue
+                    require(len(values)==1,'MINUTE_CONFLICT')
+                    val, = values
+                    require(type(val) in (int,float) and 0<=val<=120 and int(val)==val,'MINUTES')
+                    if val>0 and group!='starters':
+                        row.update(role='SUBSTITUTE_USED')
+                    row.update(minutes=int(val),state='EXACT_STAT')
+                except (ValueError,TypeError,KeyError,AttributeError) as exc:
+                    row.update(state='REVIEW:'+str(exc)[:60])
+    return dict(native=native, general=g, header=data.get("header") or {}, players=people, fields=list(lineup))
+
+
+def club_evidence(db, row, names):
+    general = row['general']
+    target = {int(u.split(':')[0]) for u in row['units']}
+    day = nt.madrid(general['matchTimeUTCDate'])
+    counts = Counter(p['native'] for p in row['players'])
+    row.update(day=day,finished=general.get('finished'),linked=0,known=0)
+    for p in row['players']:
+        if not str(p.get('club')).isdigit() or int(p['club']) not in target:
+            continue
+        pid, name = p['native'],p.get('name')
+        if not pid.isdigit() or counts[pid]!=1 or not isinstance(name,str) or p['state']=='IDENTITY_REVIEW':
+            continue
+        candidate = names.get(identity(name),set())
+        p['candidates'] = sorted(map(str,candidate))
+        link = db.execute("SELECT player_id FROM verified_identity_links WHERE provider='FotMob' AND provider_player_id=?", (pid,)).fetchone()
+        if link and (not candidate or candidate=={link[0]}):
+            p.update(player=str(link[0]))
+            row['linked'] += 1
+            if p['minutes'] is not None and row['finished']:
+                row['known'] += p['minutes']
+
+
+def match_evidence(db,row,proof):
+    from squad_pipeline import canonical_fixture as cf
+    from squad_pipeline.quality_pipeline import process_fixture
+    from ops.cloud.coldstart_acceptance import persist_fixture_row
+    from squad_pipeline.six_club_validation import CLUBS
+    g = row['general']
+    header = row['header']
+    stamp = cf.instant(g['matchTimeUTCDate'])
+    require(g.get('finished') and header['status']['finished'] and g.get('gender') in (None,'male')
+            and stamp==cf.instant(header['status']['utcTime']), 'RESULT_REVIEW')
+    require(row['directories'] and row['day']==g['matchTimeUTCDate'][:10],'EDITION_REVIEW')
+    teams = []
+    for i,side in enumerate(('homeTeam','awayTeam')):
+        t = g[side]
+        name,tid = t['name'],int(t['id'])
+        detail = header['teams'][i]
+        require(str(detail['id'])==str(tid) and type(detail.get('score')) is int,'TEAM_OR_SCORE')
+        key = cf.resolve_entity(db,'TEAM','FotMob',provider_id=tid)
+        if not key:
+            if tid in CLUBS:
+                key = cf.legacy_team(db,name,tid,proof)
+            else:
+                key = 'fotmob-club:'+str(tid)
+                cf.entity(db,'TEAM',key,name)
+            cf.assert_alias(db,'TEAM','FotMob',name,key,proof,provider_id=tid)
+        teams.append(dict(id=key,name=name,native=tid,score=detail['score']))
+    home,away = teams
+    units = [u for u in row['units'] if int(u.split(':')[0]) in {t['native'] for t in teams}]
+    require(units and home['id']!=away['id'],'TRACKED_CLUB')
+    season,half = units[0].split(':')[1].split('-')
+    y = int(season[:4])
+    lo,hi = (f'{y}-07-01',f'{y+1}-01-01') if half=='H1' else (f'{y+1}-01-01',f'{y+1}-07-01')
+    require(lo<=row['day']<hi,'UNIT_DATE')
+    comp = str(g.get('parentLeagueId') or g['leagueId'])
+    require(comp==row['expected_competition'],'EDITION_COMPETITION')
+    cid = cf.resolve_entity(db,'COMPETITION','FotMob',provider_id=comp) or comp
+    entity = db.execute("SELECT name FROM canonical_entities WHERE kind='COMPETITION' AND entity_id=?",(cid,)).fetchone()
+    require(entity and entity[0],'COMPETITION_BINDING')
+    description = entity[0]
+    f = dict(match_id='club_fotmob_'+row['native'],provider='FotMob',provider_match_id=row['native'],
+             actual_provider_match_id=row['native'],competition_key=cid,competition_label=description,
+             season=season,kickoff_utc=g['matchTimeUTCDate'],home=dict(id=home['id'],name=home['name']),
+             away=dict(id=away['id'],name=away['name']),status='FINISHED',
+             home_score=home['score'],away_score=away['score'])
+    fields = {k:dict(value=v,sha256=proof['sha256'],url=proof['url'],state='VERIFIED',
+                    source_path='FotMob.general+header',directories=row['directories']) for k,v in f.items()}
+    output = process_fixture(db,f,dict(field_evidence=fields),row['day'],mode='BACKFILL')
+    require(output['decision']=='ACCEPT','FIXTURE_CONFLICT')
+    mid = output['match_id']
+    for u in units:
+        other = list(db.execute('''SELECT DISTINCT m.match_id FROM matches m JOIN player_match_minutes p USING(match_id)
+            WHERE m.local_date=? AND p.club_id=? AND m.match_id<>?''',(row['day'],int(u.split(':')[0]),mid)))
+        require(not other,'POSSIBLE_DUPLICATE')
+    discovery = dict(home=dict(name=home['name'],id=home['native']),away=dict(name=away['name'],id=away['native']),
+                     tournament=dict(name=description))
+    persist_fixture_row(db,dict(fixture=f,source=proof,discovery_row=discovery),mid)
+    return mid
+
+
+def promote_club(db,row,path):
+    from ops.cloud.coldstart_acceptance import apply_appearance
+    proof = dict(provider='FotMob',url=row['url'],sha256=row['sha256'],path=str(path.relative_to(ROOT)),
+                 size=path.stat().st_size)
+    mid = atomic(db,lambda:match_evidence(db,row,proof))
+    row['match'] = mid
+    for p in row['players']:
+        if not p.get('player') or p['state'].startswith('REVIEW'):
+            continue
+        cid,pid = int(p['club']),int(p['player'])
+        role = p['role']
+        if role=='LISTED':
+            continue
+        player = dict(name=p['name'],provider_key='fotmob:'+p['native'],provider_player_id=p['native'],
+                      role='starters' if role=='STARTER' else 'bench',participation_status=role,
+                      minutes=p['minutes'],reported_minutes=p['minutes'],source_path=p['path'])
+        try:
+            outcome = atomic(db,lambda:apply_appearance(db,cid,mid,player,proof,row['day'],'BACKFILL',
+                                                        canonical_player_id=pid,supplement_unknown=True))
+            p['formal'] = outcome['state']
+        except (ValueError,KeyError,TypeError,sqlite3.IntegrityError) as exc:
+            p['formal'] = 'REVIEW:'+str(exc)[:100]
+
+
+def eleven(raw):
+    """Keep player anchors even when other sections do not exist."""
+    segments = re.split(rb'(?is)<h[234]\b[^>]*>(.*?)</h[234]>',raw)
+    label = None
+    teams = defaultdict(lambda:defaultdict(list))
+    headings = []
+    for title,body in zip(segments[1::2],segments[2::2]):
+        name = nt.flatten(title).rstrip(':')
+        headings.append(name)
+        if name not in ('Starting lineup','Substitutions','Cards','On the bench'):
+            label = name
+            continue
+        for r in re.findall(rb'(?is)<tr\b[^>]*>(.*?)</tr>',body):
+            entries = []
+            for href,text in re.findall(rb'(?is)<a\b[^>]*href=["\x27]([^"\x27]*)["\x27][^>]*>(.*?)</a>',r):
+                hit = re.fullmatch(rb'(?:https://www\.11v11\.com)?/players/([a-z0-9-]+-\d+)/',href)
+                if hit:
+                    entries.append([nt.flatten(text),hit[1].decode()])
+            if entries:
+                teams[label or ''][name].append([nt.flatten(r),entries])
+    return dict(teams={k:dict(v) for k,v in teams.items()},headings=headings[:25])
+
+
+def appearances(db, row, data, names, affiliation, records):
+    item = row['item']
+    row['headings'] = data['headings']
+    for header,sections in data['teams'].items():
+        side = [i for i,t in enumerate(item['teams']) if canon(t)==canon(header)]
+        indices = {}
+        for group in ('Starting lineup','On the bench'):
+            for text,entries in sections.get(group,[]):
+                for name,native in entries:
+                    indices.setdefault(native,[]).append((name,group))
+        swaps = []
+        for text,entries in sections.get('Substitutions',[]):
+            if len(entries)!=2:
+                continue
+            (a,i),(b,j) = entries
+            hit = re.fullmatch(re.escape(a)+r'\s+for\s+'+re.escape(b)+r'\s+(\d{1,2})(?:\+\d+)?(?:[′\x27])?',text)
+            if hit and int(hit[1])<=90:
+                swaps.append((i,j,int(hit[1])))
+        counts = Counter(identity(name) for values in indices.values() for name,_ in values)
+        for native,values in indices.items():
+            name,group = values[0]
+            xi = group=='Starting lineup'
+            events = [['sub-off' if j==native else 'sub-on',dict(base=n)] for i,j,n in swaps if native in (i,j)]
+            role,mins = played(xi,events,90)
+            result = dict(match=row.get('match'),team=None,name=name,side=header,
+                          native=native,candidates=sorted(map(str,names.get(identity(name),()))),
+                          role=role,minutes=mins,events=events,sha256=row['sha256'],
+                          player=None,outcome='TEAM_LABEL',source='11v11')
+            records.append(result)
+            if len(side)!=1 or not row.get('match') or len(values)!=1:
+                continue
+            own,opponent = row['teams'][side[0]],row['teams'][1-side[0]]
+            p = bind(name,names,affiliation[own],affiliation[opponent],counts)
+            result.update(team=own,outcome='UNRESOLVED_IDENTITY')
+            if p is None:
+                continue
+            result.update(player=str(p),outcome='OBSERVED')
+            if role=='LISTED':
+                continue
+            proof = dict(provider='11v11',url=row['url'],sha256=row['sha256'],location='players/'+native,
+                         label=name,events=events,provider_match_id=row['url'].rstrip('/').split('-')[-1],
+                         player_key='11v11:'+native.split('-')[-1])
+            try:
+                result['outcome'] = atomic(db,lambda:promote(db,row['match'],p,own,row['day'],role,mins,proof))
+            except (ValueError,KeyError,TypeError,sqlite3.IntegrityError) as exc:
+                result['outcome'] = 'REVIEW:'+str(exc)[:100]
 
 
 def replay(db, baseline, refs, index, hints, zones, cache):
@@ -258,10 +463,11 @@ def replay(db, baseline, refs, index, hints, zones, cache):
     for item in baseline['club']:
         result = item['result']
         token = result.get('sha256')
-        row = dict(url=item['url'], units=result.get('units') or [item['unit']], sha256=token)
+        row = dict(url=item['url'],directories=[t for t in result.get('directories',[]) if t in paths and sha(paths[t])==t],
+                   expected_competition=item.get('competition'), units=result.get('units') or [item['unit']], sha256=token)
         clubs.append(row)
         try:
-            data = parse('club', token or '', lambda raw: club_detail(raw, item['url'].split('/')[-1]))
+            data = parse('club2', token or '', lambda raw: club_detail(raw, item['url'].split('/')[-1]))
             row.update(data, status='OBSERVED' if data['players'] else 'NO_LINEUP')
         except (ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
             row['status'] = str(exc)[:100]
@@ -276,6 +482,20 @@ def replay(db, baseline, refs, index, hints, zones, cache):
         UNION SELECT player_id,team_key FROM national_affiliation_events WHERE evidence_id IS NOT NULL
         AND verification_status LIKE 'VERIFIED%' '''):
         affiliation[team].add(p)
+    for row in clubs:
+        if row.get('players'):
+            try:
+                club_evidence(db,row,names)
+                promote_club(db,row,paths[row['sha256']])
+            except (ValueError,KeyError,TypeError,AttributeError,IndexError,sqlite3.IntegrityError) as exc:
+                row['review'] = str(exc)[:100]
+    for row in fixtures:
+        if row.get('sha256') and row['sha256'] in paths:
+            try:
+                data = parse('eleven',row['sha256'],eleven)
+                appearances(db,row,data,names,affiliation,observations)
+            except (ValueError,KeyError,TypeError,AttributeError,IndexError) as exc:
+                row['panel_review'] = str(exc)[:100]
     lookup = defaultdict(set)
     contexts = {}
     for r in db.execute('''SELECT m.*,h.display_name home,a.display_name away FROM international_matches m

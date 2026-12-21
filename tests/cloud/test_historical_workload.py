@@ -65,3 +65,28 @@ class Workload(unittest.TestCase):
             atomic(db,lambda:db.execute('INSERT INTO t VALUES(2),(1)'))
         self.assertEqual(db.execute('SELECT * FROM t').fetchall(),[(1,)])
         db.close()
+
+    def test_field_independence(self):
+        from ops.cloud.historical_workload.facts import club_detail
+        import json
+        stats = {'7':dict(id=7,teamId=9,stats=[dict(stats={'m':dict(key='minutes_played',stat={'value':62})})])}
+        own = dict(id=9,starters=[dict(id=7,name='One Name')],subs=[dict(id=11,name='Someone Else')])
+        raw = dict(general=dict(matchId=1,homeTeam=dict(id=9)),content=dict(playerStats=stats,
+                   lineup=dict(matchId=1,homeTeam=own,awayTeam=dict(id=5,starters=[]))))
+        def read():
+            obj = json.dumps(dict(props=dict(pageProps=raw)))
+            return club_detail(('<script id="__NEXT_DATA__">'+obj+'</script>').encode(),'1')['players'][0]
+        original = read()
+        self.assertEqual(original['minutes'],62)
+        del own['subs'],raw['content']['lineup']['awayTeam']
+        self.assertEqual(original,read())
+        stats['7']['teamId'] = 5
+        self.assertIsNone(read()['minutes'])
+        self.assertEqual(read()['role'],'STARTER')
+
+    def test_reschedule(self):
+        from ops.cloud.historical_workload.facts import sky_rows
+        ctx = dict(home='Alpha',away='Beta',kickoff_utc='2025-04-05T16:00:00Z')
+        panel = dict(teams=['Alpha','Beta'], start='2025-04-06T16:00:00Z')
+        with self.assertRaisesRegex(ValueError,'MOVED'):
+            sky_rows(None,panel,ctx,'','',{}, {}, [])

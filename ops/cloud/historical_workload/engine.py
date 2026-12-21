@@ -22,10 +22,11 @@ def read(path):
 def baseline(prior):
     d = prior['latest_delivery']
     unit = {x['match']:x['unit'] for x in d['fixture_admission']['review']}
+    comps = {x['match']:str(x.get('directory_check',{}).get('competition','')) for x in d['fixture_admission']['review']}
     return dict(database=prior['database_sha256'], directories=d['national_production']['directories'],
                 held=[r['url'] for r in d['national_production']['child_details']
                       if r.get('reason') == 'NO_FROZEN_TEAM_LINK'],
-                club=[dict(x,unit=unit[x['url']]) for x in d['catalogue_followup'] if x['url'] in unit],
+                club=[dict(x,unit=unit[x['url']],competition=comps[x['url']]) for x in d['catalogue_followup'] if x['url'] in unit],
                 missing=[[u,m] for u,x in d['graded_scope'].items() for m in x['missing']],
                 sky=d['national_replay']['sky']['review'])
 
@@ -89,6 +90,12 @@ def formal(db):
     return ({mid for mid, in db.execute('SELECT match_id FROM international_matches')},
             {(mid,str(p)):[t,r,v] for mid,p,t,r,v in db.execute('SELECT match_id,player_id,represented_team_key,'
                 'participation_status,minutes FROM international_appearances')})
+
+
+def club_formal(db):
+    return ({mid for mid, in db.execute('SELECT match_id FROM matches')},
+            {(mid,str(p)):[c,r,v] for mid,p,c,r,v in db.execute('SELECT match_id,player_id,club_id,'
+                'participation_status,minutes FROM player_match_minutes')})
 
 
 def delta(before, after):
@@ -171,6 +178,7 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
         cache = resume(db,'parse-v1')
         previous = resume(db,'views')
         before = formal(db)
+        club_before = club_formal(db)
         registrations = []
         proof = read(root/track['audit']['registration_source'])
         cohort = read(ROOT/proof['cohorts'])
@@ -182,9 +190,19 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
                     and ev.get('official_clubs')==[proof['unit'].split(':')[0]] and x['decision']['cohort']=='FIRST_TEAM'):
                 registrations.append([int(ev['official_clubs'][0]),int(pid),ev['effective_from'],
                                       ev['end_exclusive'],ev['source_sha256']])
+        from .collect import collect
+        history = collect(db,base,resume(db,'http'),refs,archive,work,prior,
+                          resume(db,'queue') or schedule(views(db,matrix,registrations,{})[0]))
+        persist(db,'http',history)
+        receipt('workload-acquired',calls=history['calls'],bytes=history['bytes'],waiting=history['waiting'])
         output = replay(db,base,refs,archive,hints,zones,cache)
         after = formal(db)
         diff = delta(before,after)
+        club_after = club_formal(db)
+        club_diff = delta(club_before,club_after)
+        diff['domains'] = dict(club=club_diff,national=dict(diff))
+        for key in ('minutes','facts','matches'):
+            diff[key] = diff[key]+club_diff[key]
         receipt('workload-evidence',matches=len(diff['matches']),facts=len(diff['facts']),parsed=len(cache))
         groups = samples(base,output,db)
         view,totals,dirty = views(db,matrix,registrations,previous)
@@ -196,7 +214,7 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
         persist(db,'partial',output)
         persist(db,'queue',queue)
         replay(db,base,refs,archive,hints,zones,resume(db,'parse-v1'))
-        require(formal(db)==after,'REPLAY_DRIFT')
+        require(formal(db)==after and club_formal(db)==club_after,'REPLAY_DRIFT')
         again,check,changed = views(db,matrix,registrations,resume(db,'views'))
         require(not changed and totals==check and digest(view)==digest(again) and
                 digest(schedule(again))==digest(queue),'CHECKPOINT_DRIFT')
@@ -204,10 +222,10 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
         schema = {t:[x[1] for x in db.execute('PRAGMA table_info('+t+')')] for t in
             ('squad_observations','validation_roster_membership','player_match_minutes','verified_identity_links','matches')}
     current = sha(candidate)
-    prefix = 'reports/historical/'+run+'/workload/'
+    prefix = 'historical-workload-'
     report = dict(mode='AUTONOMOUS',pipeline='historical_workload',modules=modules,
         status='VERIFIED_INCREMENT' if current!=initial else 'REPLAY_VERIFIED',source_ready=handoff['source_ready'],
-        accepted=len(frozen),phase='WORKLOAD',source_requests=0,ordinary_export='NOT_RUN',
+        accepted=len(frozen),phase='WORKLOAD',source_requests=history['calls'],waiting=history['waiting'],holds=history['holds'],ordinary_export='NOT_RUN',
         run='https://github.com/Strange-Noah/Futograma-data/actions/runs/'+run,input_sha256=initial,
         output_sha256=current,parent=parent,audit_followup=dict(rounds=0),batches=[],
         counts=dict(matches=len(diff['matches']),appearances=sum(x[0]=='ADD' for x in diff['facts']),
@@ -216,10 +234,11 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
         totals=totals,samples={k:len(v) for k,v in groups.items()},snapshot_check=frozen,
         reasons={k:dict(Counter(x.get('status') or x.get('outcome') for x in v)) for k,v in output.items()},
         replay='PASS',resume='PASS',schema=schema,folder=prefix)
-    files = dict(delta=diff,regression=groups,fixtures=output['fixtures'],panels=output['panels'],
+    files = dict(acquisition=history,delta=diff,regression=groups,fixtures=output['fixtures'],panels=output['panels'],
                  examples={k:list(v.values())[:2] for k,v in view.items()},dirty=dirty,queue=queue)
     for k,v in view.items():
         files[k.replace(':','-').replace('/','_')] = v
+    files['observations'] = output['observations']
     report['files'] = {k:digest(v) for k,v in files.items()}
     track['workload'] = dict(code=handoff['historical_execution']['code_commit'],database=current,
                              prefix=prefix,baseline=base['database'],modules=modules)

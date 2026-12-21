@@ -2153,7 +2153,7 @@ def run_delivery(request_path, entry_path, base_checkout):
         raise ValueError('UNKNOWN_WORKLOAD_PIPELINE')
     extra_records = {}
     if workload:
-        modules = {"__init__.py":"f0c0e39a26a00874d804af1cab47ae789cf87d548b44d1266e3d01ead55d5df7","facts.py":"a2a2b963718603bdff09b45d95b8db4ff8e93175c201c2381149aa910cc02296","view.py":"6a96b362a7ef650b748a9db870345fb617dfceaab8c29964bf53d0a37ecef12d","engine.py":"436a1882c57ef36e730c3db637869bf0c651ccd5dbd3e85f3195baa0f8c1502f"}
+        modules = {"__init__.py":"f0c0e39a26a00874d804af1cab47ae789cf87d548b44d1266e3d01ead55d5df7","facts.py":"b25f279dd10d2eb600ecc0f04930a0379cde2d0e6520bd8ff126a065be150289","view.py":"6a96b362a7ef650b748a9db870345fb617dfceaab8c29964bf53d0a37ecef12d","engine.py":"76a54e048e0cb5a5da450c39991c26060c807442f62cd5e960e64cd88149236d","collect.py":"b2b7bee56bbf9363fceb88103202b418eeb2b6d3f85f5070d9337e3204062cbf"}
         folder = Path(__file__).parent / 'historical_workload'
         if {p.name:sha(p) for p in folder.glob('*.py')} != modules:
             raise ValueError('WORKLOAD_BINDING')
