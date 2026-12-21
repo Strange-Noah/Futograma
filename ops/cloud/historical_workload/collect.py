@@ -38,6 +38,45 @@ def catalogue_tasks(db,matrix,queue):
     return {req.target_url:(req,items,urls[req.target_url]) for req,items in cat.gap_routes(diffs)},details,review
 
 
+def personal_targets(views,careers):
+    """Use explicit player history games to request a team sheet, even with no calendar entry."""
+    from ops.cloud.historical_national import madrid
+    from .view import plus
+    targets = defaultdict(list)
+    for unit,group in views.items():
+        for rank,x in enumerate(sorted(group.values(),key=lambda v:(-v['priority'],v['player']))):
+            p = x['player']
+            for spell in careers.get(p,[]):
+                for game in spell.get('games',[]):
+                    try:
+                        day = madrid(game['kickoff'])
+                    except (ValueError,TypeError,KeyError):
+                        continue
+                    if not (spell['lo']<=day<=spell['hi'] and any(a<=day<b and kind in ('FIRST_TEAM','UNKNOWN')
+                            for a,b,kind,*_ in x['periods'])):
+                        continue
+                    if any(r[0]==day and r[1]=='N' and r[3] is not None for r in x['included']+x['unattributed']+x['supplementary']):
+                        continue
+                    ids = [spell['team_id'],game.get('opponent_id')]
+                    names = [spell['team'],game['opponent']]
+                    v = game.get('minutes')
+                    mid = game['provider_match_id']
+                    if (type(v) not in (int,float) or v<=0 or v>120 or int(v)!=v or game.get('played') is False
+                            or not all(re.fullmatch('[1-9][0-9]*',str(z)) for z in [mid,*ids,game.get('competition')])
+                            or ids[0]==ids[1]):
+                        continue
+                    if not game['home']:
+                        ids.reverse()
+                        names.reverse()
+                    claim = dict(native=mid,pid=p,provider_player=spell['native'],represented=spell['team_id'],
+                                 teams=names,ids=ids,day=day,kickoff=game['kickoff'],competition=game['competition'],
+                                 minutes=int(v),path=game['path'],sha256=spell['source'],url=game.get('url'))
+                    item = [unit,p,rank,x['priority'],[[day,plus(day,1)]],x['dependency'],claim]
+                    if item not in targets['fotmob:'+mid]:
+                        targets['fotmob:'+mid].append(item)
+    return targets
+
+
 def exhausted(record,dependency):
     if record.get('dependency')!=dependency:
         return False
@@ -80,6 +119,16 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
             tasks[name]['state'] = 'PROFILE_LOOKUP'
         else:
             raise ValueError('UNKNOWN_LIVE_TASK')
+    personal = {}
+    for key in list(by_match):
+        if not re.fullmatch(r'fotmob:[1-9][0-9]*',key):
+            continue
+        native = key.split(':')[1]
+        url = 'https://www.fotmob.com/match/'+native
+        target = tasks['lineup:'+key]
+        claims = [r[6] for r in target['targets']]
+        personal[url] = claims
+        links[url].add('lineup:'+key)
     for url,(_,_,key) in clubs.items():
         links[url].update(by_match[key])
         if url in details:
@@ -90,7 +139,7 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
     for token,urls in stock[1].items():
         if token in stock[0]:
             for url in urls:
-                if SKY.fullmatch(url) or url in targets or url in clubs or '11v11.com/matches/' in url:
+                if SKY.fullmatch(url) or url in targets or url in clubs or url in personal or '11v11.com/matches/' in url:
                     refs.setdefault(url,dict(url=url,status='FOUND',sha256=token))
     ledger,done,deferred = [],{},set()
     def get(url):
@@ -106,7 +155,9 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
             r = dict(url=url,status='BUDGET_EXHAUSTED',action='DEFERRED')
         else:
             try:
-                req = clubs[url][0] if url in clubs else sky_request(url,True) if SKY.fullmatch(url) else SourceRequest(
+                req = SourceRequest('FotMob','match',url,'Verified career match detail',
+                    expected_ids={'match':personal[url][0]['native']},context={'domain':'NATIONAL'},
+                    policy='LIVE_ALLOWED') if url in personal else clubs[url][0] if url in clubs else sky_request(url,True) if SKY.fullmatch(url) else SourceRequest(
                     'Official','historical_report',url,'Reviewed public report',policy='LIVE_ALLOWED')
                 resp = service.acquire(req)
                 r = dict(url=url,status=resp.outcome,action='REQUEST',reason=getattr(resp,'reason',None))
@@ -151,7 +202,7 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
     paired = defaultdict(set)
     for mid,value in matches.items():
         paired[value].add(mid)
-    routes = set(clubs)
+    routes = set(clubs)|set(personal)
     for directory in directories.values():
         for item in directory.get('match_links',[]):
             url = item['url']
@@ -178,6 +229,8 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
     candidates = {x['url']:x for x in base.get('club',[])}
     for url in sorted(routes,key=priority):
         r = get(url)
+        if url in personal and r.get('sha256'):
+            base.setdefault('personal',{})[url] = dict(claims=personal[url],sha256=r['sha256'])
         if url in clubs and r.get('sha256'):
             req,items,key = clubs[url]
             units = sorted({x['unit'] for x in items})
@@ -403,7 +456,7 @@ def national_rows(raw,native,pid,record):
             continue
         item = dict(pid=str(pid),native=native,roster_name=d.get('name'),team=t['team'],team_id=str(t['teamId']),
                     lo=lo,hi=min(hi,through),source=record['sha256'],path='national team/teamEntries/'+str(i),games=[])
-        for m in rows:
+        for pos,m in enumerate(rows):
             if str(m.get('teamId'))!=item['team_id'] or not m.get('id'):
                 continue
             stamp = (m.get('matchDate') or {}).get('utcTime')
@@ -413,7 +466,9 @@ def national_rows(raw,native,pid,record):
             if not name or not isinstance(m.get('isHomeTeam'),bool):
                 continue
             game = dict(provider_match_id=str(m['id']),kickoff=stamp,opponent=name,
-                        home=m['isHomeTeam'],minutes=m.get('minutesPlayed'))
+                        home=m['isHomeTeam'],minutes=m.get('minutesPlayed'),opponent_id=str(m.get('opponentTeamId') or ''),
+                        competition=str(m.get('leagueId') or ''),played=m.get('playedInMatch'),url=record.get('url'),
+                        path='personal_match_history['+str(pos)+']')
             if game not in item['games']:
                 item['games'].append(game)
         timeline.append(item)

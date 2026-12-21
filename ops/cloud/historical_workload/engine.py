@@ -306,6 +306,9 @@ def schedule(views, careers=None, records=()):
         if r['follow'] and r['day'] and r['reason'] in ('MISSING_ROSTER','NO_DATED_LINK'):
             tasks[tuple(r['follow'])].append(['unmapped',r['player_id'],99,0,
                 [[r['day'],plus(r['day'],1)]],r['evidence']])
+    from .collect import personal_targets
+    for native,reqs in personal_targets(views,careers or {}).items():
+        tasks['lineup',native].extend(reqs)
     main, explore = [], []
     for key,req in tasks.items():
         item = [sum(x[3] for x in req),len(req),list(key),sorted(req)]
@@ -334,7 +337,8 @@ def settle(history,queue,output,dated,base):
         t['target_ids'] = sorted({x[1] for x in t['targets'] if x[1] is not None})
         t['dependency_count'] = len(t['targets'])
         t['parsed'] = [a for url,*_ in t['routes'] for a in parsed[url]]
-        t['targets_observed'] = [[r['player'],r['outcome'],r['sha256']] for r in observed[key]
+        match_keys = ({x[0] for x in t['parsed'] if x[0]} if str(key).startswith('fotmob:') else {key})
+        t['targets_observed'] = [[r['player'],r['outcome'],r['sha256']] for mid in sorted(match_keys) for r in observed[mid]
                                if r.get('player') in t['target_ids']]
         if t['kind'] in ('management','history'):
             info = history['profile_records'].get(key,{})

@@ -62,13 +62,16 @@ def promote(db, mid, pid, team, day, role, minutes, proof):
         return 'PARTIAL'
     from squad_pipeline.minute_policy import select
     from squad_pipeline.quality_pipeline import verify_participation
-    require(select([dict(status=role, minutes=minutes, provider='DERIVED_CLOCK')])['accepted'], 'CLOCK')
+    reported = proof.get('provider')=='FotMob' and proof.get('reported') is True
+    require(select([dict(status=role, minutes=minutes, provider='FotMob' if reported else 'DERIVED_CLOCK')])['accepted'], 'CLOCK')
     scope = 'MATCH_REPORT'
     claim = dict(match_id=mid, player_id=pid, represented_team_key=team,
                  participation_status=role, minutes=minutes, derived_minutes=minutes,
                  verification_status='VERIFIED_PROVIDER_RECORD', evidence_scope=scope,
                  minutes_precision='DERIVED_CLOCK', revision=1,
                  metadata_json=encoded(dict(source=proof, policy='workload-v1')))
+    if reported:
+        claim.update(derived_minutes=None,reported_minutes=minutes,minutes_precision='SOURCE_REPORTED_INTEGER')
     native = proof.get('player_key') or 'sky-name:'+team+':'+canon(proof['label']).replace(' ', '')
     result = verify_participation(db, mid, dict(claim, provider_player_id=native), proof, day, 'BACKFILL')
     require(result['decision'] == 'ACCEPT', 'PARTICIPATION_REVIEW')
@@ -82,7 +85,8 @@ def promote(db, mid, pid, team, day, role, minutes, proof):
                 and prior.get('derived_minutes') in (None, minutes), 'VALUE_CONFLICT')
         claim['revision'] = (prior['revision'] or 1)+1
         claim['metadata_json'] = encoded(dict(previous=prior, source=proof))
-        require(db.execute('''UPDATE international_appearances SET minutes=:minutes, derived_minutes=:minutes,
+        require(db.execute('''UPDATE international_appearances SET minutes=:minutes,
+            derived_minutes=coalesce(derived_minutes,:derived_minutes),reported_minutes=coalesce(reported_minutes,:reported_minutes),
             minutes_precision=:minutes_precision, revision=:revision, metadata_json=:metadata_json
             WHERE player_id=:player_id AND match_id=:match_id AND minutes IS NULL''', claim).rowcount == 1,
                 'STALE_NULL')
@@ -687,6 +691,141 @@ def identify_issue(candidates,opposed):
     return 'DATED_EVIDENCE_REQUIRED'
 
 
+def match_context(panel,claims):
+    from squad_pipeline.international_discovery import level
+    g,h = panel['general'],panel['header']
+    status = h['status']
+    require(g.get('finished') and status.get('finished') and g.get('gender') in (None,'male'),'RESULT_REVIEW')
+    require(all(g.get(s+'TeamIsNationalTeam') is not False for s in ('home','away')),'NATIONAL_TYPE')
+    ids = [str(g[k]['id']) for k in ('homeTeam','awayTeam')]
+    teams = [g[k]['name'] for k in ('homeTeam','awayTeam')]
+    require(len(set(ids))==2 and all(level(t)=='SENIOR' for t in teams),'LEVEL')
+    require([str(t['id']) for t in h['teams']]==ids,'HEADER_IDS')
+    require(all(type(t.get('score')) is int and t['score']>=0 for t in h['teams']),'SCORE')
+    kick = datetime.fromisoformat(g['matchTimeUTCDate'])
+    require(kick.tzinfo and kick==datetime.fromisoformat(status['utcTime']),'KICKOFF')
+    day = nt.madrid(kick.isoformat())
+    require('2024-07-01'<=day<'2026-07-01' and claims,'WINDOW')
+    for c in claims:
+        require(panel['native']==c['native'] and c['ids']==ids,'ORDERED_TEAMS')
+        require(all(nt.team_labels(x)&nt.team_labels(y) for x,y in zip(teams,c['teams'])),'TEAM_LABEL_CONFLICT')
+        require(kick==datetime.fromisoformat(c['kickoff']),'MOVED')
+        require(c['competition'] in {str(g.get('leagueId')),str(g.get('parentLeagueId'))},'COMPETITION')
+    period = status.get('halfs') or {}
+    code = ((status.get('reason') or {}).get('short') or '').upper()
+    duration = (120 if period.get('secondExtraHalfEnded') or code=='AET' else
+                90 if code=='FT' and period.get('secondHalfEnded') and not period.get('firstExtraHalfStarted') else None)
+    return dict(ids=ids,teams=teams,day=day,kickoff=kick.isoformat(),duration=duration,
+                score='-'.join(str(t['score']) for t in h['teams']),competition=claims[0]['competition'])
+
+
+def reported_role(row,history,duration):
+    values = [n for n in history if n is not None]
+    if row.get('minutes') is not None:
+        values.append(row['minutes'])
+    require(not row['state'].startswith('REVIEW') and all(type(n) is int and 0<=n<=(duration or 120)
+            for n in values),'STAT_REVIEW')
+    require(len(set(values))<=1,'MINUTE_CONFLICT')
+    minutes = values[0] if values and values[0]>0 else None
+    return ('SUBSTITUTE_USED' if row['role']=='LISTED' and minutes else row['role']),minutes
+
+
+def personal_fixture(db,ctx,native,proof):
+    """Match ordered sides, UTC, result and provider bindings without merging team entities."""
+    from squad_pipeline.international_store import put_match,team
+    from squad_pipeline.canonical_fixture import resolve_entity
+    kick = datetime.fromisoformat(ctx['kickoff'])
+    prior = db.execute("SELECT match_id FROM international_match_provider_ids WHERE provider='FotMob' "
+                       "AND provider_match_id=?",(native,)).fetchone()
+    sides = []
+    for tid,label in zip(ctx['ids'],ctx['teams']):
+        bound = db.execute("SELECT team_key FROM football_team_provider_ids WHERE provider='FotMob' AND provider_team_id=?",
+                           (tid,)).fetchone()
+        central = resolve_entity(db,'TEAM','FotMob',provider_id=tid)
+        require(not bound or not central or bound[0]==central,'TEAM_REGISTRY_CONFLICT')
+        fixed = bound[0] if bound else central
+        options = {k for k,name in db.execute("SELECT team_key,display_name FROM football_teams "
+                  "WHERE level='SENIOR' AND team_type='NATIONAL'") if nt.team_labels(name)&nt.team_labels(label)}
+        require(not fixed or fixed in options,'TEAM_PROVIDER_CONFLICT')
+        sides.append(({fixed} if fixed else options,options))
+    candidates = []
+    for m in db.execute("SELECT * FROM international_matches WHERE madrid_date=?",(ctx['day'],)):
+        pair = [m['home_team_key'],m['away_team_key']]
+        if not any(k in options for k in pair for _,options in sides):
+            continue
+        require(all(k in choices for k,(choices,_) in zip(pair,sides)),'ORDER_OR_TEAM_CONFLICT')
+        require(m['kickoff_utc'] and datetime.fromisoformat(m['kickoff_utc'])==kick,'TIME_CONFLICT')
+        require(m['match_state'] in ('FINISHED','COMPLETED') and
+                re.sub(r'\s+','',m['score'] or '').replace(':','-')==ctx['score'],'SCORE_CONFLICT')
+        require(not m['duration_minutes'] or not ctx['duration'] or m['duration_minutes']==ctx['duration'],'DURATION_CONFLICT')
+        if str(m['competition_key']).isdigit():
+            require(str(m['competition_key'])==ctx['competition'],'COMPETITION_CONFLICT')
+        candidates.append((m['match_id'],pair,m['duration_minutes'] or ctx['duration']))
+    if candidates:
+        require(len(candidates)==1 and (not prior or prior[0]==candidates[0][0]),'PROVIDER_CONFLICT')
+        return candidates[0]
+    require(not prior and ctx['duration'] and all(len(options)<=1 for options,_ in sides),'NEW_FIXTURE_REVIEW')
+    require(proof['national_flags'] and proof['gender']=='male','NEW_FIXTURE_SCOPE')
+    eid = evidence(db,proof,'MATCH_REPORT','RAW_RESPONSE_VERIFIED')
+    keys = [next(iter(options)) if options else team(db,label,'SENIOR',eid,'FotMob',tid)
+            for (options,_),label,tid in zip(sides,ctx['teams'],ctx['ids'])]
+    require(keys[0]!=keys[1],'TEAM_COLLISION')
+    match = dict(match_id='nt_'+digest([ctx['day'],keys,ctx['competition'],'SENIOR'])[:24],
+        home_team_key=keys[0],away_team_key=keys[1],kickoff_utc=ctx['kickoff'],madrid_date=ctx['day'],
+        competition_key=ctx['competition'],match_state='COMPLETED',score=ctx['score'],duration_minutes=ctx['duration'],
+        extra_time_status='EXTRA_TIME' if ctx['duration']==120 else 'REGULATION',
+        identity_status='VERIFIED_PROVIDER_RECORD',metadata_json=encoded(dict(source=proof,level='SENIOR')))
+    return put_match(db,match,'FotMob',native,eid),keys,ctx['duration']
+
+
+def personal_sheet(db,panel,source,record,observations):
+    claims = source['claims']
+    ctx = match_context(panel,claims)
+    g = panel['general']
+    proof = dict(provider='FotMob',url=record['url'],sha256=record['sha256'],location='general+header',
+                 provider_match_id=panel['native'],career=claims,gender=g.get('gender'),
+                 national_flags=all(g.get(s+'TeamIsNationalTeam') is True for s in ('home','away')))
+    mid,teams,duration = atomic(db,lambda:personal_fixture(db,ctx,panel['native'],proof))
+    record.update(match=mid,teams=teams,day=ctx['day'],duration=duration,
+                  status='PARSED' if panel['players'] else 'NO_LINEUP')
+    counts = Counter(r['native'] for r in panel['players'])
+    for row in panel['players']:
+        native = row['native']
+        entry = dict(match=mid,team=None,role=row['role'],minutes=row['minutes'],native=native,
+                     player=None,candidates=[],name=row['name'],sha256=proof['sha256'],source='FotMob',
+                     source_match=panel['native'],day=ctx['day'],outcome='IDENTITY_REVIEW')
+        observations.append(entry)
+        if counts[native]!=1 or row['state']=='IDENTITY_REVIEW' or str(row['club']) not in ctx['ids']:
+            continue
+        own = teams[ctx['ids'].index(str(row['club']))]
+        ids = {r[0] for r in db.execute("SELECT player_id FROM verified_identity_links "
+                                      "WHERE provider='FotMob' AND provider_player_id=?",(native,))}
+        entry.update(team=own,candidates=sorted(map(str,ids)))
+        if len(ids)!=1:
+            entry['outcome'] = 'NO_NATIVE_LINK' if not ids else 'IDENTITY_CONFLICT'
+            continue
+        pid, = ids
+        personal = [c for c in claims if c['provider_player']==native]
+        if any(c['represented']!=str(row['club']) or c['pid']!=str(pid) for c in personal):
+            entry['outcome'] = 'IDENTITY_CONFLICT'
+            continue
+        if db.execute("SELECT 1 FROM international_appearances WHERE player_id=? AND match_id=? "
+                      "AND represented_team_key<>?",(pid,mid,own)).fetchone():
+            entry['outcome'] = 'TEAM_CONFLICT'
+            continue
+        entry.update(player=str(pid),outcome='OBSERVED')
+        try:
+            role,mins = reported_role(row,[c['minutes'] for c in personal],duration)
+            entry.update(role=role,minutes=mins)
+            if role=='LISTED':
+                continue
+            data = dict(proof,location='lineup/'+row['path'],label=row['name'],player_key=native,reported=True,
+                        history=personal,stat=row['minutes'],represented_id=str(row['club']))
+            entry['outcome'] = atomic(db,lambda:promote(db,mid,pid,own,ctx['day'],role,mins,data))
+        except (ValueError,KeyError,TypeError,sqlite3.IntegrityError) as exc:
+            entry['outcome'] = 'REVIEW:'+str(exc)[:100]
+
+
 def replay(db, baseline, refs, index, hints, zones, cache, careers=None):
     paths, by_token = index
     routes = defaultdict(set)
@@ -746,6 +885,16 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None):
                     if hasattr(exc,'differences'):
                         row['differences'] = exc.differences
                         scoped_occurrence(db,row,event)
+    for url,source in sorted(baseline.get('personal',{}).items()):
+        token = source['sha256']
+        native = url.rsplit('/',1)[-1]
+        record = dict(url=url,sha256=token,native=native,provider='FotMob',claims=source['claims'])
+        panels.append(record)
+        try:
+            panel = parse('FotMob:national-v1:'+native,token,lambda raw:club_detail(raw,native))
+            personal_sheet(db,panel,source,record,observations)
+        except (ValueError,KeyError,TypeError,AttributeError,IndexError,sqlite3.IntegrityError) as exc:
+            record['status'] = str(exc)[:100]
     for item in baseline['club']:
         result = item['result']
         token = result.get('sha256')

@@ -183,6 +183,69 @@ class Workload(unittest.TestCase):
         r['roster_name'] = 'Single'
         self.assertIsNone(resolve('single','Alpha','2024-09-01'))
 
+    def test_personal_fixture_targets(self):
+        from ops.cloud.historical_workload.collect import personal_targets
+        game = dict(home=True,kickoff='2024-09-02T18:00:00Z',provider_match_id='9',
+                    minutes=64,opponent='B',opponent_id='2',competition='3',path='games/0')
+        spell = dict(team='A',team_id='1',native='15',lo='2024-09-01',hi='2024-10-01',source='s',
+                     games=[game,dict(game,minutes=0,provider_match_id='10')])
+        person = dict(player='7',periods=[['2024-09-01','2024-10-01','FIRST_TEAM']],priority=80,
+                      dependency='d',included=[],unattributed=[],supplementary=[])
+        views = {'2:2024/25-H1':{'7':person}}
+        tasks = personal_targets(views,{'7':[spell]})
+        self.assertEqual(list(tasks),['fotmob:9'])
+        self.assertEqual(tasks['fotmob:9'][0][1],'7')
+        person['included'] = [['2024-09-02','N','n',64,'STARTER']]
+        self.assertFalse(personal_targets(views,{'7':[spell]}))
+        person['included'][0][3] = None
+        self.assertTrue(personal_targets(views,{'7':[spell]}))
+        person['periods'][0][2] = 'EXCLUDED'
+        self.assertFalse(personal_targets(views,{'7':[spell]}))
+
+    def test_personal_no_full_bench_required(self):
+        from unittest.mock import patch
+        from ops.cloud.historical_workload.facts import personal_sheet
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""
+        CREATE TABLE verified_identity_links(provider,provider_player_id,player_id);
+        INSERT INTO verified_identity_links VALUES ('FotMob','33',7);
+        CREATE TABLE international_appearances(player_id,match_id,represented_team_key);
+        """)
+        claim = dict(provider_player='33',pid='7',represented='1',minutes=27)
+        player = dict(native='33',role='LISTED',minutes=None,name='Example',club=1,path='home.subs[1]',state='OBSERVED')
+        ctx = dict(ids=['1','2'],day='2024-09-02')
+        panel = dict(native='9',players=[player],general={})
+        observed = []
+        with patch('ops.cloud.historical_workload.facts.match_context',return_value=ctx), \
+             patch('ops.cloud.historical_workload.facts.personal_fixture',return_value=('n',['a','b'],90)), \
+             patch('ops.cloud.historical_workload.facts.promote',return_value='ADD') as promote:
+            for c in (claim,dict(claim,represented='2')):
+                personal_sheet(db,panel,dict(claims=[c]),dict(url='url',sha256='sha'),observed)
+            self.assertEqual(promote.call_count,1)
+            self.assertEqual(promote.call_args.args[1:7],('n',7,'a','2024-09-02','SUBSTITUTE_USED',27))
+        self.assertEqual([r['outcome'] for r in observed],['ADD','IDENTITY_CONFLICT'])
+
+    def test_personal_team_sheet(self):
+        from ops.cloud.historical_workload.facts import match_context, reported_role
+        g = dict(homeTeam={'id':1,'name':'Alpha'},awayTeam={'id':2,'name':'Beta'},finished=True,
+                 gender='male',matchTimeUTCDate='2024-09-02T18:00:00Z',leagueId=8)
+        status = dict(utcTime=g['matchTimeUTCDate'],finished=True,halfs={'secondHalfEnded':True},reason={'short':'FT'})
+        panel = dict(general=g,header={'status':status,'teams':[{'id':1,'score':2},{'id':2,'score':0}]},native='9')
+        claim = dict(teams=['Alpha','Beta'],ids=['1','2'],competition='8',kickoff=status['utcTime'],native='9')
+        self.assertEqual(match_context(panel,[claim])['duration'],90)
+        status['halfs'] = {}
+        self.assertIsNone(match_context(panel,[claim])['duration'])
+        for bad in (dict(ids=['2','1']),dict(kickoff='2024-09-02T19:00:00Z'),dict(competition='7')):
+            with self.assertRaises(ValueError):
+                match_context(panel,[dict(claim,**bad)])
+        row = dict(role='LISTED',minutes=None,state='OBSERVED')
+        self.assertEqual(reported_role(row,[27],90),('SUBSTITUTE_USED',27))
+        self.assertEqual(reported_role(row,[0],90),('LISTED',None))
+        self.assertEqual(reported_role(dict(row,role='STARTER'),[],90),('STARTER',None))
+        with self.assertRaises(ValueError):
+            reported_role(dict(row,minutes=54),[20],90)
+
     def test_career_team_lead(self):
         import json
         from ops.cloud.historical_workload.collect import national_rows
