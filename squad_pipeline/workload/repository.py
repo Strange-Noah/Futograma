@@ -63,7 +63,10 @@ def fact(db, domain, mid, team, pid):
 
 def apply(db, domain, mid, team, pid, state, n, mode, claims, day, stamp):
     old = fact(db,domain,mid,team,pid)
-    if state == UNUSED and n != 0 or n is not None and (type(n) not in (int,float) or not 0<=n<=130):
+    from .scope import ABSENT,PLAYED
+    if state not in ABSENT|PLAYED:
+        raise ValueError("participation")
+    if state in ABSENT and n != 0 or n is not None and (type(n) not in (int,float) or not 0<=n<=130):
         raise ValueError("invalid_minutes")
     if old:
         was = old["participation_status"]
@@ -89,13 +92,13 @@ def apply(db, domain, mid, team, pid, state, n, mode, claims, day, stamp):
           minutes_status=excluded.minutes_status,participation_status=excluded.participation_status,
           revision=excluded.revision,method=excluded.method,evidence_json=excluded.evidence_json,
           reported_minutes=excluded.reported_minutes,derived_minutes=excluded.derived_minutes""",
-          (team,mid,pid,n,"UNKNOWN" if n is None else "RESOLVED",int(state!=UNUSED),None,
+          (team,mid,pid,n,"UNKNOWN" if n is None else "RESOLVED",int(state in PLAYED),None,
            state,report,derive,mode,proof,version))
     else:
         db.execute("""INSERT INTO international_appearances VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
           ON CONFLICT(match_id,player_id) DO UPDATE SET minutes=excluded.minutes,
           participation_status=excluded.participation_status,reported_minutes=excluded.reported_minutes,
-          revision=excluded.revision,metadata_json=excluded.metadata_json""",
+          revision=excluded.revision,metadata_json=excluded.metadata_json,derived_minutes=excluded.derived_minutes""",
           (mid,pid,team,state,n,report,derive,"REPORTED" if n is not None else "UNKNOWN",
            "VERIFIED_IDENTITY",mode,version,proof))
         for claim in claims:

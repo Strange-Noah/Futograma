@@ -15,7 +15,8 @@ from ..core import ROOT
 from ..live_sources import Client, HOSTS
 from ..source_redirects import fetch_fixture_discovery
 from ..international_discovery import payload
-from .discovery import directories, players
+from .discovery import directories, players, team
+from .gaps import claim_due, attempted, scan
 from .membership import priority, roster
 from . import one, dump, key, instant, MADRID
 
@@ -139,22 +140,14 @@ class Evidence:
                attempts=wl_gap.attempts+1,reason=excluded.reason""",
                (key("fetch",url),"fetch",dump(url),str(error)[:90],key(kind),stamp,stamp,kind))
 
-    def resolved(self,link):
-        if self.scope.mode=="daily":
-            return False
-        return bool(one(self.db,"""SELECT 1 FROM wl_response r JOIN wl_claim c ON c.response=r.id
-                        WHERE url=? AND json_extract(c.payload,'$.final')=1
-                        AND (json_array_length(c.payload,'$.sides[0]')>0 OR
-                             json_array_length(c.payload,'$.sides[1]')>0)""",(link,)))
-
     def __iter__(self):
         db,scope=self.db,self.scope
+        due,queue=claim_due(db,scope)
         clubs=json.loads((ROOT/"ops/cloud/clubs.json").read_text())
         detail={}
         squad_ids=set()
         end=date.fromisoformat(scope.end)
-        cutoff=one(db,"SELECT completed_at FROM pipeline_checkpoints WHERE scope='international'")
-        since=min(scope.end,(end-timedelta(days=3)).isoformat(),cutoff[:10] if cutoff else scope.start)
+        since=(end-timedelta(days=3)).isoformat()
         if scope.mode=="backfill":
             since=scope.start
         self.since=since
@@ -162,11 +155,13 @@ class Evidence:
             if not c["enabled"]:
                 continue
             cid=c["club_id"]
+            watermark=one(db,"SELECT max(stamp) FROM wl_scan WHERE kind='club' AND subject=? AND verified=1",(str(cid),))
+            start=min(since,(watermark or scope.start)[:10])
             urls=[("Sky","https://www.skysports.com/"+c["sky_slug"]+"-scores-fixtures"),
                   ("Torlytics","https://torlytics.de/verein/"+c["torlytics_slug"]),
                   ("FotMob","https://www.fotmob.com/teams/"+str(cid)+"/fixtures")]
             current=end.replace(day=1)
-            while current.isoformat()>since:
+            while current.isoformat()>start:
                 current=(current-timedelta(days=1)).replace(day=1)
                 urls.append(("Sky",urls[0][1]+"/"+current.isoformat()))
             for provider,url in urls:
@@ -177,17 +172,23 @@ class Evidence:
                 raw=pair[1].decode("utf8","replace")
                 try:
                     when=url[-10:] if url.endswith("-01") else scope.end
+                    errors=sum(self.health.values())
                     entries=list(directories(raw,provider,cid,when,self.health))
+                    if provider=="FotMob":
+                        verified=sum(self.health.values())==errors and "allFixtures" in team(raw,cid)["fixtures"]
+                        scan(db,"club",cid,scope,pair[0]["sha256"],entries,verified and bool(entries))
                     if not entries:
                         raise ValueError("unverified_directory")
-                    selected=[m for m in entries if since<=m["date"]<=scope.end and m["catalog_completed"]]
+                    selected=[m for m in entries if scope.start<=m["date"]<=scope.end and m["catalog_completed"]]
                     self.calendar.setdefault(str(cid),{})[url]=selected
                     self.directory.extend((cid,m["date"],m["url"],pair[0]["sha256"]) for m in selected)
                     for m in selected:
-                        exists=one(db,"""SELECT count(*) FROM matches m JOIN player_match_minutes p USING(match_id)
-                                   WHERE local_date=? AND club_id=?""",(m["date"],cid))
-                        if not exists or m["date"]>=(end-timedelta(days=3)).isoformat():
-                            detail[m["url"]]=0 if not exists else 1
+                        native=m.get("native") or (m["url"].split("/")[-1] if provider=="Sky" else m["url"])
+                        mid=one(db,"SELECT match_id FROM canonical_fixture_sources WHERE domain='CLUB' AND provider=? AND provider_match_id=?",(provider,str(native)))
+                        if mid is not None and str(mid) in due:
+                            detail[m["url"]]=0
+                        elif mid is None and m["date"]>=start or m["date"]>=since:
+                            detail.setdefault(m["url"],1)
                 except (KeyError,ValueError,TypeError,AttributeError,IndexError):
                     self.health["catalog_unverified"]+=1
             pair=self.request("https://www.fotmob.com/teams/"+str(cid)+"/squad","squad")
@@ -198,8 +199,22 @@ class Evidence:
                         squad_ids.add(native)
                 except (ValueError,TypeError,KeyError,AttributeError):
                     self.health["squad_unverified"]+=1
+        # Reserve budget for the current roster and calendar. Keep unclaimed cursors.
+        take=max(0,(self.client.budget-self.client.calls)//3)
+        for url,tasks in queue.items():
+            if take<=0 or self.client.calls>=self.client.budget:
+                break
+            if url in self.seen:
+                continue
+            pair=self.request(url,"due_detail")
+            attempted(db,scope,tasks)
+            take-=1
+            if pair:
+                yield pair
         for link in sorted(detail,key=detail.get):
-            if link not in self.done and link not in self.seen and not self.resolved(link):
+            if self.client.calls>=int(self.client.budget*0.65):
+                break
+            if link not in self.done and link not in self.seen:
                 pair=self.request(link,"match_detail")
                 if pair:
                     yield pair
@@ -207,7 +222,7 @@ class Evidence:
         ranks=priority(db,(end-timedelta(days=27)).isoformat(),scope.end)
         candidates={}
         for (cid,pid),spans in members.items():
-            if not spans:
+            if not spans and not one(db,"SELECT 1 FROM club_management_events WHERE club_id=? AND player_id=? AND coalesce(effective_from,observed_on)>=?",(cid,pid,(date.fromisoformat(scope.start)-timedelta(days=28)).isoformat())):
                 continue
             ids=list(db.execute("""SELECT CAST(provider_player_id AS TEXT) FROM verified_identity_links
                 WHERE player_id=? AND provider='FotMob'
@@ -226,7 +241,7 @@ class Evidence:
                 candidates[url]=rank
         for native in sorted(squad_ids):
             candidates.setdefault("https://www.fotmob.com/players/"+native,("",0,0,None))
-        team_urls=set()
+        team_urls={"https://www.fotmob.com/teams/"+str(t)+"/fixtures" for t, in db.execute("SELECT DISTINCT team FROM wl_national WHERE stop>?",(scope.start,))}
         for url in profile_order(candidates):
             pid=candidates[url][-1]
             if scope.mode=="backfill" and url in self.done:
@@ -241,7 +256,7 @@ class Evidence:
                 if str(d["id"])!=url.split("/")[-1]:
                     raise ValueError("profile_id")
                 for entry in d["careerHistory"]["careerItems"].get("national team",{}).get("teamEntries",[]):
-                    if entry.get("participantId")==d["id"] and (entry.get("endDate") or scope.end)[:10]>=since:
+                    if entry.get("participantId")==d["id"] and (entry.get("endDate") or scope.end)[:10]>=scope.start:
                         team_urls.add("https://www.fotmob.com/teams/"+str(entry["teamId"])+"/fixtures")
                 db.execute("INSERT OR REPLACE INTO wl_progress VALUES(?,?,?)",("profile:"+str(pid if pid is not None else url),scope.stamp,pair[0]["sha256"]))
             except (ValueError,KeyError,TypeError,AttributeError):
@@ -252,21 +267,19 @@ class Evidence:
                 yield pair
                 try:
                     native=url.split("/")[-2]
+                    errors=sum(self.health.values())
                     hints=[m for m in directories(pair[1].decode(),"FotMob",native,scope.end,self.health)
-                           if since<=m["date"]<=scope.end]
+                           if scope.start<=m["date"]<=scope.end]
+                    directory=team(pair[1].decode(),native)["fixtures"]
+                    verified="allFixtures" in directory and errors==sum(self.health.values()) and bool(hints or directory.get("hasNoFixtures") is True)
+                    scan(db,"national",native,scope,pair[0]["sha256"],hints,verified)
                     self.national[native]=len(hints)
                     for m in hints:
                         href=m["url"]
-                        if not one(db,"SELECT 1 FROM international_match_provider_ids WHERE provider='FotMob' AND provider_match_id=?",(m["native"],)):
+                        mid=one(db,"SELECT match_id FROM international_match_provider_ids WHERE provider='FotMob' AND provider_match_id=?",(m["native"],))
+                        if mid is None or str(mid) in due or m["date"]>=since:
                             match=self.request(href,"national_match")
                             if match:
                                 yield match
                 except (ValueError,KeyError,TypeError,AttributeError):
                     self.health["national_unverified"]+=1
-        for row in db.execute("SELECT subject,action FROM wl_gap WHERE kind='fetch' AND state='OPEN' ORDER BY first_seen").fetchall():
-            url=json.loads(row[0])
-            if row[1] in ("match_detail","national_match") and self.resolved(url):
-                continue
-            pair=self.request(url,row[1])
-            if pair:
-                yield pair

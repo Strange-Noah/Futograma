@@ -58,10 +58,12 @@ def times(rows, duration, *, authorized=False):
             r["issues"].append("negative")
 
 
-def minute(value):
-    c = clock(value)
+def minute(value,*,halftime=False):
+    if halftime or str(value).strip().upper() in {"HT","HALF TIME","HALF-TIME"}:
+        return 45
+    c=clock(value)
     if c:
-        return 45 if c["base"] == 46 and not c["added"] else c["base"]
+        return c["base"]
 
 
 def sky(raw, url, catalog):
@@ -158,7 +160,7 @@ def tor(raw, url):
 
 
 def fot(raw, url):
-    d = payload(raw)
+    d = payload(raw)  # decode before binding a fixture
     g, h, c = d["general"], d.get("header",{}), d["content"]
     native = str(g["matchId"])
     if urlsplit(url).fragment != native or g.get("gender") != "male":
@@ -187,7 +189,7 @@ def fot(raw, url):
                 r = actor(p.get("name",""),p.get("shirtNumber"),role,pid)
                 for sub in (p.get("performance") or {}).get("substitutionEvents") or []:
                     if sub.get("type") in ("subIn","subOut"):
-                        r["events"].append(("in" if sub["type"]=="subIn" else "out",minute(str(sub.get("time")))))
+                        r["events"].append(("in" if sub["type"]=="subIn" else "out",minute(str(sub.get("time")),halftime=sub.get("isHalfTime") is True)))
                         if role=="bench" and sub["type"]=="subIn":
                             r["state"]=SUB
                 if role=="bench" and p.get("isUnusedSubstitute") is True and not r["events"]:
@@ -223,6 +225,10 @@ def personal(d, m):
     played, bench = m.get("playedInMatch"), m.get("onBench")
     n = m.get("minutesPlayed")
     state = "APPEARED" if played is True else UNUSED if played is False and bench is True and n==0 else None
+    if played is True and type(m.get("started")) is bool:
+        state=START if m["started"] else SUB
+    if played is False and bench is False and m.get("inMatchdaySquad") is False and n==0:
+        state="NOT_IN_MATCHDAY_SQUAD"
     if state is None:
         return
     p = actor(d.get("name",""),None,"unknown",str(d["id"]),n,state)  # no role inferred from minutes
@@ -289,3 +295,44 @@ def official(raw,url):
                 kickoff=info["date"]+"T"+info["time"],final=info.get("postMatch")=="1" and end.get("matchStatus")=="Played",
                 duration=90 if info.get("numberOfPeriods")==2 and info.get("periodLength")==45 else None,
                 sides=sides)
+
+
+def dated_events(profile, observed):
+    """Only explicit transfer dates. An omitted roster row conveys nothing."""
+    from datetime import date
+    entries=profile.get("transfers") or []
+    if isinstance(entries,dict):
+        entries=entries.get("transfers") or []
+    for row in entries:
+        if not isinstance(row,dict) or row.get("hasUncertainData") or row.get("isRumour"):
+            continue
+        if str(row.get("playerId",profile["id"]))!=str(profile["id"]):
+            continue
+        typ=str(row.get("transferType") or row.get("type") or "").lower().replace("_"," ").strip()
+        if typ not in {"loan","on loan","transfer","permanent","free transfer","end of loan","loan return","return from loan"}:
+            continue
+        try:
+            when=date.fromisoformat((row.get("transferDate") or row.get("date"))[:10]).isoformat()
+            a=int(row.get("fromTeamId") or row["fromTeam"]["id"])
+            b=int(row.get("toTeamId") or row["toTeam"]["id"])
+        except (TypeError,ValueError,KeyError):
+            continue
+        if when>observed or a==b or min(a,b)<=0:
+            continue
+        native=row.get("transferId") or row.get("id")
+        loan=typ in {"loan","on loan"}
+        back=typ in {"end of loan","loan return","return from loan"}
+        yield (native,a,when,"LOAN_OUT" if loan else "MANAGEMENT_ENDED" if back else "TRANSFERRED_OUT","DAY",row)
+        yield (native,b,when,"LOAN_IN" if loan else "FIRST_TEAM","EXPLICIT_RETURN_DAY" if back else "EXPLICIT_SIGNING_DAY",row)
+    for row in ((profile.get("careerHistory") or {}).get("careerItems") or {}).get("senior",{}).get("teamEntries",[]):
+        if str(row.get("participantId"))!=str(profile["id"]) or row.get("hasUncertainData") or row.get("teamGender")!="male":
+            continue
+        if row.get("registrationConfirmed") is not True:
+            continue
+        try:
+            when=date.fromisoformat(row["startDate"][:10]).isoformat()
+            team=int(row["teamId"])
+        except (TypeError,KeyError,ValueError):
+            continue
+        if when<=observed:
+            yield row.get("registrationId"),team,when,"FIRST_TEAM","EXPLICIT_SIGNING_DAY",row

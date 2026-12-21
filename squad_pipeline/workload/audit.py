@@ -72,17 +72,10 @@ def reconcile(db):
 
 def coverage(db, scope):
     out=[]
-    for period,first,last in db.execute("SELECT period_id,start_date,end_exclusive FROM periods WHERE start_date<=? AND end_exclusive>?",(scope.end,scope.start)):
-        end=min(last,(date.fromisoformat(scope.end)+timedelta(days=1)).isoformat())
-        ranks=priority(db,(date.fromisoformat(end)-timedelta(days=28)).isoformat(),(date.fromisoformat(end)-timedelta(days=1)).isoformat())
-        members=roster(db,first,end)
-        for cid, in db.execute("SELECT club_id FROM clubs ORDER BY club_id"):
-            pool={p:s for (c,p),s in members.items() if c==cid}
-            games=dict(db.execute("""SELECT match_id,local_date FROM matches WHERE
-                       (home_id=? OR away_id=?) AND local_date>=? AND local_date<? AND match_state='COMPLETED'""",
-                       (cid,cid,first,end)))
-            rows={(mid,p):(s,n) for mid,p,s,n in db.execute("""SELECT match_id,player_id,participation_status,minutes
-                      FROM player_match_minutes WHERE club_id=?""",(cid,)) if mid in games}
+    from .scope import opportunities, PLAYED
+    from .gaps import windows as national_windows, calendar, proved
+    for period,first,end,cid,pool,games,rows,ranks,bridge,exceptions,delta in opportunities(db,scope):
+            last=(date.fromisoformat(end)-timedelta(days=1)).isoformat()
             nt=[(p,d,s,n) for p,d,s,n in db.execute("""SELECT player_id,madrid_date,participation_status,minutes
                   FROM international_appearances JOIN international_matches USING(match_id) WHERE madrid_date>=? AND madrid_date<?""",(first,end))
                 if managed(pool.get(p,[]),d)]
@@ -93,7 +86,7 @@ def coverage(db, scope):
                 if not sp or starts<2 and load<180:
                     continue
                 opp=[mid for mid,d in games.items() if managed(sp,d)]
-                todo=[mid for mid in opp if (mid,p) not in rows or rows[mid,p][1] is None]
+                todo=[mid for mid in opp if (mid,p) not in rows or not proved(*rows[mid,p])]
                 missing.extend(games[m] for m in todo)
                 regulars[str(p)]=dict(starts=starts,known28=load,checked=len(opp)-len(todo),
                                      observed_opportunities=len(opp),pending=todo)
@@ -106,19 +99,34 @@ def coverage(db, scope):
                 if not sp:
                     continue
                 checked=one(db,"SELECT stamp FROM wl_progress WHERE id=?",("profile:"+str(p),))
-                windows[str(p)]=dict(checked_at=checked,scanned=bool(checked and checked>=scope.stamp),
+                checks=national_windows(db,p,sp,first,last,scope.stamp)
+                windows[str(p)]=dict(windows=checks,complete=bool(checks) and all(x["complete"] for x in checks),checked_at=checked,scanned=bool(checked and checked>=scope.stamp),
                     appearances=sum(1 for q,d,s,n in nt if p==q and s not in ("UNUSED_SUBSTITUTE","NOT_IN_MATCHDAY_SQUAD")),
                     explicit_nonappearance=sum(1 for q,d,s,n in nt if p==q and s in ("UNUSED_SUBSTITUTE","NOT_IN_MATCHDAY_SQUAD")))
-            detail=dict(club=cid,national_windows=windows,
+            state,directory,proof=calendar(db,"club",cid,first,last,scope.stamp)
+            ids={str(r["native"]) for r in directory}
+            bound={str(n):m for n,m in db.execute("SELECT provider_match_id,match_id FROM canonical_fixture_sources WHERE domain='CLUB' AND provider='FotMob'")}
+            linked={bound[n] for n in ids if n in bound}
+            consistent=state.startswith("VERIFIED") and linked==set(games) and len(ids)==len(linked)
+            reasons=[]
+            if not consistent:reasons.append("catalog_"+state.lower())
+            if not pool or not all(pool.values()) or bridge["pending"]:reasons.append("membership")
+            if missing or len(counts)!=len(games):reasons.append("club_evidence")
+            if any(not proved(s,n) for s,n in rows.values()):reasons.append("field_unknown")
+            if not windows or not all(x["complete"] for x in windows.values()):reasons.append("national_window")
+            if any(x["conflict"] for x in delta):reasons.append("side_conflict")
+            detail=dict(club=cid,bridge=bridge,exceptions=exceptions,side_differences=delta,
+                        catalog_state=state,catalog_proof=proof,unbound=sorted(ids-bound.keys()),
+                        reasons=reasons,national_windows=windows,
                         checked_profiles=sum(v["scanned"] for v in windows.values()),
                         pending_profiles=sum(not v["scanned"] for v in windows.values()),period=period,verified=sum(map(bool,pool.values())),
-                        unverified=sum(not s for s in pool.values()),catalog_total=None,
+                        unverified=sum(not s for s in pool.values()),catalog_total=len(ids) if consistent else None,
                         observed_sides=len(games),sides_with_facts=len(counts),
                         appeared=len(played),known=sum(n is not None for n in played),
-                        unknown=sum(n is None for n in played),club_minutes=sum(n for n in played if n is not None),
+                        unknown=sum(n is None for n in played),club_minutes=bridge["managed"],
                         national_minutes=sum(n for p,d,s,n in nt if n is not None),
                         national_unknown=sum(n is None for p,d,s,n in nt),regulars=regulars,
-                        oldest_unresolved=min(missing,default=None),complete=False)
+                        oldest_unresolved=min(missing,default=None),complete=not reasons)
             db.execute("INSERT OR REPLACE INTO wl_coverage VALUES(?,?,?)",(cid,period,dump(detail)))
             out.append(detail)
     return out

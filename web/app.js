@@ -18,11 +18,11 @@ function renderLoad(){
     line(t.start+' 至 '+t.end+' 前 · '+t.status+' · 观察日 '+t.observed+' · '+t.precision);
   }
   if(!p.intervals.length) line('管理区间待核实，保留原始出场记录。');
-  const label=x=>x.records?'俱乐部 '+x.club+' 分钟 · 国家队 '+x.national+' 分钟 · 合计 '+x.total+' 分钟 · 分钟待核 '+x.unknown+' 人场':'无已核记录';
+  const label=x=>x.records?(x.complete?'已核 ':'已知 ')+'俱乐部 '+x.club+' 分钟 · 国家队 '+x.national+' 分钟 · 合计 '+x.total+' 分钟 · 分钟待核 '+x.unknown+' 人场':'无已核记录';
   line('本期已知 · '+label(p.known));
   for(const [days,x] of Object.entries(p.windows))line('近 '+days+' 日 · '+label(x),'p');
   for(const [competition,x] of Object.entries(p.competitions))line(competition+' · '+x.total+' 已知分钟');
-  line('有记录比赛侧 '+period.covered+' / 发现 '+period.sides+' · 完整分母 '+(period.denominator??'未核'));
+  line('有记录比赛侧 '+period.covered+' / 发现 '+period.sides+' · 完整分母 '+(period.denominator??'未核')+' · '+(period.complete?'覆盖已核':'覆盖待核'));
   if(p.opportunities)line('近期主力 · 已核 '+p.opportunities.checked+' / 已发现机会 '+p.opportunities.observed_opportunities);
   line('合计仅覆盖管理期内已知分钟。下表同时保留归属待核的记录。');
 }

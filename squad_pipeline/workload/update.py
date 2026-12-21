@@ -50,6 +50,8 @@ def run(scope, db, evidence, clock):
     db.row_factory=sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
     db.executescript(DDL)
+    from . import gaps
+    gaps.migrate(db)
     token=(scope.parent,scope.run,scope.mode)
     prior=one(db,"SELECT result FROM wl_phase WHERE parent=? AND run=? AND phase=?",token)
     if prior:
@@ -57,6 +59,10 @@ def run(scope, db, evidence, clock):
     until=scope.end
     previous=dict(db.execute("SELECT id,state FROM wl_gap"))
     before=snapshot(db)
+    gaps.plan_gaps(db,scope)
+    revisiting={json.loads(r["subject"])[0 if r["kind"]!="field" else 1] for r in gaps.due(db,scope)
+                if r["kind"] in {"management","actor","minutes","timeline","player","field"}}
+    db.commit()
     seen=set()
     failures=Counter()
     club_ids={str(x[0]) for x in db.execute("SELECT club_id FROM clubs")}
@@ -165,13 +171,18 @@ def run(scope, db, evidence, clock):
         except (ValueError,TypeError,KeyError,StopIteration,AttributeError,IndexError) as exc:
             gap("source",rec["url"],str(exc)[:70] or type(exc).__name__,rec["sha256"])
     pending_sky.clear()
+    # Load all admitted versions on affected matches, even from another provider.
     touched_sources={(f["provider"],f["native"]) for f in observations}
     prior_ids={f["claim"] for f in observations}
-    for cid,raw in db.execute("SELECT c.id,c.payload FROM wl_claim c JOIN wl_fixture w ON c.id=w.evidence"):
+    related=set(revisiting)
+    for m,source,native in db.execute("SELECT mid,source,native FROM wl_binding"):
+        if (source,native) in touched_sources:
+            related.add(m)
+    for cid,raw,m in db.execute("SELECT c.id,c.payload,w.mid FROM wl_claim c LEFT JOIN wl_binding w ON c.id=w.claim WHERE json_extract(c.payload,'$.provider') IS NOT NULL"):
         if cid in prior_ids:
             continue
         old=json.loads(raw)
-        if (old["provider"],old["native"]) in touched_sources:
+        if m in related or (old["provider"],old["native"]) in touched_sources:
             observations.append(dict(old,claim=cid))
             prior_ids.add(cid)
     stop=(scope.until.astimezone(MADRID).date()+timedelta(days=1)).isoformat()
@@ -198,6 +209,14 @@ def run(scope, db, evidence, clock):
         day=(rec.get("acquired_at") or "")[:10]
         if not day or day>until:
             continue
+        from .membership import ingest_events
+        affected=ingest_events(db,pid,d,rec,day,set(reg.clubs.values()))
+        if affected:
+            changes["membership"]+=len(affected)
+            for claim,raw in db.execute("SELECT id,payload FROM wl_claim WHERE json_extract(payload,'$.provider') IS NOT NULL"):
+                if claim not in prior_ids and native in raw:
+                    observations.append(dict(json.loads(raw),claim=claim))
+                    prior_ids.add(claim)
         primary=d.get("primaryTeam") or {}
         for t in (d.get("careerHistory") or {}).get("careerItems",{}).get("senior",{}).get("teamEntries",[]):
             cid=t.get("teamId")
@@ -217,19 +236,20 @@ def run(scope, db, evidence, clock):
         has_ids=bool(catalog.get(f["source"]["url"])) if f["provider"]=="Sky" else bool(f["ids"])
         return (not has_ids, bool(f.get("personal")), f["provider"]!="Sky")
     for f in sorted(observations,key=order):
-        if f["provider"]=="Sky":
+        if f["provider"]=="Sky" and f["source"]["url"] in catalog:
             f["ids"]=[t["id"] for t in catalog.get(f["source"]["url"],[])]
         try:
             with group(db):
                 bound=reg.bind(f,scope)
             if bound:
                 domain,mid,teams,day=bound
+                db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=? AND state='OPEN'",(key("source",f["source"]["url"]),))
                 if domain=="CLUB":
                     slot=reg.by_time[instant(f["kickoff"])]
                     if not any(x["match_id"]==mid for x in slot):
                         slot.append(dict(db.execute("SELECT * FROM matches WHERE match_id=?",(mid,)).fetchone()))
                 batches[domain,mid,day].append((f,teams))
-                db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=? AND state='OPEN' AND reason='directory_ids'",(key("fixture",[f["provider"],f["native"]]),))
+                db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=? AND state='OPEN'",(key("fixture",[f["provider"],f["native"]]),))
         except (ValueError,TypeError,KeyError) as exc:
             gap("fixture",[f["provider"],f["native"]],str(exc),f["claim"])
     db.commit()
@@ -260,8 +280,6 @@ def run(scope, db, evidence, clock):
                     if domain=="NATIONAL":
                         db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=? AND state='OPEN'",
                                    (key("management",[mid,pid]),))
-                    if r["state"] is None and r["role"]=="bench" and r["reported"]==0 and f["provider"]=="Torlytics" and not r["events"]:
-                        r=dict(r,state=src.UNUSED)
                     people[pid].append((team,f,r,i))
         for pid,items in people.items():
             team=items[0][0]
@@ -269,7 +287,7 @@ def run(scope, db, evidence, clock):
             try:
                 if any(x[0]!=team for x in items) or len(claims)<len(items):
                     raise ValueError("duplicate_or_opponent")
-                rows=[x[2] for x in items]
+                rows=select_actor_versions(db,items)
                 state,n,method=decide(rows)
                 with group(db):
                     state_change=apply(db,domain,mid,team,pid,state,n,method,claims,day,scope.stamp)
@@ -293,6 +311,7 @@ def run(scope, db, evidence, clock):
         db.commit()
     from .audit import reconcile, coverage
     reconcile(db)
+    gaps.reconcile(db,scope,previous)
     matrix=coverage(db,scope)
     after=snapshot(db)
     diff=difference(before,after)
@@ -303,10 +322,29 @@ def run(scope, db, evidence, clock):
         closed=sorted(k for k,v in current.items() if v=="CLOSED" and previous.get(k)=="OPEN"),
         reopened=sorted(k for k,v in current.items() if v=="OPEN" and previous.get(k)=="CLOSED"),
         disappeared=sorted(previous.keys()-current.keys()),remaining=sorted(k for k,v in current.items() if v=="OPEN"))
-    result=dict(gaps=transitions,engine=ENGINE,phase=scope.mode,run=scope.run,parent=scope.parent,
+    result=dict(gaps=transitions,side_scope='canonical+legacy',engine=ENGINE,phase=scope.mode,run=scope.run,parent=scope.parent,
                 start=scope.start,until=scope.stamp,finished=clock().isoformat(),
                 coverage=matrix,observed=len(touched),profiles=len(profiles),sources=dict(checks),
                 failures=dict(failures),changes=dict(changes),delta=diff)
     db.execute("INSERT INTO wl_phase VALUES(?,?,?,?)",(*token,dump(result)))
     db.commit()
     return result
+
+
+def select_actor_versions(db,items):
+    by_source=defaultdict(list)
+    for team,f,r,i in items:
+        by_source[f["provider"],f["native"],f["source"]["url"],f.get("personal",False)].append((f,r))
+    rows=[]
+    for versions in by_source.values():
+        # No timestamp-only replacement. A source must identify the corrected snapshot.
+        revisions={f["source"]["sha256"]:(f,r) for f,r in versions}
+        removed=set()
+        for f,r in versions:
+            old=revisions.get(f.get("replaces"))
+            if old and old[0]["claim"]!=f["claim"] and f.get("revision_verified") is True:
+                db.execute("INSERT OR IGNORE INTO wl_superseded VALUES(?,?,?)",
+                           (old[0]["claim"],f["claim"],dump(f["source"])))
+                removed.add(old[0]["claim"])
+        rows.extend(r for f,r in revisions.values() if f["claim"] not in removed)
+    return rows

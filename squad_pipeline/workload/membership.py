@@ -77,3 +77,38 @@ def priority(db, first, last):
           WHERE local_date BETWEEN ? AND ? GROUP BY club_id,player_id""", (first, last)):
         ranks[c,p] = (starts, load or 0)
     return ranks
+
+
+def ingest_events(db,pid,profile,source,day,clubs):
+    from .sources import dated_events
+    from datetime import date,timedelta
+    changed=set()
+    for native,cid,when,status,precision,row in dated_events(profile,day):
+        if cid not in clubs:
+            continue
+        tag=key("movement",pid,cid,str(native) if native else [when,status])
+        uid=key(tag,when,status)
+        if one(db,"SELECT 1 FROM club_management_events WHERE event_id=?",(uid,)):
+            continue
+        prior=list(db.execute("""SELECT event_id,observed_on FROM club_management_events WHERE player_id=?
+           AND club_id=? AND reason=? AND verification_status='VERIFIED'""",(pid,cid,tag)))
+        if prior and (not native or not row.get("isCorrection") or any(r[1]>=day for r in prior)):
+            continue
+        for old,_ in prior:
+            db.execute("UPDATE club_management_events SET verification_status='SUPERSEDED' WHERE event_id=?",(old,))
+            db.execute("INSERT INTO wl_superseded VALUES(?,?,?)",(old,uid,dump(source)))
+        db.execute("INSERT INTO club_management_events VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (uid,cid,pid,status,when,None,day,"VERIFIED",precision,dump([source,row]),tag))
+        changed.add((cid,pid))
+    teams=((profile.get("careerHistory") or {}).get("careerItems") or {}).get("national team",{})
+    for row in teams.get("teamEntries",[]):
+        if str(row.get("participantId"))!=str(profile["id"]) or not row.get("teamId") or row.get("hasUncertainData"):
+            continue
+        try:
+            start=date.fromisoformat(row["startDate"][:10]).isoformat()
+            stop=(date.fromisoformat(row["endDate"][:10])+timedelta(days=1)).isoformat() if row.get("endDate") else "9999-12-31"
+        except (TypeError,ValueError,KeyError):
+            continue
+        if start<stop:
+            db.execute("INSERT OR REPLACE INTO wl_national VALUES(?,?,?,?,?)",(pid,str(row["teamId"]),start,stop,source["id"]))
+    return changed

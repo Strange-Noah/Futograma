@@ -5,7 +5,7 @@ import json
 from .membership import roster,managed
 
 
-def totals(rows):
+def totals(rows,verified=False):
     seen=set()
     counts={"CLUB":0,"NATIONAL":0}
     missing=0
@@ -22,18 +22,22 @@ def totals(rows):
         else:
             counts[identity[0]]+=n
     return dict(club=counts["CLUB"],national=counts["NATIONAL"],total=sum(counts.values()),
-                unknown=missing,records=len(seen),complete=False)
+                unknown=missing,records=len(seen),complete=bool(verified and not missing))
 
 
 def project(db,obj,as_of):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='wl_coverage'").fetchone():
         return
+    from .scope import sides
+    dates={(str(x["mid"]),str(x["club"])):x["day"] for x in sides(db)}
     obj["workload"]=[]
     links={(str(m),str(p)):url for m,p,url in db.execute("""
         SELECT s.mid,s.pid,min(r.url) FROM wl_support s JOIN wl_claim c ON c.id=s.claim
         JOIN wl_response r ON r.id=c.response GROUP BY s.mid,s.pid""")}
     for pid,rows in obj["records"].items():
         for r in rows:
+            if r.get("match_type")=="CLUB":
+                r["date"]=dates.get((str(r["match_id"]),str(r["club_id"])),r["date"])
             if not r.get("source_url"):
                 r["source_url"]=links.get((str(r.get("match_id")),pid))
     for period,start,end in db.execute("SELECT period_id,start_date,end_exclusive FROM periods WHERE start_date<=? ORDER BY start_date DESC",(as_of,)):
@@ -53,13 +57,13 @@ def project(db,obj,as_of):
                       and r.get("date") and managed(terms,r["date"]) and
                       (r["match_type"]=="NATIONAL" or str(r["club_id"])==str(cid))]
                 games=[r for r in rows if start<=r["date"]<=last.isoformat()]
-                load=totals(games)
-                windows={str(n):totals(r for r in rows if
-                         0<=(last-date.fromisoformat(r["date"])).days<n) for n in (7,14,28)}
+                load=totals(games,report.get("complete",False))
+                windows={str(n):totals((r for r in rows if
+                         0<=(last-date.fromisoformat(r["date"])).days<n),report.get("complete",False) and (last-timedelta(days=n-1)).isoformat()>=start) for n in (7,14,28)}
                 entries[pid]=dict(intervals=current,known=load,windows=windows,
                     opportunities=report.get("regulars",{}).get(pid),
                     competitions={k:totals(r for r in games if r["competition"]==k)
                                 for k in sorted({r["competition"] for r in games if r["competition"]})})
             obj["workload"].append(dict(club_id=str(cid),period=period,start=start,
-                 through=last.isoformat(),players=entries,denominator=report.get("catalog_total"),
+                 through=last.isoformat(),players=entries,complete=report.get("complete",False),reasons=report.get("reasons",["no_audit"]),bridge=report.get("bridge"),denominator=report.get("catalog_total"),
                  sides=report.get("observed_sides"),covered=report.get("sides_with_facts")))

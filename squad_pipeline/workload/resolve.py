@@ -52,7 +52,13 @@ class Registry:
         if stable:
             if len(stable)!=1:
                 raise ValueError("ambiguous_id")
-            return next(iter(stable))
+            pid=next(iter(stable))
+            if name and self.names.get(name) and pid not in self.names[name]:
+                raise ValueError("id_name_conflict")
+            if any(p!=pid and n==name and shirt and shirt==row.get("shirt")
+                   for p,n,shirt in peers):
+                raise ValueError("peer_id_conflict")
+            return pid
         if provider=="FotMob" and isinstance(team,int) and name and row["role"] in {"starters","bench"}:
             native=str(row.get("native") or "")
             # Native ID and independent statistical row, no permanent cross-provider link.
@@ -91,7 +97,7 @@ class Registry:
         provider,native=f["provider"],f["native"]
         kick=instant(f["kickoff"])
         day=kick.astimezone(MADRID).date().isoformat()
-        if not scope.start<=day<=scope.end or kick>scope.until or not f["final"]:
+        if kick>scope.until or not f["final"]:
             return
         if len(f["names"])!=2 or not all(f["names"]) or not f["comp"]:
             raise ValueError("fixture_fields")
@@ -109,6 +115,8 @@ class Registry:
             raise ValueError("fixture_binding")
         prior=known or registered
         if national:
+            if not scope.start<=day<=scope.end:
+                return
             teams=[one(db,"SELECT team_key FROM football_team_provider_ids WHERE provider=? AND provider_team_id=? AND (valid_from IS NULL OR valid_from<=?) AND (end_exclusive IS NULL OR end_exclusive>?)",(provider,t,day,day)) for t in ids]
             if len(teams)!=2 or not all(teams) or teams[0]==teams[1]:
                 raise ValueError("national_team_id")
@@ -143,6 +151,10 @@ class Registry:
                         teams[i]=cid
             if not any(teams) or scope.clubs and not any(t in scope.clubs for t in teams):
                 return
+            from .scope import match_day
+            day=match_day(f["kickoff"],next(c for c in teams if c))
+            if not scope.start<=day<=scope.end:
+                return
             if comp not in set(map(str,COMP.values())) | {"FIFA_INTERCONTINENTAL_CUP"} and not prior:
                 raise ValueError("competition")
             here=[r for r in self.by_time[kick] if set(teams).intersection(
@@ -170,7 +182,7 @@ class Registry:
                 mid=r["match_id"]
                 if score(r["result"]) and score(f["score"]) and score(r["result"])!=score(f["score"]):
                     raise ValueError("score")
-                day=r["local_date"]
+                # Keep the scoped date. The original row is immutable.
             else:
                 if not ids and not all(teams):
                     raise ValueError("directory_ids")
@@ -218,6 +230,7 @@ class Registry:
                    (domain,provider,native,mid,dump(dict(claim=f["claim"],engine=ENGINE))))
         db.execute("INSERT OR IGNORE INTO wl_fixture VALUES(?,?,?,?,?)",
                    (provider,native,mid,domain,f["claim"]))
+        db.execute("INSERT OR IGNORE INTO wl_binding VALUES(?,?,?,?,?)",(f["claim"],domain,mid,provider,native))
         return domain,mid,teams,day
 
 
@@ -236,12 +249,13 @@ def decide(rows):
     if not states:
         raise ValueError("unconfirmed_bench")
     state=states.pop()
-    reports={r["reported"] for r in rows if r["reported"] is not None}
+    reports={r["reported"] for r in rows if r["reported"] is not None
+             and not (r["role"]=="bench" and r["reported"]==0 and not r["state"])}
     derived={r["derived"] for r in rows if r["derived"] is not None and not r["issues"]}
     if any(type(n) not in (int,float) or not 0<=n<=130 for n in reports):
         raise ValueError("minutes_range")
-    if len(derived)==1 and reports and all(abs(n-next(iter(derived)))<5 for n in reports) and not any(r["issues"] for r in rows):
-        return state,derived.pop(),"interval"
+    if len(reports)>1:
+        return state,None,"disputed"
     if len(reports)==1 and not any(abs(v-next(iter(reports)))>=5 for v in derived):
         return state,reports.pop(),"reported"
     if not reports and len(derived)==1 and not any(r["issues"] for r in rows):

@@ -113,8 +113,7 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None)
             result.update(checkpoint=checkpoint.tag if checkpoint else None,national_calendar=live.national,directory=live.directory,
                           attempt=attempt,network=dict(live.health),calls=client.calls,
                           since=getattr(live,"since",None),directories=len(live.calendar))
-            if mode=="daily" and client.calls and len(live.calendar)==len(list(db.execute("SELECT club_id FROM clubs"))):
-                db.execute("INSERT OR REPLACE INTO pipeline_checkpoints VALUES('international',?)",(scope.stamp,))
+            # Each successful scope records its own watermark in wl_scan/wl_progress.
             db.execute("UPDATE wl_phase SET result=? WHERE parent=? AND run=? AND phase=?",
                        (dump(result),parent,rid,mode))
             db.commit()
@@ -144,10 +143,16 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None)
         delivered=dict(engine=ENGINE,app=app,parent=parent,phases=phases,delta=difference(before,final),
                        pending=one(db,"SELECT count(*) FROM wl_gap WHERE state='OPEN'"),
                        source_keys=dict(db.execute("SELECT finding,count(distinct source) FROM wl_link GROUP BY finding")))
+        matrix=phases[-1]["coverage"]
+        delivered["coverage_complete"]=bool(matrix) and all(x["complete"] for x in matrix)
+        delivered["conflicts"]=one(db,"SELECT count(*) FROM wl_gap WHERE state='OPEN' AND (reason LIKE '%conflict%' OR reason IN ('prior_minutes','disputed','authorization'))")
+        delivered["collection"]="COMPLETE" if phases[-1]["directories"]==one(db,"SELECT count(*) FROM clubs") and not any(k.startswith("failed:") for k in phases[-1]["network"]) else "PARTIAL"
+        delivered["publication"]="AWAIT_VERIFY"
+        status="SUCCESS" if delivered["coverage_complete"] and not delivered["conflicts"] and delivered["collection"]=="COMPLETE" else "PARTIAL"
         finished=now().isoformat()
-        report=dict(run_id=uid,started_at=began,finished_at=finished,origin=event,status="PARTIAL",
+        report=dict(run_id=uid,started_at=began,finished_at=finished,origin=event,status=status,
                     club_recovery=delivered,requests=len(records),catalogs=[],results=[])
-        db.execute("INSERT INTO live_runs VALUES(?,?,?,?,?,?)",(uid,began,finished,event,"PARTIAL",dump(report)))
+        db.execute("INSERT INTO live_runs VALUES(?,?,?,?,?,?)",(uid,began,finished,event,status,dump(report)))
         db.commit()
     latest=BASE/"audit/live_deployment/latest_run.json"
     latest.parent.mkdir(parents=True,exist_ok=True)
@@ -155,7 +160,7 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None)
     archive=pack_evidence(work,"daily-evidence.tar.gz",records,latest)
     if store.head()!=(base,pointer):
         raise RuntimeError("parent_changed")
-    return dict(club_exit=2 if delivered["pending"] else 0,club_recovery=delivered,
+    return dict(club_exit=0 if status=="SUCCESS" else 2,club_recovery=delivered,
                 evidence_archive=str(archive),evidence_tag=asset,isolated=isolated,formal_ingestion=not isolated)
 
 

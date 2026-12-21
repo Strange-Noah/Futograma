@@ -135,6 +135,12 @@ def supplement(report,old,new,terminal):
     report['audits']=terminal.get('audits',{})
     workload=terminal.get('club_recovery',{})
     if workload.get('engine'):
+        report['legacy_source_count']=report['remaining_unresolved_count']
+        report['remaining_unresolved_count']=workload.get('pending')
+        report['coverage']=workload['phases'][-1]['coverage']
+        report['collection']=workload.get('collection')
+        report['conflicts']=workload.get('conflicts')
+        report['publishable']=bool(report.get('snapshot_publication',{}).get('published'))
         report['workload_summary']=[{k:phase[k] for k in ('phase','changes','network','directories')}
                                     for phase in workload['phases']]
     report['collection_completed']=report['formal_ingestion']=True
@@ -144,6 +150,10 @@ def supplement(report,old,new,terminal):
     report['delivery_target']['data_commit']=report.get('data_commit')
     report['next_action']='SITE_ONLY' if report['transport']=='PENDING' else terminal.get('next_action','VERIFY')
     if report['transport']=='PENDING':report['status']='PUBLISHED_TRANSPORT_PENDING'
+    elif workload.get('engine'):
+        from .daily_outcome import obligations
+        pending=obligations(workload,terminal.get('audits'))
+        report['status']='COMPLETED_WITH_SOURCE_ISSUES' if pending else 'COMPLETED'
     elif terminal.get('remaining') or terminal.get('club_exit') or report['match_counts']['tasks']['remaining']:
         report['status']='COMPLETED_WITH_SOURCE_ISSUES'
     else:report['status']='COMPLETED'

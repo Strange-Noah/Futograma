@@ -13,8 +13,17 @@ def identity():
 def obligations(recovery,audit):
     outstanding=[]
     if recovery.get('engine'):
-        return [dict(scope='workload',state='PARTIAL',remaining=recovery.get('pending')),
-                dict(scope='audit',state='CHECKED' if audit else 'NOT_RUN')]
+        for phase in recovery.get('phases',[])[-1:]:
+            for x in phase.get('coverage',[]):
+                if not x.get('complete'):
+                    outstanding.append(dict(scope='coverage',club=x['club'],period=x['period'],reasons=x.get('reasons',[])))
+        if recovery.get('conflicts'):
+            outstanding.append(dict(scope='conflicts',count=recovery['conflicts']))
+        if recovery.get('collection')!='COMPLETE':
+            outstanding.append(dict(scope='collection',state=recovery.get('collection','UNKNOWN')))
+        if not audit or audit.get('operational_errors'):
+            outstanding.append(dict(scope='audit',state='UNAVAILABLE'))
+        return outstanding
     backfill=recovery.get('verified_backfill',{})
     for label,stage in [('verified',backfill),('season',backfill.get('season',{})),
                         ('associations',backfill.get('source_associations',{}))]:
