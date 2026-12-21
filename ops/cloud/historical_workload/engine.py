@@ -319,7 +319,13 @@ def schedule(views, careers=None, records=()):
         tasks['lineup',native].extend(reqs)
     main, explore = [], []
     for key,req in tasks.items():
-        item = [sum(x[3] for x in req),len(req),list(key),sorted(req)]
+        # Multiple personal-history panels can cite a player in the same game.
+        # Keep every distinct locator while ranking a unit/player only once.
+        if key[0]=='lineup' and str(key[1]).startswith('fotmob:'):
+            targets = {(x[0],x[1]):x[3] for x in req}
+            item = [sum(targets.values()),len(targets),list(key),sorted(req,key=encoded)]
+        else:
+            item = [sum(x[3] for x in req),len(req),list(key),sorted(req)]
         (main if any(x[2]<11 for x in req) else explore).append(item)
     main.sort(reverse=True)
     explore.sort(reverse=True)

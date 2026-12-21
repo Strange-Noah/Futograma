@@ -247,6 +247,14 @@ class Workload(unittest.TestCase):
         tasks = personal_targets(views,{'7':[spell]})
         self.assertEqual(list(tasks),['fotmob:9'])
         self.assertEqual(tasks['fotmob:9'][0][1],'7')
+        person.update(missing_minutes=[],possible=[],observed=['fixture'],status='MANAGED',links=[])
+        duplicate = dict(spell,games=[dict(game,path='games/10')])
+        def queued(entries):
+            return next(x for x in schedule(views,{'7':entries}) if x[2]==['lineup','fotmob:9'])
+        two = queued([spell,duplicate])
+        self.assertEqual(two,queued([duplicate,spell]))
+        self.assertEqual(two[:2],[80,1])
+        self.assertEqual(len(two[3]),2)
         person['included'] = [['2024-09-02','N','n',64,'STARTER']]
         self.assertFalse(personal_targets(views,{'7':[spell]}))
         person['included'][0][3] = None
