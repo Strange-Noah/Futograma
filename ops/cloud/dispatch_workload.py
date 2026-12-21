@@ -138,7 +138,9 @@ def dispatch(call,intent,at,submit=False,recover=False,wait=0):
                     current=content(call,REPO,"current.json","main")["current"]
                     ticket["verified"]=current["version"]==receipt["after"]["version"] and current["database"]["sha256"]==receipt["after"]["database"]["sha256"]
             if submit or recover:
-                call("PATCH",BASE+"/releases/"+str(record["id"]),dict(body=dump(ticket)))
+                saved=call("PATCH",BASE+"/releases/"+str(record["id"]),dict(body=dump(ticket)))
+                if json.loads(saved["body"])!=ticket:
+                    raise RuntimeError("run_link_readback")
             if found["status"]=="completed":
                 return dict(state="PUBLISHED" if ticket.get("verified") else "CHECK_DELIVERY_ONLY" if ticket["promotion_confirmed"] else "RECONCILE",**ticket)
         if time.monotonic()>=until:

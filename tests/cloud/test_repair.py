@@ -171,6 +171,27 @@ class Repair(unittest.TestCase):
         repeated=run(self.s,db,stream,clock)
         self.assertEqual(repeated["delta"],dict(added={},revised={},disappeared=[]))
         self.assertEqual(db.execute("SELECT count(*) FROM player_match_minutes").fetchone()[0],2)
+        from squad_pipeline.workload.audit import coverage
+        from squad_pipeline.workload.membership import classify
+        from squad_pipeline.workload.delivery import project
+        self.assertEqual(classify(db,8,"2027-01-02")[0],"outside")
+        db.execute("INSERT INTO club_management_events VALUES('e2',9825,7,'FIRST_TEAM','2026-08-01',NULL,'2026-08-01','VERIFIED','DAY','[]','test')")
+        for p in [7,8]:
+            db.execute("INSERT INTO wl_national VALUES(?,?,'2026-08-01','2027-01-01','term')",(p,str(p)))
+            scan(db,"national",p,self.s,"no_games",[],True)
+        obj=dict(clubs=[dict(club_id="9825",players=[dict(player_id=str(p)) for p in (7,8)])],
+                 records={str(p):[dict(match_type="CLUB",match_id="m",club_id="9825",minutes=n,
+                      date="2026-10-01",competition="test")] for p,n in ((7,60),(8,23))})
+        for verified in (True,False,True):
+            scan(db,"club",9825,self.s,"source",[dict(native="12",date="2026-10-01")],verified)
+            result=coverage(db,self.s)
+            self.assertIs(result[0]["complete"],verified,result[0]["reasons"])
+            project(db,obj,"2026-12-31")
+            h=obj["workload"][0]
+            self.assertEqual(h["bridge"]["managed"],83)
+            self.assertEqual(h["players"]["8"]["known"]["total"],23)
+            self.assertIs(h["players"]["8"]["known"]["complete"],verified)
+            self.assertEqual(bool(obligations(dict(engine="workload",collection="COMPLETE",phases=[dict(coverage=result)]),{"clubs":[1]})),not verified)
 
 
     def test_explicit_revision_and_independent_dispute(self):
@@ -269,6 +290,11 @@ class PlanAndDispatch(unittest.TestCase):
         if method=="POST" and path.endswith("/releases"):
             self.releases[body["tag_name"]]=dict(body,id=2)
             return self.releases[body["tag_name"]]
+        if method=="PATCH" and path.endswith("/releases/2"):
+            ticket=json.loads(body["body"])
+            item=self.releases["workload-request-"+ticket["id"]]
+            item.update(body)
+            return item
         if path.endswith("/dispatches"):
             raise RuntimeError("response lost")
         if path.endswith("data-platform.yml"):
