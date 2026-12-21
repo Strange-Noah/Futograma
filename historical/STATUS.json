@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-21T16:12:07+08:00",
+  "updated_at": "2026-12-21T16:26:41+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261221-001",
   "next_task": "HIST-20261221-001",
@@ -103,13 +103,13 @@
       "instruction_commit": "ee3f8e9c52daedc3d78aee62af17dc9e9dcd7250",
       "status": "RUNNING",
       "supersedes": "HIST-20261220-003",
-      "latest_receipt": "receipts/HIST-20261221-001-v1-007.md",
+      "latest_receipt": "receipts/HIST-20261221-001-v1-008.md",
       "decision": "decisions/20261221-matrix-production.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "跟进[第五批新请求](https://github.com/Strange-Noah/Futograma-data/actions/runs/50757718039)，核验五场俱乐部分钟和完整矩阵，禁止重发。"
+      "next_action": "已登记通过 892 项测试的 870b2bde，跟进[第六批](https://github.com/Strange-Noah/Futograma-data/actions/runs/50760001661)。核对重复球衣号码、跨报告别名及剩余三场，已消费请求不得重发。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261221-001-v1-007.md"
+  "latest_receipt": "receipts/HIST-20261221-001-v1-008.md"
 }
