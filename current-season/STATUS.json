@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-21T18:33:47+08:00",
+  "updated_at": "2026-12-21T19:10:10+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261221-001",
   "next_task": "CUR-20261221-001",
@@ -199,16 +199,16 @@
       "instruction_commit": "57bd33d829371189e952ae17dbbb9af86ec87571",
       "status": "CHECKPOINT",
       "supersedes": "CUR-20261220-006",
-      "latest_receipt": "receipts/CUR-20261221-001-v1-002.md",
+      "latest_receipt": "receipts/CUR-20261221-001-v1-003.md",
       "decision": "decisions/20261221-club-identity-and-evidence.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "继续原父版、存量、重启与逐键验收，再完成架构复查和受控交付。"
+      "next_action": "核对父版、在途与锁后继续受控安装。同版主线 CI 及双固定回读通过后等待自然生效，保持独立前端。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261221-001-v1-002.md",
+  "latest_receipt": "receipts/CUR-20261221-001-v1-003.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
