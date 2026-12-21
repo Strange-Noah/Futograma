@@ -125,7 +125,12 @@ def main():
  capture_run(db,ROOT,records);bootstrap_indexes(db,ROOT)
  run_log=ROOT/'logs/live'/(latest['run_id']+'.json')
  if run_log.is_file():register(db,ROOT,str(run_log.relative_to(ROOT)),'RUN_LOG',latest['finished_at'],declared_temporary=True);db.commit()
- retention=cleanup(db,ROOT,apply=False);retention['filesystem_policy']='NO_DELETION;GITHUB_RUNNER_FILES_EXPIRE_WITH_JOB';retention['operational_compaction']=compact_operational_logs(db);write(work/'retention.json',retention);db.close();candidate=work/'candidate.sqlite';snapshot(working,candidate);zipped=work/'database.sqlite.gz';pack(candidate,zipped);from .export_publish import publish_with_export_preflight;new,pointer,manifest=publish_with_export_preflight(store,candidate,zipped,base,os.environ.get('GITHUB_SHA','UNKNOWN_CODE_COMMIT'),work,datetime.now(timezone.utc).astimezone(__import__('zoneinfo').ZoneInfo('Europe/Madrid')).date().isoformat(),acceptance=False);pruning=store.prune(apply=args.prune_managed_releases);return output(work,dict(status='VALID_SNAPSHOT_AND_SITE_EXPORTED' if code==0 else 'VALID_SNAPSHOT_EXPORTED_WITH_PENDING_NETWORK_TASKS',publish_site=True,network_exit=code,validation=monotonic,data_version=manifest['version'],release_retention=pruning))
+ retention=cleanup(db,ROOT,apply=False);retention['filesystem_policy']='NO_DELETION;GITHUB_RUNNER_FILES_EXPIRE_WITH_JOB';retention['operational_compaction']=compact_operational_logs(db);write(work/'retention.json',retention);db.close();candidate=work/'candidate.sqlite';snapshot(working,candidate);zipped=work/'database.sqlite.gz';pack(candidate,zipped);from .export_publish import publish_with_export_preflight;new,pointer,manifest=publish_with_export_preflight(store,candidate,zipped,base,os.environ.get('GITHUB_SHA','UNKNOWN_CODE_COMMIT'),work,datetime.now(timezone.utc).astimezone(__import__('zoneinfo').ZoneInfo('Europe/Madrid')).date().isoformat(),acceptance=False)
+ intent=daily.get('club_recovery',{}).get('intent')
+ if intent:
+  from ..workload.plans import advance
+  advance(store,intent,os.environ['GITHUB_RUN_ID'],'CONSUMED',version=pointer['current']['version'],commit=new,sha256=pointer['current']['database']['sha256'])
+ pruning=store.prune(apply=args.prune_managed_releases);return output(work,dict(status='VALID_SNAPSHOT_AND_SITE_EXPORTED' if code==0 else 'VALID_SNAPSHOT_EXPORTED_WITH_PENDING_NETWORK_TASKS',publish_site=True,network_exit=code,validation=monotonic,data_version=manifest['version'],release_retention=pruning))
 if __name__=='__main__':
  result=main()
  if result.get('status')=='CLOUD_PREFLIGHT_INCOMPLETE':raise SystemExit(2)

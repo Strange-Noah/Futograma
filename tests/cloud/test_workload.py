@@ -127,12 +127,16 @@ class WorkloadContract(unittest.TestCase):
         store.download.assert_not_called()
 
     def test_update_not_blanket_backfill(self):
-        plan=dict(parent="p",application="a",ticket="CUR-20261221-002",event="workflow_dispatch",mode="update")
-        self.assertEqual(stages(plan,"workflow_dispatch","a","p","2","1"),("backfill","daily"))
+        plan=dict(id="manual",parent="p",application="a",event="workflow_dispatch",mode="update")
+        self.assertEqual(stages(plan,"workflow_dispatch","a","p","2","1",intent="manual"),("backfill","daily"))
         for e,p in (("schedule","p"),("workflow_dispatch","q")):
             self.assertEqual(stages(plan,e,"a",p,"2","1"),("daily",))
         with self.assertRaises(RuntimeError):
-            stages(plan,"workflow_dispatch","b","p","2","1")
+            stages(plan,"workflow_dispatch","b","p","2","1",intent="manual")
+        with self.assertRaises(RuntimeError):
+            stages(plan,"workflow_dispatch","a","q","2","1",intent="manual")
+        with self.assertRaises(RuntimeError):
+            stages(None,"workflow_dispatch","a","p","2","1",intent="manual")
 
     def test_appearance_without_role(self):
         from squad_pipeline.cloud.pages_contract import workload

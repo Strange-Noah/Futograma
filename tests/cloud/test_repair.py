@@ -109,3 +109,97 @@ class Repair(unittest.TestCase):
         self.assertFalse(claim_due(db,self.s)[1])
         db.execute("UPDATE wl_gap SET dependency='changed' WHERE id='1'")
         self.assertEqual(len(claim_due(db,self.s)[1]),1)
+
+
+class PlanAndDispatch(unittest.TestCase):
+    def setUp(self):
+        from squad_pipeline.workload.plans import INSTRUCTION,REPO,WORKFLOW,TASK
+        from squad_pipeline.workload import key
+        self.at=datetime.now(timezone.utc)
+        self.parent=dict(version="v",database=dict(sha256="b"*64))
+        self.plan=dict(schema=1,ticket=TASK,instruction=INSTRUCTION,application="a"*40,tree="f"*40,
+             event="workflow_dispatch",mode="update",repo=REPO,ref="main",workflow=WORKFLOW,
+             version="v",parent="b"*64,clubs=[1],created=self.at.isoformat(),
+             expires=(self.at+timedelta(hours=2)).isoformat(),actor="operator",
+             assets=[dict(tag="daily-evidence-1",sha256="c"*64)])
+        self.plan["id"]=key(self.plan)
+        self.log=[]
+        self.releases={}
+        self.runs=[]
+
+    def api(self,method,path,body=None):
+        import base64
+        from squad_pipeline.workload.plans import REPO,PLAN
+        self.log.append((method,path))
+        if path=="/user":
+            return dict(login="operator")
+        if "/git/ref/" in path:
+            return dict(object=dict(sha=("d" if REPO in path else "a")*40))
+        if "/git/commits/" in path:
+            return dict(tree=dict(sha="f"*40))
+        if "/contents/" in path:
+            data=self.plan if PLAN in path else dict(current=self.parent) if "current.json" in path else [dict(enabled=True,club_id=1)]
+            if ".github/workflows" in path:
+                data={"on":{"workflow_dispatch":{"inputs":{"plan_id":{}}}},
+                    "env":{"EXPECTED_CODE_SHA":"a"*40,"REVIEWED_SOFTWARE":dump(dict(
+                       sha="a"*40,tree="f"*40,state="approved",conclusion="success"))},
+                    "concurrency":{"queue":"max","cancel-in-progress":False,"group":"futograma-data-authority-and-recovery"}}
+            return dict(content=base64.b64encode(dump(data).encode()).decode())
+        if "/branches?" in path:
+            return []
+        if "/actions/runs?" in path:
+            return dict(total_count=0)
+        if "/runs?" in path:
+            return dict(workflow_runs=self.runs)
+        if "/releases/tags/" in path:
+            return self.releases.get(path.split("/")[-1])
+        if method=="POST" and path.endswith("/releases"):
+            self.releases[body["tag_name"]]=dict(body,id=2)
+            return self.releases[body["tag_name"]]
+        if path.endswith("/dispatches"):
+            raise RuntimeError("response lost")
+        if path.endswith("data-platform.yml"):
+            return dict(state="active")
+        raise AssertionError(path)
+
+    def test_lost_response_no_duplicate(self):
+        from ops.cloud.dispatch_workload import dispatch
+        intent=self.plan["id"]
+        self.assertEqual(dispatch(self.api,intent,self.at)["state"],"DRY_RUN")
+        self.assertTrue(all(x[0]=="GET" for x in self.log))
+        self.assertEqual(dispatch(self.api,intent,self.at,submit=True)["state"],"UNCONFIRMED_NO_REDISPATCH")
+        with self.assertRaises(RuntimeError):
+            dispatch(self.api,intent,self.at,submit=True)
+        self.assertEqual(sum(p.endswith("/dispatches") for _,p in self.log),1)
+        self.assertEqual(dispatch(self.api,intent,self.at,recover=True)["state"],"UNCONFIRMED_NO_REDISPATCH")
+
+    def test_stale_and_expired(self):
+        from ops.cloud.dispatch_workload import dispatch
+        with self.assertRaisesRegex(ValueError,"expired"):
+            dispatch(self.api,self.plan["id"],self.at+timedelta(hours=3),submit=True)
+        self.parent["version"]="v2"
+        with self.assertRaisesRegex(ValueError,"version"):
+            dispatch(self.api,self.plan["id"],self.at,submit=True)
+        self.assertTrue(all(x[0]=="GET" for x in self.log))
+
+    def test_claim_exclusion(self):
+        from unittest.mock import Mock
+        from squad_pipeline.workload.plans import claim,advance
+        store=Mock(base="/test")
+        store.head.return_value=("base",{})
+        def request(method,path,body=None,**kw):
+            if method=="PATCH":
+                self.releases["workload-intent-"+self.plan["id"]].update(body)
+                return
+            if "/actions/runs/" in path:
+                return {"status":"in_progress"}
+            return self.api(method,path,body)
+        store.api.side_effect=request
+        claim(store,self.plan,"base","1","1")
+        with self.assertRaisesRegex(RuntimeError,"duplicate"):
+            claim(store,self.plan,"base","1","1")
+        with self.assertRaisesRegex(RuntimeError,"resume"):
+            claim(store,self.plan,"base","2","1")
+        advance(store,self.plan["id"],"1","CONSUMED")
+        with self.assertRaisesRegex(RuntimeError,"consumed"):
+            claim(store,self.plan,"base","1","2")

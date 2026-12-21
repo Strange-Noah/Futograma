@@ -32,9 +32,11 @@ def archive(work,name,records,report=None):
 
 
 class Checkpoint:
-    def __init__(self,store,work,app,base,parent,plan):
+    def __init__(self,store,work,app,base,parent,plan,phase="backfill"):
+        self.phase=phase
         self.store,self.work=store,work
-        self.binding=dict(app=app,base=base,parent=parent,plan=plan)
+        self.work.mkdir(parents=True,exist_ok=True)
+        self.binding=dict(app=app,base=base,parent=parent,plan=plan,phase=phase)
         self.tag="workload-stage-"+key(self.binding)
 
     def check_head(self):
@@ -59,11 +61,11 @@ class Checkpoint:
                 raise RuntimeError("stage_integrity")
         path=self.work/"verified-stage.sqlite"
         unpack(self.work/"resumed-stage.sqlite.gz",path)
-        if sha(path)!=m["sqlite"] or sha(self.work/"restored.sqlite")!=self.binding["parent"]:
+        if sha(path)!=m["sqlite"] or sha(self.work.parent/"restored.sqlite" if self.phase=="daily" else self.work/"restored.sqlite")!=self.binding["parent"]:
             raise RuntimeError("stage_digest")
         with closing(sqlite3.connect(path)) as db:
-            receipt=one(db,"SELECT result FROM wl_phase WHERE parent=? AND run=? AND phase='backfill'",
-                        (self.binding["parent"],rid))
+            receipt=one(db,"SELECT result FROM wl_phase WHERE parent=? AND run=? AND phase=?",
+                        (self.binding["parent"],rid,self.phase))
             if not receipt or json.loads(receipt)["checkpoint"]!=self.tag:
                 raise RuntimeError("missing_stage")
         self.check_head()

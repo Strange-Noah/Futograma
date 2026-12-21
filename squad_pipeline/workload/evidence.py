@@ -64,8 +64,11 @@ def daily(path,tag):
         raise RuntimeError("archive_incomplete")
 
 
-def reviewed(store, work):
-    for tag,digest in [["club-sources-50619869268","db4eaffa3b42c7d3ed7ab117c30fb26b7d63b8dd5ee200ae013f536b1e3c62b8"],["club-sources-50612677643","08a0b8daa04b6ec02035d736b93dc2a839e901ae7fd2f9b133d465ca5e898ee1"]]:
+def reviewed(store, work, assets):
+    for item in assets:
+        tag,digest=item["tag"],item["sha256"]
+        if not tag.startswith("club-sources-"):
+            continue
         path=download(store,tag,"club-sources.jsonl.gz",work,digest)
         with gzip.open(path,"rt") as f:
             if json.loads(next(f))["schema"]!=1:
