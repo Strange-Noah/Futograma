@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-21T16:45:03+08:00",
+  "updated_at": "2026-12-21T16:57:29+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261221-001",
   "next_task": "HIST-20261221-001",
@@ -101,15 +101,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261221-001.md",
       "instruction_commit": "ee3f8e9c52daedc3d78aee62af17dc9e9dcd7250",
-      "status": "RUNNING",
+      "status": "CHECKPOINT",
       "supersedes": "HIST-20261220-003",
-      "latest_receipt": "receipts/HIST-20261221-001-v1-009.md",
+      "latest_receipt": "receipts/HIST-20261221-001-v1-010.md",
       "decision": "decisions/20261221-matrix-production.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "已登记通过 895 项测试的 5b8ffd8d，跟进[第七批](https://github.com/Strange-Noah/Futograma-data/actions/runs/50762905937)，核验两场跨来源名单，检查剩余可扩工作。"
+      "next_action": "按指令在现有可扩路线耗尽处暂停，交历史决策 Chat 复核。优先补独立国家队终场名单、赛历和可验证外部球员编号，以及未确认赛事目录与名单例外。有新证据或适配器再从实际交接新建请求，保留原验收与恢复版本。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261221-001-v1-009.md"
+  "latest_receipt": "receipts/HIST-20261221-001-v1-010.md"
 }
