@@ -52,17 +52,24 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None)
         raise RuntimeError("production_scope")
     work=Path(work)
     app=os.environ["REVIEWED_APP"] if isolated else os.environ["EXPECTED_CODE_SHA"]
-    if not isolated and os.environ["GITHUB_SHA"]!=app:
+    if not isolated and (os.environ["GITHUB_SHA"]!=app or os.environ.get("FUTOGRAMA_MODE")!="update"):
         raise RuntimeError("application")
     parent=pointer["current"]["database"]["sha256"]
     event="workflow_dispatch" if isolated and plan else os.environ["GITHUB_EVENT_NAME"]
     rid,attempt=os.environ["GITHUB_RUN_ID"],os.environ["GITHUB_RUN_ATTEMPT"]
-    if not isolated and event=="workflow_dispatch" and parent==PLAN_PARENT:
+    if not isolated and event=="workflow_dispatch":
         plan=read_plan(store,base)
+    if plan and plan.get("version") and plan["version"]!=pointer["current"]["version"]:
+        plan=None
     modes=stages(plan,event,app,parent,rid,attempt)
     asset="daily-evidence-"+rid
     uid="workload-"+rid+"-"+attempt
     began=(at or now()).isoformat()
+    from .resume import Checkpoint,archive as pack_evidence
+    checkpoint=None
+    if not isolated and "backfill" in modes:
+        checkpoint=Checkpoint(store,work,app,base,parent,plan)
+        checkpoint.restore(Path(database),rid)
     phases=[]
     records=[]
     with closing(sqlite3.connect(database)) as db:
@@ -86,7 +93,7 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None)
             scope=RunScope(mode,first,tick,parent,rid)
             client=Client(uid+"-"+mode,budget=160 if mode=="backfill" else 750,
                           allowed_hosts=set(HOSTS)|{"www.fotmob.com"})
-            live=Evidence(db,scope,client,asset)
+            live=Evidence(db,scope,client,checkpoint.tag if checkpoint and mode=="backfill" else asset)
             def inputs():
                 if mode=="backfill":
                     # Current scope, then prior response bodies, before requesting missing detail.
@@ -103,7 +110,7 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None)
             print("WORKLOAD",ENGINE,app,mode,rid,attempt,flush=True)
             result=run(scope,db,inputs(),now)
             records.extend(client.records)
-            result.update(national_calendar=live.national,directory=live.directory,
+            result.update(checkpoint=checkpoint.tag if checkpoint else None,national_calendar=live.national,directory=live.directory,
                           attempt=attempt,network=dict(live.health),calls=client.calls,
                           since=getattr(live,"since",None),directories=len(live.calendar))
             if mode=="daily" and client.calls and len(live.calendar)==len(list(db.execute("SELECT club_id FROM clubs"))):
@@ -111,6 +118,8 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None)
             db.execute("UPDATE wl_phase SET result=? WHERE parent=? AND run=? AND phase=?",
                        (dump(result),parent,rid,mode))
             db.commit()
+            if mode=="backfill" and checkpoint:
+                checkpoint.save(database,client.records,rid)
             phases.append(result)
             print("WORKLOAD_END",mode,client.calls,result["changes"],flush=True)
         final=snapshot(db)
@@ -143,33 +152,17 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None)
     latest=BASE/"audit/live_deployment/latest_run.json"
     latest.parent.mkdir(parents=True,exist_ok=True)
     latest.write_text(dump(report))
-    archive=work/"daily-evidence.tar.gz"
-    packed=set()
-    with tarfile.open(archive,"x:gz") as tar:
-        for i,r in enumerate(records):
-            if not r.get("path"):
-                continue
-            path=(ROOT/r["path"]).resolve()
-            if not path.is_relative_to(ROOT) or sha(path)!=r["sha256"]:
-                raise RuntimeError("source_archive")
-            if path not in packed:
-                tar.add(path,arcname=r["path"])
-                packed.add(path)
-            meta=work/(str(i)+".metadata.json")
-            meta.write_text(dump(r))
-            tar.add(meta,arcname="metadata/"+meta.name)
-        tar.add(latest,arcname="workload.json")
+    archive=pack_evidence(work,"daily-evidence.tar.gz",records,latest)
     if store.head()!=(base,pointer):
         raise RuntimeError("parent_changed")
     return dict(club_exit=2 if delivered["pending"] else 0,club_recovery=delivered,
                 evidence_archive=str(archive),evidence_tag=asset,isolated=isolated,formal_ingestion=not isolated)
 
 
-PLAN_PARENT="d420d4b816de80cc9bc227b7cc0188bd129e962edf0ae34b46188536046a51b2"
 
 
 def read_plan(store,base):
-    import base64
+    import base64  # GitHub Contents JSON
     path="reports/production/20261221/workload-002/plan.json"
-    obj=store.api("GET",store.base+"/contents/"+path+"?ref="+base)
-    return json.loads(base64.b64decode(obj["content"]))
+    obj=store.api("GET",store.base+"/contents/"+path+"?ref="+base,allow404=True)
+    return json.loads(base64.b64decode(obj["content"],validate=False)) if obj else None

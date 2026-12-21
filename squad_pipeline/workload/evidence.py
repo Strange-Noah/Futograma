@@ -15,7 +15,7 @@ from ..core import ROOT
 from ..live_sources import Client, HOSTS
 from ..source_redirects import fetch_fixture_discovery
 from ..international_discovery import payload
-from ..live_parse import catalogs
+from .discovery import directories, players
 from .membership import priority, roster
 from . import one, dump, key, instant, MADRID
 
@@ -141,6 +141,7 @@ class Evidence:
         db,scope=self.db,self.scope
         clubs=json.loads((ROOT/"ops/cloud/clubs.json").read_text())
         detail={}
+        squad_ids=set()
         end=date.fromisoformat(scope.end)
         cutoff=one(db,"SELECT completed_at FROM pipeline_checkpoints WHERE scope='international'")
         since=min(scope.end,(end-timedelta(days=3)).isoformat(),cutoff[:10] if cutoff else scope.start)
@@ -165,27 +166,10 @@ class Evidence:
                 yield pair
                 raw=pair[1].decode("utf8","replace")
                 try:
-                    if provider=="FotMob":
-                        data=payload(raw)
-                        data=(data.get("fallback") or {}).get("team-"+str(cid),data)
-                        if str(data["details"]["id"])!=str(cid):
-                            raise ValueError("team")
-                        games=data["fixtures"]
-                        games=games.get("allFixtures",games.get("allMatches"))
-                        if isinstance(games,dict):
-                            games=games["fixtures"]
-                        entries=[]
-                        for m in games:
-                            s=m.get("status") or {}
-                            href=m.get("pageUrl") or m.get("matchPageUrl")
-                            if not href or not s.get("finished") or not s.get("utcTime"):
-                                continue
-                            if cid not in (m.get("home",{}).get("id"),m.get("away",{}).get("id")):
-                                continue
-                            entries.append(dict(date=instant(s["utcTime"]).astimezone(MADRID).date().isoformat(),
-                                                url=urljoin("https://www.fotmob.com",href),catalog_completed=True))
-                    else:
-                        entries=catalogs(raw,provider,cid,url[-10:] if url.endswith("-01") else scope.end)
+                    when=url[-10:] if url.endswith("-01") else scope.end
+                    entries=list(directories(raw,provider,cid,when,self.health))
+                    if not entries:
+                        raise ValueError("unverified_directory")
                     selected=[m for m in entries if since<=m["date"]<=scope.end and m["catalog_completed"]]
                     self.calendar.setdefault(str(cid),{})[url]=selected
                     self.directory.extend((cid,m["date"],m["url"],pair[0]["sha256"]) for m in selected)
@@ -199,6 +183,11 @@ class Evidence:
             pair=self.request("https://www.fotmob.com/teams/"+str(cid)+"/squad","squad")
             if pair:
                 yield pair
+                try:
+                    for native,name in players(pair[1].decode(),cid):
+                        squad_ids.add(native)
+                except (ValueError,TypeError,KeyError,AttributeError):
+                    self.health["squad_unverified"]+=1
         for link in sorted(detail,key=detail.get):
             if link not in self.done and link not in self.seen and not self.resolved(link):
                 pair=self.request(link,"match_detail")
@@ -218,6 +207,8 @@ class Evidence:
             url="https://www.fotmob.com/players/"+str(ids[0][0])
             checked=one(db,"SELECT stamp FROM wl_progress WHERE id=?",("profile:"+str(pid),)) or ""
             candidates[url]=(checked[:10],-starts,-load,pid)
+        for native in sorted(squad_ids):
+            candidates.setdefault("https://www.fotmob.com/players/"+native,("",0,0,None))
         team_urls=set()
         for url in sorted(candidates,key=candidates.get):
             pid=candidates[url][-1]
@@ -235,7 +226,7 @@ class Evidence:
                 for entry in d["careerHistory"]["careerItems"].get("national team",{}).get("teamEntries",[]):
                     if entry.get("participantId")==d["id"] and (entry.get("endDate") or scope.end)[:10]>=since:
                         team_urls.add("https://www.fotmob.com/teams/"+str(entry["teamId"])+"/fixtures")
-                db.execute("INSERT OR REPLACE INTO wl_progress VALUES(?,?,?)",("profile:"+str(pid),scope.stamp,pair[0]["sha256"]))
+                db.execute("INSERT OR REPLACE INTO wl_progress VALUES(?,?,?)",("profile:"+str(pid if pid is not None else url),scope.stamp,pair[0]["sha256"]))
             except (ValueError,KeyError,TypeError,AttributeError):
                 self.health["profile_incomplete"]+=1
         for url in sorted(team_urls):
@@ -243,14 +234,13 @@ class Evidence:
             if pair:
                 yield pair
                 try:
-                    from ..international_discovery import team_fixture_hints
                     native=url.split("/")[-2]
-                    hints=team_fixture_hints(pair[1].decode(),{"sha256":pair[0]["sha256"]},
-                                dict(provider_team_id=native,level="UNVERIFIED"),since,scope.end)
+                    hints=[m for m in directories(pair[1].decode(),"FotMob",native,scope.end,self.health)
+                           if since<=m["date"]<=scope.end]
                     self.national[native]=len(hints)
                     for m in hints:
                         href=m["url"]
-                        if not one(db,"SELECT 1 FROM international_match_provider_ids WHERE provider='FotMob' AND provider_match_id=?",(m["provider_match_id"],)):
+                        if not one(db,"SELECT 1 FROM international_match_provider_ids WHERE provider='FotMob' AND provider_match_id=?",(m["native"],)):
                             match=self.request(href,"national_match")
                             if match:
                                 yield match

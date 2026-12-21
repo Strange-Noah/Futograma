@@ -147,3 +147,69 @@ class WorkloadContract(unittest.TestCase):
         self.assertNotEqual(s.competition("141","Coppa Italia"),s.competition("134","Coupe de France"))
         with self.assertRaises(ValueError):
             s.fot('{"general":{"matchId":"1"},"content":{}}',"https://www.fotmob.com/matches/a#2")
+
+
+class CheckpointTest(unittest.TestCase):
+    def test_bound_checkpoint_and_tampered_download(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import Mock
+        from squad_pipeline.workload.resume import Checkpoint
+        from squad_pipeline.workload import dump
+        from squad_pipeline.cloud.quality import sha
+        with TemporaryDirectory() as tmp:
+            work=Path(tmp)
+            parent=work/"restored.sqlite"
+            parent.write_bytes(b"parent")
+            store=Mock(base="/test")
+            store.head.return_value=("base",{"current":{"database":{"sha256":sha(parent)}}})
+            stage=Checkpoint(store,work,"app","base",sha(parent),{"ticket":"test"})
+            store.api.return_value=None
+            target=work/"working.sqlite"
+            target.write_bytes(parent.read_bytes())
+            self.assertFalse(stage.restore(target,"1"))
+            store.api.return_value=dict(tag_name=stage.tag,draft=False,body=dump(dict(
+                binding=stage.binding,run="1",**{"stage.sqlite.gz":"wrong"})),
+                assets=[dict(name="stage.sqlite.gz",id=1,digest="wrong")])
+            with self.assertRaisesRegex(RuntimeError,"resume_original"):
+                stage.restore(target,"2")
+            store.download.side_effect=lambda _,path:path.write_bytes(b"invalid")
+            with self.assertRaisesRegex(RuntimeError,"stage_integrity"):
+                stage.restore(target,"1")
+            self.assertEqual(target.read_bytes(),parent.read_bytes())
+            store.head.return_value=("new",{})
+            with self.assertRaisesRegex(RuntimeError,"parent_changed"):
+                stage.restore(target,"1")
+
+    def test_final_before_unfinished(self):
+        from squad_pipeline.workload.update import RunScope
+        scope=RunScope("daily","2026-07-01",datetime(2026,9,12,tzinfo=timezone.utc),"p","r")
+        reg=object.__new__(Registry)
+        reg.db=None
+        self.assertIsNone(reg.bind(dict(provider="Sky",native="42",
+                                     kickoff="2026-09-11T13:00:00Z",final=False),scope))
+
+    def test_digest_is_a_release_blocker(self):
+        from squad_pipeline.workload.evidence import retained
+        import gzip
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript("""CREATE TABLE match_retry_queue(url,evidence_json,state);
+                            CREATE TABLE cloud_evidence_blobs(payload_sha256,payload_gzip);""")
+        db.execute("INSERT INTO match_retry_queue VALUES(?,?,'PENDING')",
+                   ("link",'{"source":{"sha256":"a"}}'))
+        db.execute("INSERT INTO cloud_evidence_blobs VALUES(?,?)",("a",gzip.compress(b"changed")))
+        with self.assertRaisesRegex(RuntimeError,"retained_digest"):
+            list(retained(db))
+
+    def test_late_team_row(self):
+        import json
+        from collections import Counter
+        from squad_pipeline.workload.discovery import directories
+        valid=dict(status=dict(finished=True,utcTime="2026-10-14T21:00:00Z"),
+                   home=dict(id=1),away=dict(id=2),pageUrl="/matches/test#10",id=10)
+        page=dict(details=dict(id=1),fixtures=dict(allFixtures=[{},valid]))
+        raw='<script id="__NEXT_DATA__">'+json.dumps(dict(props=dict(pageProps=page)))+'</script>'
+        errors=Counter()
+        self.assertEqual(list(directories(raw,"FotMob",1,"2026-10-15",errors))[0]["native"],"10")
+        self.assertEqual(errors["team_directory_row"],1)

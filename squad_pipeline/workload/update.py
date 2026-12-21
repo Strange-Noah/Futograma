@@ -61,8 +61,10 @@ def run(scope, db, evidence, clock):
     failures=Counter()
     club_ids={str(x[0]) for x in db.execute("SELECT club_id FROM clubs")}
     catalog={}
+    pending_sky=[]
     observations=[]
     profiles={}
+    squad={}
     touched=set()
     checks=Counter()
     changes=Counter()
@@ -116,13 +118,20 @@ def run(scope, db, evidence, clock):
                         except (ValueError,TypeError,KeyError):
                             continue
                 elif host=="www.skysports.com" and "/teams/" in url:
-                    retain(rec,src.sky(raw,url,catalog),"team-lineup")
+                    pending_sky.append((rec,raw))
                 elif host=="torlytics.de" and "/spiel/" in url:
                     retain(rec,src.tor(raw,url),"lineup-col")
                 elif host=="www.psg.fr" and "/matches/" in url:
                     retain(rec,src.official(raw,url),"official.lineUp")
                 elif host=="www.fotmob.com" and "/matches/" in url:
                     retain(rec,src.fot(raw,url),"content.lineup")
+                elif host=="www.fotmob.com" and "/squad" in url:
+                    from .discovery import players
+                    cid=urlsplit(url).path.split("/")[2]
+                    if cid in club_ids:
+                        for native,name in players(raw,cid):
+                            squad[native,cid]=(name,rec)
+                            record(db,rec,"squad/"+native,dict(id=native,name=name,club=cid))
                 elif host=="www.fotmob.com" and "/players/" in url:
                     d=src.payload(raw)
                     native=str(d["id"])
@@ -149,11 +158,38 @@ def run(scope, db, evidence, clock):
         from .evidence import retained
         inputs(retained(db))
     inputs(evidence)
+    # A verified directory can arrive after the corresponding team sheet.
+    for rec,raw in pending_sky:
+        try:
+            retain(rec,src.sky(raw,rec["url"],catalog),"team-lineup")
+        except (ValueError,TypeError,KeyError,StopIteration,AttributeError,IndexError) as exc:
+            gap("source",rec["url"],str(exc)[:70] or type(exc).__name__,rec["sha256"])
+    pending_sky.clear()
+    touched_sources={(f["provider"],f["native"]) for f in observations}
+    prior_ids={f["claim"] for f in observations}
+    for cid,raw in db.execute("SELECT c.id,c.payload FROM wl_claim c JOIN wl_fixture w ON c.id=w.evidence"):
+        if cid in prior_ids:
+            continue
+        old=json.loads(raw)
+        if (old["provider"],old["native"]) in touched_sources:
+            observations.append(dict(old,claim=cid))
+            prior_ids.add(cid)
     stop=(scope.until.astimezone(MADRID).date()+timedelta(days=1)).isoformat()
     members=roster(db,scope.start,stop)
     reg=Registry(db,members)
     for native,(rec,d) in profiles.items():
         pids=reg.ids["FotMob",native]
+        if not pids and native.isdecimal() and 0<int(native)<2**63:
+            primary=d.get("primaryTeam") or {}
+            team=str(primary.get("teamId") or primary.get("id"))
+            name=d.get("name") or ""
+            listed=squad.get((native,team))
+            if (name and listed and src.norm(listed[0])==src.norm(name)
+                    and d.get("isCoach") is not True and not reg.names[src.norm(name)]
+                    and not one(db,"SELECT 1 FROM players WHERE player_id=?",(int(native),))):
+                db.execute("INSERT INTO players VALUES(?,?,?)",(int(native),name,"SOURCE_NATIVE_ONLY"))
+                reg.names[src.norm(name)].add(int(native))
+                pids.add(int(native))
         if len(pids)!=1:
             gap("profile",native,"binding",rec["id"])
             continue
@@ -168,13 +204,15 @@ def run(scope, db, evidence, clock):
                 t.get("active") is True and not t.get("hasUncertainData") and t.get("teamGender")=="male"
                 and str(primary.get("teamId") or primary.get("id"))==str(cid)
                 and not t.get("endDate") and (t.get("startDate") or "")[:10]<=day):
-                if not observe(db,cid,pid,day,rec):
+                if not observe(db,cid,pid,day,dict(rec,squad=(squad.get((native,str(cid))) or (None,None))[1])):
                     gap("management",[cid,pid],"return_or_youth",rec["id"])
     reg.members=roster(db,scope.start,stop)
     db.commit()
     batches=defaultdict(list)
-    bindings={}
-    for f in sorted(observations,key=lambda f:(bool(f.get("personal")),not f["ids"],f["provider"]!="Sky")):
+    def order(f):
+        has_ids=bool(catalog.get(f["source"]["url"])) if f["provider"]=="Sky" else bool(f["ids"])
+        return (not has_ids, bool(f.get("personal")), f["provider"]!="Sky")
+    for f in sorted(observations,key=order):
         if f["provider"]=="Sky":
             f["ids"]=[t["id"] for t in catalog.get(f["source"]["url"],[])]
         try:
@@ -187,7 +225,7 @@ def run(scope, db, evidence, clock):
                     if not any(x["match_id"]==mid for x in slot):
                         slot.append(dict(db.execute("SELECT * FROM matches WHERE match_id=?",(mid,)).fetchone()))
                 batches[domain,mid,day].append((f,teams))
-                bindings[f["source"]["url"],f["native"]]=mid
+                db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=? AND state='OPEN' AND reason='directory_ids'",(key("fixture",[f["provider"],f["native"]]),))
         except (ValueError,TypeError,KeyError) as exc:
             gap("fixture",[f["provider"],f["native"]],str(exc),f["claim"])
     db.commit()
