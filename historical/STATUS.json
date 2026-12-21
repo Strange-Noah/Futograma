@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-21T16:57:29+08:00",
+  "updated_at": "2026-12-21T18:00:16+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261221-001",
-  "next_task": "HIST-20261221-001",
+  "next_task": null,
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -104,11 +104,11 @@
       "status": "CHECKPOINT",
       "supersedes": "HIST-20261220-003",
       "latest_receipt": "receipts/HIST-20261221-001-v1-010.md",
-      "decision": "decisions/20261221-matrix-production.md",
+      "decision": "decisions/20261221-matrix-production-assessment.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "按指令在现有可扩路线耗尽处暂停，交历史决策 Chat 复核。优先补独立国家队终场名单、赛历和可验证外部球员编号，以及未确认赛事目录与名单例外。有新证据或适配器再从实际交接新建请求，保留原验收与恢复版本。"
+      "next_action": "七批增量与瓶颈已复核，保持暂停，待所有者决策。建议优先处理已有名单的身份核验、赛历字段错配、详情发现和俱乐部缺赛接纳。没有新执行指令，不重发旧请求。"
     }
   },
   "latest_receipt": "receipts/HIST-20261221-001-v1-010.md"
