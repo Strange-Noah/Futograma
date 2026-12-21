@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-22T01:29:05+08:00",
+  "updated_at": "2026-12-22T01:32:43+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261221-003",
   "next_task": "HIST-20261221-003",
@@ -127,15 +127,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261221-003.md",
       "instruction_commit": "464a42eca5807b4e3409e7f041d275cd5e61d526",
-      "status": "CHECKPOINT",
+      "status": "RUNNING",
       "supersedes": "HIST-20261221-002",
-      "latest_receipt": "receipts/HIST-20261221-003-v1-006.md",
+      "latest_receipt": "receipts/HIST-20261221-003-v1-007.md",
       "decision": "decisions/20261222-workload-implementation.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "按本次实现决定和所链第五批恢复点接续 003。先核实在途及版本，补记第五批。先复现再修复快照投影、按日归属、五类队列分派与按义务核验，真实隔离对照通过后扩批。"
+      "next_action": "先复现四项问题，修复后用同提交 CI 和真实历史副本验明去向再扩批。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261221-003-v1-006.md"
+  "latest_receipt": "receipts/HIST-20261221-003-v1-007.md"
 }
