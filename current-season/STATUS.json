@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-22T04:00:41+08:00",
+  "updated_at": "2026-12-22T04:14:41+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261222-001",
   "next_task": "CUR-20261222-001",
@@ -229,18 +229,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261222-001.md",
       "instruction_commit": "b9d91771f9f4a83732d6708b1d9b38bf9c337b93",
-      "status": "CHECKPOINT",
+      "status": "BLOCKED",
       "supersedes": "CUR-20261221-002",
-      "latest_receipt": "receipts/CUR-20261222-001-v1-002.md",
+      "latest_receipt": "receipts/CUR-20261222-001-v1-003.md",
       "decision": "decisions/20261222-workload-repair-and-release.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "继续补齐回归测试和同版隔离回放，核查私仓作业能否启动。"
+      "next_action": "恢复现有私仓托管作业执行能力后，复核最新父版及在途，按私仓固定脚本建立新隔离验证。旧计划不得派发。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261222-001-v1-002.md",
+  "latest_receipt": "receipts/CUR-20261222-001-v1-003.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
