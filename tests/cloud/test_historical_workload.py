@@ -6,6 +6,26 @@ from ops.cloud.historical_workload.engine import delta, samples, schedule
 
 
 class Workload(unittest.TestCase):
+    def test_bound_delivery_modules(self):
+        import ast
+        from pathlib import Path
+        from hashlib import sha256
+        cloud = Path(__file__).resolve().parents[2]/'ops'/'cloud'
+        code = ast.parse((cloud/'historical_delivery.py').read_text(encoding='utf-8'))
+        tables = [ast.literal_eval(n.value) for n in ast.walk(code) if isinstance(n,ast.Assign)
+                  and any(isinstance(t,ast.Name) and t.id=='modules' for t in n.targets)
+                  and isinstance(n.value,ast.Dict) and any(isinstance(k,ast.Constant)
+                  and k.value=='__init__.py' for k in n.value.keys)]
+        actual = {p.name:sha256(p.read_bytes()).hexdigest() for p in (cloud/'historical_workload').glob('*.py')}
+        self.assertEqual(tables,[actual])
+
+    def test_scoped_venue(self):
+        from ops.cloud.historical_workload.collect import detail_zones
+        info = dict(labels=dict(Venue=['Lower.com Field, Columbus']))
+        self.assertEqual(detail_zones(info,{}),{'Columbus':'America/New_York'})
+        self.assertEqual(detail_zones(dict(labels=dict(Venue=['Other, Columbus'])),{}),{})
+        self.assertEqual(detail_zones(info,{'Columbus':'Europe/Berlin'}),{'Columbus':None})
+
     def test_identity(self):
         label = 'One Name'
         args = ({'one name':{7}}, {7}, set(), {'one name':1})

@@ -268,6 +268,26 @@ def profiles(db):
     return dict(spells=spells,captures=len(records),review=review,covered=sorted(records),careers=careers)
 
 
+def detail_zones(detail,zones):
+    # Full venue disambiguation. Never resolve a homonymous city on its own.
+    names = detail.get('labels',{}).get('Venue',[])
+    if len(names)!=1:
+        return zones
+    scoped = {'Lower.com Field, Columbus':'America/New_York','Q2 Stadium, Austin':'America/Chicago',
+              'Estadio Nacional Julio Martínez Prádanos, Santiago':'America/Santiago',
+              'Estadio Cuauhtemoc, Puebla':'America/Mexico_City','Nature Energy Park, Odense':'Europe/Copenhagen',
+              'Saitama Stadium, Saitama':'Asia/Tokyo','Saitama Stadium 2002, Saitama':'Asia/Tokyo',
+              'Panasonic Stadium Suita, Suita':'Asia/Tokyo','Xiamen Egret Stadium, Xiamen':'Asia/Shanghai',
+              'Bahrain National Stadium, Riffa':'Asia/Bahrain',
+              'Mercedes-Benz Stadium, Atlanta GA':'America/New_York',
+              'Sports Illustrated Stadium, Harrison NJ':'America/New_York'}
+    name = names[0]
+    if name not in scoped:
+        return zones
+    city,zone = name.split(', ')[-1],scoped[name]
+    return {**zones,city:zone if zones.get(city,zone)==zone else None}
+
+
 def venue_map():
     from zoneinfo import available_timezones
     labels = defaultdict(set)

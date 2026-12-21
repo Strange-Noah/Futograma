@@ -728,8 +728,9 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None):
                     row['native'] = url.rstrip('/').rsplit('-',1)[-1]
                     row['detail'] = parse('11v11:head',token or '',retain_detail)
                     row['day'] = item['day']
-                    event = nt.historical_detail(paths[token].read_bytes(),item,
-                                                 nt.fixture_zones(item,zones,(),directory=True))
+                    from .collect import detail_zones
+                    local = detail_zones(row['detail'],nt.fixture_zones(item,zones,(),directory=True))
+                    event = nt.historical_detail(paths[token].read_bytes(),item,local)
                     row['duration'] = event['duration']
                     event['source'] = dict(url=url, sha256=token, directory=directory['url'],
                                            directory_sha256=refs.get(directory['url'], {}).get('sha256'),
