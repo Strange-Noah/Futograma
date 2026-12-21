@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-22T01:32:43+08:00",
+  "updated_at": "2026-12-22T01:46:42+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261221-003",
   "next_task": "HIST-20261221-003",
@@ -129,13 +129,13 @@
       "instruction_commit": "464a42eca5807b4e3409e7f041d275cd5e61d526",
       "status": "RUNNING",
       "supersedes": "HIST-20261221-002",
-      "latest_receipt": "receipts/HIST-20261221-003-v1-007.md",
+      "latest_receipt": "receipts/HIST-20261221-003-v1-008.md",
       "decision": "decisions/20261222-workload-implementation.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "先复现四项问题，修复后用同提交 CI 和真实历史副本验明去向再扩批。"
+      "next_action": "加入时间戳、五类分派、原快照流式比对及逐键去向回归，再按最新父提交发起单槽验证。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261221-003-v1-007.md"
+  "latest_receipt": "receipts/HIST-20261221-003-v1-008.md"
 }
