@@ -370,7 +370,8 @@ def reconcile(db, fixture, sheet, secondary, source, run, day, links, history, f
                              name=p['name'],provider=sheet['provider'],club=club,rule=CLUB_RULE,
                              date=fixture['match_date'],response=sheet['source']['sha256'],
                              independent=source['sha256'],secondary_id=fid,
-                             scope='DATED_TENURE' if proof and verified and proof[1]==verified[0] else 'MATCH_ONLY',
+                             scope='DATED_TENURE' if verified and pid==verified[0] and (proof or
+                                   (key.startswith('fotmob:') and len(p['name'].split())>=2)) else 'MATCH_ONLY',
                              support_sha256=checksum if proof else None,player_id=pid,role=p['role'],shirt=p['shirt']))
         p['original_provider_key']=p['provider_key']
         p['provider_key']=key
@@ -473,7 +474,7 @@ def retry_changed(db,probe,claim,sheets,end):
     return True
 
 
-def complete_claim(db,club,mid,claim):
+def complete_claim(db,club,mid,claim,sheets=None):
     from squad_pipeline.club_calendar import roster
     from squad_pipeline import canonical_fixture as cf
     if not cf.exists(db,'canonical_fixture_sources'):return False
@@ -490,14 +491,27 @@ def complete_claim(db,club,mid,claim):
                 bound.append((m,))
     if len(bound)!=1:return False
     canonical=bound[0][0]
-    # Open identity work still needs the independent match, within the
-    # ordinary retry budget. Offline revalidation runs even without a claim.
-    if cf.exists(db,'match_retry_queue') and db.execute("""select 1 from match_retry_queue
+    # First try the accepted side without a network request. Do not generate a
+    # second failed claim solely because an old detail is absent from this run.
+    if cf.exists(db,'match_retry_queue') and sheets is not None:
+        rows=list(db.execute("""select * from match_retry_queue
             where club_id=? and match_date=? and provider in ('Sky','Torlytics')
             and state in ('PENDING','QUARANTINED') and last_error like 'IdentityError:%'
             and (canonical_match_id is null or canonical_match_id=?)""",
-            (club,claim['kickoff'][:10],canonical)).fetchone():
-        return False
+            (club,claim['kickoff'][:10],canonical)))
+        if rows:
+            from .season_recovery import Responses,reconcile_sources,response_key
+            inputs=Responses()
+            for row in rows:
+                h=response_key(row)
+                if h in sheets:
+                    r,raw=sheets[h]
+                    inputs.add(r,raw.encode())
+            with db:
+                checks=reconcile_sources(db,inputs,datetime.now(timezone.utc),keys={row['match_key'] for row in rows})
+            held={r[0] for r in checks if r[1]=='HELD'}
+            if any(row['match_key'] in held and response_key(row) in sheets for row in rows):
+                return False
     return (cf.value(db,canonical,'kickoff')==(cf.instant(claim['kickoff']),'VERIFIED')
             and roster(db,canonical,club)=='COMPLETE')
 
@@ -556,7 +570,7 @@ def apply(db, archive, cfg, client, *, retained_cache=None):
                        provider_match_id=str(mid),url=f['url'],archive_tag=cfg['asset'])
             if cfg.get('bounds') and not cfg.get('only') and not retry_changed(db,probe,f,sheets,cfg['bounds'][1]):
                 continue
-            if not disputed and not probe.get('reopened') and not cfg.get('only') and complete_claim(db,club,mid,f):
+            if not disputed and not probe.get('reopened') and not cfg.get('only') and complete_claim(db,club,mid,f,sheets):
                 continue
             result=dict(club_id=club,match_date=day,competition=f['competition_key'],fixture=mid,status='OPEN')
             results.append(result)

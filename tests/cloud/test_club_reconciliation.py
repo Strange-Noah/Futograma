@@ -140,7 +140,7 @@ class CrosscheckLifetime(unittest.TestCase):
             insert into verified_identity_links values('FotMob','20',2);
             create table verified_name_aliases(player_id,source_name,evidence_json);
         """)
-        mr.add_event(db,1,2,'FIRST_TEAM','2026-10-01','2026-10-01',['verified'],'test')
+        mr.add_event(db,1,2,'FIRST_TEAM',None,'2026-10-01',['verified'],'test')
         db.commit()
         person=dict(name='Other Spelling',provider_key='sky-name:1:otherspelling',role='bench',shirt='7')
         bound=dict(person,original_provider_key=person['provider_key'],player_id=2,provider_key='fotmob:20')

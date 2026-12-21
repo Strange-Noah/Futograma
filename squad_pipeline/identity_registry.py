@@ -122,6 +122,10 @@ def _dated_index(db,club,day,provider,mid):
                     if p.get('player_id') is not None:
                         original=p.get('original_provider_key') or p.get('provider_key')
                         local[original,p['name'],str(p['shirt']),p['role']].add(p['player_id'])
+                        if (src.get('crosscheck') and stable_id(db,original or '')==p['player_id']):
+                            from .live_parse import norm
+                            original='sky-name:'+str(club)+':'+norm(p['name'])
+                            local[original,p['name'],str(p['shirt']),p['role']].add(p['player_id'])
             # Historical backfill can be earlier than a recorded correction.
             # The two dates must belong to the same verified tenure.
             for b in proofs[match,digest]:
@@ -140,11 +144,13 @@ def _dated_index(db,club,day,provider,mid):
                 if match==mid:
                     local[b['original'],z['name'],str(z['shirt']),z['role']].add(pid)
                 # Same provider, independent stable bridge, uninterrupted tenure.
-                elif (active.get(pid) and active[pid]<=min(date,day) and b.get('support_sha256')
-                      and decision(db,club,pid,date)['included']
+                elif (pid in active and 'club_management_events' in tables
+                      and decision(db,club,pid,day)['included'] and decision(db,club,pid,date)['included']
                       and b.get('scope','DATED_TENURE')=='DATED_TENURE'
-                      and b['support_sha256']!=digest and cross['source'].get('provider')=='FotMob'
-                      and cross['source'].get('sha256') and b.get('locator')
+                      and (b['verified'].startswith('fotmob:') or
+                           (b.get('support_sha256') and b['support_sha256']!=digest))
+                      and cross['source'].get('provider')=='FotMob'
+                      and cross['source'].get('sha256') not in (None,digest) and b.get('locator')
                       and not db.execute("""select 1 from club_management_events where player_id=? and club_id=?
                          and verification_status='VERIFIED' and status in ('LOAN_OUT','TRANSFERRED_OUT','MANAGEMENT_ENDED')
                          and coalesce(effective_from,observed_on) between ? and ?""",(pid,club,min(date,day),max(date,day))).fetchone()):
