@@ -12,6 +12,9 @@ def identity():
 
 def obligations(recovery,audit):
     outstanding=[]
+    if recovery.get('engine'):
+        return [dict(scope='workload',state='PARTIAL',remaining=recovery.get('pending')),
+                dict(scope='audit',state='CHECKED' if audit else 'NOT_RUN')]
     backfill=recovery.get('verified_backfill',{})
     for label,stage in [('verified',backfill),('season',backfill.get('season',{})),
                         ('associations',backfill.get('source_associations',{}))]:

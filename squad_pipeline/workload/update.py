@@ -57,6 +57,7 @@ def run(scope, db, evidence, clock):
     before=snapshot(db)
     seen=set()
     failures=Counter()
+    club_ids={str(x[0]) for x in db.execute("SELECT club_id FROM clubs")}
     catalog={}
     observations=[]
     profiles={}
@@ -77,6 +78,8 @@ def run(scope, db, evidence, clock):
 
     def retain(rec, f, loc):
         if not f:
+            return
+        if f.get("personal") and not f.get("national") and not set(f["ids"]) & club_ids:
             return
         f["source"]=rec
         f["claim"]=record(db,rec,loc,f)
@@ -180,6 +183,7 @@ def run(scope, db, evidence, clock):
             gap("fixture",[f["provider"],f["native"]],str(exc),f["claim"])
     db.commit()
     for (domain,mid,day),batch in sorted(batches.items()):
+        batch.sort(key=lambda x: (x[0]["provider"]!="FotMob",bool(x[0].get("personal"))))
         anchors=defaultdict(list)
         people=defaultdict(list)
         for f,teams in batch:

@@ -32,7 +32,7 @@ def validate_monotonic(old_path,new_path):
   for key,row in old.items():
    updated=new[key]
    if row[3:5]==updated[3:5]:continue
-   if updated[5]<=row[5] or not after.execute("SELECT 1 FROM validation_fact_revisions WHERE club_id=? AND match_id=? AND player_id=? AND reason='LIVE_VALIDATED_CORROBORATED_CORRECTION'",key).fetchone():raise ValueError('UNEXPLAINED_FACT_OVERWRITE')
+   if updated[5]<=row[5] or not after.execute("SELECT 1 FROM validation_fact_revisions WHERE club_id=? AND match_id=? AND player_id=? AND reason IN ('LIVE_VALIDATED_CORROBORATED_CORRECTION','WORKLOAD_PROVEN_FIELD')",key).fetchone():raise ValueError('UNEXPLAINED_FACT_OVERWRITE')
    corrections+=1
   if list(before.execute('SELECT * FROM validation_national_reference ORDER BY player_id,match_id'))!=list(after.execute('SELECT * FROM validation_national_reference ORDER BY player_id,match_id')):raise ValueError('NATIONAL_REFERENCE_CHANGED_BY_CLUB_COLLECTION')
   return dict(prior_facts_preserved=True,old_rows=len(old),new_rows=len(new),corrections=corrections)
@@ -101,15 +101,12 @@ def main():
   manifest=export(restored,work/'site',base,pointer,ROOT/'web');return output(work,dict(status='EXISTING_PUBLISHED_SNAPSHOT_EXPORTED',publish_site=True,version=manifest['version']))
  working=work/'working.sqlite';snapshot(restored,working);os.environ['FUTBOL_DATABASE_PATH']=str(working);os.environ['FUTBOL_SETTINGS_PATH']=str(RUNTIME);os.environ['FUTBOL_RUN_ORIGIN']='github_actions_preflight' if args.mode=='preflight' else 'github_actions_automatic';os.environ['PYTHONDONTWRITEBYTECODE']='1'
  club_count=configure_clubs(working)
- from .. import live_ingest
- # Explicitly pass a working-copy path even if this module is imported in a longer-lived process.
+ from ..workload.production import preflight
  if args.mode=='preflight':
-  original=live_ingest.DB;live_ingest.DB=working
-  try:code=live_ingest.run(types.SimpleNamespace(preflight=True,recheck=False,budget=max(64,4*club_count+32),max_details=club_count))
-  finally:live_ingest.DB=original
+  code=preflight(work)
  else:
   from .incremental import run as daily_run
-  daily=daily_run(working,work);code=daily['club_exit']
+  daily=daily_run(working,work,store=store,pointer=pointer,base=base);code=daily['club_exit']
   # Necessary unresolved/raw evidence is persisted before a candidate snapshot can become authoritative.
   evidence_release=store.api('POST',store.base+'/releases',dict(tag_name=daily['evidence_tag'],target_commitish=store.ref,name='Daily preserved source evidence',body='Required source evidence; unresolved evidence must not be pruned.',draft=True))
   uploaded=store.upload(evidence_release['id'],Path(daily['evidence_archive']));store.download(uploaded['id'],work/'evidence-readback.tar.gz')

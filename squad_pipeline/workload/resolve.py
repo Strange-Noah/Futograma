@@ -34,6 +34,11 @@ class Registry:
             if native.startswith("https://torlytics.de/spieler/"):
                 self.ids["Torlytics",native].add(pid)
         self.sides = defaultdict(list)
+        self.team_names=defaultdict(set)
+        for alias,entity in db.execute("SELECT alias,entity_id FROM canonical_entity_aliases WHERE kind='TEAM'"):
+            self.team_names[norm(canon(alias))].add(entity)
+        for p,n in db.execute("SELECT player_id,display_name FROM players WHERE identity_status='SOURCE_NATIVE_ONLY'"):
+            self.ids["FotMob",str(p)].add(p)
         for c,m,p,n,shirt in db.execute("SELECT club_id,match_id,player_id,source_name,shirt_number FROM squad_observations"):
             self.sides[c,m].append((p,norm(n),str(shirt)))
         self.by_time=defaultdict(list)
@@ -48,6 +53,16 @@ class Registry:
             if len(stable)!=1:
                 raise ValueError("ambiguous_id")
             return next(iter(stable))
+        if provider=="FotMob" and isinstance(team,int) and name and row["role"] in {"starters","bench"}:
+            native=str(row.get("native") or "")
+            # Native ID and independent statistical row, no permanent cross-provider link.
+            if native.isdecimal() and 0<int(native)<2**63 and not self.names[name]:
+                exists=one(self.db,"SELECT display_name FROM players WHERE player_id=?",(int(native),))
+                if not exists and row["reported"] is not None:
+                    self.db.execute("INSERT INTO players VALUES(?,?,?)",(int(native),row["name"],"SOURCE_NATIVE_ONLY"))
+                    self.ids[provider,native].add(int(native))
+                    self.names[name].add(int(native))
+                    return int(native)
         if not name or not isinstance(team,int):
             raise ValueError("stable_id_needed")
         # A same-match alias has no authority over future fixtures.
@@ -57,6 +72,10 @@ class Registry:
         if not hits:
             hits = {p for p in self.names[name] if (team,p) in self.members
                     and any(q==p for (c,m),rr in self.sides.items() if c==team for q,n,s in rr)}
+        if len(hits)==1 and len(row["name"].split())==1:
+            from ..identity_registry import lookup
+            if lookup(self.db,team,{"name":row["name"]}) in hits:
+                return next(iter(hits))
         if len(hits)==1 and len(row["name"].split())>1:
             return next(iter(hits))
         shirt = row["shirt"]
@@ -141,7 +160,7 @@ class Registry:
                     elif norm(canon(meta.get(k+"_team") or ""))!=norm(names[i]):
                         team_id=one(db,"SELECT "+k+"_key FROM canonical_fixtures WHERE match_id=?",(r["match_id"],))
                         alias=one(db,"SELECT entity_id FROM canonical_entity_aliases WHERE kind='TEAM' AND provider=? AND alias=?",(provider,f["names"][i]))
-                        if not (team_id and team_id==alias or r["match_id"]==prior):
+                        if not (team_id and (team_id==alias or self.team_names[norm(names[i])]=={team_id}) or r["match_id"]==prior):
                             ok=False
                 if ok:
                     options.append(r)
@@ -175,6 +194,29 @@ class Registry:
                 self.by_time[kick].append(dict(db.execute("SELECT * FROM matches WHERE match_id=?",(mid,)).fetchone()))
         if prior and prior!=mid:
             raise ValueError("source_overlap")
+        if not one(db,"SELECT 1 FROM canonical_fixtures WHERE match_id=?",(mid,)):
+            proof=dump(dict(claim=f["claim"],engine=ENGINE))
+            entities=[]
+            for i,team in enumerate(teams):
+                entity=team if national else "club:"+str(team) if team else None
+                if not entity and ids:
+                    entity=one(db,"SELECT entity_id FROM canonical_provider_entities WHERE kind='TEAM' AND provider=? AND provider_id=?",(provider,ids[i])) or "team_"+key(provider,ids[i])[:32]
+                if not entity:
+                    raise ValueError("entity")
+                entities.append(entity)
+                db.execute("INSERT OR IGNORE INTO canonical_entities VALUES('TEAM',?,?)",(entity,f["names"][i]))
+                if ids:
+                    db.execute("INSERT OR IGNORE INTO canonical_provider_entities VALUES('TEAM',?,?,?,?)",(provider,ids[i],entity,proof))
+            db.execute("INSERT OR IGNORE INTO canonical_entities VALUES('COMPETITION',?,?)",(comp,f["label"] or comp))
+            db.execute("INSERT INTO canonical_fixtures VALUES(?,?,?,?,?,?,?)",(mid,domain,*entities,comp,one(db,"SELECT season FROM periods WHERE start_date<=? AND end_exclusive>?",(day,day)),None))
+            fields=dict(kickoff=kick.isoformat(),match_status="COMPLETED",duration_minutes=f["duration"])
+            if score(f["score"]):
+                fields["home_score"],fields["away_score"]=map(int,score(f["score"]).split("-"))
+            for field,value in fields.items():
+                if value is not None:
+                    db.execute("INSERT INTO canonical_field_values VALUES(?,?,?,?,?)",(mid,field,dump(value),"VERIFIED",proof))
+        db.execute("INSERT OR IGNORE INTO canonical_fixture_sources VALUES(?,?,?,?,?)",
+                   (domain,provider,native,mid,dump(dict(claim=f["claim"],engine=ENGINE))))
         db.execute("INSERT OR IGNORE INTO wl_fixture VALUES(?,?,?,?,?)",
                    (provider,native,mid,domain,f["claim"]))
         return domain,mid,teams,day

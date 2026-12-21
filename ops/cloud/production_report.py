@@ -133,6 +133,10 @@ def supplement(report,old,new,terminal):
     report['terminal']={k:v for k,v in terminal.items() if k not in ('club_recovery','audits')}
     report['recovery_or_retry_actions']['club_recovery']=terminal.get('club_recovery',{})
     report['audits']=terminal.get('audits',{})
+    workload=terminal.get('club_recovery',{})
+    if workload.get('engine'):
+        report['workload_summary']=[{k:phase[k] for k in ('phase','changes','network','directories')}
+                                    for phase in workload['phases']]
     report['collection_completed']=report['formal_ingestion']=True
     report['transport']='DELIVERED' if report.get('site_publication') else 'PENDING'
     report['deployment']='AWAIT_INDEPENDENT_READBACK'
