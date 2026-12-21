@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-21T22:50:42+08:00",
+  "updated_at": "2026-12-21T22:56:58+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261221-002",
   "next_task": "CUR-20261221-002",
@@ -213,18 +213,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261221-002.md",
       "instruction_commit": "b97b2cdce47e3fa88e290a5fbb2ce59d2b06d3a7",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "CUR-20261221-001",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/CUR-20261221-002-v1-001.md",
       "decision": "decisions/20261221-player-workload-architecture.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "原生产工程 Agent 新建球员负荷主流程，完整性后置。先真实副本对照，受控安装后手动开启一次补录和一次日更，分阶段核算并验收网站交付。"
+      "next_action": "新建逐人负荷入口，隔离回放两代并验证候选补录和日更。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261221-001-v1-004.md",
+  "latest_receipt": "receipts/CUR-20261221-002-v1-001.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
