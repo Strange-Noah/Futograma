@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-22T03:45:08+08:00",
+  "updated_at": "2026-12-22T04:00:41+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261222-001",
   "next_task": "CUR-20261222-001",
@@ -229,18 +229,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261222-001.md",
       "instruction_commit": "b9d91771f9f4a83732d6708b1d9b38bf9c337b93",
-      "status": "RUNNING",
+      "status": "CHECKPOINT",
       "supersedes": "CUR-20261221-002",
-      "latest_receipt": "receipts/CUR-20261222-001-v1-001.md",
+      "latest_receipt": "receipts/CUR-20261222-001-v1-002.md",
       "decision": "decisions/20261222-workload-repair-and-release.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "先核清比赛侧、管理范围和原始证据，再完成四项修复、独立回放及受控上线工具。"
+      "next_action": "继续补齐回归测试和同版隔离回放，核查私仓作业能否启动。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261222-001-v1-001.md",
+  "latest_receipt": "receipts/CUR-20261222-001-v1-002.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
