@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-21T22:22:35+08:00",
+  "updated_at": "2026-12-21T22:41:51+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261221-003",
   "next_task": "HIST-20261221-003",
@@ -129,13 +129,13 @@
       "instruction_commit": "464a42eca5807b4e3409e7f041d275cd5e61d526",
       "status": "RUNNING",
       "supersedes": "HIST-20261221-002",
-      "latest_receipt": "receipts/HIST-20261221-003-v1-003.md",
+      "latest_receipt": "receipts/HIST-20261221-003-v1-004.md",
       "decision": "decisions/20261221-workload-pipeline.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "接续剩余详情、管理期及归属核算。"
+      "next_action": "[第三批](https://github.com/Strange-Noah/Futograma-data/actions/runs/50824923392) 正在运行，核对新的履历、终场分钟、缺项变化及可扩路径。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261221-003-v1-003.md"
+  "latest_receipt": "receipts/HIST-20261221-003-v1-004.md"
 }
