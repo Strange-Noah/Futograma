@@ -280,7 +280,7 @@ class PlanAndDispatch(unittest.TestCase):
                     "concurrency":{"queue":"max","cancel-in-progress":False,"group":"futograma-data-authority-and-recovery"}}
             return dict(content=base64.b64encode(dump(data).encode()).decode())
         if "/branches?" in path:
-            return []
+            return getattr(self,"branches",[dict(name="codex/current-clock-pages")])
         if "/actions/runs?" in path:
             return dict(total_count=0)
         if "/runs?" in path:
@@ -300,6 +300,13 @@ class PlanAndDispatch(unittest.TestCase):
         if path.endswith("data-platform.yml"):
             return dict(state="active")
         raise AssertionError(path)
+
+    def test_writer_lock_retained_clock_is_not_a_lock(self):
+        from ops.cloud.dispatch_workload import dispatch
+        self.branches=[dict(name="codex/current-clock"),dict(name="locks/production")]
+        with self.assertRaisesRegex(RuntimeError,"check_locks"):
+            dispatch(self.api,self.plan["id"],self.at,submit=True)
+        self.assertTrue(all(method=="GET" for method,path in self.log))
 
     def test_lost_response_no_duplicate(self):
         from ops.cloud.dispatch_workload import dispatch

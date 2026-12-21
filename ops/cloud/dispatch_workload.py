@@ -3,6 +3,7 @@ import argparse
 import base64
 from datetime import datetime,timezone
 import json
+import re
 import subprocess
 import time
 
@@ -58,7 +59,7 @@ def preflight(call,intent,at):
         page=1
         while True:
             branches=call("GET",p+"/branches?per_page=100&page="+str(page))
-            if any("lock" in x["name"].lower() for x in branches):
+            if any(re.search(r"(?:^|[./_-])(?:write|writer|production)?locks?(?:$|[./_-])",x["name"],re.I) for x in branches):
                 raise RuntimeError("check_locks")
             if len(branches)<100:
                 break
