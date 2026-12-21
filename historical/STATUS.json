@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-22T04:17:18+08:00",
+  "updated_at": "2026-12-22T04:30:39+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261222-002",
-  "next_task": "HIST-20261222-002",
+  "business_task": "HIST-20261222-003",
+  "next_task": "HIST-20261222-003",
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -153,14 +153,27 @@
       "version": 1,
       "instruction": "instructions/HIST-20261222-002.md",
       "instruction_commit": "101067484dcc0b643dec0a7718bd8eff636047d0",
-      "status": "READY",
+      "status": "SUPERSEDED",
       "supersedes": "HIST-20261222-001",
       "latest_receipt": null,
       "decision": "decisions/20261222-local-io.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "本机前台直接执行，历史全程零 Actions。落实按需恢复、同轮复用及退出清理，完成第十批真实生产、交付与回读，继续扩批。"
+      "next_action": "由 HIST-20261222-003 统一接续，按本机连续批次、合并发布与异常接续执行，不重复领取。"
+    },
+    "HIST-20261222-003": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261222-003.md",
+      "instruction_commit": "a61c575b0c82d9fff9ba5d0bd4eb0d9f19197b44",
+      "status": "READY",
+      "supersedes": "HIST-20261222-002",
+      "latest_receipt": null,
+      "decision": "decisions/20261222-continuous-local.md",
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "本机恢复一次，连续执行第十批及后续扩批，记录本地检查点，消除重复传输，合并交付并回读清理。正常历史生产不触发 Actions，突然关机时按条件备用。"
     }
   },
   "latest_receipt": "receipts/HIST-20261221-003-v1-015.md"
