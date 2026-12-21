@@ -77,6 +77,9 @@ def sky(raw, url, catalog):
     for col in tree.all("sdc-site-team-lineup__col"):
         title = canon(col.one("sdc-site-team-lineup__team-name").txt())
         choices = [i for i,n in enumerate(names) if canon(n) == title]
+        if not choices and url in catalog:
+            choices=[i for i,t in enumerate(catalog[url]) if i<len(names)
+                     and canon(t["full"])==canon(names[i]) and t["short"] and canon(t["short"])==title]
         if len(choices) != 1 or choices[0] > 1:
             continue
         rows = sides[choices[0]]
@@ -181,6 +184,13 @@ def fot(raw, url):
                 pid = str(p.get("id") or "")
                 stat = (c.get("playerStats") or {}).get(pid) or {}
                 r = actor(p.get("name",""),p.get("shirtNumber"),role,pid)
+                for sub in (p.get("performance") or {}).get("substitutionEvents") or []:
+                    if sub.get("type") in ("subIn","subOut"):
+                        r["events"].append(("in" if sub["type"]=="subIn" else "out",minute(str(sub.get("time")))))
+                        if role=="bench" and sub["type"]=="subIn":
+                            r["state"]=SUB
+                if role=="bench" and p.get("isUnusedSubstitute") is True and not r["events"]:
+                    r.update(state=UNUSED,reported=0)
                 if pid and str(stat.get("id")) == pid and str(stat.get("teamId")) == ids[i]:
                     vals = {v["stat"].get("value") for group in stat.get("stats") or []
                             for v in (group.get("stats") or {}).values() if v.get("key") ==
@@ -195,7 +205,7 @@ def fot(raw, url):
     code = (status.get("reason") or {}).get("short")
     national = [g.get(k+"TeamIsNationalTeam") for k in ("home","away")]
     return dict(provider="FotMob",native=native,ids=ids,names=[t["name"] for t in teams],
-                comp=g.get("parentLeagueId") or g.get("leagueId"), label=g.get("leagueName"),
+                comp=competition(g.get("parentLeagueId") or g.get("leagueId"),g.get("leagueName")), label=g.get("leagueName"),
                 score=status.get("scoreStr"),final=bool(g.get("finished") and status.get("finished")),
                 duration={"FT":90,"AET":120}.get(code),kickoff=g["matchTimeUTCDate"],
                 national=national==[True,True],sides=sides)
@@ -214,7 +224,7 @@ def personal(d, m):
     state = "APPEARED" if played is True else UNUSED if played is False and bench is True and n==0 else None
     if state is None:
         return
-    p = actor(d.get("name",""),None,"unknown",str(d["id"]),n,state)
+    p = actor(d.get("name",""),None,"unknown",str(d["id"]),n,state)  # no role inferred from minutes
     sides = [[],[]]
     sides[i].append(p)
     names, ids = [m["teamName"],m["opponentTeamName"]], [own,other]
@@ -224,6 +234,57 @@ def personal(d, m):
     score = [m.get("homeScore"),m.get("awayScore")]
     if not all(type(s) is int and s>=0 for s in score):
         return
-    return dict(provider="FotMob",native=str(m["id"]),ids=ids,names=names,comp=m["leagueId"],
+    return dict(provider="FotMob",native=str(m["id"]),ids=ids,names=names,comp=competition(m["leagueId"],m.get("leagueName")),
                 label=m["leagueName"],score="-".join(map(str,score)),final=True,duration=None,
                 kickoff=m["matchDate"]["utcTime"],national=nt,sides=sides,personal=True)
+
+
+def competition(native,label):
+    # Native keys are provider-scoped. Italian and French cup keys overlap.
+    verified = {("141","Coppa Italia"):COMP["Coppa Italia"],
+                ("134","Coupe de France"):COMP["Coupe de France"],
+                ("10703","FIFA Intercontinental Cup"):"FIFA_INTERCONTINENTAL_CUP",
+                ("8924","DFL Supercup"):"DFL_SUPERCUP"}
+    return verified.get((str(native),label), native if str(native)!="141" else None)
+
+
+def official(raw,url):
+    raw=raw.replace('\\"','"')
+    def part(name):
+        match=re.search('"'+name+'":',raw)
+        if match:
+            return json.JSONDecoder().raw_decode(raw[match.end():])[0]
+    info=part("matchInfo")
+    if not info:
+        return
+    end=part("matchDetails") or {}
+    teams={t["position"]:t for t in info["contestant"]}
+    ordered=[teams[k] for k in ("home","away")]
+    stats=part("lineUp") or []
+    sides=[[],[]]
+    for i,team in enumerate(ordered):
+        for squad in stats:
+            if squad.get("contestantId")!=team["id"]:
+                continue
+            for p in squad.get("player") or []:
+                stat={x["type"]:str(x["value"]) for x in p.get("stat") or [] if "value" in x}
+                n=stat.get("minsPlayed","")
+                mins=int(n) if n.isdigit() else None
+                role="bench" if p["position"]=="Substitute" else "starters"
+                st=None
+                if role=="bench" and mins and mins>0:
+                    st=SUB
+                if (role=="bench" and stat.get("formationPlace")=="0" and mins in (None,0)
+                        and p.get("substitution") in (False,[]) and not p.get("goals") and not p.get("cards")):
+                    st=UNUSED
+                    mins=0
+                name=" ".join((p.get("firstName") or "",p.get("lastName") or "")).strip()
+                sides[i].append(actor(name,p.get("shirtNumber"),role,p["playerId"],mins,st))
+    label=info["competition"]["name"]
+    ft=(end.get("scores") or {}).get("ft",{})
+    return dict(provider="Official",native=str(info["id"]),names=[t["name"] for t in ordered],
+                ids=[t["id"] for t in ordered],comp=competition("10703",label) if label=="FIFA Intercontinental Cup" else COMP.get(label),
+                label=label,score=str(ft.get("home"))+"-"+str(ft.get("away")),
+                kickoff=info["date"]+"T"+info["time"],final=info.get("postMatch")=="1" and end.get("matchStatus")=="Played",
+                duration=90 if info.get("numberOfPeriods")==2 and info.get("periodLength")==45 else None,
+                sides=sides)

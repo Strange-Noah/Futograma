@@ -105,13 +105,17 @@ def run(scope, db, evidence, clock):
                             j=json.loads(src.html.unescape(m))
                             head,last=j["matchURL"].rsplit("/",1)
                             dest="https://www.skysports.com"+head+"/teams/"+last
-                            catalog[dest]=[str(j["teams"][i]["id"]) for i in ("home","away")]
+                            labels=[dict(id=str(t["id"]),full=t["name"]["full"],short=t["name"].get("short")) for t in (j["teams"]["home"],j["teams"]["away"])]
+                            if str(j["id"])==last and labels[0]["id"]!=labels[1]["id"]:
+                                catalog[dest]=labels
                         except (ValueError,TypeError,KeyError):
                             continue
                 elif host=="www.skysports.com" and "/teams/" in url:
                     retain(rec,src.sky(raw,url,catalog),"team-lineup")
                 elif host=="torlytics.de" and "/spiel/" in url:
                     retain(rec,src.tor(raw,url),"lineup-col")
+                elif host=="www.psg.fr" and "/matches/" in url:
+                    retain(rec,src.official(raw,url),"official.lineUp")
                 elif host=="www.fotmob.com" and "/matches/" in url:
                     retain(rec,src.fot(raw,url),"content.lineup")
                 elif host=="www.fotmob.com" and "/players/" in url:
@@ -164,7 +168,7 @@ def run(scope, db, evidence, clock):
     bindings={}
     for f in sorted(observations,key=lambda f:(bool(f.get("personal")),not f["ids"],f["provider"]!="Sky")):
         if f["provider"]=="Sky":
-            f["ids"]=catalog.get(f["source"]["url"],[])
+            f["ids"]=[t["id"] for t in catalog.get(f["source"]["url"],[])]
         try:
             with group(db):
                 bound=reg.bind(f,scope)
@@ -198,6 +202,8 @@ def run(scope, db, evidence, clock):
                     if domain=="NATIONAL" and not any(p==pid and managed(sp,day) for (c,p),sp in reg.members.items()):
                         gap("management",[mid,pid],"match_day",f["claim"])
                         continue
+                    if r["state"] is None and r["role"]=="bench" and r["reported"]==0 and f["provider"]=="Torlytics" and not r["events"]:
+                        r=dict(r,state=src.UNUSED)
                     people[pid].append((team,f,r,i))
         for pid,items in people.items():
             team=items[0][0]
@@ -222,13 +228,16 @@ def run(scope, db, evidence, clock):
         db.execute("INSERT OR IGNORE INTO wl_progress VALUES(?,?,?)",
                    (key(ENGINE,mid,sorted(f["claim"] for f,_ in batch)),scope.stamp,dump([domain,mid])))
         db.commit()
+    from .audit import reconcile, coverage
+    reconcile(db)
+    matrix=coverage(db,scope)
     after=snapshot(db)
     diff=difference(before,after)
     if diff["disappeared"]:
         raise RuntimeError("fact_loss")
     result=dict(engine=ENGINE,phase=scope.mode,run=scope.run,parent=scope.parent,
                 start=scope.start,until=scope.stamp,finished=clock().isoformat(),
-                observed=len(touched),profiles=len(profiles),sources=dict(checks),
+                coverage=matrix,observed=len(touched),profiles=len(profiles),sources=dict(checks),
                 failures=dict(failures),changes=dict(changes),delta=diff)
     db.execute("INSERT INTO wl_phase VALUES(?,?,?,?)",(*token,dump(result)))
     db.commit()

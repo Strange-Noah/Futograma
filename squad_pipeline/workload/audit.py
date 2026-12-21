@@ -1,0 +1,87 @@
+"""Post-write measurements. A provider problem is not an appearance."""
+from collections import Counter, defaultdict
+import json
+from datetime import date, timedelta
+from . import dump, key, one
+from .membership import roster, managed, priority
+
+
+def reconcile(db):
+    for r in db.execute("SELECT * FROM match_retry_queue WHERE state!='RESOLVED'"):
+        links = db.execute("""SELECT DISTINCT f.mid FROM wl_response r JOIN wl_claim c ON r.id=c.response
+                         JOIN wl_fixture f ON f.evidence=c.id WHERE r.url=? AND f.domain='CLUB'""",
+                           (r["url"],)).fetchall()
+        mids={s[0] for s in links}
+        if r["canonical_match_id"]:
+            mids.add(r["canonical_match_id"])
+        if not mids:
+            mids.add(None)
+        for mid in mids:
+            count=one(db,"SELECT count(*) FROM player_match_minutes WHERE match_id=? AND club_id=?",
+                      (mid,r["club_id"]))
+            db.execute("INSERT OR REPLACE INTO wl_link VALUES(?,?,?,?,?)",
+                       (r["match_key"],dump([mid,r["club_id"]]),"sheet",
+                        "CHECK_PLAYERS" if count else "NO_SIDE" if mid else "UNBOUND",dump([count,r["last_error"]])))
+    for r in db.execute("SELECT * FROM international_acquisition_queue WHERE state!='RESOLVED'"):
+        native=r["url"].partition("#")[2]
+        mid=one(db,"SELECT match_id FROM international_match_provider_ids WHERE provider=? AND provider_match_id=?",
+                (r["provider"],native)) or one(db,"SELECT mid FROM wl_fixture WHERE domain='NATIONAL' AND source=? AND native=?",
+                                              (r["provider"],native)) or r["match_id"]
+        pid=r["player_id"]
+        status="SOURCE_PENDING"
+        if mid:
+            status="MATCH_UNVERIFIED"
+            if one(db,"SELECT 1 FROM international_matches WHERE match_id=?",(mid,)):
+                status="FIXTURE_ONLY"
+                row=db.execute("SELECT participation_status,minutes FROM international_appearances WHERE match_id=? AND player_id=?",(mid,pid)).fetchone()
+                if row:
+                    status="MINUTES_UNKNOWN" if row[1] is None else "COVERED"
+        if pid and r["entity_type"]=="PLAYER_IDENTITY":
+            status="BOUND" if one(db,"SELECT 1 FROM verified_identity_links WHERE provider=? AND player_id=?",(r["provider"],pid)) else "IDENTITY"
+        db.execute("INSERT OR REPLACE INTO wl_link VALUES(?,?,?,?,?)",
+                   (r["task_key"],dump([mid,str(pid) if pid else None]),r["entity_type"],status,
+                    dump([r["state"],r["failure_classification"],r["first_observed_at"]])))
+
+
+def coverage(db, scope):
+    out=[]
+    for period,first,last in db.execute("SELECT period_id,start_date,end_exclusive FROM periods WHERE start_date<=? AND end_exclusive>?",(scope.end,scope.start)):
+        end=min(last,(date.fromisoformat(scope.end)+timedelta(days=1)).isoformat())
+        ranks=priority(db,(date.fromisoformat(end)-timedelta(days=28)).isoformat(),scope.end)
+        members=roster(db,first,end)
+        for cid, in db.execute("SELECT club_id FROM clubs ORDER BY club_id"):
+            pool={p:s for (c,p),s in members.items() if c==cid}
+            games=dict(db.execute("""SELECT match_id,local_date FROM matches WHERE
+                       (home_id=? OR away_id=?) AND local_date>=? AND local_date<? AND match_state='COMPLETED'""",
+                       (cid,cid,first,end)))
+            rows={(mid,p):(s,n) for mid,p,s,n in db.execute("""SELECT match_id,player_id,participation_status,minutes
+                      FROM player_match_minutes WHERE club_id=?""",(cid,)) if mid in games}
+            nt=[(p,d,s,n) for p,d,s,n in db.execute("""SELECT player_id,madrid_date,participation_status,minutes
+                  FROM international_appearances JOIN international_matches USING(match_id) WHERE madrid_date>=? AND madrid_date<?""",(first,end))
+                if managed(pool.get(p,[]),d)]
+            regulars={}
+            missing=[]
+            for p,sp in pool.items():
+                starts,load=ranks.get((cid,p),(0,0))
+                if not sp or starts<2 and load<180:
+                    continue
+                opp=[mid for mid,d in games.items() if managed(sp,d)]
+                todo=[mid for mid in opp if (mid,p) not in rows or rows[mid,p][1] is None]
+                missing.extend(games[m] for m in todo)
+                regulars[str(p)]=dict(starts=starts,known28=load,checked=len(opp)-len(todo),
+                                     observed_opportunities=len(opp),pending=todo)
+            played=[n for state,n in rows.values() if state not in ("UNUSED_SUBSTITUTE","NOT_IN_MATCHDAY_SQUAD")]
+            counts=Counter(m for m,p in rows)
+            missing.extend(games[m] for m in games if not counts[m])
+            missing.extend(games[m] for (m,p),(s,n) in rows.items() if n is None)
+            detail=dict(club=cid,period=period,verified=sum(map(bool,pool.values())),
+                        unverified=sum(not s for s in pool.values()),catalog_total=None,
+                        observed_sides=len(games),sides_with_facts=len(counts),
+                        appeared=len(played),known=sum(n is not None for n in played),
+                        unknown=sum(n is None for n in played),club_minutes=sum(n for n in played if n is not None),
+                        national_minutes=sum(n for p,d,s,n in nt if n is not None),
+                        national_unknown=sum(n is None for p,d,s,n in nt),regulars=regulars,
+                        oldest_unresolved=min(missing,default=None),complete=False)
+            db.execute("INSERT OR REPLACE INTO wl_coverage VALUES(?,?,?)",(cid,period,dump(detail)))
+            out.append(detail)
+    return out

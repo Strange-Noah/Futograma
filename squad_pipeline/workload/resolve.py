@@ -125,7 +125,7 @@ class Registry:
                         teams[i]=cid
             if not any(teams):
                 return
-            if comp not in set(map(str,COMP.values())) and not prior:
+            if comp not in set(map(str,COMP.values())) | {"FIFA_INTERCONTINENTAL_CUP"} and not prior:
                 raise ValueError("competition")
             here=[r for r in self.by_time[kick] if set(teams).intersection(
                 {r["home_id"],r["away_id"]}-{None})]
@@ -138,7 +138,7 @@ class Registry:
                 for i,k in enumerate(("home","away")):
                     if teams[i]:
                         ok &= r[k+"_id"]==teams[i]
-                    elif canon(meta.get(k+"_team") or "")!=names[i]:
+                    elif norm(canon(meta.get(k+"_team") or ""))!=norm(names[i]):
                         team_id=one(db,"SELECT "+k+"_key FROM canonical_fixtures WHERE match_id=?",(r["match_id"],))
                         alias=one(db,"SELECT entity_id FROM canonical_entity_aliases WHERE kind='TEAM' AND provider=? AND alias=?",(provider,f["names"][i]))
                         if not (team_id and team_id==alias or r["match_id"]==prior):
@@ -186,6 +186,12 @@ def decide(rows):
         if states-{START,SUB,"APPEARED"} or START in states and SUB in states:
             raise ValueError("participation")
         states.discard("APPEARED")
+    if "APPEARED" in states:
+        roles={r["role"] for r in rows if r["role"] in {"starters","bench"}}
+        if len(roles)>1:
+            raise ValueError("role")
+        if roles:
+            states={START if "starters" in roles else SUB}
     if not states:
         raise ValueError("unconfirmed_bench")
     state=states.pop()
@@ -193,6 +199,8 @@ def decide(rows):
     derived={r["derived"] for r in rows if r["derived"] is not None and not r["issues"]}
     if any(type(n) not in (int,float) or not 0<=n<=130 for n in reports):
         raise ValueError("minutes_range")
+    if len(derived)==1 and reports and all(abs(n-next(iter(derived)))<5 for n in reports) and not any(r["issues"] for r in rows):
+        return state,derived.pop(),"interval"
     if len(reports)==1 and not any(abs(v-next(iter(reports)))>=5 for v in derived):
         return state,reports.pop(),"reported"
     if not reports and len(derived)==1 and not any(r["issues"] for r in rows):
