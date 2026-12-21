@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-21T18:23:56+08:00",
+  "updated_at": "2026-12-21T18:33:37+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261221-003",
   "next_task": "HIST-20261221-003",
@@ -127,15 +127,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261221-003.md",
       "instruction_commit": "464a42eca5807b4e3409e7f041d275cd5e61d526",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "HIST-20261221-002",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/HIST-20261221-003-v1-001.md",
       "decision": "decisions/20261221-workload-pipeline.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "直接新建大名单与球员负荷生产脚本，免去单独架构审查。真实隔离写入、查询及全矩阵验证通过后按实增扩批。"
+      "next_action": "直接实现新负荷入口，逐项写入和验证，再扩大至全部 24 个半赛季。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261221-001-v1-010.md"
+  "latest_receipt": "receipts/HIST-20261221-003-v1-001.md"
 }
