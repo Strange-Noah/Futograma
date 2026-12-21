@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-22T04:14:41+08:00",
+  "updated_at": "2026-12-22T04:43:30+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "CUR-20261222-001",
-  "next_task": "CUR-20261222-001",
+  "business_task": "CUR-20261222-002",
+  "next_task": "CUR-20261222-002",
   "tasks": {
     "CUR-20261218-001": {
       "version": 1,
@@ -229,7 +229,7 @@
       "version": 1,
       "instruction": "instructions/CUR-20261222-001.md",
       "instruction_commit": "b9d91771f9f4a83732d6708b1d9b38bf9c337b93",
-      "status": "BLOCKED",
+      "status": "SUPERSEDED",
       "supersedes": "CUR-20261221-002",
       "latest_receipt": "receipts/CUR-20261222-001-v1-003.md",
       "decision": "decisions/20261222-workload-repair-and-release.md",
@@ -237,7 +237,22 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "恢复现有私仓托管作业执行能力后，复核最新父版及在途，按私仓固定脚本建立新隔离验证。旧计划不得派发。"
+      "next_action": "由 CUR-20261222-002 接续本机验证与交付。停止等待托管作业，不得派发旧计划。",
+      "superseded_by": "CUR-20261222-002"
+    },
+    "CUR-20261222-002": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261222-002.md",
+      "instruction_commit": "14e06a57f49fcfb0cbb8c5b000fc6be838a6603c",
+      "status": "READY",
+      "supersedes": "CUR-20261222-001",
+      "latest_receipt": null,
+      "decision": "decisions/20261222-local-production-and-actions.md",
+      "authority": [
+        "CURRENT",
+        "INSTALL-2"
+      ],
+      "next_action": "原生产工程 Agent 按共用架构从 54a830f6 接续，落实本机连续生产、增量传输及必要的托管执行，实跑 001 剩余验证并推进受控交付。"
     }
   },
   "latest_receipt": "receipts/CUR-20261222-001-v1-003.md",
