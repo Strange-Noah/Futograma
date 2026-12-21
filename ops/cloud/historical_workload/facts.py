@@ -470,6 +470,38 @@ def swaps_from_text(rows,indices):
     return result
 
 
+def competition_alias(info,event):
+    # This alias is only usable on an otherwise identical existing senior event.
+    if (info.get('fields')!=['competition_key'] or event.get('provider')!='11v11'
+            or event.get('level')!='SENIOR' or info.get('existing_keys')!=info.get('incoming_keys')):
+        return None
+    existing = info.get('existing_competition')
+    if (existing=='OFFICIAL_COMPETITION:CAF_AFCON_QUALIFIERS'
+            and event.get('competition')=='OFFICIAL_COMPETITION:AFCON_QUALIFYING'):
+        return existing
+    return None
+
+
+def store_event(db,event):
+    try:
+        return atomic(db,lambda:nt.fixture(db,event))
+    except ValueError as error:
+        info = getattr(error,'differences',{})
+        exact = competition_alias(info,event)
+        if not exact:
+            raise
+        # Preserve the observed competition label and the decision separately.
+        mapped = dict(event,competition=exact,source=dict(event['source'],observed_competition=event['competition'],
+                                                        alias_evidence=info))
+        def attach():
+            mid,keys = nt.fixture(db,mapped)
+            require(mid==info['match'] and list(keys)==list(info['existing_keys']),'ALIAS_SCOPE')
+            return mid,keys
+        result = atomic(db,attach)
+        event['alias_evidence'] = info
+        return result
+
+
 def scoped_occurrence(db,row,event):
     """Recheck a prior appearance without changing the match or linking competing team IDs."""
     info = row['differences']
@@ -627,7 +659,9 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None):
                     event['source'] = dict(url=url, sha256=token, directory=directory['url'],
                                            directory_sha256=refs.get(directory['url'], {}).get('sha256'),
                                            scope='FIXTURE_ONLY')
-                    mid, teams = atomic(db, lambda: nt.fixture(db, event))
+                    mid, teams = store_event(db,event)
+                    if event.get('alias_evidence'):
+                        row['competition_alias'] = event['alias_evidence']
                     row.update(match=mid, teams=teams, status='BOUND', day=event['day'],kickoff=event['kickoff'])
                 except (ValueError, KeyError, TypeError, IndexError, sqlite3.IntegrityError) as exc:
                     row.update(status=str(exc)[:100])

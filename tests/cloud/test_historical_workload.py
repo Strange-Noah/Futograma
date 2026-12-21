@@ -172,3 +172,13 @@ class Workload(unittest.TestCase):
         proof = dict(observed='2025-01-01',sha256='x')
         self.assertEqual(national_rows(raw,'123',5,proof)[0]['games'],[])
         self.assertFalse(national_rows(raw,'1',5,proof))
+
+    def test_competition_alias(self):
+        from ops.cloud.historical_workload.facts import competition_alias
+        info = dict(fields=['competition_key'],existing_competition='OFFICIAL_COMPETITION:CAF_AFCON_QUALIFIERS',
+                    existing_keys=['A','B'],incoming_keys=['A','B'])
+        event = dict(provider='11v11',level='SENIOR',competition='OFFICIAL_COMPETITION:AFCON_QUALIFYING')
+        self.assertEqual(competition_alias(info,event),info['existing_competition'])
+        self.assertIsNone(competition_alias(dict(info,fields=['competition_key','score']),event))
+        self.assertIsNone(competition_alias(info,dict(event,competition='OFFICIAL_COMPETITION:AFCON')))
+        self.assertIsNone(competition_alias(dict(info,incoming_keys=['B','A']),event))
