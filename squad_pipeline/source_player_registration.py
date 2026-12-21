@@ -7,6 +7,14 @@ from .identity_pipeline import Record,persist_verified_alias
 def register(db,club_id,player,source):
     key=player.get('provider_key','');u=urlsplit(key)
     if not (u.scheme=='https' and u.hostname=='torlytics.de' and re.fullmatch(r'/spieler/[a-zA-Z0-9-]+',u.path)) and not re.fullmatch(r'fotmob:[1-9][0-9]*',key):raise ValueError('NEW_SOURCE_PLAYER_REQUIRES_REAL_STABLE_PROVIDER_KEY')
+    # Registration is the last resort. Recheck the registry before deriving
+    # a new local entity even when called by an independent recovery route.
+    from .identity_registry import stable_id,lookup
+    if db.execute("select 1 from sqlite_master where name='verified_identity_links'").fetchone():
+        bound=stable_id(db,key)
+        if bound is not None:return bound
+        if lookup(db,club_id,player) is not None:
+            raise ValueError('POSSIBLE_EXISTING_CANONICAL_IDENTITY;VERIFY_PROVIDER_BRIDGE_BEFORE_CREATE')
     if not source.get('sha256') or not source.get('url'):raise ValueError('HASHED_VALIDATED_SHEET_REQUIRED')
     # A new provider URL may be a renamed URL for an existing canonical person.
     # Similarity can block duplicate creation, but can never authorize a merge.

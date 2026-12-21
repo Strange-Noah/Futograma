@@ -98,6 +98,17 @@ def observe(db,candidate,result,attempt_token,at=None):
  evidence=dict(retry_phase='FIRST_24_HOURS' if not old or at-dt(dict(old).get('match_completion_at') or dict(old)['first_observed_at'])<timedelta(hours=p['initial_hours']) else 'DAILY_24_TO_72' if at-dt(dict(old).get('match_completion_at') or dict(old)['first_observed_at'])<timedelta(hours=p['alternative_after_hours']) else 'DAILY_WITH_VERIFIED_ALTERNATIVES',source=result.get('source'),context=result.get('source_context'),error=result.get('error'));event=hashlib.sha256(json.dumps([k,attempt_token,result],sort_keys=True,default=str).encode()).hexdigest()
  if db.execute('SELECT 1 FROM match_retry_history WHERE event_id=?',(event,)).fetchone():return
  db.execute('INSERT INTO match_retry_history VALUES(?,?,?,?,?)',(event,k,iso(at),str(attempt_token),json.dumps(result,ensure_ascii=False,sort_keys=True)))
+ # Preserve the failed refresh in history. An unavailable response or an
+ # older non-final observation cannot revoke an already verified final side.
+ if (old and old['state']=='RESOLVED' and old['canonical_match_id'] and old['url']==candidate['url']
+     and old['match_date']==candidate['date'] and candidate['provider'] in ('Sky','Torlytics')
+     and (result['status']=='SOURCE_UNAVAILABLE' or result.get('error') in
+          ('Pending:SKY_NOT_FULL_TIME','Pending:NOT_CONFIRMED_FULL_TIME'))
+     and db.execute("select 1 from sqlite_master where name='canonical_revalidation_events'").fetchone()
+     and db.execute("""select 1 from canonical_revalidation_events where task_key=? and queue='match_retry_queue'
+             and action in ('VERIFIED_DUPLICATE_SOURCE','VERIFIED_RETAINED_WORKLOAD','VERIFIED_PRIOR_SHEET')
+             and json_extract(evidence_json,'$.match_id')=?""",(k,old['canonical_match_id'])).fetchone()):
+  return
  if success and old['state'] in ('QUARANTINED','HUMAN_REVIEW') and not result.get('human_review_authorized'):return
  if success:
   db.execute("UPDATE match_retry_queue SET state='RESOLVED',resolved_at=?,last_attempt_at=?,attempt_count=attempt_count+1,canonical_match_id=COALESCE(?,canonical_match_id),next_retry_at=NULL,escalation_status='RESOLVED' WHERE match_key=?",(iso(at),iso(at),result.get('match_id'),k));return

@@ -47,10 +47,10 @@ def match(db, fixture, club, *, names=None):
     return mid
 
 
-def compare_players(db, club, left, right, *, association=None):
+def compare_players(db, club, left, right, *, association=None,day=None,mid=None):
     def indexed(sheet):
         require(sheet['complete_squad'] is True and sheet['complete_events'] is True
-                and not sheet.get('issues') and sheet['club_id']==club, 'SHEET_INCOMPLETE')
+                and not sheet.get('issues') and sheet['club_id']==club, 'SHEET_INCOMPLETE:'+','.join(sheet.get('issues') or ['STRUCTURE']))
         rows=sheet['players']
         slots={(str(p['shirt']),p['role']):p for p in rows}
         require(len(slots)==len(rows)>11 and all(k[0].isdigit() for k in slots)
@@ -67,11 +67,16 @@ def compare_players(db, club, left, right, *, association=None):
             association.append(k)
     else:
         require(original.keys()==independent.keys(), 'BENCH_DIFFERENCE')
+    context={}
     for slot,item in original.items():
         other=independent[slot]
         require(item['status']==other['status'] and item['derived_minutes']==other['derived_minutes']
                 and item['derived_minutes'] is not None, 'PARTICIPATION')
-        person=lookup(db,club,item)
+        if day:
+            from .identity_registry import resolve_club_player
+            person,_=resolve_club_player(db,club,day,left['provider'],item,match_id=mid,context=context)
+        else:
+            person=lookup(db,club,item)
         if person is None and association is not None:
             from .identity_sources import key
             require(len(item['name'].split())>=2 and key(item['name'])==key(other['name'])
@@ -105,7 +110,7 @@ def independent_sheets(db, club, mid):
     live=[json.loads(v) for _,v in sorted(effective_sheets(rows))]
     require(live,'MISSING_SKY')
     def signature(s):
-        require(s['complete_squad'] and s['complete_events'] and not s.get('issues'),'SHEET_INCOMPLETE')
+        require(s['complete_squad'] and s['complete_events'] and not s.get('issues'),'SKY_ISSUE:'+','.join(s.get('issues') or ['INCOMPLETE']))
         players=s['players']
         require(len({p['player_id'] for p in players})==len(players)
                 and all(p['player_id'] is not None for p in players),'SKY_IDENTITIES')
@@ -119,6 +124,7 @@ def independent_sheets(db, club, mid):
 def verify(db,t,src,raw,*,names=None):
     club=t['club_id']
     candidate=json.loads(t['candidate_json'])
+    require(not candidate.get('manual_hold') and t.get('escalation_status') not in ('MANUAL_HOLD','HUMAN_HOLD'),'MANUAL_HOLD')
     require(t['url']==src['url']==candidate['url'] and candidate['club_id']==club
             and candidate['provider']==t['provider']=='Torlytics'
             and t['match_key']==key(candidate) and t['provider_match_id']==t['url'].rsplit('/',1)[-1]
@@ -154,7 +160,7 @@ def verify(db,t,src,raw,*,names=None):
     require(sky['provider']=='Sky' and independent['match_id']==mid and
             re.fullmatch('[a-f0-9]{64}',sky['sha256']) and sky['sha256']!=src['sha256'], 'INDEPENDENT_SOURCE')
     omitted=[] if names is not None else None
-    count=compare_players(db,club,original,independent,association=omitted)
+    count=compare_players(db,club,original,independent,association=omitted,day=f['match_date'],mid=mid)
     return mid,dict(rule=RULE,unused_not_listed=omitted,club=club,match_id=mid,url=t['url'],sha256=src['sha256'],
                     effective_sha256=sorted({s['source']['sha256'] for s in effective}),
                     independent_sha256=sky['sha256'],slots=count,kickoff=f['kickoff'],

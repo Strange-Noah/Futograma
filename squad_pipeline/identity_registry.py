@@ -137,6 +137,8 @@ def resolve_club_player(db,club_id,match_date,provider,player,*,match_id=None,co
         context.update(scope=scope,index=_dated_index(db,*scope[:-1]))
     names,blocked,local=context['index']
     key=player.get('provider_key','')
+    if key.startswith('sky-name:') and not key.startswith('sky-name:'+str(club_id)+':'):
+        raise ValueError('PLAYER_SIDE_CONFLICT')
     pid=stable_id(db,key)
     label=player['name']
     hits=set()
@@ -150,8 +152,18 @@ def resolve_club_player(db,club_id,match_date,provider,player,*,match_id=None,co
         if hit in blocked or (hits and hit not in hits):raise ValueError('STABLE_SIDE_CONFLICT')
         return hit,'VERIFIED_STABLE_ID' if pid is not None else 'VERIFIED_MATCH_ONLY'
     if len(hits)>1:raise ValueError('AMBIGUOUS_CLUB_ALIAS')
-    if hits:return next(iter(hits)),'VERIFIED_DATED_CLUB_NAME'
+    if hits:
+        hit=next(iter(hits))
+        # A different stable identifier in the same namespace requires a bridge.
+        namespace='FotMob' if key.startswith('fotmob:') else 'Torlytics' if key.startswith('https://torlytics.de/spieler/') else None
+        if namespace and db.execute('select 1 from verified_identity_links where player_id=? and provider=?',(hit,namespace)).fetchone():
+            raise ValueError('STABLE_KEY_CHANGED')
+        return hit,'VERIFIED_DATED_CLUB_NAME'
     # Retain previously permitted independent certificates for call-ups.
     hit=lookup(db,club_id,player)
     if hit in blocked:raise ValueError('AFFILIATION_CONFLICT')
+    if hit is not None and db.execute("select 1 from sqlite_master where name='club_management_events'").fetchone():
+        from .managed_roster import decision
+        for team, in db.execute('select distinct club_id from club_management_events where player_id=? and club_id!=?',(hit,club_id)):
+            if decision(db,team,hit,match_date)['included']:raise ValueError('AFFILIATION_CONFLICT')
     return (hit,'VERIFIED_CERTIFICATE') if hit is not None else (None,'UNKNOWN')

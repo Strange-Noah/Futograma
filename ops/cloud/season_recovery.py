@@ -181,7 +181,10 @@ def side_dependencies(db,club,day):
     for table in ('verified_identity_links','verified_name_aliases','players','validation_player_aliases'):
         if ids:data.append(rows(table,'player_id in ('+','.join('?'*len(ids))+')',sorted(ids)))
     if cf.exists(db,'matches'):
-        data.append(rows('live_sheets','club_id=? and match_id in (select match_id from matches where local_date<=?)',(club,day)))
+        if cf.exists(db,'live_sheets'):
+            data.append([r[:] for r in db.execute("""select match_id,version_sha from live_sheets
+                      where club_id=? and match_id in (select match_id from matches where local_date<=?)
+                      order by match_id,version_sha""",(club,day))])
         data.append(rows('player_match_minutes','club_id=? and match_id in (select match_id from matches where local_date=?)',(club,day)))
     return cf.digest(data)
 
@@ -526,21 +529,22 @@ def group(db,item,archive,scope,day,index):
     missing=[]
     people=[]
     extra=[{slot(z):z for z in row[2]['players']} for row in rows[1:]]
+    contexts=defaultdict(dict)
     primary={slot(z) for z in sheet['players']}
     require(len(primary)==len(sheet['players']),'DUPLICATE_SLOT')
     for z in sheet['players']:
         try:
-            pid=resolved(db,club,z,when)
+            pid=resolved(db,club,z,when,mid=mid,context=contexts[sheet['provider']])
             external=aux.get(slot(z))
             if pid is None and external and len(z['name'].split())>=2 and key(external['name'])==key(z['name']):
                 pid=known(db,'FotMob',str(external['provider_player_id']))
             if pid is None and external and extra:
                 candidate=known(db,'FotMob',str(external['provider_player_id']))
-                if candidate and any(slot(z) in x and resolved(db,club,x[slot(z)],when)==candidate and
+                if candidate and any(slot(z) in x and resolved(db,club,x[slot(z)],when,mid=mid,context=contexts['peer'])==candidate and
                         x[slot(z)]['provider_key'].startswith('https://torlytics.de/spieler/') for x in extra):
                     # Independent provider IDs agree, including the role. Use their identity.
                     z=dict(z,identity_basis=[external['provider_player_id'],extra[0][slot(z)]['provider_key']],provider_key='fotmob:'+str(external['provider_player_id']))
-                    pid=resolved(db,club,z,when)
+                    pid=resolved(db,club,z,when,mid=mid,context=contexts[sheet['provider']])
             require(pid is not None,'NO_STABLE_PERSON')
             status=z['status']
             minute=z['derived_minutes']
@@ -549,7 +553,7 @@ def group(db,item,archive,scope,day,index):
             for others in extra:
                 peer=others.get(slot(z))
                 if not peer:continue
-                linked=resolved(db,club,peer,when)
+                linked=resolved(db,club,peer,when,mid=mid,context=contexts['peer'])
                 require((linked==pid or (linked is None and external and len(z['name'].split())>=2
                         and key(peer['name'])==key(z['name'])==key(external['name']))) and
                         peer['status']==status,'SECONDARY_PERSON')
@@ -767,6 +771,7 @@ def cup(db,url,archive,index,scope,day,at):
     [(cid,(entry,origin))]=[(c,v) for (c,k),v in index.items() if k==fid]
     require('https://www.fotmob.com'+entry['pageUrl']==url,'DIRECTORY_MISMATCH')
     club=int(cid)
+    context={}
     g=payload(raw.decode())['general']
     when=cf.instant(g['matchTimeUTCDate'])
     start=when[:10]
@@ -850,7 +855,7 @@ def cup(db,url,archive,index,scope,day,at):
         person=dict(name=obs['name'],provider_key='fotmob:'+str(obs['provider_player_id']),player_id=pid,
             role=obs['role'],status=status,reported_minutes=obs['minutes'],derived_minutes=derived,
             shirt=obs['shirt'],json_path=obs['source_path'])
-        try:require(resolved(db,club,person,f['match_date'])==pid,'PERSON')
+        try:require(resolved(db,club,person,f['match_date'],'FotMob',context=context)==pid,'PERSON')
         except ERRORS:
             missing.append([obs['name'],status,'AFFILIATION'])
             continue
@@ -1031,7 +1036,7 @@ def exact_prior(db,archive,at):
 def check_workload(db,club,mid,sheet,when):
     """A source may be fully represented even when the union still needs a bench."""
     from squad_pipeline.minute_policy import select
-    require(sheet['complete_squad'] and sheet['complete_events'] and not sheet.get('issues'),'INCOMPLETE')
+    require(sheet['complete_squad'] and sheet['complete_events'] and not sheet.get('issues'),'INCOMPLETE:'+','.join(sheet.get('issues') or ['STRUCTURE']))
     people=sheet['players']
     require(len(people)>11 and len({slot(z) for z in people})==len(people)
             and sum(z['status']=='STARTER' for z in people)==11,'SLOTS')
@@ -1196,7 +1201,8 @@ def current_inputs(db,records,tag,work,review,allow_archive):
                 src=json.loads(raw).get('source',{})
                 if h==src.get('sha256') or any(b.get('support_sha256')==h
                         for b in src.get('match_crosscheck',{}).get('bindings',[])):
-                    if src.get('retained_archive'):tags.add(src['retained_archive'])
+                    old=src.get('retained_archive')
+                    if isinstance(old,str):tags.add(old)
             for old in sorted(tags):
                 if old!=tag and re.fullmatch(r'daily-evidence-\d+',old):cold[old].append(t)
         if cold and allow_archive and review['budget']-review['requests']>=3:
@@ -1235,7 +1241,7 @@ def replay(database,work,at,calendar,*,pin=None,current_evidence=None):
                            sorted(inputs.index[url]),inputs.errors.get(h)])
             hit=db.execute("select detail from club_source_checks where scope='daily-original' and unit=? and signature=?",
                            (k,sig)).fetchone()
-            if hit and url not in inputs.archive:
+            if hit and (url not in inputs.archive or blob):
                 checks.append([k,'UNCHANGED',json.loads(hit[0])])
                 continue
             rows=(associate(db,[k],inputs,at) if t['last_error']==dup.ERROR
@@ -1252,7 +1258,7 @@ def _special(database,work,at,calendar,inputs,*,pin=None):
     if pin is None:
         if not PIN.is_file():return {'status':'DISABLED'}
         pin=json.loads(PIN.read_text())
-    key=cf.digest([pin,auto.PIN.read_text(),'club-recovery-001-v2',CLUB_RULE,dup.RULE])
+    key=cf.digest([pin,auto.PIN.read_text(),'club-recovery-001-v3',CLUB_RULE,dup.RULE])
     with closing(sqlite3.connect(database)) as db:
         db.row_factory=sqlite3.Row
         if cf.exists(db,'club_source_checks'):
