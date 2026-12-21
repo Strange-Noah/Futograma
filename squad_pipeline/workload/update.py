@@ -145,6 +145,9 @@ def run(scope, db, evidence, clock):
                 db.commit()
         db.commit()
 
+    if scope.mode in ("backfill","replay"):
+        from .evidence import retained
+        inputs(retained(db))
     inputs(evidence)
     stop=(scope.until.astimezone(MADRID).date()+timedelta(days=1)).isoformat()
     members=roster(db,scope.start,stop)
@@ -226,6 +229,11 @@ def run(scope, db, evidence, clock):
                 with group(db):
                     state_change=apply(db,domain,mid,team,pid,state,n,method,claims,day,scope.stamp)
                 changes[domain+"_"+state_change]+=1
+                db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=? AND state='OPEN'",
+                           (key("player",[mid,team,pid]),))
+                for _,orig,actor,_ in items:
+                    db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=? AND state='OPEN'",
+                         (key("actor",[mid,team,orig["provider"],actor["name"],actor["shirt"]]),))
                 if n is None:
                     gap("minutes",[mid,team,pid],method,claims)
                 else:

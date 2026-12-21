@@ -69,9 +69,8 @@ class Registry:
         hits = {p for p,n,s in self.sides[team,mid] if n == name}
         if not hits:
             hits = {p for p in self.names[name] if managed(self.members.get((team,p),[]),day)}
-        if not hits:
-            hits = {p for p in self.names[name] if (team,p) in self.members
-                    and any(q==p for (c,m),rr in self.sides.items() if c==team for q,n,s in rr)}
+        if not hits and len(row["name"].split())>1:
+            hits={p for p,n,shirt in peers if n==name and shirt and shirt==row["shirt"]}
         if len(hits)==1 and len(row["name"].split())==1:
             from ..identity_registry import lookup
             if lookup(self.db,team,{"name":row["name"]}) in hits:

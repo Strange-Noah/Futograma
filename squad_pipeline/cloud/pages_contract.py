@@ -41,7 +41,7 @@ def workload(row):
     status, minutes, state = (row[k] for k in ('participation_status', 'minutes', 'minute_state'))
     require(row['pending'] is False and row['record_kind'] == 'APPEARANCE_FACT', 'pending fact')
     absent = status in ('UNUSED_SUBSTITUTE', 'NOT_IN_MATCHDAY_SQUAD')
-    require(absent or status in ('STARTER', 'SUBSTITUTE_USED', 'UNKNOWN', 'UNVERIFIED'), 'participation')
+    require(absent or status in ('STARTER', 'SUBSTITUTE_USED', 'APPEARED', 'UNKNOWN', 'UNVERIFIED'), 'participation')
     if minutes is None:
         require(state == 'UNKNOWN' and not absent, 'unknown minutes')
     else:

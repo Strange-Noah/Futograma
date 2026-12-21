@@ -97,7 +97,8 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None)
                         if r["url"] in live.seen:
                             continue
                         yield r,b
-                        live.done.add(r["url"])
+                        if "/players/" in r["url"] and r.get("response_timestamp"):
+                            live.done.add("/".join(r["url"].split("/")[:5]))
                 yield from live
             print("WORKLOAD",ENGINE,app,mode,rid,attempt,flush=True)
             result=run(scope,db,inputs(),now)

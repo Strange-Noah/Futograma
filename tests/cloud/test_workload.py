@@ -127,6 +127,14 @@ class WorkloadContract(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             stages(plan,"workflow_dispatch","b","p","2","1")
 
+    def test_appearance_without_role(self):
+        from squad_pipeline.cloud.pages_contract import workload
+        r=dict(participation_status="APPEARED",minute_state="UNKNOWN",minutes=None,pending=False,record_kind="APPEARANCE_FACT")
+        workload(r)
+        workload(dict(r,minute_state="RECORDED_MINUTES",minutes=34))
+        with self.assertRaises(ValueError):
+            workload(dict(r,participation_status="UNUSED_SUBSTITUTE"))
+
     def test_zero_and_partial(self):
         r=dict(match_type="NATIONAL",match_id="n",minutes=None)
         self.assertEqual(totals([r])["unknown"],1)

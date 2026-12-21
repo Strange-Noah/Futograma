@@ -75,6 +75,25 @@ def reviewed(store, work):
                     yield dict(r,asset=tag),base64.b64decode(s,validate=True)
 
 
+def retained(db):
+    """Resolve each original task by digest. A second snapshot keeps its own timestamp."""
+    for url,ev in db.execute("SELECT url,evidence_json FROM match_retry_queue WHERE state!='RESOLVED'"):
+        source=json.loads(ev).get("source") or {}
+        digest=source.get("reused_body_sha256") or source.get("sha256")
+        if not digest or source.get("url",url)!=url:
+            continue
+        body=one(db,"SELECT payload_gzip FROM cloud_evidence_blobs WHERE payload_sha256=?",(digest,))
+        if not body:
+            continue
+        raw=gzip.decompress(body)
+        if hashlib.sha256(raw).hexdigest()!=digest:
+            raise RuntimeError("retained_digest")
+        record=source.get("reused_source") or source
+        if record.get("http_status",200)!=200 or record.get("transport_mode")=="TEST_TRANSPORT":
+            continue
+        yield dict(record,url=url,sha256=digest,asset="cloud_evidence_blobs"),raw
+
+
 class Evidence:
     def __init__(self,db,scope,client,tag):
         self.db,self.scope,self.client,self.tag=db,scope,client,tag
@@ -109,6 +128,14 @@ class Evidence:
                ON CONFLICT(id) DO UPDATE SET last_seen=excluded.last_seen,state='OPEN',
                attempts=wl_gap.attempts+1,reason=excluded.reason""",
                (key("fetch",url),"fetch",dump(url),str(error)[:90],key(kind),stamp,stamp,kind))
+
+    def resolved(self,link):
+        if self.scope.mode=="daily":
+            return False
+        return bool(one(self.db,"""SELECT 1 FROM wl_response r JOIN wl_claim c ON c.response=r.id
+                        WHERE url=? AND json_extract(c.payload,'$.final')=1
+                        AND (json_array_length(c.payload,'$.sides[0]')>0 OR
+                             json_array_length(c.payload,'$.sides[1]')>0)""",(link,)))
 
     def __iter__(self):
         db,scope=self.db,self.scope
@@ -173,7 +200,7 @@ class Evidence:
             if pair:
                 yield pair
         for link in sorted(detail,key=detail.get):
-            if link not in self.done and link not in self.seen:
+            if link not in self.done and link not in self.seen and not self.resolved(link):
                 pair=self.request(link,"match_detail")
                 if pair:
                     yield pair
@@ -194,6 +221,9 @@ class Evidence:
         team_urls=set()
         for url in sorted(candidates,key=candidates.get):
             pid=candidates[url][-1]
+            if scope.mode=="backfill" and url in self.done:
+                self.health["profiles_reused"]+=1
+                continue
             pair=self.request(url,"player_history")
             if not pair:
                 continue
