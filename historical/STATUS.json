@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-21T18:00:16+08:00",
+  "updated_at": "2026-12-21T18:08:53+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261221-001",
-  "next_task": null,
+  "business_task": "HIST-20261221-002",
+  "next_task": "HIST-20261221-002",
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -101,14 +101,27 @@
       "version": 1,
       "instruction": "instructions/HIST-20261221-001.md",
       "instruction_commit": "ee3f8e9c52daedc3d78aee62af17dc9e9dcd7250",
-      "status": "CHECKPOINT",
+      "status": "SUPERSEDED",
       "supersedes": "HIST-20261220-003",
       "latest_receipt": "receipts/HIST-20261221-001-v1-010.md",
       "decision": "decisions/20261221-matrix-production-assessment.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "七批增量与瓶颈已复核，保持暂停，待所有者决策。建议优先处理已有名单的身份核验、赛历字段错配、详情发现和俱乐部缺赛接纳。没有新执行指令，不重发旧请求。"
+      "next_action": "七批复核结束，由 HIST-20261221-002 从实际检查点接续。旧请求不得重发。"
+    },
+    "HIST-20261221-002": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261221-002.md",
+      "instruction_commit": "721a38befaf2bb1f477a5da44fae4073b7339f8c",
+      "status": "READY",
+      "supersedes": "HIST-20261221-001",
+      "latest_receipt": null,
+      "decision": "decisions/20261221-four-production-fixes.md",
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "立即修复名单身份核验、赛历缺项格式、详情发现和俱乐部库外建赛。以同一输入逐项验证，按实际增量扩批。"
     }
   },
   "latest_receipt": "receipts/HIST-20261221-001-v1-010.md"
