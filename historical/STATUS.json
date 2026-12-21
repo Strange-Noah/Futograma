@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-21T18:08:53+08:00",
+  "updated_at": "2026-12-21T18:23:56+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261221-002",
-  "next_task": "HIST-20261221-002",
+  "business_task": "HIST-20261221-003",
+  "next_task": "HIST-20261221-003",
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -114,14 +114,27 @@
       "version": 1,
       "instruction": "instructions/HIST-20261221-002.md",
       "instruction_commit": "721a38befaf2bb1f477a5da44fae4073b7339f8c",
-      "status": "READY",
+      "status": "SUPERSEDED",
       "supersedes": "HIST-20261221-001",
       "latest_receipt": null,
       "decision": "decisions/20261221-four-production-fixes.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "立即修复名单身份核验、赛历缺项格式、详情发现和俱乐部库外建赛。以同一输入逐项验证，按实际增量扩批。"
+      "next_action": "由 HIST-20261221-003 接替。四项问题转入新脚本的回归验证，不单独领取旧任务。"
+    },
+    "HIST-20261221-003": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261221-003.md",
+      "instruction_commit": "464a42eca5807b4e3409e7f041d275cd5e61d526",
+      "status": "READY",
+      "supersedes": "HIST-20261221-002",
+      "latest_receipt": null,
+      "decision": "decisions/20261221-workload-pipeline.md",
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "直接新建大名单与球员负荷生产脚本，免去单独架构审查。真实隔离写入、查询及全矩阵验证通过后按实增扩批。"
     }
   },
   "latest_receipt": "receipts/HIST-20261221-001-v1-010.md"
