@@ -5,7 +5,7 @@ import json
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-ENGINE = "workload/1"
+ENGINE = "workload/2"
 MADRID = ZoneInfo("Europe/Madrid")
 
 

@@ -49,15 +49,19 @@ def directories(raw,provider,cid,reference,errors):
         try:
             status=m["status"]
             href=m.get("pageUrl") or m.get("matchPageUrl")
-            if not href or not status.get("finished"):
+            if not status.get("finished"):
                 continue
+            if not href:
+                raise ValueError("missing_detail")
             if str(cid) not in {str(m[k]["id"]) for k in ("home","away")}:
                 raise ValueError("team_order")
             url=urljoin("https://www.fotmob.com",href)
             u=urlsplit(url)
             if u.netloc!="www.fotmob.com" or u.fragment!=str(m["id"]):
                 raise ValueError("detail_id")
-            yield dict(date=instant(status["utcTime"]).astimezone(MADRID).date().isoformat(),
+            from .scope import match_day,ZONES
+            club=cid if cid in ZONES else None
+            yield dict(date=match_day(status["utcTime"],club),
                        native=u.fragment,url=url,catalog_completed=True)
         except (KeyError,ValueError,AttributeError,TypeError):
             errors["team_directory_row"]+=1

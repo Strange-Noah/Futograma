@@ -180,7 +180,7 @@ class Evidence:
                     if provider=="FotMob":
                         verified=sum(self.health.values())==errors and "allFixtures" in team(raw,cid)["fixtures"]
                         scan(db,"club",cid,scope,pair[0]["sha256"],entries,verified and bool(entries or team(raw,cid)["fixtures"].get("hasNoFixtures") is True))
-                    if not entries:
+                    if not entries and not (provider=="FotMob" and verified and team(raw,cid)["fixtures"].get("hasNoFixtures") is True):
                         raise ValueError("unverified_directory")
                     selected=[m for m in entries if scope.start<=m["date"]<=scope.end and m["catalog_completed"]]
                     self.calendar.setdefault(str(cid),{})[url]=selected
@@ -256,7 +256,7 @@ class Evidence:
             yield pair
             try:
                 d=payload(pair[1].decode())
-                if str(d["id"])!=url.split("/")[-1]:
+                if str(d.get("id"))!=url.split("/")[-1]:
                     raise ValueError("profile_id")
                 for entry in d["careerHistory"]["careerItems"].get("national team",{}).get("teamEntries",[]):
                     if entry.get("participantId")==d["id"] and (entry.get("endDate") or scope.end)[:10]>=scope.start:

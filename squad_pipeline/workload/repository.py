@@ -90,7 +90,8 @@ def apply(db, domain, mid, team, pid, state, n, mode, claims, day, stamp):
                     if uid in claims:
                         return True
                 return False
-            if (not previous or prior.get("parser")!=ENGINE or mode!="reported" or
+            if (not previous or prior.get("parser")!=ENGINE or mode!="reported" or set(previous)&set(claims) or
+                not one(db,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='wl_superseded'") or
                 not all(authorized(x) for x in previous)):
                 raise ValueError("prior_minutes")
         if n is None:

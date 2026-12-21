@@ -13,6 +13,8 @@ def identity():
 def obligations(recovery,audit):
     outstanding=[]
     if recovery.get('engine'):
+        if not recovery.get("phases") or not recovery["phases"][-1].get("coverage"):
+            outstanding.append(dict(scope="coverage",state="UNAVAILABLE"))
         for phase in recovery.get('phases',[])[-1:]:
             for x in phase.get('coverage',[]):
                 if not x.get('complete'):

@@ -250,6 +250,8 @@ class PlanAndDispatch(unittest.TestCase):
             return dict(tree=dict(sha="f"*40))
         if "/contents/" in path:
             data=self.plan if PLAN in path else dict(current=self.parent) if "current.json" in path else [dict(enabled=True,club_id=1)]
+            if "reports/production/latest.json" in path:
+                data=dict(run_id="6",run_attempt=1,recovery_or_retry_actions=[])
             if ".github/workflows" in path:
                 data={"on":{"workflow_dispatch":{"inputs":{"plan_id":{}}}},
                     "env":{"EXPECTED_CODE_SHA":"a"*40,"REVIEWED_SOFTWARE":dump(dict(
@@ -283,6 +285,18 @@ class PlanAndDispatch(unittest.TestCase):
             dispatch(self.api,intent,self.at,submit=True)
         self.assertEqual(sum(p.endswith("/dispatches") for _,p in self.log),1)
         self.assertEqual(dispatch(self.api,intent,self.at,recover=True)["state"],"UNCONFIRMED_NO_REDISPATCH")
+
+    def test_promotion_survives_report_failure(self):
+        from ops.cloud.dispatch_workload import dispatch
+        intent=self.plan["id"]
+        dispatch(self.api,intent,self.at,submit=True)
+        self.runs.append(dict(id=7,event="workflow_dispatch",head_sha="d"*40,actor=dict(login="operator"),
+                          status="completed",display_title="Workload "+intent,run_attempt=1,conclusion="failure"))
+        self.releases["workload-intent-"+intent]=dict(body=dump(dict(id=intent,state="CONSUMED",run="7",
+            version="new",sha256="e"*64)))
+        self.parent.update(version="new",database={"sha256":"e"*64})
+        self.assertEqual(dispatch(self.api,intent,self.at,recover=True)["state"],"CHECK_DELIVERY_ONLY")
+        self.assertEqual(sum(path.endswith("/dispatches") for _,path in self.log),1)
 
     def test_stale_and_expired(self):
         from ops.cloud.dispatch_workload import dispatch

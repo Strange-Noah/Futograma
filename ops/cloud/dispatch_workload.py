@@ -120,9 +120,17 @@ def dispatch(call,intent,at,submit=False,recover=False,wait=0):
         if found:
             ticket["actual"]={k:found[k] for k in ("id","event","head_sha","run_attempt","status","conclusion")}
             if found["status"]=="completed":
+                claim=call("GET",BASE+"/releases/tags/workload-intent-"+intent)
+                proof=json.loads(claim["body"]) if claim else {}
+                current=content(call,REPO,"current.json","main")["current"]
+                ticket["promotion_confirmed"]=bool(proof.get("id")==intent and proof.get("state")=="CONSUMED"
+                    and str(proof.get("run"))==str(found["id"]) and proof.get("version")==current["version"]
+                    and proof.get("sha256")==current["database"]["sha256"])
                 receipt=content(call,REPO,"reports/production/latest.json","production-reports")
-                ticket["verified"]=bool(str(receipt["run_id"])==str(found["id"]) and
-                    str(receipt["run_attempt"])==str(found["run_attempt"]) and
+                actions=receipt.get("recovery_or_retry_actions") if isinstance(receipt,dict) else None
+                ticket["verified"]=bool(ticket["promotion_confirmed"] and isinstance(actions,dict)
+                    and str(receipt.get("run_id"))==str(found["id"]) and
+                    str(receipt.get("run_attempt"))==str(found["run_attempt"]) and
                     receipt.get("application_code_commit")==ticket["app"] and
                     receipt.get("recovery_or_retry_actions",{}).get("club_recovery",{}).get("intent")==intent and
                     receipt.get("snapshot_publication",{}).get("published"))
@@ -132,7 +140,7 @@ def dispatch(call,intent,at,submit=False,recover=False,wait=0):
             if submit or recover:
                 call("PATCH",BASE+"/releases/"+str(record["id"]),dict(body=dump(ticket)))
             if found["status"]=="completed":
-                return dict(state="PUBLISHED" if ticket.get("verified") else "RECONCILE",**ticket)
+                return dict(state="PUBLISHED" if ticket.get("verified") else "CHECK_DELIVERY_ONLY" if ticket["promotion_confirmed"] else "RECONCILE",**ticket)
         if time.monotonic()>=until:
             return dict(state="TRACK" if found else "UNCONFIRMED_NO_REDISPATCH",**ticket)
         time.sleep(min(30,max(0,until-time.monotonic())))

@@ -74,11 +74,18 @@ def coverage(db, scope):
     out=[]
     from .scope import opportunities, PLAYED
     from .gaps import windows as national_windows, calendar, proved
+    from .membership import classify
+    national={}
     for period,first,end,cid,pool,games,rows,ranks,bridge,exceptions,delta in opportunities(db,scope):
             last=(date.fromisoformat(end)-timedelta(days=1)).isoformat()
             nt=[(p,d,s,n) for p,d,s,n in db.execute("""SELECT player_id,madrid_date,participation_status,minutes
                   FROM international_appearances JOIN international_matches USING(match_id) WHERE madrid_date>=? AND madrid_date<?""",(first,end))
                 if managed(pool.get(p,[]),d)]
+            for p,d,_,_ in nt:
+                if (p,d) not in national:
+                    national[p,d]=classify(db,p,d)[0]
+            disputed=sum(national[p,d]=="date_conflict" for p,d,_,_ in nt)
+            nt=[x for x in nt if national[x[:2]]=="resolved"]
             regulars={}
             missing=[]
             for p,sp in pool.items():
@@ -113,6 +120,7 @@ def coverage(db, scope):
             if not any(pool.values()) or any(x[2]=="pending" for x in exceptions):reasons.append("membership")
             if missing or len(counts)!=len(games):reasons.append("club_evidence")
             if any(not proved(s,n) for s,n in rows.values()):reasons.append("field_unknown")
+            if disputed:reasons.append("national_date_conflict")
             if any(n is None for p,d,s,n in nt):reasons.append("national_minutes")
             if not windows or not all(x["complete"] for x in windows.values()):reasons.append("national_window")
             if any(x["conflict"] for x in delta):reasons.append("side_conflict")

@@ -45,6 +45,7 @@ def sides(db):
                 canonical[m,clubs[t]]=(i,json.loads(v) if v and state=="VERIFIED" else None)
     legacy={}
     times={}
+    canonical_days={m:json.loads(k) for m,k in db.execute("SELECT match_id,value_json FROM canonical_field_values WHERE field='kickoff' AND state='VERIFIED' AND value_json IS NOT NULL")}
     for m,h,a,k,d,s in db.execute("SELECT match_id,home_id,away_id,kickoff,local_date,match_state FROM matches"):
         times[m]=(k,d)
         for i,t in enumerate((h,a)):
@@ -55,10 +56,13 @@ def sides(db):
         pos,status=canonical.get((m,c),(None,None))
         raw,state=legacy.get((m,c),(None,None))
         k,stored=times.get(m,(None,None))
+        official=canonical_days.get(m)
+        disagreement=bool(official and k and instant(official)!=instant(k))
+        k=official or k
         day=match_day(k,c) if k and c in ZONES else stored
         reg=status in {"COMPLETED","FINISHED"}
         old=state=="COMPLETED"
-        conflict=(pos is not None and raw is not None and pos!=raw or
+        conflict=(disagreement or pos is not None and raw is not None and pos!=raw or
                   reg and state in ("SCHEDULED","STARTED","IN_PROGRESS") or
                   old and status in ("SCHEDULED","NOT_STARTED","STARTED","IN_PROGRESS"))
         yield dict(mid=m,club=c,day=day,stored=stored,canonical=reg,legacy=old,
