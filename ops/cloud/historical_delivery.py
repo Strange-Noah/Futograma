@@ -2148,7 +2148,21 @@ def run_delivery(request_path, entry_path, base_checkout):
                 approved_plan_present=unit_key in config.get('unit_plans', {}))
         receipt('acceptance-input-inventory', **inventory, recovered_observed_freezes=recovered)
         return
-    if automatic:
+    workload = automatic and request.get('workload') == 'player-v1'
+    if request.get('workload') and not workload:
+        raise ValueError('UNKNOWN_WORKLOAD_PIPELINE')
+    extra_records = {}
+    if workload:
+        modules = {"__init__.py":"f0c0e39a26a00874d804af1cab47ae789cf87d548b44d1266e3d01ead55d5df7","facts.py":"a2a2b963718603bdff09b45d95b8db4ff8e93175c201c2381149aa910cc02296","view.py":"6a96b362a7ef650b748a9db870345fb617dfceaab8c29964bf53d0a37ecef12d","engine.py":"436a1882c57ef36e730c3db637869bf0c651ccd5dbd3e85f3195baa0f8c1502f"}
+        folder = Path(__file__).parent / 'historical_workload'
+        if {p.name:sha(p) for p in folder.glob('*.py')} != modules:
+            raise ValueError('WORKLOAD_BINDING')
+        from ops.cloud.historical_workload.engine import apply as produce_workload
+        report,candidate,extra_records = produce_workload(
+            store,handoff,work,entry_path.parent,checkpoint,matrix,receipt,parent,modules)
+        reports = [report]
+        write(matrix_path,matrix)
+    elif automatic:
         from ops.cloud.historical_autonomy import apply,exercise_static
         report,candidate,matrix=apply(store,handoff,work,entry_path.parent,checkpoint,config,matrix,receipt,parent,
                  fault=request.get('interrupt_after')=='ACQUIRE_SOURCE' and not follow_head,max_jobs=request.get('max_jobs',4))
@@ -2345,7 +2359,7 @@ def run_delivery(request_path, entry_path, base_checkout):
         projection=deliver_static(static_targets)
         static_status=update_static_progress(static_status,projection)
         report['automatic_static']=projection
-    if automatic:
+    if automatic and not workload:
         from ops.cloud.historical_controller import checkpoint_only,static_queue
         static_status=static_queue(handoff,static_status,snapshots,report,deliver_static)
         write(work/'scope.json',report)
@@ -2435,7 +2449,7 @@ def run_delivery(request_path, entry_path, base_checkout):
                       database_version=info['version'], database_sha256=info['database']['sha256'],
                       code_commit=code, expected_parent=parent, actions_url=report['run'],
                       accepted=report['accepted'],source_ready=report['source_ready'],total=len(matrix['units']))
-        return {'historical-handoff.json':entry,
+        return {**extra_records, 'historical-handoff.json':entry,
                 'historical-cloud-acceptance.json':report,
                 'HISTORICAL_UNIT_MATRIX.json':matrix,
                 'HANDOFF_READY':marker}
