@@ -85,7 +85,7 @@ def verify_snapshot(obj,key,expected):
     return fingerprint
 
 
-def snapshot(store,handoff,work):
+def snapshot(store,handoff,work,stream_dir=None):
     from ops.cloud.historical_static import project
     from .facts import rows
     result,inputs = {},{}
@@ -124,8 +124,8 @@ def snapshot(store,handoff,work):
                     report.update(original='EQUIVALENT',events=len(obj['events']))
                     if obj['events']:
                         report['management']='DATED_EVENTS'
-                elif 'RUNNER_TEMP' in os.environ:
-                    file = Path(os.environ['RUNNER_TEMP'])/'historical-delivery'/('readonly-'+meta['sha256']+'.json')
+                elif stream_dir or 'RUNNER_TEMP' in os.environ:
+                    file = (stream_dir or Path(os.environ['RUNNER_TEMP'])/'historical-delivery')/('readonly-'+meta['sha256']+'.json')
                     if file.is_file():
                         checked = read(file)
                         obj['events'] = compare_stream(obj,checked)
@@ -382,6 +382,8 @@ def settle(history,queue,output,dated,base):
         if t['state'] in ('DEFERRED','RETRY'):
             t['reopen'] = 'BUDGET_OR_RETRY_WINDOW'
         counts[t['state']] += 1
+    from ops.cloud.historical_target_audit import audit
+    history['lineup_trace'] = audit(queue,history['tasks'],output['observations'])
     return dict(outcomes=dict(counts),pending=len(pending),new=len(pending.keys()-history['tasks'].keys()),
                 runnable=counts['DEFERRED']+counts['RETRY'])
 
@@ -453,24 +455,25 @@ def replay_checkpoint(path):
         compare_frozen(args['snapshots'],cold)
 
 
-def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
-    run = os.environ['GITHUB_RUN_ID']
-    checked = previous_delivery(root,handoff)
+def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules,*,local=None):
+    run = (local['url'] if local else
+           'https://github.com/Strange-Noah/Futograma-data/actions/runs/'+os.environ['GITHUB_RUN_ID'])
+    checked = local['checked'] if local else previous_delivery(root,handoff)
     candidate = local_path(read(checkpoint)['candidate'])
-    initial = handoff['database_sha256']
+    initial = local['input'] if local else handoff['database_sha256']
     require(sha(candidate)==initial and all(candidate.resolve()!=(ROOT/x['database']).resolve()
             for x in handoff['accepted_snapshots'].values()),'ISOLATED_INPUT')
     track = handoff['workstream_checkpoint']
     prior = track['autonomous']
     spec = read(root/'historical-replay-inputs.json')
     archive = stock.index(ROOT/'.cloud')
-    bundles = packs.references(root,track,spec,initial)
+    bundles = packs.references(root,track,spec,handoff['database_sha256'])
     hints = packs.unpack(root,bundles,work,archive)
     sources = read(root/'historical-reviewed-reports.json') if (root/'historical-reviewed-reports.json').exists() else {}
     zones = sources.get('national',{}).get('venue_zones',{})
     refs = dict(prior.get('reviewed_sources',{}))
     refs.update(handoff['latest_delivery'].get('reviewed_sources',{}).get('by_url',{}))
-    frozen,snapshots = snapshot(store,handoff,work)
+    frozen,snapshots = local['frozen'] if local else snapshot(store,handoff,work)
     receipt('workload-restore',snapshots=len(frozen),bodies=len(archive[0]))
     with closing(sqlite3.connect(candidate)) as db, db:
         db.row_factory = sqlite3.Row
@@ -567,7 +570,7 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
             row['working'] = totals[key]
             require(row['club_minutes']==totals[key]['knownClub'],'MATRIX_WORKLOAD')
     matrix['candidate'] = str(candidate.relative_to(ROOT))
-    state = Path(os.environ['RUNNER_TEMP'])/'historical-delivery'/'restart-input.json'
+    state = (local['temp'] if local else Path(os.environ['RUNNER_TEMP'])/'historical-delivery')/'restart-input.json'
     write(state,dict(candidate=str(candidate),matrix=matrix,registrations=registrations,snapshots=snapshots,
                      careers=dated['careers'],records=pending,cache=digest(cache),ledger=digest(history)))
     subprocess.run([sys.executable,'-B','-m','ops.cloud.historical_workload.engine',str(state)],check=True,cwd=ROOT)
@@ -579,7 +582,7 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
     report = dict(mode='AUTONOMOUS',pipeline='historical_workload',modules=modules,
         status='VERIFIED_INCREMENT' if diff['facts'] or diff['matches'] else 'REPLAY_VERIFIED',source_ready=handoff['source_ready'],
         accepted=len(frozen),phase='WORKLOAD',source_requests=history['calls'],waiting=history['waiting'],holds=history['holds'],ordinary_export='NOT_RUN',
-        run='https://github.com/Strange-Noah/Futograma-data/actions/runs/'+run,input_sha256=initial,
+        run=run,input_sha256=initial,
         output_sha256=current,parent=parent,audit_followup=dict(rounds=0),batches=[],
         counts=dict(matches=len(diff['matches']),appearances=sum(x[0]=='ADD' for x in diff['facts']),
                     filled=sum(x[0]=='FILL' for x in diff['facts']),minutes=diff['minutes'],

@@ -14,7 +14,7 @@ def retained_files(files, streamed, written):
     return saved
 
 
-def bundle(root, candidate, parent, assets, writer, streamed=None):
+def bundle(root, candidate, parent, assets, writer, streamed=None, *, inherit=False):
     old = parent['evidence_archive']
     layers = list(old.get('layers', [dict(size=old['size'], sha256=old['sha256'], parts=assets)]))
     if [p for layer in layers for p in layer['parts']] != assets:
@@ -34,7 +34,15 @@ def bundle(root, candidate, parent, assets, writer, streamed=None):
             additions.append((path, rel))
         group, member = objects[key]
         files.append(dict(path=rel, size=path.stat().st_size, sha256=key, layer=group, member=member))
-    files.extend(retained_files(parent['files'],streamed or {},files))
+    retained = dict(streamed or {})
+    if inherit:
+        written = {r['path'] for r in files}
+        for item in parent['files']:
+            if item['path'] not in written:
+                retained.setdefault(item['path'],item['sha256'])
+    files.extend(retained_files(parent['files'],retained,files))
+    for item in files:
+        item.setdefault('layer',0)
     if additions:
         writer.offset = max(int(p['name'][-7:-3]) for p in assets)
         with closing(writer), tarfile.open(fileobj=writer, mode='w|gz', compresslevel=4) as package:

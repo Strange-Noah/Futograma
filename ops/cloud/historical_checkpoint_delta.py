@@ -13,7 +13,27 @@ def read_json(path):
     return json.loads(path.read_text())
 
 
-def extract(archive, output, run_id, parent, code):
+def pack_delta(batch, prefix, target, known=()):
+    """One member per new digest. Rehydrate aliases only from a verified local source."""
+    by_hash = {row['sha256']:row['path'] for row in known}
+    aliases = []
+    with tarfile.open(target,'x:gz',compresslevel=4) as tar:
+        for path in sorted(batch.rglob('*')):
+            if path.is_symlink():
+                raise ValueError('UNSAFE_DELTA_LINK')
+            if not path.is_file() or path.name.endswith(('.lock','.download.gz','.verify-copy')):
+                continue
+            name = str(prefix/path.relative_to(batch))
+            token = sha(path)
+            if token in by_hash:
+                aliases.append(dict(path=name,source=by_hash[token],sha256=token))
+            else:
+                tar.add(path, arcname=name, recursive=False)
+                by_hash[token]=name
+    return aliases
+
+
+def extract(archive, output, run_id, parent, code, known=()):
     output.mkdir(exist_ok=False)
     with ZipFile(archive) as box:
         receipt = json.loads(box.read('receipt.json'))
@@ -61,8 +81,7 @@ def extract(archive, output, run_id, parent, code):
         ingestion_results=dict(Counter(row['state'] for row in ingested)),
         identity_exceptions=len(identity),
     )
-    with tarfile.open(output / 'historical-batch-delta.tar.gz', 'w:gz', compresslevel=4) as tar:
-        tar.add(batch, arcname=str(prefix))
+    receipt['aliases']=pack_delta(batch,prefix,output/'historical-batch-delta.tar.gz',known)
     (output / 'receipt.json').write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + '\n')
     (output / 'continuation-private.json').write_text(json.dumps(state, ensure_ascii=False) + '\n')
     (output / 'matrix-private.json').write_bytes(matrix)
@@ -77,8 +96,10 @@ def main():
     parser.add_argument('--run-id', type=int, required=True)
     parser.add_argument('--parent', required=True)
     parser.add_argument('--code', required=True)
+    parser.add_argument('--verified-parent-manifest', type=Path)
     args = parser.parse_args()
-    extract(args.artifact, args.output, args.run_id, args.parent, args.code)
+    extract(args.artifact, args.output, args.run_id, args.parent, args.code,
+            read_json(args.verified_parent_manifest)['files'] if args.verified_parent_manifest else ())
 
 
 if __name__ == '__main__':

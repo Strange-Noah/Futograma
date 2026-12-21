@@ -218,6 +218,15 @@ def overlay_retained_batch(store, handoff, staging, temp):
                 raise ValueError('UNSAFE_HISTORICAL_DELTA_MEMBER')
             seen.add(path)
             stream.extract(member, staging, filter='data')
+    for alias in receipt.get('aliases',[]):
+        src = staging / relative_path(alias['source'])
+        dest = staging / relative_path(alias['path'])
+        if (not dest.resolve().is_relative_to((staging/prefix).resolve()) or dest.exists() or
+                not src.resolve().is_relative_to((staging/'.cloud').resolve()) or
+                src.is_symlink() or sha(src)!=alias['sha256']):
+            raise ValueError('DELTA_ALIAS_BINDING')
+        dest.parent.mkdir(exist_ok=True,parents=True)
+        shutil.copyfile(src,dest)
     checkpoint = staging / relative_path(handoff['checkpoint'])
     matrix = staging / relative_path(handoff['matrix'])
     for key, target in [('continuation-private.json', checkpoint), ('matrix-private.json', matrix)]:
@@ -901,13 +910,13 @@ class EvidenceArchiveWriter:
                 path.unlink()
 
 
-def build_bundle(candidate, progress, matrix, output, retain, handoff):
+def build_bundle(candidate, progress, matrix, output, retain, handoff, *, inherit=False):
     from ops.cloud.historical_layers import bundle
     parent = output / 'verified-parent.json'
     if sha(parent) != handoff['manifest_asset']['sha256']:
         raise ValueError('PARENT_MANIFEST_CHANGED')
     files, archive = bundle(ROOT, candidate, read(parent), handoff['evidence_assets'],
-                            EvidenceArchiveWriter(output, retain=retain),read(output/'streamed.json'))
+                            EvidenceArchiveWriter(output, retain=retain),read(output/'streamed.json'),inherit=inherit)
     manifest = output / 'historical-manifest.json'
     write(manifest, dict(files=files, original_workspace=str(ROOT),
              candidate=str(candidate.relative_to(ROOT)), candidate_sha256=sha(candidate),
@@ -1938,6 +1947,48 @@ def publication_path(temp,candidate):
     return location/'candidate.sqlite.gz'
 
 
+def install_retained_inputs(handoff, entry_path, request, config):
+    recovered_path = handoff.get('workstream_checkpoint', {}).get('audit', {}).get('recovered_frozen_inputs')
+    foundation_path = handoff.get('workstream_checkpoint', {}).get('foundation_freezes')
+    for freeze_path in filter(None, (recovered_path, foundation_path)):
+        base = entry_path.parent.resolve()
+        source = (base / freeze_path).resolve()
+        if not source.is_relative_to(base) or not source.is_file():
+            raise ValueError('RECOVERED_FREEZE_INPUT_PATH_INVALID')
+        inputs = read(source)['units']
+        root = ROOT / '.cloud' / 'recovered-observed-freezes'
+        root.mkdir(exist_ok=True)
+        for freeze in inputs.values():
+            fingerprint = freeze.get('freeze_sha256')
+            if (freeze.get('observed_population_accepted') is not True
+                    or fingerprint != digest({k: v for k, v in freeze.items() if k != 'freeze_sha256'})):
+                raise ValueError('RECOVERED_FREEZE_FINGERPRINT_MISMATCH')
+            target = root / ('freeze-' + fingerprint + '.json')
+            if target.exists() and read(target) != freeze:
+                raise ValueError('RECOVERED_FREEZE_CONTENT_CONFLICT')
+            if not target.exists():
+                write(target, freeze)
+    calendar_input = request.get('calendar_input') or handoff.get(
+        'workstream_checkpoint', {}).get('audit', {}).get('calendar_input')
+    if calendar_input:
+        base = entry_path.parent.resolve()
+        source = (base / calendar_input).resolve()
+        if not source.is_relative_to(base) or not source.is_file():
+            raise ValueError('RETAINED_CALENDAR_INPUT_PATH_INVALID')
+        material = read(source)
+        url = 'https://inside.fifa.com/tournament-organisation/international-match-calendars'
+        raw = base64.b64decode(material['body_base64'], validate=True)
+        if material['url'] != url or hashlib.sha256(raw).hexdigest() != material['sha256']:
+            raise ValueError('RETAINED_CALENDAR_FINGERPRINT_MISMATCH')
+        datetime.datetime.fromisoformat(material['observed_at'])
+        path = ROOT / '.cloud' / ('fifa-calendar-' + material['sha256'] + '.response')
+        if path.exists() and sha(path) != material['sha256']:
+            raise ValueError('RETAINED_CALENDAR_CONTENT_CONFLICT')
+        if not path.exists():
+            path.write_bytes(raw)
+        config.update(calendar=str(path.relative_to(ROOT)), calendar_observed_at=material['observed_at'])
+
+
 def run_delivery(request_path, entry_path, base_checkout):
     handoff, request = read(entry_path), read(request_path)
     ref = handoff['data_ref']
@@ -2029,45 +2080,7 @@ def run_delivery(request_path, entry_path, base_checkout):
         write(matrix_path, refresh_matrix(read(matrix_path), candidate))
         receipt('rebuild-restored', database_sha256=rebuild_sha)
     config = read(config_path)
-    recovered_path = handoff.get('workstream_checkpoint', {}).get('audit', {}).get('recovered_frozen_inputs')
-    foundation_path = handoff.get('workstream_checkpoint', {}).get('foundation_freezes')
-    for freeze_path in filter(None, (recovered_path, foundation_path)):
-        base = entry_path.parent.resolve()
-        source = (base / freeze_path).resolve()
-        if not source.is_relative_to(base) or not source.is_file():
-            raise ValueError('RECOVERED_FREEZE_INPUT_PATH_INVALID')
-        inputs = read(source)['units']
-        root = ROOT / '.cloud' / 'recovered-observed-freezes'
-        root.mkdir(exist_ok=True)
-        for freeze in inputs.values():
-            fingerprint = freeze.get('freeze_sha256')
-            if (freeze.get('observed_population_accepted') is not True
-                    or fingerprint != digest({k: v for k, v in freeze.items() if k != 'freeze_sha256'})):
-                raise ValueError('RECOVERED_FREEZE_FINGERPRINT_MISMATCH')
-            target = root / ('freeze-' + fingerprint + '.json')
-            if target.exists() and read(target) != freeze:
-                raise ValueError('RECOVERED_FREEZE_CONTENT_CONFLICT')
-            if not target.exists():
-                write(target, freeze)
-    calendar_input = request.get('calendar_input') or handoff.get(
-        'workstream_checkpoint', {}).get('audit', {}).get('calendar_input')
-    if calendar_input:
-        base = entry_path.parent.resolve()
-        source = (base / calendar_input).resolve()
-        if not source.is_relative_to(base) or not source.is_file():
-            raise ValueError('RETAINED_CALENDAR_INPUT_PATH_INVALID')
-        material = read(source)
-        url = 'https://inside.fifa.com/tournament-organisation/international-match-calendars'
-        raw = base64.b64decode(material['body_base64'], validate=True)
-        if material['url'] != url or hashlib.sha256(raw).hexdigest() != material['sha256']:
-            raise ValueError('RETAINED_CALENDAR_FINGERPRINT_MISMATCH')
-        datetime.datetime.fromisoformat(material['observed_at'])
-        path = ROOT / '.cloud' / ('fifa-calendar-' + material['sha256'] + '.response')
-        if path.exists() and sha(path) != material['sha256']:
-            raise ValueError('RETAINED_CALENDAR_CONTENT_CONFLICT')
-        if not path.exists():
-            path.write_bytes(raw)
-        config.update(calendar=str(path.relative_to(ROOT)), calendar_observed_at=material['observed_at'])
+    install_retained_inputs(handoff, entry_path, request, config)
     work = checkpoint.parent / ('delivery-' + os.environ['GITHUB_RUN_ID'] + ('-review-'+os.environ['HIST_BATCH'] if automatic and follow_head else ''))
     work.mkdir()
     matrix = read(matrix_path)
@@ -2157,7 +2170,7 @@ def run_delivery(request_path, entry_path, base_checkout):
         raise ValueError('UNKNOWN_WORKLOAD_PIPELINE')
     extra_records = {}
     if workload:
-        modules = {"__init__.py":"f0c0e39a26a00874d804af1cab47ae789cf87d548b44d1266e3d01ead55d5df7","collect.py":"5c1ce22645c477a05972ada7ff2b5610e9d08b2d7ad12d012c5bda06ca73c540","engine.py":"8e11f7823053daa4f92a4651c47b6d9e5687fe03188ae452d3b0d72fb494d957","facts.py":"27a57fadea719de8dc59817ad4bb0f29c07b2940555e2dcdaf8299915ac2331a","view.py":"f7494a9e8eed354dac83b948f4bf8cea84c33271450190234c966194ffe5f38f"}
+        modules = {"__init__.py":"f0c0e39a26a00874d804af1cab47ae789cf87d548b44d1266e3d01ead55d5df7","collect.py":"5c1ce22645c477a05972ada7ff2b5610e9d08b2d7ad12d012c5bda06ca73c540","engine.py":"7d080daf65cc1e07e75f5724130bc37906c8b5bd736a73744316d8be4d7027a4","facts.py":"27a57fadea719de8dc59817ad4bb0f29c07b2940555e2dcdaf8299915ac2331a","view.py":"f7494a9e8eed354dac83b948f4bf8cea84c33271450190234c966194ffe5f38f"}
         folder = Path(__file__).parent / 'historical_workload'
         if {p.name:sha(p) for p in folder.glob('*.py')} != modules:
             raise ValueError('WORKLOAD_BINDING')
