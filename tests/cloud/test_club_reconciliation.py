@@ -194,3 +194,31 @@ class CrosscheckLifetime(unittest.TestCase):
             links=cr.corroboration(db,[],{digest:(src,'body')},[],fixture,1)
             self.assertEqual(links[person['provider_key']][1:],(20,digest))
             self.assertEqual(cr.corroboration(db,[],{digest:(src,'body')},[],dict(fixture,score='1-1'),1),{})
+
+    def test_legacy_detail_requires_existing_fact_and_dated_membership(self):
+        import sqlite3,json
+        from ops.cloud.season_recovery import retained_actor
+        from squad_pipeline import managed_roster as mr
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.row_factory=sqlite3.Row
+        mr.migrate(db)
+        db.executescript("""
+            create table matches(match_id,local_date);
+            insert into matches values('other','2026-10-18');
+            create table live_sheets(club_id,match_id,provider,version_sha,payload_json);
+            create table verified_identity_links(provider,provider_player_id,player_id);
+            insert into verified_identity_links values('FotMob','20',2);
+        """)
+        mr.add_event(db,1,2,'FIRST_TEAM',None,'2026-10-01',['verified'],'test')
+        p=dict(name='First Second',provider_key='sky-name:1:firstsecond')
+        old=dict(p,player_id=2,provider_key='fotmob:20',original_provider_key=p['provider_key'])
+        s=dict(club_id=1,provider='Sky',source=dict(sha256='1'*64),complete_squad=True,
+               complete_events=True,players=[old])
+        db.execute("insert into live_sheets values(1,'other','Sky',?,?)",('1'*64,json.dumps(s)))
+        def candidate(facts):
+            return retained_actor(db,1,'target',p,'2026-10-11',facts)
+        self.assertEqual(candidate({2:('STARTER',90)}),(2,'1'*64))
+        self.assertIsNone(candidate({}))
+        mr.add_event(db,1,2,'LOAN_OUT','2026-10-15','2026-10-15',['verified'],'test')
+        self.assertIsNone(candidate({2:('STARTER',90)}))

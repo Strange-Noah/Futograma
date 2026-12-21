@@ -31,7 +31,7 @@ def lookup(db,club_id,player):
 
 
 # Club-only lookup. No process-wide cache of identities or uncommitted proofs.
-CLUB_RULE='dated-club-identity-v1'
+CLUB_RULE='dated-club-identity-v2'
 
 
 def stable_id(db, key):

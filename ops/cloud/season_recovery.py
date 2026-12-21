@@ -1023,6 +1023,41 @@ def align(db,calendar,index,links,archive):
     return dict(headers=out,clubs=audit,second=compare_index(db,calendar,index))
 
 
+def retained_actor(db,club,mid,z,when,facts):
+    """Recover old accepted Sky spellings against an independently stored fact.
+
+    Early snapshots can retain the original and verified keys on the player
+    without a per-binding record in the source metadata. This never registers
+    an alias or authorizes insertion of a new workload.
+    """
+    from squad_pipeline.identity_registry import stable_id
+    from squad_pipeline.managed_roster import decision
+    if not (cf.exists(db,'live_sheets') and cf.exists(db,'club_management_events')
+            and z.get('provider_key','').startswith('sky-name:'+str(club)+':')):return
+    prior=history(db,club,z['name'])
+    if not prior or prior['pid'] not in facts:return
+    pid=prior['pid']
+    if not decision(db,club,pid,when)['included']:return
+    rows=db.execute("""select m.local_date,s.version_sha,s.payload_json from live_sheets s
+             join matches m using(match_id) where s.club_id=? and s.provider='Sky' and s.match_id!=?""",(club,mid))
+    for day,h,raw in cal.effective_sheets(rows):
+        if h not in prior['evidence'] or not decision(db,club,pid,day)['included']:continue
+        s=json.loads(raw)
+        if (s['club_id']!=club or s['provider']!='Sky' or not s['complete_events']
+                or not s['complete_squad'] or s.get('issues') or s['source']['sha256']!=h):continue
+        if db.execute("""select 1 from club_management_events where club_id=? and player_id=?
+             and verification_status='VERIFIED' and status in ('TRANSFERRED_OUT','LOAN_OUT','MANAGEMENT_ENDED')
+             and coalesce(effective_from,observed_on) between ? and ?""",(club,pid,min(day,when),max(day,when))).fetchone():
+            continue
+        hits=[p for p in s['players'] if p.get('original_provider_key')==z['provider_key']
+              and key(p['name'])==key(z['name'])]
+        if len(hits)!=1 or hits[0].get('player_id')!=pid or stable_id(db,hits[0]['provider_key'])!=pid:continue
+        bindings=s['source'].get('match_crosscheck',{}).get('bindings',[])
+        if any(b['original']==z['provider_key'] and (b.get('scope')=='MATCH_ONLY' or b['player_id']!=pid)
+               for b in bindings):continue
+        return pid,h
+
+
 def check_workload(db,club,mid,sheet,when):
     """A source may be fully represented even when the union still needs a bench."""
     from squad_pipeline.minute_policy import select
@@ -1038,6 +1073,11 @@ def check_workload(db,club,mid,sheet,when):
     for z in people:
         pid=resolved(db,club,z,when,sheet['provider'],mid,context)
         if pid is None:pid=local_player(db,club,mid,z)
+        if pid is None and sheet['provider']=='Sky':
+            actor=retained_actor(db,club,mid,z,when,facts)
+            if actor:
+                pid,h=actor
+                sheet.setdefault('retained_actors',[]).append([pid,h])
         require(pid is not None,'UNBOUND_PARTICIPANT:'+str(slot(z)))
         require(pid in facts,'MISSING_PLAYER_FACT:'+str(slot(z)))
         require(pid not in ids,'DUPLICATE_PLAYER:'+str(slot(z)))
@@ -1110,7 +1150,8 @@ def reconcile_sources(db,archive,at,*,keys=None):
             proof=dict(rule=CLUB_RULE,task=k,club=club,match_id=mid,provider=t['provider'],url=t['url'],
                        sha256=rec['sha256'],response_timestamp=rec['response_timestamp'],
                        previous=(json.loads(t['evidence_json']).get('source') or {}).get('sha256'),
-                       roster=cal.roster(db,mid,club),players=check_workload(db,club,mid,sheet,when))
+                       roster=cal.roster(db,mid,club),players=check_workload(db,club,mid,sheet,when),
+                       retained_actors=sheet.get('retained_actors',[]))
             retain(db,rec,body)
             db.execute("insert or ignore into canonical_revalidation_events values(?,?,?,?,?,?,?)",
                        (cf.digest([k,proof]),'match_retry_queue',k,t['failure_classification'],'RESOLVED',
@@ -1255,7 +1296,7 @@ def _special(database,work,at,calendar,inputs,*,pin=None):
     if pin is None:
         if not PIN.is_file():return {'status':'DISABLED'}
         pin=json.loads(PIN.read_text())
-    key=cf.digest([pin,auto.PIN.read_text(),'club-recovery-001-v3',CLUB_RULE,dup.RULE])
+    key=cf.digest([pin,auto.PIN.read_text(),'club-recovery-001-v4',CLUB_RULE,dup.RULE])
     with closing(sqlite3.connect(database)) as db:
         db.row_factory=sqlite3.Row
         if cf.exists(db,'club_source_checks'):
