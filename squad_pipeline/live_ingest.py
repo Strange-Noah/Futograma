@@ -29,11 +29,13 @@ def connect(path=None):
 class IdentityError(ParseError):pass
 class Conflict(ParseError):pass
 
-def resolve_player(db,tid,p):
+def resolve_player(db,tid,p,on=None,provider=None,mid=None,context=None):
  # Migrated databases must use the unified verified registry. The legacy path exists only for old-schema replay compatibility.
  if db.execute("SELECT 1 FROM sqlite_master WHERE name='verified_identity_links'").fetchone():
-  from .identity_registry import lookup
-  try:verified=lookup(db,tid,p)
+  from .identity_registry import lookup,resolve_club_player
+  try:
+   if on is None:verified=lookup(db,tid,p)
+   else:verified,_=resolve_club_player(db,tid,on,provider,p,match_id=mid,context=context)
   except ValueError as exc:raise IdentityError(str(exc)) from exc
   if verified is None:raise IdentityError('VERIFIED_REGISTRY_IDENTITY_REQUIRED:'+p['name'])
   return verified
@@ -89,17 +91,18 @@ def apply_sheet(db,f,s,runid,asof,dry=False):
  from .quality_live_bridge import require_complete_score,audit_legacy_fixture,audit_membership,audit_participation
  require_complete_score(f)
  tid=s['club_id'];f=bind_fixture(db,copy.deepcopy(f),s['source']['url']);mid=f['match_id'];s=copy.deepcopy(s);s['match_id']=mid
+ context={}
  for p in s['players']:
-  try:p['player_id']=resolve_player(db,tid,p)
+  try:p['player_id']=resolve_player(db,tid,p,f['match_date'],s['provider'],mid,context)
   except IdentityError as exc:
-   if str(exc).startswith('VERIFIED_REGISTRY_IDENTITY_REQUIRED:'):
+   if str(exc).startswith('VERIFIED_REGISTRY_IDENTITY_REQUIRED:') and p.get('provider_key','').startswith(('fotmob:','https://torlytics.de/spieler/')):
     from .source_player_registration import register
     
     try:p['player_id']=register(db,tid,p,s['source'])
     except ValueError as reason:raise IdentityError('NEW_SOURCE_IDENTITY_UNRESOLVED:'+p['name']+':'+str(reason)) from reason
    else:raise
  if len({p['player_id'] for p in s['players']})!=len(s['players']):raise IdentityError('POST_MAPPING_DUPLICATE_ID')
- audit_membership(db,tid,s['players'],dict(s['source'],provider=s['provider']),asof)
+ audit_membership(db,tid,s['players'],dict(s['source'],provider=s['provider']),f['match_date'])
  audit_legacy_fixture(db,f,s,asof)
  # Store latest provider snapshots separately, preserving every source version.
  prior=[json.loads(x[0]) for x in db.execute('SELECT payload_json FROM validation_match_sheets WHERE club_id=? AND match_id=?',(tid,mid)) if json.loads(x[0])['provider']!=s['provider']]
@@ -114,7 +117,14 @@ def apply_sheet(db,f,s,runid,asof,dry=False):
   if staged[0]==s['provider']:continue
   candidate=json.loads(staged[1])
   if staged[0] in other and candidate['source']['acquired_at']<other[staged[0]]['source']['acquired_at']:continue
-  for p in candidate['players']:p['player_id']=resolve_player(db,tid,p)
+  try:
+   for p in candidate['players']:
+    p['player_id']=resolve_player(db,tid,p,f['match_date'],candidate['provider'],mid,context)
+  except IdentityError as exc:
+   # A structurally staged but unidentified observation cannot vote on facts.
+   if str(exc).startswith('VERIFIED_REGISTRY_IDENTITY_REQUIRED:'):continue
+   raise
+  if len({p['player_id'] for p in candidate['players']})!=len(candidate['players']):raise IdentityError('STAGED_DUPLICATE_ID')
   if staged[0] not in other or candidate['source']['acquired_at']>=other[staged[0]]['source']['acquired_at']:other[staged[0]]=candidate
  prior=[x for x in prior if x['provider'] not in other];combined=prior+list(other.values())+[s]
  new=db.execute('SELECT 1 FROM matches WHERE match_id=?',(mid,)).fetchone() is None

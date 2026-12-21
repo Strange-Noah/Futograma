@@ -61,7 +61,9 @@ def run(database,work,isolated=False,at=None):
     db.execute('INSERT OR REPLACE INTO pipeline_checkpoints VALUES(?,?)',('international',end.isoformat()));db.commit();db.close()
     from .. import live_ingest
     recovery={}
+    current_evidence=None
     def recover(db,club_client,report,due):
+        nonlocal current_evidence
         from ops.cloud.club_reconciliation import daily
         club_client.blocked.update(client.blocked)
         recovery.update(daily(db,club_client,report,captures,settings['club_recovery'],start,end,asset_ref,due,work))
@@ -100,6 +102,11 @@ def run(database,work,isolated=False,at=None):
             if any(x in str(exc) for x in ('HASH_MISMATCH','INTEGRITY','DIGEST_MISMATCH','PARENT_CHANGED')):raise
             recovery['calendar_error']=type(exc).__name__
         recovery['requests']+=club_client.calls-before
+        from ops.cloud.season_recovery import current_inputs
+        captures.extend(r.get('reused_source') or r for r in club_client.records
+                        if r.get('purpose')=='match_detail' or r.get('reused_source'))
+        current_evidence=current_inputs(db,captures+list(club_client.records),asset_ref,work,
+                                        recovery,not due and not reserved)
         return recovery
     previous=live_ingest.DB;live_ingest.DB=Path(database)
     try:club_code=live_ingest.run(types.SimpleNamespace(preflight=False,recheck=False,budget=160,max_details=72 if isolated and settings["lookback_hours"]>72 else 36,isolated_prelaunch=isolated,
@@ -111,7 +118,7 @@ def run(database,work,isolated=False,at=None):
         from ops.cloud.automatic_club_backfill import after_daily
         recovery['verified_backfill']=after_daily(database,work,end.date().isoformat())
         from ops.cloud.season_recovery import replay as recover_season
-        recovery['verified_backfill']['season']=recover_season(database,Path(work),end,recovery.get('calendar'))
+        recovery['verified_backfill']['season']=recover_season(database,Path(work),end,recovery.get('calendar'),current_evidence=current_evidence)
         from ..club_duplicate import process
         recovery['verified_backfill']['source_associations']=process(database,end)
     if client.records or recovery:

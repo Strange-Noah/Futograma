@@ -74,7 +74,13 @@ class Client:
   rec,body=final
   if code==304 and cached:
    p=self.root/cached['path']
-   if p.exists() and digest(p.read_bytes())==cached['sha256']:rec['reused_body_path']=cached['path'];rec['reused_body_sha256']=cached['sha256'];body=p.read_bytes()
+   if p.resolve().is_relative_to(self.root.resolve()) and p.is_file() and digest(p.read_bytes())==cached['sha256']:
+     rec['reused_body_path']=cached['path'];rec['reused_body_sha256']=cached['sha256'];body=p.read_bytes()
+     metadata=p.with_suffix('.metadata.json')
+     if metadata.resolve().is_relative_to(self.root.resolve()) and metadata.is_file():
+      original=json.loads(metadata.read_text())
+      if original.get('url')==url and original.get('sha256')==cached['sha256'] and original.get('http_status')==200:
+       rec['reused_source']=original
    else:rec['status']='SOURCE_UNAVAILABLE';rec['error']='304 cached body missing/hash mismatch'
   elif code==200 and len(body)<=6000000:
    self.cache[url]=dict(path=rec['path'],sha256=sha,etag=h.get('ETag') or h.get('Etag'),last_modified=h.get('Last-Modified'));self._write(self.cachepath,self.cache)

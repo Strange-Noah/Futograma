@@ -16,7 +16,7 @@ from .live_parse import canon, torly_detail
 from .pending_matches import key
 
 ERROR = 'ValueError:POSSIBLE_EXISTING_FIXTURE_REQUIRES_ENTITY_EVIDENCE'
-RULE = 'duplicate-fixture-v1'
+RULE = 'duplicate-fixture-v2-effective-streams'
 
 
 def require(ok, reason):
@@ -84,6 +84,38 @@ def compare_players(db, club, left, right, *, association=None):
     return len(original)
 
 
+def one_side(items, label):
+    require(items, 'MISSING_'+label)
+    require(len(items)==1, 'DUPLICATE_'+label)
+    return items[0]
+
+
+def independent_sheets(db, club, mid):
+    """Keep tied, undated and independent URL streams for unanimous review."""
+    from .club_calendar import effective_sheets
+    rows=list(db.execute("""select version_sha,payload_json from live_sheets
+                 where club_id=? and match_id=? and provider='Sky'""",(club,mid)))
+    for digest,payload in rows:
+        s=json.loads(payload)
+        src=s['source']
+        require(s['club_id']==club and s['match_id']==mid and s['provider']==src['provider']=='Sky'
+                and re.fullmatch('[a-f0-9]{64}',digest) and digest==src['sha256']
+                and re.match(r'https://(?:www[.])?(?:skysports[.]com|sport[.]sky[.]de)/',src['url']),
+                'SKY_SCOPE_OR_DIGEST')
+    live=[json.loads(v) for _,v in sorted(effective_sheets(rows))]
+    require(live,'MISSING_SKY')
+    def signature(s):
+        require(s['complete_squad'] and s['complete_events'] and not s.get('issues'),'SHEET_INCOMPLETE')
+        players=s['players']
+        require(len({p['player_id'] for p in players})==len(players)
+                and all(p['player_id'] is not None for p in players),'SKY_IDENTITIES')
+        return sorted((str(p['shirt']),p['role'],p['player_id'],p['status'],
+                       p['derived_minutes'],p.get('reported_minutes')) for p in players)
+    first=signature(live[0])
+    require(all(signature(s)==first for s in live[1:]),'CONFLICTING_EFFECTIVE_SKY')
+    return live
+
+
 def verify(db,t,src,raw,*,names=None):
     club=t['club_id']
     candidate=json.loads(t['candidate_json'])
@@ -98,10 +130,10 @@ def verify(db,t,src,raw,*,names=None):
     mid=match(db,f,club,names=names)
     state=roster(db,mid,club)
     require(t['canonical_match_id'] in (None,mid) and (state=='COMPLETE' or (names and state=='PARTIAL')), 'SIDE_NOT_VERIFIED')
-    [original]=[s for s in sheets if s['club_id']==club]
+    original=one_side([s for s in sheets if s['club_id']==club],'PRIMARY_SIDE')
     if state=='PARTIAL':
-        [saved]=db.execute("""select detail from club_source_checks where scope='club-partial-v1' and unit=?
-                         and state='PARTIAL'""",(str(club)+'/'+mid,)).fetchall()
+        saved=one_side(db.execute("""select detail from club_source_checks where scope='club-partial-v1' and unit=?
+                         and state='PARTIAL'""",(str(club)+'/'+mid,)).fetchall(),'PARTIAL_SIDE')
         detail=json.loads(saved[0])
         require(detail['mid']==mid and detail['club']==club and detail['source']['provider']=='Sky','PARTIAL_SCOPE')
         independent=dict(match_id=mid,club_id=club,source=detail['source'],players=detail['primary'],
@@ -114,15 +146,17 @@ def verify(db,t,src,raw,*,names=None):
             row=db.execute('select participation_status,minutes from player_match_minutes where match_id=? and club_id=? and player_id=?',
                            (mid,club,p['player_id'])).fetchone()
             require(row and row[:]==(p['status'],p['derived_minutes']),'PARTIAL_FACT')
+        effective=[independent]
     else:
-        [independent]=[json.loads(r[0]) for r in db.execute(
-            "SELECT payload_json FROM live_sheets WHERE club_id=? AND match_id=? AND provider='Sky'",(club,mid))]
+        effective=independent_sheets(db,club,mid)
+        independent=effective[0]
     sky=independent['source']
     require(sky['provider']=='Sky' and independent['match_id']==mid and
             re.fullmatch('[a-f0-9]{64}',sky['sha256']) and sky['sha256']!=src['sha256'], 'INDEPENDENT_SOURCE')
     omitted=[] if names is not None else None
     count=compare_players(db,club,original,independent,association=omitted)
     return mid,dict(rule=RULE,unused_not_listed=omitted,club=club,match_id=mid,url=t['url'],sha256=src['sha256'],
+                    effective_sha256=sorted({s['source']['sha256'] for s in effective}),
                     independent_sha256=sky['sha256'],slots=count,kickoff=f['kickoff'],
                     score=f['score'],competition=f['competition_id'],ordered=[f['home_team'],f['away_team']])
 
@@ -162,7 +196,7 @@ def process(database,at):
         def signature(sql,params=()):
             return cf.digest([tuple(r) for r in db.execute(sql,params)])
         identities=[signature('select * from '+table+' order by rowid') for table in
-                    ('verified_identity_links','verified_name_aliases','canonical_entity_aliases')]
+                    ('verified_identity_links','verified_name_aliases','canonical_entity_aliases','club_management_events','player_affiliations') if cf.exists(db,table)]
         scope=cf.digest(RULE)
         for task in tasks:
             t=dict(task)

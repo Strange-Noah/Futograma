@@ -28,3 +28,130 @@ def lookup(db,club_id,player):
         hits.add(int(row['player_id']))
     if len(hits)>1:raise ValueError('AMBIGUOUS_VERIFIED_GLOBAL_ALIAS:'+player['name'])
     return next(iter(hits)) if hits else None
+
+
+# Club-only lookup. No process-wide cache of identities or uncommitted proofs.
+CLUB_RULE='dated-club-identity-v1'
+
+
+def stable_id(db, key):
+    if key.startswith('fotmob:'):
+        pair=('FotMob',key[7:])
+    elif key.startswith('https://torlytics.de/spieler/'):
+        pair=('Torlytics',key)
+    else:
+        return None
+    ids={r[0] for r in db.execute('select player_id from verified_identity_links where provider=? and provider_player_id=?',pair)}
+    if len(ids)>1:
+        raise ValueError('STABLE_ID_CONFLICT')
+    return next(iter(ids),None)
+
+
+def _dated_index(db,club,day,provider,mid):
+    from .managed_roster import decision
+    from .club_calendar import effective_sheets
+    from collections import defaultdict
+    tables={r[0] for r in db.execute("select name from sqlite_master where type='table'")}
+    names=defaultdict(set)
+    blocked=set()
+    active={}
+    local=defaultdict(set)
+    if 'verified_identity_links' not in tables:
+        return names,blocked,local
+    established={r[0] for r in db.execute('select distinct player_id from verified_identity_links')}
+    if 'player_affiliations' in tables:
+        for pid,team in db.execute("""select player_id,club_id from player_affiliations
+                where verification_status='VERIFIED' and coalesce(start_date,'')<=?
+                and coalesce(end_date,'9999')>=?""",(day,day)):
+            if team!=club:
+                blocked.add(pid)
+            else:
+                active[pid]=None
+    if 'club_management_events' in tables:
+        for pid, in db.execute('select distinct player_id from club_management_events where club_id=?',(club,)):
+            status=decision(db,club,pid,day)
+            if status['included']:
+                active[pid]=status.get('effective_from')
+            elif status['state']=='EXCLUDED' or status['status']=='RETURN_UNVERIFIED':
+                blocked.add(pid)
+
+    def add(pid,label):
+        if pid in active and pid not in blocked and len(label.split())>=2:
+            for name in forms(label):
+                names[name].add(pid)
+    if 'players' in tables:
+        for pid,label in db.execute('select player_id,display_name from players'):
+            if pid in established:
+                add(pid,label)
+    if 'verified_name_aliases' in tables:
+        for pid,label,raw in db.execute('select player_id,source_name,evidence_json from verified_name_aliases'):
+            if pid not in active:continue
+            cert=json.loads(raw)
+            proof=cert.get('identity_proof') or []
+            if cert.get('identity_status')=='VERIFIED' and proof and not any(
+                    x.get('method','').startswith('NEW_STABLE_SOURCE_ENTITY') for x in proof):
+                add(pid,label)
+    if 'validation_player_aliases' in tables:
+        for pid,raw in db.execute("select player_id,identity_json from validation_player_aliases where provider_key like ?",
+                                  ('pl-registered:'+str(club)+':%',)):
+            record=json.loads(raw)
+            if pid in established and record.get('method')=='UNIQUE_KNOWN_NAME_TOKENS_IN_LEGAL_SENIOR_REGISTER;NOT_JERSEY':
+                for label in record.get('names',[]):add(pid,label)
+    if 'live_sheets' in tables and 'matches' in tables:
+        rows=db.execute("""select s.match_id,m.local_date,s.version_sha,s.payload_json
+            from live_sheets s join matches m using(match_id)
+            where s.club_id=? and s.provider=? and m.local_date<=?""",(club,provider,day))
+        for match,date,digest,raw in effective_sheets(rows):
+            s=json.loads(raw)
+            src=s.get('source',{})
+            cross=src.get('match_crosscheck') or {}
+            if (not cross or s.get('match_id')!=match or s.get('club_id')!=club
+                    or src.get('provider')!=provider or src.get('sha256')!=digest):continue
+            for b in cross['bindings']:
+                pid=b['player_id']
+                hits=[z for z in s['players'] if z.get('original_provider_key')==b['original']
+                      and z['provider_key']==b['verified'] and z['player_id']==pid
+                      and str(z['shirt'])==str(b['shirt']) and z['role']==b['role']]
+                if len(hits)!=1 or stable_id(db,b['verified'])!=pid:continue
+                z=hits[0]
+                if match==mid:
+                    local[b['original'],z['name'],str(z['shirt']),z['role']].add(pid)
+                # Same provider, independent stable bridge, uninterrupted tenure.
+                elif (active.get(pid) and active[pid]<=date and b.get('support_sha256')
+                      and b.get('scope','DATED_TENURE')=='DATED_TENURE'
+                      and b['support_sha256']!=digest and cross['source'].get('provider')=='FotMob'
+                      and cross['source'].get('sha256') and b.get('locator')
+                      and not db.execute("""select 1 from club_management_events where player_id=? and club_id=?
+                         and verification_status='VERIFIED' and status in ('LOAN_OUT','TRANSFERRED_OUT','MANAGEMENT_ENDED')
+                         and coalesce(effective_from,observed_on) between ? and ?""",(pid,club,date,day)).fetchone()):
+                    add(pid,z['name'])
+    return names,blocked,local
+
+
+def resolve_club_player(db,club_id,match_date,provider,player,*,match_id=None,context=None):
+    """Return a canonical identity and a bounded proof path, never membership."""
+    scope=(club_id,match_date,provider,match_id,db.total_changes)
+    if context is None:context={}
+    if context.get('scope')!=scope:
+        context.clear()
+        context.update(scope=scope,index=_dated_index(db,*scope[:-1]))
+    names,blocked,local=context['index']
+    key=player.get('provider_key','')
+    pid=stable_id(db,key)
+    label=player['name']
+    hits=set()
+    if len(label.split())>=2:
+        for name in forms(label):hits.update(names.get(name,()))
+    same=local.get((key,label,str(player.get('shirt')),player.get('role')),set())
+    if len(same)>1 or (pid is not None and same and pid not in same):
+        raise ValueError('MATCH_BINDING_CONFLICT')
+    if pid is not None or same:
+        hit=pid if pid is not None else next(iter(same))
+        if hit in blocked or (hits and hit not in hits):raise ValueError('STABLE_SIDE_CONFLICT')
+        return hit,'VERIFIED_STABLE_ID' if pid is not None else 'VERIFIED_MATCH_ONLY'
+    if len(hits)>1:raise ValueError('AMBIGUOUS_CLUB_ALIAS')
+    if hits:return next(iter(hits)),'VERIFIED_DATED_CLUB_NAME'
+    # Retain previously permitted independent certificates for call-ups.
+    hit=lookup(db,club_id,player)
+    if hit in blocked:raise ValueError('AFFILIATION_CONFLICT')
+    return (hit,'VERIFIED_CERTIFICATE') if hit is not None else (None,'UNKNOWN')

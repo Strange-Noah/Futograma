@@ -21,13 +21,14 @@ from squad_pipeline.live_sources import Client
 from squad_pipeline.source_redirects import fetch_fixture_discovery
 
 
-def records(archive):
+def records(archive,*,wanted=None,binary=False):
     # During the daily run the same evidence has not yet been packed.
     if isinstance(archive, (list,tuple)):
         seen=set()
         for rec in archive:
             if rec.get('http_status')!=200 or rec.get('status')!='SUCCESS':
                 continue
+            if wanted is not None and (rec['url'],rec['sha256']) not in wanted:continue
             key=(rec['url'],rec.get('purpose'),rec['sha256'])
             if key in seen:
                 continue
@@ -38,7 +39,7 @@ def records(archive):
             if hashlib.sha256(b).hexdigest()!=rec['sha256']:
                 raise ValueError('RETAINED_CAPTURE_HASH')
             seen.add(key)
-            yield rec,b.decode('utf-8','replace')
+            yield rec,b if binary else b.decode('utf-8','replace')
         return
     # Avoid rewinding the compressed Release for every metadata/body pair.
     pending={}
@@ -46,7 +47,7 @@ def records(archive):
         for item in package:
             if item.isfile() and item.name.startswith('metadata/') and item.name.endswith('.metadata.json'):
                 rec=json.load(package.extractfile(item))
-                if rec.get('http_status')==200:
+                if rec.get('http_status')==200 and (wanted is None or (rec['url'],rec['sha256']) in wanted):
                     pending.setdefault(rec['path'],[]).append(rec)
     with tarfile.open(archive,'r|*') as package:
         for body in package:
@@ -58,7 +59,7 @@ def records(archive):
             for rec in pending.pop(body.name):
                 if hashlib.sha256(b).hexdigest()!=rec['sha256']:
                     raise ValueError('RETAINED_CAPTURE_HASH')
-                yield rec,b.decode('utf-8','replace')
+                yield rec,b if binary else b.decode('utf-8','replace')
     if pending:
         raise ValueError('MISSING_RETAINED_CAPTURE')
 

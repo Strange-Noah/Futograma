@@ -18,6 +18,7 @@ from squad_pipeline.core import ROOT, BASE
 from squad_pipeline.international_fotmob import parse_public_club_match, instant
 from squad_pipeline.live_parse import sky_detail, torly_detail, catalogs
 from squad_pipeline.live_ingest import apply_sheet
+from squad_pipeline.identity_registry import resolve_club_player, CLUB_RULE
 from squad_pipeline.live_sources import Client
 from squad_pipeline.source_redirects import fetch_fixture_discovery
 from squad_pipeline.identity_registry import lookup
@@ -74,6 +75,7 @@ def counterpart(p, players):
 def corroboration(db, tasks, sheets, secondary, fixture, club):
     """Bind exact, unique shirt-role identities to independently verified provider URLs."""
     links={}
+    context={}
     for task in tasks:
         if task['provider']!='Torlytics':
             continue
@@ -91,7 +93,7 @@ def corroboration(db, tasks, sheets, secondary, fixture, club):
             continue
         [own]=[x for x in ss if x['club_id']==club]
         for person in own['players']:
-            pid=lookup(db,club,person)
+            pid,_=resolve_club_player(db,club,fixture['match_date'],'Torlytics',person,context=context)
             if pid is None:
                 continue
             # Require the actual stable URL, not just a name certificate.
@@ -295,8 +297,10 @@ def official_fetcher(client,entries,cache):
 def reconcile(db, fixture, sheet, secondary, source, run, day, links, history, fetch):
     club=sheet['club_id']
     bindings=[]
+    context={}
     for p in sheet['players']:
-        if lookup(db,club,p) is not None:
+        existing,_=resolve_club_player(db,club,fixture['match_date'],sheet['provider'],p,context=context)
+        if existing is not None:
             continue
         slot=(str(p['shirt']),p['role'])
         proof=exact_support(p,links)
@@ -306,7 +310,7 @@ def reconcile(db, fixture, sheet, secondary, source, run, day, links, history, f
         member=candidates[0]
         fid=member['provider_player_id']
         verified=db.execute("SELECT player_id FROM verified_identity_links WHERE provider='FotMob' AND provider_player_id=?",(fid,)).fetchone()
-        anchor=(club,p['name'],str(p['shirt']),fid,member['name'])
+        anchor=(club,fixture['kickoff'],sheet['provider'],sheet['source']['sha256'],p['name'],str(p['shirt']),fid,member['name'])
         if not proof and anchor not in history:
             proof=prior_support(db,club,p,member,verified,links,fixture['match_date'])
         if not proof and verified:
@@ -339,9 +343,13 @@ def reconcile(db, fixture, sheet, secondary, source, run, day, links, history, f
             native=independent
         else:
             pid=hit[0] if hit else register(db,club,native,source)
-        if lookup(db,club,native)!=pid:
+        if resolve_club_player(db,club,fixture['match_date'],sheet['provider'],native,context=context)[0]!=pid:
             raise Conflict('IDENTITY_BINDING_FAILED')
         bindings.append(dict(original=p['provider_key'],verified=key,locator=other['source_path'],
+                             name=p['name'],provider=sheet['provider'],club=club,rule=CLUB_RULE,
+                             date=fixture['match_date'],response=sheet['source']['sha256'],
+                             independent=source['sha256'],secondary_id=fid,
+                             scope='DATED_TENURE' if proof and verified and proof[1]==verified[0] else 'MATCH_ONLY',
                              support_sha256=checksum if proof else None,player_id=pid,role=p['role'],shirt=p['shirt']))
         p['original_provider_key']=p['provider_key']
         p['provider_key']=key
@@ -411,6 +419,8 @@ def retry_changed(db,probe,claim,sheets,end):
     urls={v[0] for v in db.execute('SELECT url FROM match_retry_queue WHERE club_id=? AND match_date=?',
                                     (probe['club_id'],probe['date']))}
     data=[claim[k] for k in ('home','away','kickoff','competition_key')]
+    from .season_recovery import side_dependencies
+    data.append(side_dependencies(db,probe['club_id'],probe['date']))
     data.append(sorted((r[0]['url'],sha) for sha,r in sheets.items() if r[0].get('url') in urls))
     probe['scope_digest']=hashlib.sha256(json.dumps(data,sort_keys=True).encode()).hexdigest()
     hit=db.execute('SELECT * FROM match_retry_queue WHERE match_key=?',(key,)).fetchone()
@@ -444,6 +454,14 @@ def complete_claim(db,club,mid,claim):
                 bound.append((m,))
     if len(bound)!=1:return False
     canonical=bound[0][0]
+    # Open identity work still needs the independent match, within the
+    # ordinary retry budget. Offline revalidation runs even without a claim.
+    if cf.exists(db,'match_retry_queue') and db.execute("""select 1 from match_retry_queue
+            where club_id=? and match_date=? and provider in ('Sky','Torlytics')
+            and state in ('PENDING','QUARANTINED') and last_error like 'IdentityError:%'
+            and (canonical_match_id is null or canonical_match_id=?)""",
+            (club,claim['kickoff'][:10],canonical)).fetchone():
+        return False
     return (cf.value(db,canonical,'kickoff')==(cf.instant(claim['kickoff']),'VERIFIED')
             and roster(db,canonical,club)=='COMPLETE')
 
@@ -557,6 +575,12 @@ def apply(db, archive, cfg, client, *, retained_cache=None):
                     out=reconcile(db,fixture,sheet,secondary,src,os.environ['GITHUB_RUN_ID'],end,links,pending,fetch)
                 history=pending
                 result.update(out)
+                from .season_recovery import reconcile_sources
+                captures={r['url']:(r,raw.encode()) for r,raw in sheets.values()
+                          if any(t['url']==r['url'] for t in relevant)}
+                with db:
+                    result['source_checks']=reconcile_sources(db,captures,datetime.now(timezone.utc),
+                                                              keys={t['match_key'] for t in relevant if 'match_key' in dict(t)})
             except (IdentityError,Conflict) as exc:
                 db.rollback()
                 if str(exc) in ('INVALID_MATCH_LINK','OFFICIAL_HOST_REQUIRED','NON_IDEMPOTENT_REPLAY'):raise

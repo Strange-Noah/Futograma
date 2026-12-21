@@ -12,7 +12,7 @@ from pathlib import Path
 
 from squad_pipeline import canonical_fixture as cf, club_calendar as cal, club_duplicate as dup
 from squad_pipeline.live_parse import catalogs,sky_detail,torly_detail,canon
-from squad_pipeline.identity_registry import lookup
+from squad_pipeline.identity_registry import lookup,resolve_club_player,CLUB_RULE
 from squad_pipeline.identity_sources import key
 from . import independent_sheet as old, automatic_club_backfill as auto
 
@@ -60,15 +60,130 @@ def certificate(db,scope,unit,state,sig,detail):
         (scope,unit,state,sig,cf.encoded(detail),os.environ['GITHUB_RUN_ID']))
 
 
+def capture_time(rec):
+    from datetime import datetime
+    t=datetime.fromisoformat(rec['response_timestamp'])
+    require(t.tzinfo is not None,'MISSING_CAPTURE_TIME')
+    return t
+
+
+def validate_response(rec,url,digest,raw):
+    require(rec['url']==url and rec.get('transport_mode')=='REAL_HTTP'
+            and rec['status']=='SUCCESS' and rec['http_status']==200,'CAPTURE_SCOPE')
+    require(rec['sha256']==digest==hashlib.sha256(raw).hexdigest(),'BODY_DIGEST')
+    capture_time(rec)
+    return rec,raw
+
+
+class Responses:
+    """Index only requested club details. Bodies stay private and lazy."""
+    def __init__(self, records=(), archive=None):
+        self.index=defaultdict(dict)
+        self.archive=archive or {}
+        self.errors={}
+        for r in records:
+            if r.get('http_status')==304:
+                r=r.get('reused_source') or {}
+            if r.get('status')=='SUCCESS' and r.get('http_status')==200 and r.get('sha256'):
+                self.add(r,None)
+
+    def add(self,r,body):
+        group=self.index[r['url']]
+        old=group.get(r['sha256'])
+        if not old or (body is not None and old[1] is None):
+            group[r['sha256']]=(r,body)
+
+    def read(self,url,h):
+        from squad_pipeline.core import ROOT
+        rec,body=self.index[url][h]
+        if body is None:
+            path=(ROOT/rec['path']).resolve()
+            require(path.is_relative_to(ROOT),'BODY_PATH')
+            require(path.is_file() and path.stat().st_size<=6000000,'BODY_MISSING')
+            body=path.read_bytes()
+        return validate_response(rec,url,h,body)
+
+    def restore(self,store,tag,work,tasks):
+        from .paired_recovery import metadata,retrieve
+        from .retained_scope import records
+        asset=metadata(store,tag)
+        wanted={(t['url'],response_key(t)) for t in tasks}
+        for rec,body in records(retrieve(store,asset,work),wanted=wanted,binary=True):
+            self.add(rec,body)
+
+
+def response_key(t):
+    r=json.loads(t['evidence_json']).get('source') or {}
+    return r.get('reused_body_sha256') or r.get('sha256')
+
+
 def evidence(db,task,archive):
+    import zlib
+    from squad_pipeline.live_parse import Pending
+    inputs=archive if isinstance(archive,Responses) else Responses(archive=archive)
     rec=json.loads(task['evidence_json']).get('source') or {}
-    h=rec.get('reused_body_sha256') or rec.get('sha256')
-    row=db.execute('select payload_gzip from cloud_evidence_blobs where payload_sha256=?',(h,)).fetchone()
-    if row and rec.get('url')==task['url'] and rec.get('sha256')==h and rec.get('status')=='SUCCESS':
-        raw=gzip.decompress(row[0])
-        require(hashlib.sha256(raw).hexdigest()==h,'PRIOR_DIGEST')
-        return rec,raw
-    return archive[task['url']]
+    url,h=task['url'],response_key(task)
+    require(rec.get('url',url)==url and rec.get('provider',task['provider'])==task['provider'],'SOURCE_BINDING')
+    if h:require(re.fullmatch('[a-f0-9]{64}',h),'BAD_SUMMARY')
+    original=None
+    if h in inputs.index[url]:
+        original=inputs.read(url,h)
+    elif h and cf.exists(db,'cloud_evidence_blobs'):
+        row=db.execute('select payload_gzip from cloud_evidence_blobs where payload_sha256=?',(h,)).fetchone()
+        if row:
+            try:raw=gzip.decompress(row[0])
+            except (OSError,EOFError,zlib.error) as e:raise ValueError('BODY_DIGEST') from e
+            meta=rec.get('reused_source') if rec.get('http_status')==304 else rec
+            if meta:original=validate_response(meta,url,h,raw)
+            else:require(hashlib.sha256(raw).hexdigest()==h,'BODY_DIGEST')
+    supplement=inputs.archive.get(url)
+    if not original and supplement and supplement[0]['sha256']==h:
+        original=validate_response(supplement[0],url,h,supplement[1])
+    if original:
+        r,raw=original
+        if rec.get('http_status')==304:
+            require(capture_time(r)<=capture_time(rec),'REUSE_TIME')
+        elif rec.get('response_timestamp'):
+            require(r['response_timestamp']==rec['response_timestamp'] or
+                    (rec.get('status')=='SUCCESS' and rec.get('http_status')==200
+                     and rec.get('transport_mode')=='REAL_HTTP'),'CAPTURE_TIME')
+            original=validate_response(rec,url,h,raw)
+        try:
+            parse=sky_detail if task['provider']=='Sky' else torly_detail
+            parse(raw.decode(),dict(original[0],catalog_candidate=json.loads(task['candidate_json'])))
+            return original
+        except Pending:pass
+    # A later *distinct* body has to pass the caller's full fixture and side
+    # verification. Never relabel it with the old hash, time or response.
+    versions=[inputs.read(url,d) for d in inputs.index[url] if d!=h]
+    if supplement and supplement[0]['sha256']!=h:
+        versions.append(validate_response(supplement[0],url,supplement[0]['sha256'],supplement[1]))
+    for r,raw in sorted(versions,key=lambda pair:capture_time(pair[0]),reverse=True):
+        if rec.get('response_timestamp') and capture_time(r)<=capture_time(rec):continue
+        try:
+            parse=sky_detail if task['provider']=='Sky' else torly_detail
+            parse(raw.decode(),dict(r,catalog_candidate=json.loads(task['candidate_json'])))
+        except Pending:continue
+        return dict(r,revalidated_version_of=h),raw
+    raise ValueError(inputs.errors.get(h) or ('NOT_FINAL' if original else 'BODY_MISSING'))
+
+
+def side_dependencies(db,club,day):
+    def rows(table,where,args):
+        if not cf.exists(db,table):return []
+        return [tuple(r) for r in db.execute('select * from '+table+' where '+where+' order by rowid',args)]
+    ids=set()
+    data=[CLUB_RULE,dup.RULE]
+    for table in ('player_affiliations','club_management_events'):
+        data.append(rows(table,'club_id=?',(club,)))
+        if cf.exists(db,table):
+            ids.update(r[0] for r in db.execute('select distinct player_id from '+table+' where club_id=?',(club,)))
+    for table in ('verified_identity_links','verified_name_aliases','players','validation_player_aliases'):
+        if ids:data.append(rows(table,'player_id in ('+','.join('?'*len(ids))+')',sorted(ids)))
+    if cf.exists(db,'matches'):
+        data.append(rows('live_sheets','club_id=? and match_id in (select match_id from matches where local_date<=?)',(club,day)))
+        data.append(rows('player_match_minutes','club_id=? and match_id in (select match_id from matches where local_date=?)',(club,day)))
+    return cf.digest(data)
 
 
 def history(db,club,label):
@@ -242,16 +357,10 @@ def slot(p):
     return str(p['shirt']),p['role']
 
 
-def resolved(db,club,p,day):
-    hit=lookup(db,club,p)
-    if hit is None:
-        prior=history(db,club,p['name'])
-        if prior:hit=prior['pid']
-    if hit is None:return
-    require(not db.execute("""select 1 from player_affiliations where player_id=? and club_id!=?
-            and verification_status='VERIFIED' and coalesce(start_date,'')<=?
-            and coalesce(end_date,'9999')>=?""",(hit,club,day,day)).fetchone(),'AFFILIATION_CONFLICT')
-    return hit
+def resolved(db,club,p,day,provider=None,mid=None,context=None):
+    if not provider:
+        provider='Torlytics' if p.get('provider_key','').startswith('https://torlytics.de/') else 'Sky'
+    return resolve_club_player(db,club,day,provider,p,match_id=mid,context=context)[0]
 
 
 def verified_fixture(db,mid,club,f):
@@ -930,8 +1039,9 @@ def check_workload(db,club,mid,sheet,when):
              from player_match_minutes where club_id=? and match_id=?""",(club,mid))}
     ids=set()
     proof=[]
+    context={}
     for z in people:
-        pid=resolved(db,club,z,when)
+        pid=resolved(db,club,z,when,sheet['provider'],mid,context)
         if pid is None:pid=local_player(db,club,mid,z)
         require(pid is not None and pid in facts and pid not in ids,'UNBOUND_PARTICIPANT')
         status,minute=facts[pid]
@@ -951,27 +1061,41 @@ def check_workload(db,club,mid,sheet,when):
     return proof
 
 
-def reconcile_sources(db,archive,at):
+def reconcile_sources(db,archive,at,*,keys=None):
     """Only resolve identity and entity tasks against the retained, unique fixture.
     Keep the original retry evidence, row counts, and completeness state intact.
     """
     results=[]
-    for row in db.execute("""select * from match_retry_queue where state!='RESOLVED'
+    for row in db.execute("""select * from match_retry_queue where (state in ('PENDING','QUARANTINED') or
+            (state='HUMAN_REVIEW' and escalation_status='MAX_RETRY_AGE_REACHED'))
+            and coalesce(escalation_status,'') not in ('MANUAL_HOLD','HUMAN_HOLD')
             and provider in ('Sky','Torlytics') and (last_error like 'IdentityError:%'
              or last_error like 'ValueError:VERIFIED_PROVIDER_TEAM_KEY_REQUIRED%')""").fetchall():
         t=dict(row)
         club,when,k=t['club_id'],t['match_date'],t['match_key']
+        if keys is not None and k not in keys:continue
+        db.execute('savepoint original_source')
         try:
             candidate=json.loads(t['candidate_json'])
-            require(k==dup.key(candidate) and candidate['club_id']==club and candidate['provider']==t['provider']
+            native=str(candidate.get('catalog_provider_id') or candidate.get('provider_match_id') or t['url'].rstrip('/').rsplit('/',1)[-1])
+            require(native==t['provider_match_id']==t['url'].rstrip('/').rsplit('/',1)[-1]
+                    and not candidate.get('manual_hold'),'PROVIDER_MATCH_ID')
+            require(k==dup.key({a:b for a,b in candidate.items() if a!='retry_queue_key'}) and candidate['club_id']==club and candidate['provider']==t['provider']
                     and candidate['url']==t['url'] and candidate['date']==when,'KEY')
             rec,body=evidence(db,t,archive)
             require(rec['url']==t['url'] and rec['transport_mode']=='REAL_HTTP' and rec['http_status']==200
                     and rec['status']=='SUCCESS' and hashlib.sha256(body).hexdigest()==rec['sha256'],'CAPTURE')
             parse=sky_detail if t['provider']=='Sky' else torly_detail
             f,sheets=parse(body.decode(),dict(rec,catalog_candidate=candidate))
-            [sheet]=[s for s in sheets if s['club_id']==club]
-            [mid]=auto.registered_on(db,club,when)
+            sheet=dup.one_side([s for s in sheets if s['club_id']==club],'SOURCE_SIDE')
+            require(sheet['provider']==t['provider'] and sheet['source']['sha256']==rec['sha256']
+                    and f['match_state']=='COMPLETED','SOURCE_BINDING')
+            mids=[]
+            for match in auto.registered_on(db,club,when):
+                try:verified_fixture(db,match,club,f)
+                except ValueError:continue
+                mids.append(match)
+            mid=dup.one_side(mids,'VERIFIED_FIXTURE')
             require(t['canonical_match_id'] in (None,mid) and f['match_date']==when,'DATE')
             verified_fixture(db,mid,club,f)
             meta=cf.metadata(db,mid)
@@ -984,22 +1108,29 @@ def reconcile_sources(db,archive,at):
                 oldmid=db.execute("""select match_id from canonical_fixture_sources where domain='CLUB'
                             and provider=? and provider_match_id=?""",(t['provider'],native)).fetchone()
                 require(not oldmid or oldmid[0]==mid,'PRIOR_BINDING')
-            proof=dict(rule='RETAINED_PLAYER_WORKLOAD',match_id=mid,provider=t['provider'],url=t['url'],
+            proof=dict(rule=CLUB_RULE,task=k,club=club,match_id=mid,provider=t['provider'],url=t['url'],
                        sha256=rec['sha256'],response_timestamp=rec['response_timestamp'],
                        previous=(json.loads(t['evidence_json']).get('source') or {}).get('sha256'),
                        roster=cal.roster(db,mid,club),players=check_workload(db,club,mid,sheet,when))
+            retain(db,rec,body)
+            db.execute("insert or ignore into canonical_revalidation_events values(?,?,?,?,?,?,?)",
+                       (cf.digest([k,proof]),'match_retry_queue',k,t['failure_classification'],'RESOLVED',
+                        'VERIFIED_RETAINED_WORKLOAD',cf.encoded(proof)))
+            changed=db.execute("""update match_retry_queue set state='RESOLVED',canonical_match_id=?,resolved_at=?,
+                  next_retry_at=NULL,escalation_status='RESOLVED' where match_key=? and state=? and evidence_json=?
+                  and candidate_json=? and last_error is ? and canonical_match_id is ? and escalation_status is ?""",
+                  (mid,at.isoformat(),k,t['state'],t['evidence_json'],t['candidate_json'],t['last_error'],
+                   t['canonical_match_id'],t['escalation_status']))
+            require(changed.rowcount==1,'STALE')
+            results.append([k,'LINKED',mid,proof['roster'],len(proof['players'])])
         except ERRORS as e:
+            db.execute('rollback to original_source')
             results.append([k,'HELD',str(e)[:90]])
-            continue
-        retain(db,rec,body)
-        db.execute("insert or ignore into canonical_revalidation_events values(?,?,?,?,?,?,?)",
-                   (cf.digest([k,proof]),'match_retry_queue',k,t['failure_classification'],'RESOLVED',
-                    'VERIFIED_RETAINED_WORKLOAD',cf.encoded(proof)))
-        changed=db.execute("""update match_retry_queue set state='RESOLVED',canonical_match_id=?,resolved_at=?,
-              next_retry_at=NULL,escalation_status='RESOLVED' where match_key=? and state=? and evidence_json=?""",
-              (mid,at.isoformat(),k,t['state'],t['evidence_json']))
-        require(changed.rowcount==1,'STALE')
-        results.append([k,'LINKED',mid,proof['roster'],len(proof['players'])])
+        except BaseException:
+            db.execute('rollback to original_source')
+            raise
+        finally:
+            db.execute('release original_source')
     return results
 
 
@@ -1007,7 +1138,7 @@ def dependency(db,scope):
     """Invalidate closed and held work when facts, identities, inputs or rules change."""
     def rows(sql,args=()):return [tuple(r) for r in db.execute(sql,args)]
     identity=cf.digest([rows('select * from '+t+' order by rowid') for t in
-                        ('verified_identity_links','verified_name_aliases','player_affiliations')])
+                        ('verified_identity_links','verified_name_aliases','player_affiliations','club_management_events') if cf.exists(db,t)])
     evidence=[]
     for club,native,mid in scope['legacy']:
         sig=old.fingerprint(db,club,mid)
@@ -1034,11 +1165,94 @@ def replay_calendar(calendar,stored):
             if row[-1]=='STATUS_PENDING':row[-1]=entry[1]['status']
 
 
-def replay(database,work,at,calendar,*,pin=None):
+def current_inputs(db,records,tag,work,review,allow_archive):
+    """Preserve the exact input before packing, with one bounded cold read."""
+    from . import paired_recovery as paired,club_reconciliation as cross
+    inputs=Responses(records)
+    db.execute("""create table if not exists club_source_checks(scope text,unit text,state text,
+                       signature text,detail text,run_id text,primary key(scope,unit))""")
+    db.execute('create table if not exists cloud_evidence_blobs(payload_sha256 text primary key,payload_gzip blob)')
+    cold=defaultdict(list)
+    with db:
+        for row in db.execute("""select * from match_retry_queue where provider in ('Sky','Torlytics')
+                and state!='RESOLVED' order by match_date desc""").fetchall():
+            t=dict(row)
+            h=response_key(t)
+            if not h:continue
+            url=t['url']
+            if db.execute('select 1 from cloud_evidence_blobs where payload_sha256=?',(h,)).fetchone():continue
+            if h in inputs.index[url]:
+                try:
+                    r,body=inputs.read(url,h)
+                    retain(db,r,body)
+                    certificate(db,'club-original-input',t['match_key'],'CAPTURED',h,dict(tag=tag,url=url))
+                except (ValueError,OSError,KeyError) as err:inputs.errors[h]=type(err).__name__+':'+str(err)[:40]
+                continue
+            tags=set()
+            for raw, in db.execute("""select detail from club_source_checks where scope='club-original-input'
+                    and unit=? and signature=?""",(t['match_key'],h)):
+                tags.add(json.loads(raw)['tag'])
+            for raw, in db.execute("select payload_json from live_sheets where club_id=?",(t['club_id'],)):
+                src=json.loads(raw).get('source',{})
+                if h==src.get('sha256') or any(b.get('support_sha256')==h
+                        for b in src.get('match_crosscheck',{}).get('bindings',[])):
+                    if src.get('retained_archive'):tags.add(src['retained_archive'])
+            for old in sorted(tags):
+                if old!=tag and re.fullmatch(r'daily-evidence-\d+',old):cold[old].append(t)
+        if cold and allow_archive and review['budget']-review['requests']>=3:
+            old,tasks=next(iter(cold.items()))
+            review['requests']+=3
+            try:
+                inputs.restore(cross.release.store('main'),old,work,tasks)
+                for t in tasks:
+                    h=response_key(t)
+                    if h in inputs.index[t['url']]:retain(db,*inputs.read(t['url'],h))
+            except (cross.ArchiveUnavailable,OSError,RuntimeError) as exc:
+                if isinstance(exc,PermissionError):raise
+                for t in tasks:inputs.errors[response_key(t)]='ARCHIVE_UNAVAILABLE'
+    return inputs
+
+
+def replay(database,work,at,calendar,*,pin=None,current_evidence=None):
+    inputs=current_evidence or Responses()
+    result=_special(database,work,at,calendar,inputs,pin=pin)
+    with closing(sqlite3.connect(database)) as db,db:
+        db.row_factory=sqlite3.Row
+        if not all(cf.exists(db,t) for t in ('match_retry_queue','canonical_revalidation_events',
+                                             'cloud_evidence_blobs','club_source_checks')):
+            return result
+        db.execute('begin immediate')
+        checks=[]
+        for row in db.execute("""select * from match_retry_queue where state!='RESOLVED'
+                and provider in ('Sky','Torlytics') order by match_key""").fetchall():
+            t=dict(row)
+            k,url=t['match_key'],t['url']
+            if t['escalation_status'] in ('MANUAL_HOLD','HUMAN_HOLD'):continue
+            h=response_key(t)
+            blob=db.execute('select payload_gzip from cloud_evidence_blobs where payload_sha256=?',(h,)).fetchone()
+            sig=cf.digest([t,side_dependencies(db,t['club_id'],t['match_date']),
+                           hashlib.sha256(blob[0]).hexdigest() if blob else None,
+                           sorted(inputs.index[url]),inputs.errors.get(h)])
+            hit=db.execute("select detail from club_source_checks where scope='daily-original' and unit=? and signature=?",
+                           (k,sig)).fetchone()
+            if hit and url not in inputs.archive:
+                checks.append([k,'UNCHANGED',json.loads(hit[0])])
+                continue
+            rows=(associate(db,[k],inputs,at) if t['last_error']==dup.ERROR
+                  else reconcile_sources(db,inputs,at,keys={k}))
+            for check in rows:
+                if check[1]=='HELD':
+                    certificate(db,'daily-original',k,'HELD',sig,check[2])
+                checks.append(check)
+        result['daily_sources']=checks
+    return result
+
+
+def _special(database,work,at,calendar,inputs,*,pin=None):
     if pin is None:
         if not PIN.is_file():return {'status':'DISABLED'}
         pin=json.loads(PIN.read_text())
-    key=cf.digest([pin,auto.PIN.read_text(),'club-recovery-006-v1'])
+    key=cf.digest([pin,auto.PIN.read_text(),'club-recovery-001-v2',CLUB_RULE,dup.RULE])
     with closing(sqlite3.connect(database)) as db:
         db.row_factory=sqlite3.Row
         if cf.exists(db,'club_source_checks'):
@@ -1051,6 +1265,7 @@ def replay(database,work,at,calendar,*,pin=None):
     try:
         plan,path=auto.download(pin,work,scope=SCOPE)
         archive,links=bundle(path)
+        inputs.archive=archive
         info,bodies=auto.download(json.loads(auto.PIN.read_text()),work)
     except Exception as err:
         return dict(status='DEFERRED',reason=type(err).__name__+':'+str(err)[:80])
@@ -1086,9 +1301,9 @@ def replay(database,work,at,calendar,*,pin=None):
                 out['groups'].append(dict(unit=url.split('#')[-1],**result))
             out['D']=align(db,calendar,index,links,archive) if calendar else {}
             keys=[r[0] for r in db.execute("select match_key,url from match_retry_queue where provider='Torlytics'") if r[1] in plan['duplicates']]
-            out['B']=associate(db,keys,archive,at)
-            out['identical']=exact_prior(db,archive,at)
-            out['associations']=reconcile_sources(db,archive,at)
+            out['B']=associate(db,keys,inputs,at)
+            out['identical']=[]
+            out['associations']=reconcile_sources(db,inputs,at)
             dates={(x['club'],x['day']) for x in plan['groups']}
             dates.update((int(cid),v[0]['status']['utcTime'][:10]) for (cid,fid),v in index.items()
                          if any(url.endswith('#'+fid) for url in plan['cups']))
