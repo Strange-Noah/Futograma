@@ -85,9 +85,10 @@ def person(cid, pid, lo, hi, events, eligibility_rows, observed, facts, possible
     status = ('MANAGED' if 'FIRST_TEAM' in cohorts else 'EXCLUDED' if cohorts == {'EXCLUDED'}
               else 'YOUTH' if 'YOUTH' in cohorts else 'OBSERVED' if observed else 'PENDING')
     known = lambda records,kind:sum(r[3] for r in records if r[1] == kind and r[3] is not None)
-    starts = sum(r[4] in ('STARTER','STARTING','START','STARTING_XI') for r in facts)
-    recent = rolling(facts,plus(hi,-1))['28']
-    priority = starts*90 + sum(r[3] or 0 for r in facts) + recent
+    ranked = kept+[r for r in pending if r[1]=='C']
+    starts = sum(r[4] in ('STARTER','STARTING','START','STARTING_XI') for r in ranked)
+    recent = rolling(ranked,plus(hi,-1))['28']
+    priority = starts*90 + sum(r[3] or 0 for r in ranked) + recent
     missing = [x for x in possible if membership(x[0]) not in ('YOUTH','EXCLUDED')]
     return dict(player=str(pid),status=status,periods=spans,observed=observed,management=events,
                 knownClub=known(facts,'C'),knownNational=known(facts,'N'),Club=known(kept,'C'),
@@ -96,17 +97,55 @@ def person(cid, pid, lo, hi, events, eligibility_rows, observed, facts, possible
                 missing_minutes=unknown,possible=missing,links=links,starts=starts,priority=priority)
 
 
-def views(db, matrix, registrations, previous):
+def frozen_input(obj):
+    values = obj.get('facts',{})
+    dates, facts = {}, defaultdict(list)
+    for kind,domain,field in [('C','club','local_date'),('N','national','madrid_date')]:
+        for m in values.get(domain+'_fixtures',[]):
+            dates[kind,m['match_id']] = m[field]
+        for r in values.get(domain+'_appearances',[]):
+            mid = r['match_id']
+            facts[r['player_id']].append([dates[kind,mid],kind,mid,r['minutes'],r['participation_status']])
+    ids = set(obj.get('frozen_roster',{}).get('player_ids',[]))
+    return ids,facts,{r['player_id']:r['display_name'] for r in values.get('players',[])}
+
+
+def combine(original, live):
+    merged = {(x[1],x[2]):x for x in original}
+    conflicts, additions = [], []
+    for x in live:
+        k = (x[1],x[2])
+        prior = merged.get(k)
+        if prior is None:
+            additions.append(x)
+        elif prior != x:
+            if prior[:3]!=x[:3] or prior[4]!=x[4] or None not in (prior[3],x[3]):
+                conflicts.append([prior,x])
+                continue
+            if x[3] is None:
+                continue
+            additions.append(x)
+        merged[k] = x
+    return sorted(merged.values(),key=lambda x:(x[0],x[1],str(x[2]))),additions,conflicts
+
+
+def views(db, matrix, registrations, previous, frozen=None, careers=None):
     names = {r[0]:r[1] for r in db.execute('SELECT player_id,display_name FROM players')}
     events, elig, leads = defaultdict(list), defaultdict(list), defaultdict(list)
-    for r in rows(db,'club_management_events'):
+    frozen = frozen or {}
+    evidence = list(rows(db,'club_management_events'))
+    for obj in frozen.values():
+        evidence.extend(obj['events'])
+    for r in evidence:
         start = r['effective_from'] or r['observed_on']
         end = r['end_exclusive']
         if r.get('date_precision') == 'OBSERVED_SNAPSHOT':
             start = r['observed_on']
             end = plus(start,1) if start else None
         if start and r['verification_status']=='VERIFIED' and r['status'] in POSITIVE|NEGATIVE:
-            events[r['player_id']].append([r['club_id'],start,end,r['status'],r['event_id']])
+            item = [r['club_id'],start,end,r['status'],r['event_id']]
+            if item not in events[r['player_id']]:
+                events[r['player_id']].append(item)
         elif start:
             leads[r['club_id'],r['player_id']].append([start,end,'management',r['event_id']])
     for c,p,start,end,token,*kind in registrations:
@@ -128,10 +167,22 @@ def views(db, matrix, registrations, previous):
         seen[r['club_id'],x.get('player_id')].append([r['day'],r['match_id'],x.get('observation_id') or digest(x)])
     for r in db.execute('SELECT a.*,m.madrid_date AS day FROM international_appearances a JOIN international_matches m USING(match_id)'):
         national[r['player_id']].append([r['day'],'N',r['match_id'],r['minutes'],r['participation_status']])
-        teams[r['player_id']].append([r['represented_team_key'],r['day'],None,r['match_id']])
+        teams[r['player_id']].append([r['represented_team_key'],r['day'],plus(r['day'],1),r['match_id']])
     for r in rows(db,'national_affiliation_events'):
-        if r.get('evidence_id'):
-            teams[r['player_id']].append([r['team_key'],r['effective_from'] or r['observed_on'],r['end_exclusive'],r['evidence_id']])
+        start = r['effective_from'] or r['observed_on']
+        if start and r.get('evidence_id'):
+            end = r['end_exclusive'] if r['effective_from'] and str(r.get('verification_status')).startswith('VERIFIED') else None
+            teams[r['player_id']].append([r['team_key'],start,end or plus(start,1),r['evidence_id']])
+    if careers:
+        from squad_pipeline.live_parse import canon
+        labels = defaultdict(list)
+        for team,label in db.execute("SELECT team_key,display_name FROM football_teams WHERE level='SENIOR'"):
+            labels[canon(label)].append(team)
+        for p,items in careers.items():
+            for x in items:
+                options = labels[canon(x['team'])]
+                if len(options)==1:
+                    teams[int(p)].append([options[0],x['lo'],plus(x['hi'],1),x['source']])
     for mid,d,h,a in db.execute('SELECT match_id,madrid_date,home_team_key,away_team_key FROM international_matches'):
         for team in (h,a):
             fixtures[team].append([d,mid,team])
@@ -147,24 +198,38 @@ def views(db, matrix, registrations, previous):
         ids.update(p for (c,p),lst in elig.items() if c==cid and any(overlaps(e['start_date'] or e['verified_as_of'],
                     plus(e['end_date'],1) if e['end_date'] else None) for e in lst))
         ids.update(p for (c,p),lst in leads.items() if c==cid and any(overlaps(x[0],x[1] or plus(x[0],1)) for x in lst))
+        obj = frozen.get(key,{})
+        roster,original,labels = frozen_input(obj)
+        ids.update(roster | original.keys())
+        extras = defaultdict(list)
+        for e in obj.get('facts',{}).get('eligibility',[]):
+            extras[e['player_id']].append(e)
         group = []
         for p in sorted(ids):
             k = (cid,p)
-            facts = sorted([x for x in club[k]+national[p] if x[0] and lo<=x[0]<hi],key=lambda x:(x[0],x[1],str(x[2])))
+            facts,added,conflicts = combine(original[p],[x for x in club[k]+national[p] if x[0] and lo<=x[0]<hi])
             known = {x[2] for x in facts if x[1]=='N'}
             refs = [x for x in teams[p] if overlaps(x[1],x[2])]
             possible = sorted([x for t in sorted({x[0] for x in refs}) for x in fixtures[t]
-                               if x[0] and lo<=x[0]<hi and x[1] not in known])
+                               if x[0] and lo<=x[0]<hi and x[1] not in known
+                               and any(team==t and a<=x[0] and (not b or x[0]<b) for team,a,b,_ in refs)])
+            # Nearby fixtures are exploratory leads, never obligations.
+            explore = sorted({tuple(x) for t,a,b,_ in refs for x in fixtures[t]
+                              if x[0] and lo<=x[0]<hi and x[1] not in known and x not in possible
+                              and plus(a,-12)<=x[0]<=plus(a,12)})
+            explore = [list(x) for x in explore]
             obs = [x for x in seen[k] if x[0] and lo<=x[0]<hi]
             if not obs:
                 obs = [[x[0],x[2]] for x in facts if x[1]=='C']
-            args = [cid,p,lo,hi,events[p],elig[k],obs,facts,possible,refs+leads[k]]
-            dep = digest([2,names.get(p),args])
+            args = [cid,p,lo,hi,events[p],elig[k]+extras[p],obs,facts,possible,refs+leads[k]]
+            name = names.get(p) or labels.get(p)
+            dep = digest(['dated-v3',obj.get('facts_sha256'),obj.get('frozen_roster',{}).get('freeze_sha256'),
+                          name,args,conflicts,added,explore])
             old = previous.get(key,{}).get(str(p))
             if old and old['dependency']==dep:
                 group.append(old)
             else:
-                group.append(dict(person(*args),name=names.get(p),dependency=dep))
+                group.append(dict(person(*args),name=name,dependency=dep,frozen=p in roster,baseline=original[p],dynamic=added,conflicts=conflicts,explore=explore))
                 dirty.append([key,str(p)])
         group.sort(key=lambda x:(-x['priority'],x['player']))
         result[key] = {x['player']:x for x in group}
@@ -176,6 +241,69 @@ def views(db, matrix, registrations, previous):
                 possible=sum(len(x['possible']) for x in group),
                 unattributed=sum(len(x['unattributed']) for x in group),
                 **{v:sum(x[v] for x in group) for v in ('knownClub','knownNational','Club','National','Total')})
+        totals[key].update(frozen=sum(x['frozen'] for x in group),dynamic_members=len(ids-roster),
+                           conflicts=sum(len(x['conflicts']) for x in group))
         if not group:
-            totals[key]['reason']='NO_DATED_EVIDENCE'
+            totals[key]['reason']='MISSING_SNAPSHOT' if row['data_accepted'] else 'NO_DATED_EVIDENCE'
     return result,totals,dirty
+
+
+def destinations(db, view, domains, previous):
+    reverse, indexed, ledger = defaultdict(list), defaultdict(list), {}
+    def index(groups):
+        result = {}
+        for unit,people in groups.items():
+            for p,x in people.items():
+                for d,kind,mid,v,role in x['included']:
+                    k = (kind,mid,p)
+                    if k in result:
+                        raise ValueError('DOUBLE_WORKLOAD')
+                    result[k] = [unit,v]
+        return result
+    before,after = index(previous),index(view)
+    for unit,people in view.items():
+        for p,x in people.items():
+            reverse[p].extend([a,b,unit,status] for a,b,status,*_ in x['periods'])
+            for field in ('included','unattributed','supplementary'):
+                for d,kind,mid,v,role in x[field]:
+                    indexed[kind,mid,p].append([field,unit])
+    dates = {}
+    for kind,table,field in [('C','matches','local_date'),('N','international_matches','madrid_date')]:
+        for mid,d in db.execute('SELECT match_id,'+field+' FROM '+table):
+            dates[kind,mid] = d
+    fresh = set()
+    records = []
+    for domain,part in domains.items():
+        kind = 'C' if domain=='club' else 'N'
+        for op,mid,p,team,role,mins in part['facts']:
+            p = str(p)
+            k = kind,mid,p
+            fresh.add(k)
+            day = dates.get((kind,mid))
+            options = sorted([e for e in reverse[p] if day and e[0]<=day<e[1]
+                              and (kind=='N' or e[2].split(':')[0]==str(team))])
+            paths = indexed[k]
+            if k in after:
+                reason = 'INCLUDED'
+            elif any(t=='unattributed' for t,u in paths):
+                reason = 'MANAGEMENT_PENDING'
+            elif paths:
+                reason = 'SUPPLEMENTARY'
+            else:
+                reason = 'MISSING_ROSTER' if not reverse[p] else 'NO_DATED_LINK'
+            table = 'player_match_minutes' if kind=='C' else 'international_appearances'
+            evidence = db.execute('SELECT * FROM '+table+' WHERE match_id=? AND player_id=?',(mid,p)).fetchone()
+            if not evidence or evidence['minutes']!=mins or evidence['participation_status']!=role or (
+                    str(evidence['club_id' if kind=='C' else 'represented_team_key'])!=str(team)):
+                raise ValueError('CHANGE_KEY_NOT_RESTORED')
+            records.append(dict(domain=domain,match_id=mid,player_id=p,day=day,minutes=mins,team=team,role=role,
+                                candidates=options,destination=after.get(k),reason=reason,evidence=digest(dict(evidence)),
+                                follow=[] if reason in ('INCLUDED','SUPPLEMENTARY') else ['management',p]))
+    changes = []
+    for k in sorted(before.keys()|after.keys(),key=str):
+        a,b = before.get(k),after.get(k)
+        if a!=b:
+            changes.append([*k,a,b,'NEW' if k in fresh and not a else 'WITHDRAWN' if not b else 'REALLOCATED',
+                            ((b and b[1]) or 0)-((a and a[1]) or 0)])
+    return dict(records=records,changes=changes,net=sum(x[-1] for x in changes),
+                breakdown=dict(Counter(x['reason'] for x in records)))

@@ -12,7 +12,7 @@ from squad_pipeline.core import ROOT
 from squad_pipeline.cloud.quality import sha
 from squad_pipeline.international_store import digest, encoded
 from .facts import replay, require
-from .view import views
+from .view import views, plus, destinations
 
 
 def read(path):
@@ -31,58 +31,163 @@ def baseline(prior):
                 sky=d['national_replay']['sky']['review'])
 
 
-def snapshot(store, handoff, work):
-    result = {}
+def verify_snapshot(obj,key,expected):
+    from .view import frozen_input
+    roster = obj['frozen_roster']
+    fingerprint = digest({k:v for k,v in roster.items() if k!='freeze_sha256'})
+    unit = unit_window(dict(club_id=int(key.split(':')[0]),unit=key.split(':')[1]))
+    require(obj['unit_key']==key and obj['original']['sha256']==expected
+            and obj['unit']==unit and all(roster['unit'].get(k)==v for k,v in unit.items())
+            and fingerprint==roster['freeze_sha256']==obj['original_acceptance']['frozen_union_sha256']
+            and digest(obj['facts'])==obj['facts_sha256'], 'SNAPSHOT_CHANGED')
+    ids,facts,labels = frozen_input(obj)
+    require(ids and len(ids)==len(roster['player_ids']) and ids<=labels.keys(),'FROZEN_KEYS')
+    for p,items in facts.items():
+        require(len({(x[1],x[2]) for x in items})==len(items) and
+                all(unit['start']<=x[0]<unit['end_exclusive'] for x in items),'FROZEN_OCCURRENCES')
+    for domain in ('club','national'):
+        require(len(obj['facts'][domain+'_appearances'])==obj['counts'][domain+'_rows'],'SNAPSHOT_ROWS')
+    return fingerprint
+
+
+def snapshot(store,handoff,work):
+    from ops.cloud.historical_static import project
+    from .facts import rows
+    result,inputs = {},{}
     targets = {k.replace(':','-').replace('/','_')+'.json.gz':k for k in handoff['accepted_snapshots']}
     for tag in handoff['workstream_checkpoint']['static']['releases']:
-        release = store.api('GET',store.base+'/releases/tags/'+tag)
+        try:
+            release = store.api('GET',store.base+'/releases/tags/'+tag)
+        except (OSError,ValueError,KeyError):
+            continue
         for item in release['assets']:
             key = targets.get(item['name'])
-            if not key:
+            if not key or key in inputs:
                 continue
-            path = work/item['name']
-            store.download(item['id'],path)
-            require('sha256:'+sha(path)==item['digest'],'STATIC_DIGEST')
-            obj = json.loads(gzip.decompress(path.read_bytes()))
-            expected = handoff['accepted_snapshots'][key]['sha256']
-            require(obj['unit_key']==key and obj['original']['sha256']==expected
-                    and digest(obj['facts'])==obj['facts_sha256'], 'SNAPSHOT_CHANGED')
-            counts = {k:len(obj['facts'][k+'_appearances']) for k in ('club','national')}
-            require(all(n==obj['counts'][k+'_rows'] for k,n in counts.items()), 'SNAPSHOT_ROWS')
-            result[key] = dict(tag=tag,asset=item['name'],sha256=sha(path),database=expected,
-                               facts=obj['facts_sha256'],rows=counts,players=len(obj['frozen_roster']['player_ids']))
-    require(set(result)==set(targets.values()),'MISSING_SNAPSHOT')
-    return result
+            try:
+                path = work/item['name']
+                store.download(item['id'],path)
+                require('sha256:'+sha(path)==item['digest'],'STATIC_DIGEST')
+                obj = json.loads(gzip.decompress(path.read_bytes()))
+                meta = handoff['accepted_snapshots'][key]
+                fp = verify_snapshot(obj,key,meta['sha256'])
+                report = dict(tag=tag,asset=item['name'],sha256=sha(path),database=meta['sha256'],
+                              facts=obj['facts_sha256'],freeze=fp,players=len(obj['frozen_roster']['player_ids']),
+                              rows=obj['counts'],management='DATES_PENDING',status='VERIFIED_STATIC')
+                obj['events'] = []
+                original = local_path(meta['database'])
+                if original.is_file():
+                    require(sha(original)==meta['sha256'],'ORIGINAL_DIGEST')
+                    baseline = project(original,obj['unit'],obj['frozen_roster']['player_ids'])
+                    require(digest(baseline)==obj['facts_sha256'],'ORIGINAL_PROJECT')
+                    with closing(sqlite3.connect(original.as_uri()+'?mode=ro',uri=True)) as db:
+                        db.row_factory = sqlite3.Row
+                        obj['events'] = [r for r in rows(db,'club_management_events')
+                                         if r['player_id'] in obj['frozen_roster']['player_ids']
+                                         and r['club_id']==obj['unit']['club_id']]
+                    report.update(original='EQUIVALENT',events=len(obj['events']))
+                    if obj['events']:
+                        report['management']='DATED_EVENTS'
+                inputs[key],result[key] = obj,report
+            except (KeyError,ValueError,OSError,TypeError,EOFError,sqlite3.Error) as exc:
+                result[key] = dict(status='UNVERIFIED',reason=str(exc)[:100])
+    for key in targets.values():
+        result.setdefault(key,dict(status='MISSING'))
+    return result,inputs
+
+
+def compare_frozen(frozen,view):
+    from .view import frozen_input
+    checks = {}
+    for key,obj in frozen.items():
+        ids,facts,_ = frozen_input(obj)
+        group = view[key]
+        require(ids=={int(p) for p,x in group.items() if x['frozen']},'FROZEN_ROSTER_DRIFT')
+        for p,values in facts.items():
+            x = group[str(p)]
+            require(x['baseline']==values,'FROZEN_FACT_DRIFT')
+            actual = {(v[1],v[2]):v for field in ('included','unattributed','supplementary') for v in x[field]}
+            for row in values:
+                merged = actual[row[1],row[2]]
+                require(merged==row or (row[3] is None and merged[:3]==row[:3] and merged[4]==row[4]),'FROZEN_VALUE')
+        checks[key] = dict(players=sorted(ids),facts=digest(sorted((str(p),v) for p,v in facts.items())),
+                           extra=sorted(set(group)-set(map(str,ids))),added=sum(len(x['dynamic']) for x in group.values()))
+    return checks
 
 
 def samples(base, output, db):
     prior = {mid:reason for mid,_,reason in base['sky']}
     groups = defaultdict(list)
     panels, observations = defaultdict(list), defaultdict(list)
-    for r in output['panels']:
-        for mid in set(r['bound']+[r.get('match')]):
-            panels[mid].append([r['url'],r['status']])
+    for r in output['panels']+output['fixtures']:
+        for mid in set(r.get('bound',[])+[r.get('match')]):
+            if mid:
+                panels[mid].append([r['url'],r['status'],r.get('sha256')])
     for r in output['observations']:
-        for p in r['candidates']:
-            observations[r['match'],p].append([r['name'],r['role'],r['minutes'],r['outcome']])
+        for p in set(r['candidates']+[r.get('player')]):
+            if p is not None:
+                observations[r['match'],str(p)].append(r)
     for key, item in base['missing']:
         what = item[0]
         if what == 'INDEPENDENT_TEAM_CALENDAR':
-            groups['calendar'].append([key,item[1],item[2] if len(item)>2 else None,
-                [r['match'] for r in output['fixtures'] if item[1] in r.get('teams',[])]])
-        if what in ('CALLUP_OR_COMPLETE_SHEET','POSITIVE_PARTICIPATION_MINUTES'):
-            p,team,mid,day = item[1]
-            category = ('positive' if what.startswith('POSITIVE') else 'no_job' if mid not in prior
-                        else 'no_body' if prior[mid]=='SKY_NO_BODY' else 'body')
-            evidence = observations[mid,str(p)]
-            fact = db.execute('SELECT represented_team_key, participation_status,minutes FROM international_appearances '
-                              'WHERE match_id=? AND player_id=?',(mid,p)).fetchone()
-            groups[category].append(dict(unit=key,player=str(p),team=team,match=mid,day=day,
-                    prior=prior.get(mid),routes=panels[mid],observed=evidence,fact=list(fact) if fact else None,
-                    reason='FACT' if fact else 'CANDIDATE' if evidence else 'NO_ROUTE' if not panels[mid]
-                           else 'NO_EXACT_PLAYER' if any(x[1]=='PARSED' for x in panels[mid]) else 'SOURCE_PENDING'))
+            window,actual = {},set()
+            if db is not None:
+                cid,unit = key.split(':')
+                window = unit_window(dict(club_id=int(cid),unit=unit))
+                actual = {x[0] for x in db.execute('SELECT match_id FROM international_matches '
+                    'WHERE ? IN (home_team_key,away_team_key) AND madrid_date>=? AND madrid_date<?',
+                    (item[1],window['start'],window['end_exclusive']))}
+            observed = {r['match'] for r in output['fixtures'] if r.get('match') in actual and item[1] in r.get('teams',[])}
+            groups['calendar'].append(dict(unit=key,team=item[1],prior=item[2:] or None,window=window,
+                evidence=sorted(observed),unmatched=sorted(actual-observed),found=bool(observed),resolved=False,
+                reason='COVERAGE_BOUNDARY_UNPROVEN' if observed else 'NO_BOUND_CALENDAR'))
+        if what not in ('CALLUP_OR_COMPLETE_SHEET','POSITIVE_PARTICIPATION_MINUTES'):
+            continue
+        p,team,mid,day = item[1]
+        category = ('positive' if what.startswith('POSITIVE') else 'no_job' if mid not in prior
+                    else 'no_body' if prior[mid]=='SKY_NO_BODY' else 'body')
+        observed = observations[mid,str(p)]
+        a = db.execute('SELECT * FROM international_appearances WHERE match_id=? AND player_id=?',(mid,p)).fetchone()
+        m = db.execute('SELECT madrid_date,home_team_key,away_team_key,duration_minutes FROM international_matches '
+                       'WHERE match_id=?',(mid,)).fetchone()
+        row = dict(a) if a else {}
+        fact = [row[k] for k in ('represented_team_key','participation_status','minutes')] if a else None
+        role,value = row.get('participation_status'),row.get('minutes')
+        evidence = [digest(row)] if row else []
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='international_fact_evidence'").fetchone():
+            evidence.extend(digest(list(x)) for x in db.execute('SELECT * FROM international_fact_evidence '
+                            'WHERE match_id=? AND player_id=?',(mid,p)))
+        source = [x for x in observed if x.get('player')==str(p) and x.get('team')==team]
+        timed = (value is not None and (row.get('reported_minutes')==value or row.get('derived_minutes')==value
+                 or any(x['role']==role and x['minutes']==value for x in source)))
+        clash = any(x['outcome']=='CONFLICT' or 'CONFLICT' in x['outcome'] or
+                    (x['role'] in ('STARTER','SUBSTITUTE_USED') and (x['role']!=role or
+                    (value is not None and x['minutes'] not in (None,value)))) for x in source)
+        material = any(x[2] for x in panels[mid])
+        if not m or m[0]!=day:
+            reason = 'DATE_CONFLICT'
+        elif team not in m[1:3] or (a and fact[0]!=team):
+            reason = 'TEAM_CONFLICT'
+        elif not a:
+            reason = ('PLAYER_PENDING' if observed else 'NO_EXACT_PLAYER' if material else
+                      'NOT_DISPATCHED' if mid not in prior and not panels[mid] else 'NO_BODY')
+        elif clash:
+            reason = 'CONFLICT'
+        elif role not in ('STARTER','SUBSTITUTE_USED','UNUSED_SUBSTITUTE','PLAYED_ROLE_UNKNOWN','NOT_IN_SQUAD'):
+            reason = 'ROLE_PENDING'
+        elif category=='positive':
+            reason = ('NO_POSITIVE_ROLE' if role not in ('STARTER','SUBSTITUTE_USED') else
+                      'UNKNOWN_MINUTES' if value is None else 'NO_POSITIVE_MINUTES' if value<=0 else
+                      'CLOCK_PENDING' if not m[3] or value>m[3] or not timed else 'VERIFIED')
+        elif role in ('NOT_IN_SQUAD','UNUSED_SUBSTITUTE') and (value!=0 or len(evidence)<2):
+            reason = 'EXPLICIT_EVIDENCE_PENDING'
+        else:
+            reason = 'VERIFIED'
+        groups[category].append(dict(unit=key,player=str(p),team=team,match=mid,day=day,material=material,
+            prior=prior.get(mid),routes=panels[mid],observed=[x['sha256'] for x in observed],fact=fact,
+            found=bool(a or source),resolved=reason=='VERIFIED',reason=reason,evidence=evidence))
     groups['children'] = [[url,[r['status'] for r in output['fixtures'] if r['url']==url]] for url in base['held']]
-    groups['club'] = output['clubs']
+    groups['club'] = [r for r in output['clubs'] if r['url'] in {x['url'] for x in base.get('club',[])}]
     return dict(groups)
 
 
@@ -126,20 +231,40 @@ def resume(db,name):
     return {}
 
 
-def schedule(views):
+def schedule(views, careers=None, records=()):
     tasks = defaultdict(list)
     for key,group in views.items():
         for rank,x in enumerate(sorted(group.values(),key=lambda r:(-r['priority'],r['player']))):
             p = x['player']
-            refs = [('minutes',mid) for _,mid,_ in x['missing_minutes']]
-            refs.extend(('lineup',mid) for _,mid,_ in x['possible'])
-            refs.extend(('calendar',t) for t,*_ in x['links'] if str(t).startswith('national:'))
+            refs = defaultdict(set)
+            periods = [(a,b) for a,b,c,*_ in x['periods'] if c not in ('EXCLUDED','YOUTH')]
+            if not periods:
+                continue
+            missing = set((kind,mid) for kind,mid,_ in x['missing_minutes'])
+            for day,domain,mid,*_ in x['included']+x['unattributed']:
+                if (domain,mid) in missing:
+                    refs['minutes',str(mid)].add((day,plus(day,1)))
+            for day,mid,t in x['possible']+x.get('explore',[]):
+                refs['lineup',str(mid)].add((day,plus(day,1)))
+            for t,a,b,*_ in x['links']:
+                if str(t).startswith('national:'):
+                    for lo,hi in periods:
+                        if lo<b and hi>a:
+                            refs['calendar',t].add((max(lo,a),min(hi,b)))
+            for r in (careers or {}).get(p,[]):
+                for lo,hi in periods:
+                    if lo<=r['hi'] and hi>r['lo']:
+                        refs['calendar','career:'+r['team']].add((max(lo,r['lo']),min(hi,plus(r['hi'],1))))
             if x['unattributed'] or x['status']=='PENDING':
-                refs.append(('management',p))
-            if not x['observed'] and x['status']!='EXCLUDED':
-                refs.append(('history',p))
-            for kind,ident in set(refs):
-                tasks[kind,str(ident)].append([key,p,rank,x['priority']])
+                refs['management',p].update(periods)
+            if not x['observed'] or not x['links'] or x['unattributed']:
+                refs['history',p].update(periods)
+            for task,windows in refs.items():
+                tasks[task].append([key,p,rank,x['priority'],sorted(map(list,windows)),x.get('dependency')])
+    for r in records:
+        if r['follow'] and r['day'] and r['reason'] in ('MISSING_ROSTER','NO_DATED_LINK'):
+            tasks[tuple(r['follow'])].append(['unmapped',r['player_id'],99,0,
+                [[r['day'],plus(r['day'],1)]],r['evidence']])
     main, explore = [], []
     for key,req in tasks.items():
         item = [sum(x[3] for x in req),len(req),list(key),sorted(req)]
@@ -149,6 +274,51 @@ def schedule(views):
     for i,item in enumerate(explore):
         main.insert(min(i*5+4,len(main)),item)
     return main
+
+
+def settle(history,queue,output,dated,base):
+    pending = {kind+':'+key:requests for _,_,(kind,key),requests in queue}
+    legacy = {x[1][2] for _,x in base['missing'] if x[0] in ('CALLUP_OR_COMPLETE_SHEET','POSITIVE_PARTICIPATION_MINUTES')}
+    parsed,observed = defaultdict(list),defaultdict(list)
+    for r in output['panels']+output['fixtures']+output['clubs']:
+        parsed[r['url']].append([r.get('match'),r.get('status'),r.get('sha256')])
+    for r in output['observations']:
+        observed[r['match']].append(r)
+    counts = Counter()
+    for name,t in history['tasks'].items():
+        key = t['key']
+        t['outside_legacy'] = key not in legacy
+        t['reopen'] = 'DEPENDENCY_OR_SOURCE_CHANGE'
+        t['next'] = len(pending.get(name,[]))
+        t['parsed'] = [a for url,*_ in t['routes'] for a in parsed[url]]
+        t['targets_observed'] = [[r['player'],r['outcome'],r['sha256']] for r in observed[key]
+                               if r.get('player') in {x[1] for x in t['targets']}]
+        if t['kind'] in ('management','history'):
+            info = history['profile_records'].get(key,{})
+            t['profile'] = [info.get('status'),info.get('sha256'),[s for s in dated['spells'] if str(s[1])==key]]
+            if key in dated['covered']:
+                t['state'] = 'PARTIAL' if name in pending and t['kind']=='management' else 'PROFILE_READ'
+            elif info.get('status')=='RETRY':
+                t['state'] = 'RETRY'
+            elif key in history.get('profile_deferred',[]):
+                t['state'] = 'DEFERRED'
+            else:
+                t['state'] = info.get('status') or 'NO_SOURCE'
+        elif any('CONFLICT' in x[1] for x in t['targets_observed']):
+            t['state'] = 'CONFLICT'
+        elif any(x[2]=='BUDGET_EXHAUSTED' for x in t['routes']):
+            t['state'] = 'DEFERRED'
+        elif any(x[2]=='RETRY' for x in t['routes']):
+            t['state'] = 'RETRY'
+        elif t['routes']:
+            t['state'] = 'PARTIAL' if any(x[3] for x in t['routes']) else 'NO_BODY'
+        if name not in pending and not key.startswith('catalogue:') and t['kind']!='calendar':
+            t['state'] = 'CLOSED_OR_REPROJECTED'
+        if t['state'] in ('DEFERRED','RETRY'):
+            t['reopen'] = 'BUDGET_OR_RETRY_WINDOW'
+        counts[t['state']] += 1
+    return dict(outcomes=dict(counts),pending=len(pending),new=len(pending.keys()-history['tasks'].keys()),
+                runnable=counts['DEFERRED']+counts['RETRY'])
 
 
 def packages(items,limit=2500):
@@ -176,6 +346,20 @@ def previous_delivery(root,handoff):
     return checks
 
 
+def replay_checkpoint(path):
+    args = read(path)
+    with closing(sqlite3.connect(Path(args['candidate']).as_uri()+'?mode=ro',uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        prev = resume(db,'views')
+        cold,totals,_ = views(db,args['matrix'],args['registrations'],{},args['snapshots'],args['careers'])
+        warm,again,changed = views(db,args['matrix'],args['registrations'],prev,args['snapshots'],args['careers'])
+        require(not changed and digest(cold)==digest(warm)==digest(prev) and totals==again,'REOPEN_VIEW')
+        require(digest(schedule(cold,args['careers'],args['records']))==digest(resume(db,'queue')),'REOPEN_QUEUE')
+        require(digest(resume(db,'parse-v4'))==args['cache'] and
+                digest(resume(db,'http'))==args['ledger'],'REOPEN_STATE')
+        compare_frozen(args['snapshots'],cold)
+
+
 def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
     run = os.environ['GITHUB_RUN_ID']
     checked = previous_delivery(root,handoff)
@@ -193,15 +377,15 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
     zones = sources.get('national',{}).get('venue_zones',{})
     refs = dict(prior.get('reviewed_sources',{}))
     refs.update(handoff['latest_delivery'].get('reviewed_sources',{}).get('by_url',{}))
-    frozen = snapshot(store,handoff,work)
+    frozen,snapshots = snapshot(store,handoff,work)
     receipt('workload-restore',snapshots=len(frozen),bodies=len(archive[0]))
     with closing(sqlite3.connect(candidate)) as db, db:
         db.row_factory = sqlite3.Row
         db.execute('PRAGMA foreign_keys=ON')
-        db.execute('BEGIN IMMEDIATE')
+        # Read-only acquisition planning precedes the write transaction.
         db.execute('CREATE TABLE IF NOT EXISTS historical_workload_state(name TEXT PRIMARY KEY,checksum TEXT,value TEXT)')
         base = resume(db,'baseline') or baseline(handoff)
-        cache = resume(db,'parse-v1')
+        cache = resume(db,'parse-v4')
         previous = resume(db,'views')
         before = formal(db)
         club_before = club_formal(db)
@@ -220,15 +404,21 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
         from .collect import profiles,venue_map
         dated = profiles(db)
         zones = {**venue_map(),**zones}
-        history = collect(db,base,resume(db,'http'),refs,archive,work,prior,
-                          resume(db,'queue') or schedule(views(db,matrix,registrations,{})[0]),dated['careers'],previous)
+        audit = read(root/'historical-workload-origin.json')
+        origin = {domain:dict(facts=[r for b in audit for r in b['delta'][domain]['facts']])
+                  for domain in ('club','national')}
+        current,_,_ = views(db,matrix,registrations+dated['spells'],{},snapshots,dated['careers'])
+        start = destinations(db,current,origin,current)
+        tasks = schedule(current,dated['careers'],start['records'])
+        old_http = resume(db,'http')
+        history = collect(db,base,old_http,refs,archive,work,prior,tasks,dated['careers'],current,matrix)
         from .collect import acquire_histories
         history['career_batch'] = acquire_histories(db,store,work,read(root/'historical-source-inputs.json'),
-                                                    previous,prior,history,dated['covered'])
+                                                    current,prior,history,dated['covered'])
         if history['career_batch']['found']:
             dated = profiles(db)
         registrations.extend(dated['spells'])
-        persist(db,'http',history)
+        db.execute('BEGIN IMMEDIATE')
         receipt('workload-acquired',calls=history['calls'],bytes=history['bytes'],waiting=history['waiting'])
         output = replay(db,base,refs,archive,hints,zones,cache,dated['careers'])
         after = formal(db)
@@ -240,36 +430,58 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
             diff[key] = diff[key]+club_diff[key]
         receipt('workload-evidence',matches=len(diff['matches']),facts=len(diff['facts']),parsed=len(cache))
         groups = samples(base,output,db)
-        view,totals,dirty = views(db,matrix,registrations,previous)
-        require(len(view)==len(matrix['units']) and all(k in view for k in frozen),'SCOPE')
-        queue = schedule(view)
+        view,totals,dirty = views(db,matrix,registrations,previous,snapshots,dated['careers'])
+        require(len(view)==len(matrix['units']) and all(k in view for k in snapshots),'SCOPE')
+        checks = compare_frozen(snapshots,view)
+        routing = destinations(db,view,diff['domains'],previous)
+        flows = destinations(db,view,origin,current)
+        pending = flows['records']+routing['records']
+        queue = schedule(view,dated['careers'],pending)
+        outcome = settle(history,queue,output,dated,base)
+        persist(db,'http',history)
         persist(db,'baseline',base)
-        persist(db,'parse-v1',cache)
+        persist(db,'parse-v4',cache)
         persist(db,'views',view)
         persist(db,'partial',output)
         persist(db,'queue',queue)
-        replay(db,base,refs,archive,hints,zones,resume(db,'parse-v1'),dated['careers'])
+        replay(db,base,refs,archive,hints,zones,resume(db,'parse-v4'),dated['careers'])
         require(formal(db)==after and club_formal(db)==club_after,'REPLAY_DRIFT')
-        again,check,changed = views(db,matrix,registrations,resume(db,'views'))
+        again,check,changed = views(db,matrix,registrations,resume(db,'views'),snapshots,dated['careers'])
         require(not changed and totals==check and digest(view)==digest(again) and
-                digest(schedule(again))==digest(queue),'CHECKPOINT_DRIFT')
+                digest(schedule(again,dated["careers"],pending))==digest(queue),'CHECKPOINT_DRIFT')
         require(not db.execute('PRAGMA foreign_key_check').fetchone(),'FOREIGN_KEY')
         schema = {t:[x[1] for x in db.execute('PRAGMA table_info('+t+')')] for t in
             ('squad_observations','validation_roster_membership','player_match_minutes','verified_identity_links','matches')}
+    import subprocess,sys
+    from ops.cloud.historical_batch import recount
+    for row in matrix['units']:
+        key = str(row['club_id'])+':'+row['unit']
+        if not row['data_accepted']:
+            if not recount(candidate,row):
+                row.update(canonical_matches=0,canonical_player_rows=0,numeric_minutes=0,unknown_minutes=0,
+                           club_minutes=0,club_competition_coverage=[],canonical_national_matches=0,
+                           canonical_national_player_rows=0,national_numeric_minutes=0)
+            row['working'] = totals[key]
+            require(row['club_minutes']==totals[key]['knownClub'],'MATRIX_WORKLOAD')
+    matrix['candidate'] = str(candidate.relative_to(ROOT))
+    state = work/'restart-input.json'
+    write(state,dict(candidate=str(candidate),matrix=matrix,registrations=registrations,snapshots=snapshots,
+                     careers=dated['careers'],records=pending,cache=digest(cache),ledger=digest(history)))
+    subprocess.run([sys.executable,'-B','-m','ops.cloud.historical_workload.engine',str(state)],check=True,cwd=ROOT)
     current = sha(candidate)
     prefix = 'historical-workload-'
     report = dict(mode='AUTONOMOUS',pipeline='historical_workload',modules=modules,
-        status='VERIFIED_INCREMENT' if current!=initial else 'REPLAY_VERIFIED',source_ready=handoff['source_ready'],
+        status='VERIFIED_INCREMENT' if diff['facts'] or diff['matches'] else 'REPLAY_VERIFIED',source_ready=handoff['source_ready'],
         accepted=len(frozen),phase='WORKLOAD',source_requests=history['calls'],waiting=history['waiting'],holds=history['holds'],ordinary_export='NOT_RUN',
         run='https://github.com/Strange-Noah/Futograma-data/actions/runs/'+run,input_sha256=initial,
         output_sha256=current,parent=parent,audit_followup=dict(rounds=0),batches=[],
         counts=dict(matches=len(diff['matches']),appearances=sum(x[0]=='ADD' for x in diff['facts']),
                     filled=sum(x[0]=='FILL' for x in diff['facts']),minutes=diff['minutes'],
                     parsed=len(cache),dirty=len(dirty),queue=len(queue)),
-        totals=totals,samples={k:len(v) for k,v in groups.items()},snapshot_check=frozen,
+        totals=totals,dispatch=outcome,origin=flows['breakdown'],net=routing['net'],business_changes=len(routing['changes']),samples={k:len(v) for k,v in groups.items()},snapshot_check=frozen,
         reasons={k:dict(Counter(x.get('status') or x.get('outcome') for x in v)) for k,v in output.items()},
         directory_batch=history.get('calendar_batch'),career_batch=history["career_batch"],profile_spells=len(dated['spells']),profile_sources=dated['captures'],replay='PASS',resume='PASS',schema=schema,folder=prefix)
-    files = dict(spells=dated,acquisition=history,delta=diff,regression=groups,fixtures=output['fixtures'],panels=output['panels'],
+    files = dict(destinations=routing,origin_flow=flows,frozen=checks,spells=dated,acquisition=history,delta=diff,regression=groups,fixtures=output['fixtures'],panels=output['panels'],
                  examples={k:list(v.values())[:2] for k,v in view.items()},dirty=dirty,queue=queue)
     for k,v in view.items():
         files[k.replace(':','-').replace('/','_')] = v
@@ -280,3 +492,8 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
                              prefix=prefix,baseline=base['database'],modules=modules)
     receipt('workload-verified',**report['counts'])
     return report,candidate,{prefix+k+'.json':v for k,v in files.items()}
+
+
+if __name__=='__main__':
+    import sys
+    replay_checkpoint(Path(sys.argv[1]))

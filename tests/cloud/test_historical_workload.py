@@ -182,3 +182,84 @@ class Workload(unittest.TestCase):
         self.assertIsNone(competition_alias(dict(info,fields=['competition_key','score']),event))
         self.assertIsNone(competition_alias(info,dict(event,competition='OFFICIAL_COMPETITION:AFCON')))
         self.assertIsNone(competition_alias(dict(info,incoming_keys=['B','A']),event))
+
+
+class LiveRegression(unittest.TestCase):
+    def setUp(self):
+        self.db = db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+        CREATE TABLE players(player_id,display_name);
+        CREATE TABLE matches(match_id,local_date);
+        CREATE TABLE player_match_minutes(match_id,player_id,club_id,minutes,participation_status);
+        CREATE TABLE squad_observations(match_id,club_id,player_id);
+        CREATE TABLE international_appearances(match_id,player_id,represented_team_key,participation_status,minutes);
+        CREATE TABLE international_matches(match_id,madrid_date,home_team_key,away_team_key,duration_minutes);
+        CREATE TABLE football_teams(team_key,display_name,team_type,level);
+        CREATE TABLE international_acquisition_queue(match_id,url,provider);
+        CREATE TABLE international_match_provider_ids(match_id,evidence_id,provider);
+        CREATE TABLE persistent_source_evidence(evidence_id,source_url);
+        INSERT INTO football_teams VALUES ('national:a','A','NATIONAL','SENIOR'),('national:b','B','NATIONAL','SENIOR');
+        INSERT INTO international_matches VALUES ('n','2024-09-02','national:a','national:b',90),
+          ('other','2024-09-02','national:a','national:b',90),('early','2024-07-02','national:a','national:b',90);
+        INSERT INTO international_acquisition_queue VALUES
+          ('n','https://www.skysports.com/football/a-v-b/teams/123456','Sky'),
+          ('other','https://www.skysports.com/football/a-v-b/teams/123457','Sky');
+        """)
+        self.matrix = dict(units=[dict(club_id=2,unit='2024/25-H1',source_ready=True,data_accepted=True)])
+        self.unit = '2:2024/25-H1'
+        self.target = [7,'national:a','n','2024-09-02']
+
+    def test_frozen(self):
+        import inspect
+        from ops.cloud.historical_workload.view import views
+        f = dict(players=[dict(player_id=7,display_name='X')],management=[],eligibility=[],
+                 club_fixtures=[dict(match_id='c',local_date='2024-09-01')],
+                 club_appearances=[dict(match_id='c',player_id=7,club_id=2,minutes=61,participation_status='STARTER')],
+                 national_fixtures=[],national_appearances=[])
+        frozen = {self.unit:dict(facts=f,frozen_roster=dict(player_ids=[7,8]),events=[])}
+        def run():
+            kwargs = dict(frozen=frozen) if 'frozen' in inspect.signature(views).parameters else {}
+            return views(self.db,self.matrix,[],{},**kwargs)[0][self.unit]
+        self.assertEqual(set(run()),{'7','8'})
+        self.db.executescript("""INSERT INTO matches VALUES ('c','2024-09-01'),('d','2024-09-08');
+          INSERT INTO player_match_minutes VALUES ('c',7,2,61,'STARTER'),('d',7,2,13,'SUBSTITUTE_USED');""")
+        self.assertEqual(run()['7']['knownClub'],74)
+        self.assertEqual(run()['7']['Club'],0)
+
+    def test_single_day(self):
+        from ops.cloud.historical_workload.view import views
+        self.db.execute("INSERT INTO international_appearances VALUES ('n',7,'national:a','STARTER',NULL)")
+        v = views(self.db,self.matrix,[[2,7,'2024-07-01','2025-01-01','r']],{})[0]
+        self.assertNotIn('early',[x[1] for x in v[self.unit]['7']['possible']])
+
+    def test_null_minutes(self):
+        self.db.execute("INSERT INTO international_appearances VALUES ('n',7,'national:a','STARTER',NULL)")
+        a = dict(sky=[],missing=[[self.unit,['POSITIVE_PARTICIPATION_MINUTES',self.target]]],held=[])
+        out = dict(panels=[],observations=[],fixtures=[],clubs=[])
+        x = samples(a,out,self.db)['positive'][0]
+        self.assertNotEqual(x['reason'],'FACT')
+        self.assertTrue(x['found'])
+        self.assertFalse(x['resolved'])
+
+    def test_live(self):
+        from unittest.mock import patch,MagicMock
+        from pathlib import Path
+        import time
+        from ops.cloud.historical_workload import collect as mod
+        url = 'https://www.skysports.com/football/a-v-b/teams/123456'
+        task = [1,1,['lineup','n'],[[self.unit,'7',1,1]]]
+        for old in ([],[[self.unit,['CALLUP_OR_COMPLETE_SHEET',self.target]]]):
+            for cached in (False,True):
+                service = MagicMock(bytes=0,deadline=time.monotonic()+50)
+                service.client.calls,service.client.budget = 0,3
+                service.max_bytes = 10000
+                service.acquire.return_value.outcome = 'NOT_FOUND'
+                stock = ({'t':Path('body')},{'t':[url]}) if cached else ({},{})
+                with patch.object(mod,'HistoricalService',return_value=service),patch.object(mod,'EvidenceStore'),patch.object(mod,'sha',return_value='t'):
+                    result = mod.collect(self.db,dict(missing=old,directories=[]),{},{},stock,Path('.'),{},
+                                         [task,task],{},{})
+                self.assertEqual(service.acquire.call_count,0 if cached else 1)
+                if not cached:
+                    self.assertEqual(service.acquire.call_args.args[0].target_url,url)
