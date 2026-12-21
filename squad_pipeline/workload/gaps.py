@@ -9,6 +9,7 @@ from .scope import opportunities, PLAYED, ABSENT
 from .membership import managed
 
 DDL="""
+CREATE TABLE IF NOT EXISTS wl_management_review(mid TEXT,pid INTEGER,day TEXT,stamp TEXT,classification TEXT,proof TEXT,PRIMARY KEY(mid,pid,stamp));
 CREATE TABLE IF NOT EXISTS wl_retry(id TEXT PRIMARY KEY,last_try TEXT,next_try TEXT,attempts INTEGER,dependency TEXT);
 CREATE TABLE IF NOT EXISTS wl_transition(id TEXT,stamp TEXT,state TEXT,proof TEXT, PRIMARY KEY(id,stamp,state,proof));
 CREATE TABLE IF NOT EXISTS wl_binding(claim TEXT PRIMARY KEY,domain TEXT,mid TEXT,source TEXT,native TEXT);
@@ -103,6 +104,22 @@ def reconcile(db,scope,before):
                 resolved=rel=="outside" or field=="management" and rel=="managed"
         if resolved:
             db.execute("UPDATE wl_gap SET state='CLOSED',last_seen=? WHERE id=?",(scope.stamp,gid))
+    # Merge only equivalent open tasks. A conflict or rejected revision is independent.
+    for uid,raw,kind,why,stamp,count in db.execute("""SELECT id,subject,kind,reason,first_seen,attempts
+        FROM wl_gap WHERE kind IN ('player','minutes') AND state='OPEN'""").fetchall():
+        if kind=="player" and why!="unconfirmed_bench":
+            continue
+        m,t,p=json.loads(raw)
+        target=key("field",["CLUB" if type(t)==int else "NATIONAL",m,t,p,
+                            "minutes" if kind=="minutes" else "participation"])
+        if target not in wanted:
+            continue
+        db.execute("INSERT OR IGNORE INTO wl_merge VALUES(?,?,?)",(uid,target,scope.stamp))
+        db.execute("UPDATE wl_gap SET first_seen=min(first_seen,?),attempts=max(attempts,?) WHERE id=?",(stamp,count,target))
+        db.execute("INSERT OR IGNORE INTO wl_gap_source SELECT ?,url,proof FROM wl_gap_source WHERE id=?",(target,uid))
+        db.execute("INSERT OR IGNORE INTO wl_retry SELECT ?,last_try,next_try,attempts,dependency FROM wl_retry WHERE id=?",(target,uid))
+        db.execute("UPDATE wl_gap SET state='CLOSED',last_seen=? WHERE id=?",(scope.stamp,uid))
+        db.execute("INSERT OR IGNORE INTO wl_transition VALUES(?,?,?,?)",(uid,scope.stamp,"MERGED",target))
     for uid,state,dep in db.execute("SELECT id,state,dependency FROM wl_gap"):
         if before.get(uid)!=state:
             db.execute("INSERT OR IGNORE INTO wl_transition VALUES(?,?,?,?)",(uid,scope.stamp,state,dep))
@@ -154,9 +171,10 @@ def claim_due(db,scope):
         if mid is not None:
             mids.add(str(mid))
             urls.update(by_mid[mid])
-        if pid and (not urls or typ=="management"):
+        if pid and (not urls or typ=="management" or typ=="field" and field in ("management","participation","minutes")):
             for native, in db.execute("SELECT provider_player_id FROM verified_identity_links WHERE player_id=? AND provider='FotMob'",(pid,)):
                 urls.add("https://www.fotmob.com/players/"+str(native))
+        urls.update(u for u, in db.execute("SELECT url FROM wl_gap_source WHERE id=?",(r["id"],)))
         for url in sorted(urls-blocked-{None}):
             if urlsplit(url).scheme!="https":
                 continue

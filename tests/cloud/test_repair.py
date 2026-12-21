@@ -111,6 +111,67 @@ class Repair(unittest.TestCase):
         self.assertEqual(len(claim_due(db,self.s)[1]),1)
 
 
+    def test_old_side_late_profile_and_same_day_retry(self):
+        import hashlib
+        from squad_pipeline.workload.update import run
+        db=self.db
+        db.executescript("""
+        CREATE TABLE clubs(club_id,name,club_key);
+        INSERT INTO clubs VALUES(9825,'Arsenal','arsenal');
+        CREATE TABLE players(player_id,display_name,identity_status);
+        INSERT INTO players VALUES(8,'Test Player','SOURCE_NATIVE_ONLY');
+        CREATE TABLE roster_cohort_current(club_id,player_id);
+        CREATE TABLE squad_observations(club_id,match_id,player_id,source_name,shirt_number);
+        CREATE TABLE verified_name_aliases(player_id,source_name);
+        CREATE TABLE verified_identity_links(provider,provider_player_id,player_id);
+        INSERT INTO verified_identity_links VALUES('FotMob','8',8);
+        CREATE TABLE validation_player_aliases(provider_key,player_id);
+        CREATE TABLE canonical_entity_aliases(kind,alias,entity_id,provider);
+        CREATE TABLE canonical_fixtures(match_id,domain,home_key,away_key,competition_key,edition,stage);
+        INSERT INTO canonical_fixtures VALUES('m','CLUB','club:9825','other','47',NULL,NULL);
+        CREATE TABLE canonical_field_values(match_id,field,value_json,state);
+        CREATE TABLE canonical_fixture_sources(domain,provider,provider_match_id,match_id,evidence_json,PRIMARY KEY(domain,provider,provider_match_id));
+        INSERT INTO canonical_fixture_sources VALUES('CLUB','FotMob','12','m','{}');
+        CREATE TABLE periods(period_id,start_date,end_exclusive);
+        INSERT INTO periods VALUES('h','2026-07-01','2027-01-01');
+        CREATE TABLE matches(match_id,home_id,away_id,kickoff,local_date,match_state,competition_id,metadata_json,result);
+        INSERT INTO matches VALUES('m',9825,NULL,'2026-10-01T14:00:00Z','2026-10-01','COMPLETED','47','{"away_team":"Other"}','2-1');
+        CREATE TABLE player_match_minutes(club_id,match_id,player_id,minutes,minutes_status,x,y,
+             participation_status,reported_minutes,derived_minutes,method,evidence_json,revision,PRIMARY KEY(club_id,match_id,player_id));
+        INSERT INTO player_match_minutes VALUES(9825,'m',7,60,'RESOLVED',1,NULL,'STARTER',60,NULL,'reported','{}',1);
+        CREATE TABLE international_matches(match_id,madrid_date,home_team_key,away_team_key);
+        CREATE TABLE international_appearances(match_id,player_id,represented_team_key,participation_status,minutes);
+        CREATE TABLE international_match_provider_ids(match_id,provider,provider_match_id);
+        CREATE TABLE football_team_provider_ids(team_key,provider,provider_team_id);
+        CREATE TABLE match_retry_queue(state,canonical_match_id,url);
+        CREATE TABLE international_acquisition_queue(state,match_id,url);
+        INSERT INTO club_management_events VALUES('e',9825,8,'FIRST_TEAM','2026-08-01',NULL,'2026-08-01','VERIFIED','DAY','[]','test');
+        """)
+        clock=lambda:self.s.until
+        run(self.s,db,[],clock)
+        gid=db.execute("SELECT id FROM wl_gap WHERE reason='participation'").fetchone()[0]
+        url="https://www.fotmob.com/players/8"
+        self.assertIn(url,claim_due(db,self.s)[1])
+        match=dict(teamId=9825,opponentTeamId=2,isHomeTeam=True,playedInMatch=True,minutesPlayed=23,
+            started=False,teamName="Arsenal",opponentTeamName="Other",homeScore=2,awayScore=1,id=12,
+            leagueId=47,leagueName="Premier League",matchDate=dict(utcTime="2026-10-01T14:00:00Z"))
+        player=dict(id=8,name="Test Player",recentMatches=[match],transfers=[
+             dict(id=1,fromTeamId=9825,toTeamId=9,transferType="Loan",date="2027-01-01")])
+        raw=('<script id="__NEXT_DATA__">'+dump(dict(props=dict(pageProps=player)))+'</script>').encode()
+        self.s.until+=timedelta(days=1)
+        stream=[(dict(url=url,sha256=hashlib.sha256(raw).hexdigest(),acquired_at=self.s.stamp),raw)]
+        self.s.run="next"
+        result=run(self.s,db,stream,clock)
+        self.assertEqual(list(result["delta"]["added"].values()),[["SUBSTITUTE_USED",23]],result["failures"])
+        self.assertIn(gid,result["gaps"]["closed"])
+        self.assertEqual(result["changes"]["membership"],1)
+        self.assertEqual(run(self.s,db,[],clock),result)
+        self.s.run="again"
+        repeated=run(self.s,db,stream,clock)
+        self.assertEqual(repeated["delta"],dict(added={},revised={},disappeared=[]))
+        self.assertEqual(db.execute("SELECT count(*) FROM player_match_minutes").fetchone()[0],2)
+
+
 class PlanAndDispatch(unittest.TestCase):
     def setUp(self):
         from squad_pipeline.workload.plans import INSTRUCTION,REPO,WORKFLOW,TASK

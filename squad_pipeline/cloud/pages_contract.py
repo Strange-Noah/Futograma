@@ -130,8 +130,12 @@ def validate(data, manifest):
                         row['management_relation'] == 'REPRESENTATIVE_APPEARANCE_DOES_NOT_CHANGE_CLUB_MANAGEMENT',
                         'national relation')
             kickoff = datetime.fromisoformat(row['kickoff_utc'])
+            local=kickoff.astimezone(ZoneInfo('Europe/Madrid')).date().isoformat()
+            if kind=='CLUB' and 'workload' in data:
+                from ..workload.scope import match_day
+                local=match_day(row['kickoff_utc'],cid)
             require(kickoff.tzinfo is not None and kickoff == datetime.fromisoformat(meta['fields']['kickoff']['value'])
-                    and kickoff.astimezone(ZoneInfo('Europe/Madrid')).date().isoformat() == row['date'], 'Madrid date')
+                    and local == row['date'], 'applicable date')
             require(row['match_status'] in ('COMPLETED','FINISHED') and
                     row['score_state'] in ('VERIFIED','UNKNOWN','RETAINED_ACCEPTED'), 'fixture status')
             for k in ('home_score','away_score','duration_minutes','match_status'):
@@ -146,7 +150,7 @@ def validate(data, manifest):
                 entry = daily[pid, group, row['date']]
                 entry[0] += int(row['minutes'] or 0)
                 entry[1] += int(row['minutes'] is None)
-    # Inclusive Madrid calendar windows. Preserve missing observations separately from confirmed zeros.
+    # Inclusive applicable calendar windows. Preserve missing observations separately from confirmed zeros.
     windows = []
     end = date.fromisoformat(data['as_of'])
     for pid, group in sorted({k[:2] for k in daily}):

@@ -253,6 +253,26 @@ def run(scope, db, evidence, clock):
         except (ValueError,TypeError,KeyError) as exc:
             gap("fixture",[f["provider"],f["native"]],str(exc),f["claim"])
     db.commit()
+    from .membership import classify
+    reviews={}
+    def review(mid,pid,day):
+        if (mid,pid) in reviews:
+            return reviews[mid,pid]
+        result,proof=classify(db,pid,day)
+        reviews[mid,pid]=result
+        db.execute("INSERT OR REPLACE INTO wl_management_review VALUES(?,?,?,?,?,?)",
+                   (mid,pid,day,scope.stamp,result,dump(proof)))
+        if result in {"resolved","outside"}:
+            db.execute("UPDATE wl_gap SET state='CLOSED',last_seen=? WHERE id=? AND state='OPEN'",
+                       (scope.stamp,key("management",[mid,pid])))
+        else:
+            gap("management",[mid,pid],"match_day",[day,result,proof])
+        return result
+    for raw, in db.execute("SELECT subject FROM wl_gap WHERE kind='management' AND reason='match_day'").fetchall():
+        m,p=json.loads(raw)
+        d=one(db,"SELECT madrid_date FROM international_matches WHERE match_id=?",(m,))
+        if d:
+            review(m,p,d)
     for (domain,mid,day),batch in sorted(batches.items()):
         batch.sort(key=lambda x: (x[0]["provider"]!="FotMob",bool(x[0].get("personal"))))
         anchors=defaultdict(list)
@@ -274,12 +294,8 @@ def run(scope, db, evidence, clock):
                     except ValueError as exc:
                         gap("actor",[mid,team,f["provider"],r["name"],r["shirt"]],str(exc),f["claim"])
                         continue
-                    if domain=="NATIONAL" and not any(p==pid and managed(sp,day) for (c,p),sp in reg.members.items()):
-                        gap("management",[mid,pid],"match_day",f["claim"])
+                    if domain=="NATIONAL" and review(mid,pid,day)!="resolved":
                         continue
-                    if domain=="NATIONAL":
-                        db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=? AND state='OPEN'",
-                                   (key("management",[mid,pid]),))
                     people[pid].append((team,f,r,i))
         for pid,items in people.items():
             team=items[0][0]
@@ -302,6 +318,8 @@ def run(scope, db, evidence, clock):
                 else:
                     db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=? AND state='OPEN'",
                                (key("minutes",[mid,team,pid]),))
+                if not any(r["issues"] for r in rows) and method=="interval":
+                    db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=?",(key("timeline",[mid,team,pid]),))
                 if any(r["issues"] for r in rows):
                     gap("timeline",[mid,team,pid],",".join(sorted({i for r in rows for i in r["issues"]})),claims)
             except (ValueError,sqlite3.IntegrityError) as exc:
@@ -322,7 +340,7 @@ def run(scope, db, evidence, clock):
         closed=sorted(k for k,v in current.items() if v=="CLOSED" and previous.get(k)=="OPEN"),
         reopened=sorted(k for k,v in current.items() if v=="OPEN" and previous.get(k)=="CLOSED"),
         disappeared=sorted(previous.keys()-current.keys()),remaining=sorted(k for k,v in current.items() if v=="OPEN"))
-    result=dict(gaps=transitions,side_scope='canonical+legacy',engine=ENGINE,phase=scope.mode,run=scope.run,parent=scope.parent,
+    result=dict(management=dict(Counter(reviews.values())),gaps=transitions,side_scope='canonical+legacy',engine=ENGINE,phase=scope.mode,run=scope.run,parent=scope.parent,
                 start=scope.start,until=scope.stamp,finished=clock().isoformat(),
                 coverage=matrix,observed=len(touched),profiles=len(profiles),sources=dict(checks),
                 failures=dict(failures),changes=dict(changes),delta=diff)

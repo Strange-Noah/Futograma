@@ -22,7 +22,7 @@ from . import one, dump, key, instant, MADRID
 
 
 def download(store, tag, name, work, checksum=None):
-    if not re.fullmatch("(daily-evidence|club-sources)-[0-9]+",tag):
+    if not re.fullmatch("(daily-evidence-[0-9]+(?:-[0-9]+)?|club-sources-[0-9]+)",tag):
         raise ValueError("asset_tag")
     release=store.api("GET",store.base+"/releases/tags/"+tag)
     matches=[x for x in release["assets"] if x["name"]==name]
@@ -179,7 +179,7 @@ class Evidence:
                     entries=list(directories(raw,provider,cid,when,self.health))
                     if provider=="FotMob":
                         verified=sum(self.health.values())==errors and "allFixtures" in team(raw,cid)["fixtures"]
-                        scan(db,"club",cid,scope,pair[0]["sha256"],entries,verified and bool(entries))
+                        scan(db,"club",cid,scope,pair[0]["sha256"],entries,verified and bool(entries or team(raw,cid)["fixtures"].get("hasNoFixtures") is True))
                     if not entries:
                         raise ValueError("unverified_directory")
                     selected=[m for m in entries if scope.start<=m["date"]<=scope.end and m["catalog_completed"]]

@@ -12,7 +12,7 @@ def reconcile(db):
     db.execute("DELETE FROM wl_link")
     for r in db.execute("SELECT * FROM match_retry_queue WHERE state!='RESOLVED'"):
         links = db.execute("""SELECT DISTINCT f.mid FROM wl_response r JOIN wl_claim c ON r.id=c.response
-                         JOIN wl_fixture f ON f.evidence=c.id WHERE r.url=? AND f.domain='CLUB'""",
+                         JOIN wl_binding f ON f.claim=c.id WHERE r.url=? AND f.domain='CLUB'""",
                            (r["url"],)).fetchall()
         mids={s[0] for s in links}
         if r["canonical_match_id"]:
@@ -110,9 +110,10 @@ def coverage(db, scope):
             consistent=state.startswith("VERIFIED") and linked==set(games) and len(ids)==len(linked)
             reasons=[]
             if not consistent:reasons.append("catalog_"+state.lower())
-            if not pool or not all(pool.values()) or bridge["pending"]:reasons.append("membership")
+            if not any(pool.values()) or any(x[2]=="pending" for x in exceptions):reasons.append("membership")
             if missing or len(counts)!=len(games):reasons.append("club_evidence")
             if any(not proved(s,n) for s,n in rows.values()):reasons.append("field_unknown")
+            if any(n is None for p,d,s,n in nt):reasons.append("national_minutes")
             if not windows or not all(x["complete"] for x in windows.values()):reasons.append("national_window")
             if any(x["conflict"] for x in delta):reasons.append("side_conflict")
             detail=dict(club=cid,bridge=bridge,exceptions=exceptions,side_differences=delta,

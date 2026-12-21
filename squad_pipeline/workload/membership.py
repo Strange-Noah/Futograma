@@ -112,3 +112,27 @@ def ingest_events(db,pid,profile,source,day,clubs):
         if start<stop:
             db.execute("INSERT OR REPLACE INTO wl_national VALUES(?,?,?,?,?)",(pid,str(row["teamId"]),start,stop,source["id"]))
     return changed
+
+
+def classify(db,pid,day):
+    """Classify management separately from identity and retain attribution proof."""
+    from .scope import status_at
+    by_club=defaultdict(list)
+    for row in db.execute("""SELECT * FROM club_management_events WHERE player_id=?
+        AND verification_status='VERIFIED' AND coalesce(effective_from,observed_on)<=?""",(pid,day)):
+        by_club[row["club_id"]].append(row)
+    proof={}
+    included=0
+    for club,events in by_club.items():
+        latest=max(e["effective_from"] or e["observed_on"] for e in events)
+        flags={e["status"] in OUT for e in events if (e["effective_from"] or e["observed_on"])==latest}
+        state=status_at(intervals(events,day,"9999-12-31"),events,day)
+        proof[str(club)]=["conflict" if len(flags)>1 else state,sorted(e["event_id"] for e in events)]
+        included+=int(state=="managed")
+    if included>1 or any(x[0]=="conflict" for x in proof.values()):
+        return "date_conflict",proof
+    if included:
+        return "resolved",proof
+    if proof and all(x[0]=="outside" for x in proof.values()):
+        return "outside",proof
+    return "insufficient",proof

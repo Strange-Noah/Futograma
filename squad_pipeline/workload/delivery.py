@@ -28,8 +28,14 @@ def totals(rows,verified=False):
 def project(db,obj,as_of):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='wl_coverage'").fetchone():
         return
-    from .scope import sides
-    dates={(str(x["mid"]),str(x["club"])):x["day"] for x in sides(db)}
+    from .scope import sides,status_at
+    from .membership import classify
+    index={(str(x["mid"]),str(x["club"])):x for x in sides(db)}
+    dates={k:x["day"] for k,x in index.items() if x["day"]}
+    events={}
+    for e in db.execute("SELECT * FROM club_management_events WHERE verification_status='VERIFIED'"):
+        events.setdefault((e["club_id"],e["player_id"]),[]).append(e)
+    national={}
     obj["workload"]=[]
     links={(str(m),str(p)):url for m,p,url in db.execute("""
         SELECT s.mid,s.pid,min(r.url) FROM wl_support s JOIN wl_claim c ON c.id=s.claim
@@ -53,8 +59,24 @@ def project(db,obj,as_of):
                 pid=member["player_id"]
                 terms=spans.get((cid,int(pid)),[])
                 current=[dict(s,start=max(start,s["start"])) for s in terms if s["end"]>start]
+                for r in obj["records"].get(pid,[]):
+                    d=r.get("date")
+                    if r.get("pending") or not d or not start<=d<=last.isoformat():
+                        continue
+                    if r["match_type"]=="CLUB" and str(r["club_id"])!=str(cid):
+                        continue
+                    state=status_at(terms,events.get((cid,int(pid)),[]),d)
+                    if r["match_type"]=="CLUB":
+                        if not index.get((str(r["match_id"]),str(cid)),{}).get("finished"):
+                            state="pending"
+                    else:
+                        if (pid,d) not in national:
+                            national[pid,d]=classify(db,int(pid),d)[0]
+                        if national[pid,d]=="date_conflict":
+                            state="pending"
+                    r.setdefault("workload_scope",{})[str(cid)]=state
                 rows=[r for r in obj["records"].get(pid,[]) if not r.get("pending")
-                      and r.get("date") and managed(terms,r["date"]) and
+                      and r.get("date") and managed(terms,r["date"]) and r.get("workload_scope",{}).get(str(cid),"managed")=="managed" and
                       (r["match_type"]=="NATIONAL" or str(r["club_id"])==str(cid))]
                 games=[r for r in rows if start<=r["date"]<=last.isoformat()]
                 load=totals(games,report.get("complete",False))

@@ -42,7 +42,7 @@ def validate(plan,intent,app,tree,current,clubs,at):
     tags=set()
     for x in assets:
         tag=x["tag"]
-        if (set(x)!={"tag","sha256"} or not re.fullmatch("(club-sources|daily-evidence)-[0-9]+",tag)
+        if (set(x)!={"tag","sha256"} or not re.fullmatch("(club-sources-[0-9]+|daily-evidence-[0-9]+(?:-[0-9]+)?)",tag)
                 or not re.fullmatch("[0-9a-f]{64}",x["sha256"]) or tag in tags):
             raise ValueError("plan_asset")
         tags.add(tag)

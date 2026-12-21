@@ -55,9 +55,14 @@ def preflight(call,intent,at):
             raise RuntimeError("plan_input")
     for repo in (REPO,PUBLIC):
         p="/repos/"+repo
-        branches=call("GET",p+"/branches?per_page=100")
-        if len(branches)>=100 or any("lock" in x["name"].lower() for x in branches):
-            raise RuntimeError("check_locks")
+        page=1
+        while True:
+            branches=call("GET",p+"/branches?per_page=100&page="+str(page))
+            if any("lock" in x["name"].lower() for x in branches):
+                raise RuntimeError("check_locks")
+            if len(branches)<100:
+                break
+            page+=1
         for state in ("queued","in_progress","waiting","pending","requested"):
             if call("GET",p+"/actions/runs?branch=main&per_page=1&status="+state)["total_count"]:
                 raise RuntimeError("busy")
