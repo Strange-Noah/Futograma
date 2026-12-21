@@ -90,3 +90,19 @@ class Workload(unittest.TestCase):
         panel = dict(teams=['Alpha','Beta'], start='2025-04-06T16:00:00Z')
         with self.assertRaisesRegex(ValueError,'MOVED'):
             sky_rows(None,panel,ctx,'','',{}, {}, [])
+
+    def test_spells(self):
+        from ops.cloud.historical_workload.collect import periods
+        base = dict(teamId=5,participantId=42,teamGender='male',startDate='2024-01-01',
+                    endDate='2026-01-01',hasUncertainData=False)
+        loan = dict(base,teamId=6,startDate='2024-03-01',endDate='2024-07-01',isLoan=True)
+        data = dict(id=42,gender='male',careerHistory={'careerItems':{'senior':{'teamEntries':[base,loan]}}})
+        self.assertEqual(periods(data,'42','2026-06-01',{5,6}),
+                [[5,'2024-01-02','2024-03-01','FIRST_TEAM'],[6,'2024-03-02','2024-07-01','LOAN_IN']])
+        self.assertEqual(periods(data,'43','2026-06-01',{5,6}),[])
+
+    def test_responsive(self):
+        from ops.cloud.historical_workload.facts import eleven
+        side = b'<h3>1 Alpha</h3><h4>Goals:</h4><h4>Starting lineup:</h4><tr><td><a href="/players/an-example-5/">An Example</a></td></tr>'
+        markup = side+b'<h3>0 Beta</h3>'
+        self.assertEqual(eleven(markup+markup)['teams']['Alpha']['Starting lineup'],[['An Example',[['An Example','an-example-5']]]])

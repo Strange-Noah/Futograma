@@ -269,7 +269,8 @@ def match_evidence(db,row,proof):
     stamp = cf.instant(g['matchTimeUTCDate'])
     require(g.get('finished') and header['status']['finished'] and g.get('gender') in (None,'male')
             and stamp==cf.instant(header['status']['utcTime']), 'RESULT_REVIEW')
-    require(row['directories'] and row['day']==g['matchTimeUTCDate'][:10],'EDITION_REVIEW')
+    require(row['day']==g['matchTimeUTCDate'][:10] and not g.get('homeTeamIsNationalTeam')
+            and not g.get('awayTeamIsNationalTeam'),'EDITION_REVIEW')
     teams = []
     for i,side in enumerate(('homeTeam','awayTeam')):
         t = g[side]
@@ -348,11 +349,17 @@ def eleven(raw):
     label = None
     teams = defaultdict(lambda:defaultdict(list))
     headings = []
-    for title,body in zip(segments[1::2],segments[2::2]):
+    pairs = list(zip(segments[1::2],segments[2::2]))
+    # Responsive markup repeats the two columns. Read the labelled mobile sections once.
+    markers = [i for i,(t,_) in enumerate(pairs) if re.fullmatch(r'\d+\s+.+',nt.flatten(t))]
+    if len(markers)>=4:
+        pairs = pairs[markers[-2]:]
+    for title,body in pairs:
         name = nt.flatten(title).rstrip(':')
         headings.append(name)
         if name not in ('Starting lineup','Substitutions','Cards','On the bench'):
-            label = name
+            if name not in ('Goals','Comments','Penalties','Penalty shoot-out'):
+                label = re.sub(r'^\d+\s+','',name)
             continue
         for r in re.findall(rb'(?is)<tr\b[^>]*>(.*?)</tr>',body):
             entries = []
@@ -467,7 +474,7 @@ def replay(db, baseline, refs, index, hints, zones, cache):
                    expected_competition=item.get('competition'), units=result.get('units') or [item['unit']], sha256=token)
         clubs.append(row)
         try:
-            data = parse('club2', token or '', lambda raw: club_detail(raw, item['url'].split('/')[-1]))
+            data = parse('club3', token or '', lambda raw: club_detail(raw, item['url'].split('/')[-1]))
             row.update(data, status='OBSERVED' if data['players'] else 'NO_LINEUP')
         except (ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
             row['status'] = str(exc)[:100]
@@ -492,7 +499,7 @@ def replay(db, baseline, refs, index, hints, zones, cache):
     for row in fixtures:
         if row.get('sha256') and row['sha256'] in paths:
             try:
-                data = parse('eleven',row['sha256'],eleven)
+                data = parse('eleven2',row['sha256'],eleven)
                 appearances(db,row,data,names,affiliation,observations)
             except (ValueError,KeyError,TypeError,AttributeError,IndexError) as exc:
                 row['panel_review'] = str(exc)[:100]

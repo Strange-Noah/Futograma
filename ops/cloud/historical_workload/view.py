@@ -109,13 +109,13 @@ def views(db, matrix, registrations, previous):
             events[r['player_id']].append([r['club_id'],start,end,r['status'],r['event_id']])
         elif start:
             leads[r['club_id'],r['player_id']].append([start,end,'management',r['event_id']])
-    for c,p,start,end,token in registrations:
-        events[p].append([c,start,end,'FIRST_TEAM',token])
+    for c,p,start,end,token,*kind in registrations:
+        events[p].append([c,start,end,kind[0] if kind else 'FIRST_TEAM',token])
     for r in rows(db,'player_eligibility'):
         elig[r['club_id'],r['player_id']].append(r)
     for table in ('validation_roster_membership','player_affiliations','roster_verification_dossiers'):
         for r in rows(db,table):
-            day = r.get('start_date') or r.get('effective_from') or r.get('observed_at') or r.get('verified_as_of') or r.get('observed_on')
+            day = r.get('start_date') or r.get('effective_from') or r.get('observed_at') or r.get('verified_as_of') or r.get('observed_on') or r.get('first_seen')
             if day and r.get('player_id') is not None:
                 leads[r.get('club_id'),r['player_id']].append([day[:10],r.get('end_exclusive') or r.get('end_date'),table,digest(r)])
     club, national, seen, teams, fixtures = (defaultdict(list) for _ in range(5))

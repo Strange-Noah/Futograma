@@ -191,6 +191,10 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
                 registrations.append([int(ev['official_clubs'][0]),int(pid),ev['effective_from'],
                                       ev['end_exclusive'],ev['source_sha256']])
         from .collect import collect
+        from .collect import profiles,venue_map
+        dated = profiles(db)
+        registrations.extend(dated['spells'])
+        zones = {**venue_map(),**zones}
         history = collect(db,base,resume(db,'http'),refs,archive,work,prior,
                           resume(db,'queue') or schedule(views(db,matrix,registrations,{})[0]))
         persist(db,'http',history)
@@ -233,8 +237,8 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules):
                     parsed=len(cache),dirty=len(dirty),queue=len(queue)),
         totals=totals,samples={k:len(v) for k,v in groups.items()},snapshot_check=frozen,
         reasons={k:dict(Counter(x.get('status') or x.get('outcome') for x in v)) for k,v in output.items()},
-        replay='PASS',resume='PASS',schema=schema,folder=prefix)
-    files = dict(acquisition=history,delta=diff,regression=groups,fixtures=output['fixtures'],panels=output['panels'],
+        profile_spells=len(dated['spells']),profile_sources=dated['captures'],replay='PASS',resume='PASS',schema=schema,folder=prefix)
+    files = dict(spells=dated,acquisition=history,delta=diff,regression=groups,fixtures=output['fixtures'],panels=output['panels'],
                  examples={k:list(v.values())[:2] for k,v in view.items()},dirty=dirty,queue=queue)
     for k,v in view.items():
         files[k.replace(':','-').replace('/','_')] = v

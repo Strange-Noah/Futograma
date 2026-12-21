@@ -76,3 +76,107 @@ def collect(db, base, history, refs, stock, work, prior, queue):
         saved[url] = refs[url] = r
     return dict(refs=saved,holds=service.checkpoint(state,int(time.time())),ledger=ledger,
                 calls=service.client.calls,bytes=service.bytes,waiting=len(routes)-len(ledger))
+
+def periods(data,native,observed,targets):
+    """Use interior days of senior spells. Never infer a return after a loan."""
+    from datetime import date
+    from .view import plus
+    if str(data.get('id'))!=native or data.get('isCoach') or data.get('gender')!='male':
+        return []
+    through = date.fromisoformat(observed[:10]).isoformat()
+    spells = []
+    for r in data['careerHistory']['careerItems']['senior']['teamEntries']:
+        try:
+            cid = int(r['teamId'])
+            a = date.fromisoformat(r['startDate'][:10]).isoformat()
+            b = date.fromisoformat(r['endDate'][:10]).isoformat() if r.get('endDate') else through
+            if b>a:
+                spells.append((a,min(b,through),cid,r))
+        except (ValueError,TypeError,KeyError):
+            continue
+    result = []
+    for a,b,cid,r in spells:
+        if (cid not in targets or str(r.get('participantId'))!=native or r.get('teamGender')!='male'
+                or r.get('hasUncertainData') is not False):
+            continue
+        if not r.get('endDate'):
+            primary = data.get('primaryTeam') or {}
+            if not r.get('active') or str(primary.get('teamId',primary.get('id')))!=str(cid):
+                continue
+        loan = any(r.get(k) is True for k in ('onLoan','isLoan','loan','isOnLoan')) or 'loan' in str(r.get('transferType','')).lower()
+        lo,hi = plus(a,1),b
+        for s,e,other,_ in spells:
+            if other!=cid and e>=lo and s<hi and not loan:
+                if s<=a:
+                    lo = max(lo,plus(e,1))
+                else:
+                    hi = min(hi,s)
+        if lo<hi:
+            result.append([cid,lo,hi,'LOAN_IN' if loan else 'FIRST_TEAM'])
+    return result
+
+
+def profiles(db):
+    import base64
+    import gzip
+    import hashlib
+    import json
+    from squad_pipeline.identity_sources import next_data
+    from squad_pipeline.six_club_validation import CLUBS
+    records = {}
+    for path in sorted((ROOT/'.cloud').rglob('senior-directory.json')):
+        if not path.is_symlink():
+            for key,r in json.loads(path.read_bytes()).items():
+                if r.get('status')=='FOUND' and str(r.get('observed'))>=str(records.get(key,{}).get('observed','')):
+                    records[key] = r
+    links = {str(n):p for n,p in db.execute("SELECT provider_player_id,player_id FROM verified_identity_links WHERE provider='FotMob'")}
+    spells,review = [],[]
+    for k,rec in records.items():
+        try:
+            native = str(rec['task']['native'])
+            if (not native.isdigit() or str(links.get(native))!=str(k)
+                    or not re.fullmatch(r'https://www\.fotmob\.com/players/'+native+r'(?:/[A-Za-z0-9-]+)?/?',rec['url'])):
+                continue
+            raw = gzip.decompress(base64.b64decode(rec['body'],validate=True))
+            if hashlib.sha256(raw).hexdigest()!=rec['sha256']:
+                raise RuntimeError('PROFILE_HASH')
+            data = next_data(raw.decode())['data']
+            for c,a,b,status in periods(data,native,rec['observed'],CLUBS):
+                if a<'2026-07-01' and b>'2024-07-01':
+                    spells.append([c,int(k),a,b,rec['sha256'],status])
+        except (ValueError,KeyError,TypeError,AttributeError,OSError) as exc:
+            review.append([str(k),str(exc)[:80]])
+    return dict(spells=spells,captures=len(records),review=review)
+
+
+def venue_map():
+    from zoneinfo import available_timezones
+    labels = defaultdict(set)
+    available = available_timezones()
+    for key in available:
+        if key.split('/')[0] in ('Europe','America','Asia','Africa','Australia','Pacific','Atlantic'):
+            labels[key.split('/')[-1].replace('_',' ')].add(key)
+    values = {city:next(iter(z)) for city,z in labels.items() if len(z)==1}
+    additional = {
+        'America/Guayaquil':['Quito','Guayaquil'],
+        'Europe/London':['Glasgow','Wembley Stadium','Emirates Stadium','Villa Park','Cardiff City Stadium'],
+        'Europe/Rome':['Milan','Udine','Reggio Emilia','Bergamo'],
+        'Europe/Lisbon':['Porto','Faro-Loulé'],
+        'Europe/Zagreb':['Split','Osijek','Varaždin','Rijeka'],
+        'Europe/Madrid':['Barcelona','Murcia','Elche','Valladolid','Seville'],
+        'Europe/Zurich':['Geneva'],'Europe/Brussels':['Leuven','Genk','Anderlecht','Gent','Liège'],
+        'Europe/Amsterdam':['Eindhoven','Groningen','Rotterdam'],
+        'Europe/Paris':['Décines-Charpieu','Nantes','Lille'],
+        'Europe/Berlin':['Munich','Düsseldorf','Stuttgart','Mainz'],
+        'Europe/Vienna':['Linz'],'Europe/Budapest':['Debrecen'],'Europe/Istanbul':['Konya'],
+        'Europe/Sarajevo':['Zenica'],'Europe/Malta':["Ta'Qali"],'Europe/Chisinau':['Chișinău'],
+        'Asia/Seoul':['Goyang','Suwon'],'Asia/Baghdad':['Basra'],'Asia/Almaty':['Astana'],
+        'America/New_York':['Tampa FL','Orlando FL','Foxborough MA','Philadelphia PA','Miami Gardens FL'],
+        'America/Chicago':['Houston TX'],'America/Sao_Paulo':['São Paulo','Brasilia'],
+        'America/Caracas':['Maturín'],'Africa/Casablanca':['Berkane'],'Atlantic/Reykjavik':['Reykjavík']}
+    for zone,cities in additional.items():
+        if zone in available:
+            values.update({city:zone for city in cities})
+    for name in ('Cordoba','Santa Cruz','Santiago','Freiburg','Landover'):
+        values.pop(name,None)
+    return values
