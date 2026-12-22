@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-23T00:30:39+08:00",
+  "updated_at": "2026-12-23T01:42:08+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261222-002",
   "next_task": "CUR-20261222-002",
@@ -244,18 +244,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261222-002.md",
       "instruction_commit": "14e06a57f49fcfb0cbb8c5b000fc6be838a6603c",
-      "status": "CHECKPOINT",
+      "status": "BLOCKED",
       "supersedes": "CUR-20261222-001",
-      "latest_receipt": "receipts/CUR-20261222-002-v1-004.md",
+      "latest_receipt": "receipts/CUR-20261222-002-v1-005.md",
       "decision": "decisions/20261222-local-production-and-actions.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "继续同库日更和 2c4a30c1 同证据复核。保留既有门禁，未批准前不得切换或派发。"
+      "next_action": "确认私仓可用免费预算后，复核最新父版、自然运行、窗口、审批及写锁，按对应窗口重新核准单次计划。只经原正式写入者执行未完成阶段，至多一次晋升，续验独立恢复、传输、Pages、公网以及后续自然调度。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261222-002-v1-004.md",
+  "latest_receipt": "receipts/CUR-20261222-002-v1-005.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
