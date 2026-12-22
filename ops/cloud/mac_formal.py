@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from contextlib import closing
 C=Path(__file__).resolve().parents[2]
-H=Path('/Users/strangenoah/Desktop/Futbol/.cloud')
+H=Path.home()/'Desktop'/'Futbol'/'.cloud'
 O=H/'cur-20261222-002'
 W=H/'cur-20261223-001'
 E=O/'review'
