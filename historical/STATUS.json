@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-22T23:55:10+08:00",
+  "updated_at": "2026-12-23T00:19:17+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261222-003",
   "next_task": "HIST-20261222-003",
@@ -168,13 +168,13 @@
       "instruction_commit": "a61c575b0c82d9fff9ba5d0bd4eb0d9f19197b44",
       "status": "RUNNING",
       "supersedes": "HIST-20261222-002",
-      "latest_receipt": "receipts/HIST-20261222-003-v1-004.md",
+      "latest_receipt": "receipts/HIST-20261222-003-v1-005.md",
       "decision": "decisions/20261222-continuous-local.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "核实冻结与视图基线，连续计算第十批及后续有效批次，集中交付。"
+      "next_action": "核实后续批次、可扩展来源和归属缺项，集中发布并回读，核对传输、清理及 Actions。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261222-003-v1-004.md"
+  "latest_receipt": "receipts/HIST-20261222-003-v1-005.md"
 }
