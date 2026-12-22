@@ -56,9 +56,11 @@
           "with": {
             "repository": "Strange-Noah/Futograma-data",
             "ref": "${{ vars.FUTOGRAMA_SITE_BRANCH || 'site' }}",
-            "path": "private-site",
+            "path": "site-index",
             "ssh-key": "${{ secrets.FUTOGRAMA_DATA_READ_KEY }}",
-            "persist-credentials": false
+            "persist-credentials": false,
+            "sparse-checkout": "data/manifest.json",
+            "sparse-checkout-cone-mode": false
           }
         },
         {
@@ -73,26 +75,46 @@
           }
         },
         {
-          "name": "Build verified source website",
-          "id": "build",
-          "run": "python -m ops.cloud.build_pages"
+          "id": "target",
+          "name": "Read deployed target",
+          "run": "python -m ops.cloud.pages_target"
         },
         {
-          "uses": "actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b"
+          "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+          "with": {
+            "repository": "Strange-Noah/Futograma-data",
+            "ref": "${{ vars.FUTOGRAMA_SITE_BRANCH || 'site' }}",
+            "path": "private-site",
+            "ssh-key": "${{ secrets.FUTOGRAMA_DATA_READ_KEY }}",
+            "persist-credentials": false
+          },
+          "if": "steps.target.outputs.same != 'true'"
+        },
+        {
+          "name": "Build verified source website",
+          "id": "build",
+          "run": "python -m ops.cloud.build_pages",
+          "if": "steps.target.outputs.same != 'true'"
+        },
+        {
+          "uses": "actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b",
+          "if": "steps.target.outputs.same != 'true'"
         },
         {
           "uses": "actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b",
           "with": {
             "path": ".cloud/pages",
             "retention-days": 1
-          }
+          },
+          "if": "steps.target.outputs.same != 'true'"
         },
         {
           "name": "Wait for a unique visible Pages artifact",
           "run": "python -m ops.cloud.pages_readiness",
           "env": {
             "GITHUB_TOKEN": "${{ github.token }}"
-          }
+          },
+          "if": "steps.target.outputs.same != 'true'"
         },
         {
           "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
@@ -102,7 +124,8 @@
             "path": "transport-before",
             "ssh-key": "${{ secrets.FUTOGRAMA_DATA_READ_KEY }}",
             "persist-credentials": false
-          }
+          },
+          "if": "steps.target.outputs.same != 'true'"
         },
         {
           "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
@@ -113,15 +136,18 @@
             "fetch-depth": 0,
             "ssh-key": "${{ secrets.FUTOGRAMA_DATA_READ_KEY }}",
             "persist-credentials": false
-          }
+          },
+          "if": "steps.target.outputs.same != 'true'"
         },
         {
           "name": "Compare latest pointer, transport and staged bytes before deployment",
-          "run": "python -m ops.cloud.pages_generation before"
+          "run": "python -m ops.cloud.pages_generation before",
+          "if": "steps.target.outputs.same != 'true'"
         },
         {
           "uses": "actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e",
-          "id": "deployment"
+          "id": "deployment",
+          "if": "steps.target.outputs.same != 'true'"
         },
         {
           "name": "Verify public manifest",
@@ -130,7 +156,8 @@
             "PAGES_URL": "${{ steps.deployment.outputs.page_url }}",
             "DATA_HEAD": "${{ steps.build.outputs.data_commit }}",
             "SQLITE_SHA": "${{ steps.build.outputs.sqlite_sha256 }}"
-          }
+          },
+          "if": "steps.target.outputs.same != 'true'"
         },
         {
           "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
@@ -140,7 +167,8 @@
             "path": "transport-after",
             "ssh-key": "${{ secrets.FUTOGRAMA_DATA_READ_KEY }}",
             "persist-credentials": false
-          }
+          },
+          "if": "steps.target.outputs.same != 'true'"
         },
         {
           "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
@@ -151,16 +179,18 @@
             "fetch-depth": 0,
             "ssh-key": "${{ secrets.FUTOGRAMA_DATA_READ_KEY }}",
             "persist-credentials": false
-          }
+          },
+          "if": "steps.target.outputs.same != 'true'"
         },
         {
           "name": "Compare latest pointer, transport and staged bytes after deployment",
-          "run": "python -m ops.cloud.pages_generation after"
+          "run": "python -m ops.cloud.pages_generation after",
+          "if": "steps.target.outputs.same != 'true'"
         }
       ],
       "outputs": {
-        "data_commit": "${{ steps.build.outputs.data_commit }}",
-        "sqlite_sha256": "${{ steps.build.outputs.sqlite_sha256 }}"
+        "data_commit": "${{ steps.build.outputs.data_commit || steps.target.outputs.data_commit }}",
+        "sqlite_sha256": "${{ steps.build.outputs.sqlite_sha256 || steps.target.outputs.sqlite_sha256 }}"
       },
       "permissions": {
         "contents": "read",
@@ -204,6 +234,6 @@
     }
   },
   "env": {
-    "APPROVED_PAGES_SHA": "644fd46d53a223ceeaa12beb0e1cad6f0c47365c"
+    "APPROVED_PAGES_SHA": "2c4a30c1c5d26ac7c1ae3d15af2fffc6ed829c0d"
   }
 }
