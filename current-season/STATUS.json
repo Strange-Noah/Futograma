@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-22T04:43:30+08:00",
+  "updated_at": "2026-12-22T18:13:48+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261222-002",
   "next_task": "CUR-20261222-002",
@@ -244,18 +244,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261222-002.md",
       "instruction_commit": "14e06a57f49fcfb0cbb8c5b000fc6be838a6603c",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "CUR-20261222-001",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/CUR-20261222-002-v1-001.md",
       "decision": "decisions/20261222-local-production-and-actions.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "原生产工程 Agent 按共用架构从 54a830f6 接续，落实本机连续生产、增量传输及必要的托管执行，实跑 001 剩余验证并推进受控交付。"
+      "next_action": "校验本机代码树，执行反例修复、本机改造、连续恢复及软件验证。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261222-001-v1-003.md",
+  "latest_receipt": "receipts/CUR-20261222-002-v1-001.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
