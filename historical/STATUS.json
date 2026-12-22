@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-23T01:23:03+08:00",
+  "updated_at": "2026-12-23T02:03:04+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261223-001",
-  "next_task": "HIST-20261223-001",
+  "next_task": null,
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -179,15 +179,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261223-001.md",
       "instruction_commit": "98599482f605fb7f3f93495fab4ac8da07cf501a",
-      "status": "RUNNING",
+      "status": "COMPLETED",
       "supersedes": "HIST-20261222-003",
-      "latest_receipt": "receipts/HIST-20261223-001-v1-001.md",
+      "latest_receipt": "receipts/HIST-20261223-001-v1-002.md",
       "decision": "decisions/20261223-six-fixes-validation-only.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "先建立写入和联网保护，完成六项修复、同提交本机回归、有限取样及私仓验证归档。无论结果如何均停止，不启动生产或 Actions。"
+      "next_action": "本轮已暂停，等待历史决策 Chat 验收。新生产必须另获所有者批准和正式指令，未授权自动续跑。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261223-001-v1-001.md"
+  "latest_receipt": "receipts/HIST-20261223-001-v1-002.md"
 }
