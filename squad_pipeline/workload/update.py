@@ -377,5 +377,5 @@ def select_actor_versions(db,items):
                 db.execute("INSERT OR IGNORE INTO wl_superseded VALUES(?,?,?)",
                            (old[0]["claim"],f["claim"],dump(f["source"])))
                 removed.add(old[0]["claim"])
-        rows.extend(r for f,r in revisions.values() if f["claim"] not in removed)
+        rows.extend(dict(r,provider=f["provider"]) for f,r in revisions.values() if f["claim"] not in removed)
     return rows

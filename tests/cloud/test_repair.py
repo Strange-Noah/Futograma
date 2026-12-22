@@ -24,6 +24,14 @@ class Repair(unittest.TestCase):
         migrate(self.db)
         self.s=RunScope("daily","2026-07-01",datetime(2027,2,2,tzinfo=timezone.utc),"parent","run")
 
+    def test_clock_needs_two_independent_fields(self):
+        sky=dict(src.actor("P",2,"starters"),events=[("out",45)],derived=45,provider="Sky")
+        tor=dict(sky,events=[("out",46)],derived=46,reported=46,provider="Torlytics")
+        report=dict(src.actor("P",2,"unknown",minutes=45,state="APPEARED"),provider="FotMob")
+        self.assertEqual(decide([report,tor])[1],None)
+        self.assertEqual(decide([report,tor,sky])[1],45)
+        self.assertIsNone(decide([report,dict(tor,events=[("out",47)]),sky])[1])
+
     def test_clock_and_bench(self):
         self.assertEqual((src.minute("46"),src.minute("46",halftime=True),src.minute("45+2")),(46,45,45))
         self.assertIsNone(src.minute("?"))

@@ -118,6 +118,30 @@ class Registry:
                 return False
         return True
 
+    def aligned_sheets(self,mid,f):
+        # Scoped to one fixture, never infer an enduring team synonym.
+        if f.get("personal") or not score(f.get("score")):
+            return False
+        def starters(rows):
+            return {(norm(x["name"]),str(x["shirt"])) for x in rows if x["role"]=="starters"
+                    and x["shirt"] and x["name"]}
+        sides=list(map(starters,f["sides"]))
+        if len(sides)!=2 or min(map(len,sides))<7:
+            return False
+        db=self.db
+        for raw, in db.execute("""SELECT c.payload FROM wl_binding b JOIN wl_claim c ON c.id=b.claim
+                        WHERE b.domain='CLUB' AND b.mid=? AND b.source!=?""",(mid,f["provider"])):
+            other=json.loads(raw)
+            if (other.get("personal") or not other.get("final") or
+                score(other.get("score"))!=score(f["score"]) or
+                instant(other["kickoff"])!=instant(f["kickoff"]) or str(other["comp"])!=str(f["comp"])):
+                continue
+            anchors=list(map(starters,other["sides"]))
+            if (len(anchors)==2 and all(len(sides[i]&anchors[i])>=7 and not sides[i]&anchors[1-i]
+                                        for i in (0,1))):
+                return True
+        return False
+
     def bind(self, f, scope):
         db=self.db
         provider,native=f["provider"],f["native"]
@@ -198,7 +222,8 @@ class Registry:
                         team_id=one(db,"SELECT "+k+"_key FROM canonical_fixtures WHERE match_id=?",(r["match_id"],))
                         alias=one(db,"SELECT entity_id FROM canonical_entity_aliases WHERE kind='TEAM' AND provider=? AND alias=?",(provider,f["names"][i]))
                         if not (team_id and (team_id==alias or self.team_names[norm(names[i])]=={team_id}) or r["match_id"]==prior):
-                            ok=False
+                            if not self.aligned_sheets(r["match_id"],f):
+                                ok=False
                 if ok:
                     options.append(r)
             recover=prior and not here and self.missing_fixture(prior,provider,ids,teams,comp,kick,score(f["score"]))
@@ -282,6 +307,17 @@ def decide(rows):
     if any(type(n) not in (int,float) or not 0<=n<=130 for n in reports):
         raise ValueError("minutes_range")
     if len(reports)>1:
+        # A paired 45' interval plus an independent explicit 45-minute report
+        # can disambiguate a different source's 46' event-derived convention.
+        half="out" if state==START else "in" if state==SUB else None
+        edge=46 if state==START else 44
+        if (half and reports=={45,edge} and derived<={45,edge}
+            and any(r["reported"]==45 and r.get("provider")=="FotMob" for r in rows)
+            and any(r.get("provider")=="Sky" and r["derived"]==45 and not r["issues"]
+                    and list(map(tuple,r["events"]))==[(half,45)] for r in rows)
+            and all(r.get("provider")=="Torlytics" and r["derived"]==edge and not r["issues"]
+                    and list(map(tuple,r["events"]))==[(half,46)] for r in rows if r["reported"]==edge)):
+            return state,45,"corroborated_interval"
         return state,None,"disputed"
     if len(reports)==1 and not any(abs(v-next(iter(reports)))>=5 for v in derived):
         return state,reports.pop(),"reported"
