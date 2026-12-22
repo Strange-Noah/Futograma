@@ -77,6 +77,16 @@ def personal_targets(views,careers):
     return targets
 
 
+def directory_label(label):
+    """11v11 senior directory spelling only. Team IDs still need independent binding."""
+    from ops.cloud.historical_national import team_labels
+    group = team_labels(label)
+    for name in ('Turkey','Korea Republic','Burkina Faso','Czech Republic','Venezuela'):
+        if group == team_labels(name):
+            return name
+    return label
+
+
 def exhausted(record,dependency):
     if record.get('dependency')!=dependency:
         return False
@@ -111,9 +121,10 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
             if label:
                 for req in requests:
                     year = int(req[0].split(':')[1][:4])+1
-                    calendar[canon(label),year].add(name)
-                    for url in national.routes(label,year):
-                        targets[url].add(label)
+                    directory_name = directory_label(label)
+                    calendar[canon(directory_name),year].add(name)
+                    for url in national.routes(directory_name,year):
+                        targets[url].add(directory_name)
                         links[url].add(name)
         elif kind in ('history','management'):
             tasks[name]['state'] = 'PROFILE_LOOKUP'
@@ -443,7 +454,25 @@ def detail_zones(detail,zones):
               'Panasonic Stadium Suita, Suita':'Asia/Tokyo','Xiamen Egret Stadium, Xiamen':'Asia/Shanghai',
               'Bahrain National Stadium, Riffa':'Asia/Bahrain',
               'Mercedes-Benz Stadium, Atlanta GA':'America/New_York',
-              'Sports Illustrated Stadium, Harrison NJ':'America/New_York'}
+              'Sports Illustrated Stadium, Harrison NJ':'America/New_York',
+              'Arena Kombëtare, Tirana':'Europe/Tirane',
+              'Hisor Central Stadium, Hisor':'Asia/Dushanbe',
+              'SoFi Stadium, Inglewood CA':'America/Los_Angeles',
+              'Lumen Field, Seattle WA':'America/Los_Angeles',
+              'Estadi de la FAF, Encamp':'Europe/Andorra',
+              'Estadio Más Monumental, Buenos Aires':'America/Argentina/Buenos_Aires',
+              'TQL Stadium, Cincinnati':'America/New_York',
+              'Chase Stadium, Fort Lauderdale FL':'America/New_York',
+              'Pratt and Whitney Stadium, East Hartford':'America/New_York',
+              'Subaru Park, Chester PA':'America/New_York',
+              'Stade Olympique Alassane Ouattara, Ebimpé':'Africa/Abidjan',
+              'Bingu National Stadium, Lilongwe':'Africa/Blantyre',
+              "Ben M'Hamed El Abdi Stadium, El Jadida":'Africa/Casablanca',
+              'Hammadi Agrebi Stadium, Radès':'Africa/Tunis',
+              'Stade El Bachir, Mohammédia':'Africa/Casablanca',
+              'Karaiskakis Stadium, Piraeus':'Europe/Athens',
+              'Fuladshahr Stadium, Fuladshahr':'Asia/Tehran',
+              'Hazza bin Zayed Stadium, Al Ain':'Asia/Dubai'}
     name = names[0]
     if name not in scoped:
         return zones

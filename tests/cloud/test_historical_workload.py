@@ -19,6 +19,46 @@ class Workload(unittest.TestCase):
         actual = {p.name:sha256(p.read_bytes()).hexdigest() for p in (cloud/'historical_workload').glob('*.py')}
         self.assertEqual(tables,[actual])
 
+    def test_null_fill_binds_both_minute_sources(self):
+        from unittest.mock import patch
+        from contextlib import closing
+        from ops.cloud.historical_workload.facts import promote
+        for provider,reported in [('11v11',False),('Sky',False),('FotMob',True)]:
+            with self.subTest(provider=provider),closing(sqlite3.connect(':memory:')) as db:
+                db.row_factory = sqlite3.Row
+                db.executescript('''
+                    CREATE TABLE international_appearances(match_id,player_id,represented_team_key,
+                        participation_status,minutes,reported_minutes,derived_minutes,minutes_precision,
+                        revision,metadata_json,PRIMARY KEY(match_id,player_id));
+                    CREATE TABLE international_fact_evidence(mid,pid,eid,kind,body,revision,status);
+                    INSERT INTO international_appearances VALUES('m',1,'t','STARTER',NULL,NULL,NULL,NULL,1,'{}');
+                ''')
+                proof=dict(provider=provider,reported=reported,label='Full Name')
+                with patch('squad_pipeline.quality_pipeline.verify_participation',return_value={'decision':'ACCEPT'}), \
+                     patch('ops.cloud.historical_workload.facts.evidence',return_value='e'):
+                    args=(db,'m',1,'t','2025-09-01','STARTER',84,proof)
+                    self.assertEqual(promote(*args),'FILL')
+                    self.assertEqual(promote(*args),'EXISTING')
+                    self.assertEqual(promote(*args[:-2],85,proof),'CONFLICT')
+                row=db.execute('SELECT minutes,reported_minutes,derived_minutes,revision FROM international_appearances').fetchone()
+                self.assertEqual(tuple(row),(84,84 if reported else None,None if reported else 84,2))
+                self.assertEqual(db.execute('SELECT count(*) FROM international_fact_evidence').fetchone()[0],1)
+
+    def test_directory_names_do_not_merge_teams(self):
+        from ops.cloud.historical_workload.collect import directory_label
+        self.assertEqual(directory_label('Turkiye'),'Turkey')
+        self.assertEqual(directory_label('southkorea'),'Korea Republic')
+        self.assertEqual(directory_label('South Korea'),'Korea Republic')
+        self.assertEqual(directory_label('Korea DPR'),'Korea DPR')
+        self.assertEqual(directory_label('Turkey U21'),'Turkey U21')
+
+    def test_precise_arena(self):
+        from ops.cloud.historical_workload.collect import detail_zones
+        detail={'labels':{'Venue':['Arena Kombëtare, Tirana']}}
+        self.assertEqual(detail_zones(detail,{}),{'Tirana':'Europe/Tirane'})
+        self.assertIsNone(detail_zones(detail,{'Tirana':'Europe/Rome'})['Tirana'])
+        self.assertEqual(detail_zones({'labels':{'Venue':['Other, Tirana']}},{}),{})
+
     def test_scoped_venue(self):
         from ops.cloud.historical_workload.collect import detail_zones
         info = dict(labels=dict(Venue=['Lower.com Field, Columbus']))

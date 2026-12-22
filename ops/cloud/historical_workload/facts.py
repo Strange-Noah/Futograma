@@ -66,7 +66,7 @@ def promote(db, mid, pid, team, day, role, minutes, proof):
     require(select([dict(status=role, minutes=minutes, provider='FotMob' if reported else 'DERIVED_CLOCK')])['accepted'], 'CLOCK')
     scope = 'MATCH_REPORT'
     claim = dict(match_id=mid, player_id=pid, represented_team_key=team,
-                 participation_status=role, minutes=minutes, derived_minutes=minutes,
+                 participation_status=role, minutes=minutes, derived_minutes=minutes, reported_minutes=None,
                  verification_status='VERIFIED_PROVIDER_RECORD', evidence_scope=scope,
                  minutes_precision='DERIVED_CLOCK', revision=1,
                  metadata_json=encoded(dict(source=proof, policy='workload-v1')))
