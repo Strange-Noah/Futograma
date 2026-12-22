@@ -11,7 +11,7 @@ from . import dump, key, one
 
 
 def archive(work,name,records,report=None):
-    packed=set()
+    packed={}
     path=work/name
     with tarfile.open(path,"x:gz") as tar:
         for i,r in enumerate(records):
@@ -20,9 +20,11 @@ def archive(work,name,records,report=None):
             raw=(ROOT/r["path"]).resolve()
             if not raw.is_relative_to(ROOT) or sha(raw)!=r["sha256"]:
                 raise RuntimeError("evidence_digest")
-            if raw not in packed:
-                packed.add(raw)
+            if r["sha256"] not in packed:
+                packed[r["sha256"]]=r["path"]
                 tar.add(raw,arcname=r["path"])
+            else:
+                r=dict(r,source_path=r["path"],path=packed[r["sha256"]])
             meta=work/(name+"-"+str(i)+".metadata.json")
             meta.write_text(dump(r))
             tar.add(meta,arcname="metadata/"+meta.name)

@@ -61,7 +61,7 @@ def save(database,work,result,context=None):
         db.execute("""CREATE TABLE IF NOT EXISTS daily_outcome(
             run TEXT, attempt TEXT, payload TEXT, PRIMARY KEY(run,attempt))""")
         db.execute('INSERT OR REPLACE INTO daily_outcome VALUES(?,?,?)',(*identity(context),raw))
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='live_runs'").fetchone():
+        if context is None and db.execute("SELECT 1 FROM sqlite_master WHERE name='live_runs'").fetchone():
             last=db.execute("SELECT run_id,payload_json FROM live_runs WHERE finished_at IS NOT NULL ORDER BY finished_at DESC,rowid DESC LIMIT 1").fetchone()
             if last:
                 payload=json.loads(last[1])

@@ -167,6 +167,7 @@ def supplement(report,old,new,terminal,origin="hosted"):
 
 def restore_missing(s,folder,prior,head,pointer):
     from .daily_outcome import read_outcome
+    if prior.get("status")=="WINDOW_ALREADY_COMPLETED" or prior.get("before")==pointer["current"]:return
     if prior.get('terminal') or not pointer.get('previous') or prior['mode']!='update':return
     new,old=folder/'child.sqlite',folder/'parent.sqlite'
     if s.restore(new)!=(head,pointer):raise RuntimeError('CHILD_CHANGED')
@@ -190,6 +191,7 @@ def main():
     require_hosted();a=argparse.ArgumentParser();a.add_argument('--capture',action='store_true');a.add_argument('--finalize',action='store_true');a.add_argument('--job-conclusion',default='failure');a.add_argument('--mode',required=True);args=a.parse_args()
     s=GitHubStore('Strange-Noah/Futograma-data',os.environ['GITHUB_TOKEN']);run=os.environ['GITHUB_RUN_ID'];attempt=os.environ['GITHUB_RUN_ATTEMPT'];folder=ROOT/'.cloud'/('receipt-'+run+'-'+attempt);folder.mkdir(parents=True,exist_ok=True);context=folder/'start.json'
     head,pointer=s.head()
+    data_commit=s.api("GET",s.base+"/commits?path=current.json&sha="+head+"&per_page=1")[0]["sha"] if pointer else None
     if args.capture:
         with context.open('x') as f:json.dump(dict(started_at=utc(),head=head,current=pointer['current']),f)
         return
@@ -199,7 +201,7 @@ def main():
         if prior.get('run_attempt')!=attempt:prior={}
         if not prior:
             prior=dict(schema_version=1,run_id=run,run_attempt=attempt,mode=args.mode,started_at=os.environ.get('WORKFLOW_STARTED_AT'),status='FAILED_OR_INCOMPLETE',collection_completed=False,formal_ingestion=False,match_counts=None,unresolved_source_issues=[],unresolved_state='Unavailable because controller receipt was not produced',snapshot_publication=dict(published=None,result='UNCONFIRMED'),recovery_or_retry_actions=[],application_code_commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),reporting_code_commit=os.environ.get('REPORTING_CODE_SHA'))
-        prior.update(finished_at=utc(),workflow_conclusion=args.job_conclusion,data_commit=head,after=pointer['current'],workflow_url='https://github.com/Strange-Noah/Futograma-data/actions/runs/'+run,finalized_by_independent_job=True,next_scheduled_update_enabled=os.environ.get('SCHEDULER_ENABLED')=='true' and os.environ.get('FUTBOL_CLOUD_ENABLED')=='true' and os.environ.get('FUTBOL_AUTHORITY_HANDOVER')=='CONFIRMED')
+        prior.update(finished_at=utc(),workflow_conclusion=args.job_conclusion,data_commit=data_commit,after=pointer['current'],workflow_url='https://github.com/Strange-Noah/Futograma-data/actions/runs/'+run,finalized_by_independent_job=True,next_scheduled_update_enabled=os.environ.get('SCHEDULER_ENABLED')=='true' and os.environ.get('FUTBOL_CLOUD_ENABLED')=='true' and os.environ.get('FUTBOL_AUTHORITY_HANDOVER')=='CONFIRMED')
         if args.job_conclusion!='success' and not prior.get('formal_ingestion'):
             prior.update(status='FAILED_OR_INCOMPLETE',collection_completed=False,formal_ingestion=False)
         restore_missing(s,folder,prior,head,pointer)
@@ -214,7 +216,13 @@ def main():
     from squad_pipeline.cloud.quality import sha
     child=work/'update/candidate.sqlite'
     terminal=read_outcome(child) if child.is_file() else {}
-    published=bool(terminal and pointer['current'].get('parent_head')==start.get('head')
+    window=read(work/"update/window.json",{})
+    claim=start.get("head")
+    if window:
+        if window["controller"]!=claim or window["owner"]["run"]!=run or window["owner"]["attempt"]!=attempt:
+            raise RuntimeError("WINDOW_RECEIPT_MISMATCH")
+        claim=window["claim"]
+    published=bool(terminal and pointer['current'].get('parent_head')==claim
         and pointer['current']['database']['sha256']==sha(child))
     if terminal:club['club_recovery']=terminal['club_recovery']
     complete=args.mode=='update' and args.job_conclusion=='success' and bool(operation.get('formal_ingestion')) and published
@@ -229,7 +237,10 @@ def main():
                     item={k:row[k] for k in row.keys() if k in ('match_key','task_key','club_id','player_id','provider','provider_match_id','canonical_match_id','match_id','url','match_date','state','last_attempt_at','attempt_count','next_retry_at','failure_classification','escalation_status','last_error')};unresolved.append(dict(queue=table,**item))
         db.close()
     status='WAITING_FOR_FIRST_FORMAL_RUN' if waiting else ('COMPLETED_WITH_SOURCE_ISSUES' if detail.get('network_exit') else 'COMPLETED') if complete else 'OPERATION_SUCCEEDED' if args.job_conclusion=='success' and operation else 'FAILED_OR_INCOMPLETE'
-    report=dict(schema_version=1,run_id=run,run_attempt=attempt,workflow_url='https://github.com/Strange-Noah/Futograma-data/actions/runs/'+run,event=os.environ.get('GITHUB_EVENT_NAME'),mode=args.mode,started_at=start.get('started_at'),finished_at=utc(),workflow_conclusion=args.job_conclusion,status=status,collection_completed=complete,formal_ingestion=complete,application_code_commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),reporting_code_commit=os.environ.get('REPORTING_CODE_SHA'),before=start.get('current'),after=pointer['current'],data_commit=head,match_counts=counts,unchanged_definition='Existing accepted matches with identical facts; separately see actually checked club status counts',checked_club_status_counts=club.get('status_counts',{}) if args.mode=='update' else {},catalog_results=club.get('catalogs',[]) if args.mode=='update' else [],unresolved_source_issues=unresolved,remaining_unresolved_count=len(unresolved),snapshot_publication=dict(published=published,result=detail.get('status'),version=pointer['current']['version'],sha256=pointer['current']['database']['sha256']),recovery_or_retry_actions=dict(club_recovery=club.get('club_recovery',{}) if args.mode=='update' else {},policy='72-hour lookback + checkpoint catchup + durable due retries; quarantines not silently retried',missed_window_catchup=club.get('missed_window_catchup',[]),source_results=club.get('results',[]) if args.mode=='update' else []),next_scheduled_update_enabled=os.environ.get('SCHEDULER_ENABLED')=='true' and os.environ.get('FUTBOL_CLOUD_ENABLED')=='true' and os.environ.get('FUTBOL_AUTHORITY_HANDOVER')=='CONFIRMED',schedule=cron(),first_formal_run=os.environ.get('FUTOGRAMA_FIRST_FORMAL_RUN') or json.loads((ROOT/'ops/cloud/runtime.json').read_text())['first_formal_run'],site_publication=operation.get('site'),failure_phase='No successful cloud controller result' if not operation else None)
+    report=dict(schema_version=1,run_id=run,run_attempt=attempt,workflow_url='https://github.com/Strange-Noah/Futograma-data/actions/runs/'+run,event=os.environ.get('GITHUB_EVENT_NAME'),mode=args.mode,started_at=start.get('started_at'),finished_at=utc(),workflow_conclusion=args.job_conclusion,status=status,collection_completed=complete,formal_ingestion=complete,application_code_commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),reporting_code_commit=os.environ.get('REPORTING_CODE_SHA'),before=start.get('current'),after=pointer['current'],data_commit=data_commit,match_counts=counts,unchanged_definition='Existing accepted matches with identical facts; separately see actually checked club status counts',checked_club_status_counts=club.get('status_counts',{}) if args.mode=='update' else {},catalog_results=club.get('catalogs',[]) if args.mode=='update' else [],unresolved_source_issues=unresolved,remaining_unresolved_count=len(unresolved),snapshot_publication=dict(published=published,result=detail.get('status'),version=pointer['current']['version'],sha256=pointer['current']['database']['sha256']),recovery_or_retry_actions=dict(club_recovery=club.get('club_recovery',{}) if args.mode=='update' else {},policy='72-hour lookback + checkpoint catchup + durable due retries; quarantines not silently retried',missed_window_catchup=club.get('missed_window_catchup',[]),source_results=club.get('results',[]) if args.mode=='update' else []),next_scheduled_update_enabled=os.environ.get('SCHEDULER_ENABLED')=='true' and os.environ.get('FUTBOL_CLOUD_ENABLED')=='true' and os.environ.get('FUTBOL_AUTHORITY_HANDOVER')=='CONFIRMED',schedule=cron(),first_formal_run=os.environ.get('FUTOGRAMA_FIRST_FORMAL_RUN') or json.loads((ROOT/'ops/cloud/runtime.json').read_text())['first_formal_run'],site_publication=operation.get('site'),failure_phase='No successful cloud controller result' if not operation else None)
+    if detail.get("status")=="WINDOW_ALREADY_COMPLETED":
+        report.update(status="WINDOW_ALREADY_COMPLETED",collection_completed=False,formal_ingestion=False,
+                      failure_phase=None,next_action="VERIFY_EXISTING_DELIVERY")
     if args.mode=='site' and operation.get('site'):
         report.update(transport='DELIVERED',deployment='AWAIT_INDEPENDENT_READBACK',
                       delivery_target=operation['site']['version'],next_action='VERIFY_PAGES')

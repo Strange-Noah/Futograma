@@ -96,7 +96,16 @@ def main():
   else:new,pointer=store.publish(dbpath,zipped,head,'LOCAL_SANDBOX_NOT_GITHUB')
   restored=work/'restored.sqlite';store.restore(restored);manifest=export(restored,work/'site',new,pointer,ROOT/'web');return output(work,dict(status='LOCAL_SMOKE_PASSED' if args.mode=='smoke' else 'BOOTSTRAPPED',restored=True,facts_unchanged=True,data_version=manifest['version'],publish_site=False))
  if args.backend!='github':raise ValueError('PRODUCTION_OR_CLOUD_PREFLIGHT_REQUIRES_GITHUB_STORE;LOCAL_SMOKE_IS_NOT_CLOUD')
- store=get_store(args.backend,work);restored=work/'restored.sqlite';base,pointer=store.restore(restored)
+ store=get_store(args.backend,work)
+ fence=None
+ if args.mode=='update':
+  from ..workload.authority import hosted_claim
+  fence=hosted_claim(store,work)
+  if fence is None:
+   return output(work,dict(status='WINDOW_ALREADY_COMPLETED',publish_site=False))
+ restored=work/'restored.sqlite';base,pointer=store.restore(restored)
+ if fence and (base!=fence[1][0] or pointer['current']['database']['sha256']!=fence[1][2]['parent']):
+  raise RuntimeError('WINDOW_PARENT_CHANGED')
  if args.mode=='site':
   manifest=export(restored,work/'site',base,pointer,ROOT/'web');return output(work,dict(status='EXISTING_PUBLISHED_SNAPSHOT_EXPORTED',publish_site=True,version=manifest['version']))
  working=work/'working.sqlite';snapshot(restored,working);os.environ['FUTBOL_DATABASE_PATH']=str(working);os.environ['FUTBOL_SETTINGS_PATH']=str(RUNTIME);os.environ['FUTBOL_RUN_ORIGIN']='github_actions_preflight' if args.mode=='preflight' else 'github_actions_automatic';os.environ['PYTHONDONTWRITEBYTECODE']='1'
@@ -106,7 +115,7 @@ def main():
   code=preflight(work)
  else:
   from .incremental import run as daily_run
-  daily=daily_run(working,work,store=store,pointer=pointer,base=base);code=daily['club_exit']
+  daily=daily_run(working,work,store=store,pointer=pointer,base=base,controller=fence[1][2]["controller"]);code=daily['club_exit']
   # Necessary unresolved/raw evidence is persisted before a candidate snapshot can become authoritative.
   evidence_release=store.api('POST',store.base+'/releases',dict(tag_name=daily['evidence_tag'],target_commitish=store.ref,name='Daily preserved source evidence',body='Required source evidence; unresolved evidence must not be pruned.',draft=True))
   uploaded=store.upload(evidence_release['id'],Path(daily['evidence_archive']));store.download(uploaded['id'],work/'evidence-readback.tar.gz')
@@ -125,7 +134,7 @@ def main():
  capture_run(db,ROOT,records);bootstrap_indexes(db,ROOT)
  run_log=ROOT/'logs/live'/(latest['run_id']+'.json')
  if run_log.is_file():register(db,ROOT,str(run_log.relative_to(ROOT)),'RUN_LOG',latest['finished_at'],declared_temporary=True);db.commit()
- retention=cleanup(db,ROOT,apply=False);retention['filesystem_policy']='NO_DELETION;GITHUB_RUNNER_FILES_EXPIRE_WITH_JOB';retention['operational_compaction']=compact_operational_logs(db);write(work/'retention.json',retention);db.close();candidate=work/'candidate.sqlite';snapshot(working,candidate);zipped=work/'database.sqlite.gz';pack(candidate,zipped);from .export_publish import publish_with_export_preflight;new,pointer,manifest=publish_with_export_preflight(store,candidate,zipped,base,os.environ.get('GITHUB_SHA','UNKNOWN_CODE_COMMIT'),work,datetime.now(timezone.utc).astimezone(__import__('zoneinfo').ZoneInfo('Europe/Madrid')).date().isoformat(),acceptance=False)
+ retention=cleanup(db,ROOT,apply=False);retention['filesystem_policy']='NO_DELETION;GITHUB_RUNNER_FILES_EXPIRE_WITH_JOB';retention['operational_compaction']=compact_operational_logs(db);write(work/'retention.json',retention);db.close();candidate=work/'candidate.sqlite';snapshot(working,candidate);zipped=work/'database.sqlite.gz';pack(candidate,zipped);from .export_publish import publish_with_export_preflight;new,pointer,manifest=publish_with_export_preflight(store,candidate,zipped,base,os.environ.get('GITHUB_SHA','UNKNOWN_CODE_COMMIT'),work,datetime.now(timezone.utc).astimezone(__import__('zoneinfo').ZoneInfo('Europe/Madrid')).date().isoformat(),acceptance=False,fence=fence)
  intent=daily.get('club_recovery',{}).get('intent')
  if intent:
   from ..workload.plans import advance

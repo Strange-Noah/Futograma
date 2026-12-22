@@ -143,6 +143,20 @@ def local_phases(ctx,m,path,baseline):
                 captures.extend(record["captures"])
             verify_chain(db,ctx)
             diff=difference(before,facts(db))
+            rebuilt=dict(before)
+            for stage in phases:
+                if stage["delta"]["disappeared"] or stage["gaps"]["disappeared"]:
+                    raise ValueError("unexplained_disappearance")
+                for name,value in stage["delta"]["added"].items():
+                    if name in rebuilt:
+                        raise ValueError("duplicate_stage")
+                    rebuilt[name]=value
+                for name,(original,value) in stage["delta"]["revised"].items():
+                    if rebuilt.get(name)!=original:
+                        raise ValueError("stage_parent")
+                    rebuilt[name]=value
+            if rebuilt!=facts(db):
+                raise ValueError("stage_difference")
             if diff["disappeared"]:
                 raise ValueError("lost_facts")
             conflicts=one(db,"SELECT count(*) FROM wl_gap WHERE state='OPEN' AND reason IN ('prior_minutes','status_conflict','disputed','authorization')")
@@ -205,7 +219,11 @@ def finalize(ctx,m,path,baseline):
 
 def local_context(root,m,cache):
     cur=m["pointer"]["current"]
-    run_key=key(m["app"],m["tree"],cur["database"]["sha256"],m["window"],m["assets"],m["instruction"])
+    from squad_pipeline.workload.authority import window
+    clubs=[row["club_id"] for row in json.loads((ROOT/"ops/cloud/clubs.json").read_bytes()) if row["enabled"]]
+    day=datetime.fromisoformat(m["window"].split("/")[-1]).date().isoformat()
+    scope=window(int(m["season_start"][:4]),clubs,day)
+    run_key=key(m["app"],m["tree"],cur["database"]["sha256"],scope,m["assets"],m["instruction"],m["cutoff"],m["pointer_commit"],m["controller"])
     folder=root/("session-"+run_key)
     folder.mkdir(mode=0o700,exist_ok=True)
     state=folder/"identity.json"
@@ -213,7 +231,7 @@ def local_context(root,m,cache):
     identity["attempt"]+=1
     write(state,identity)
     return RunContext("mac-copy",None,m["app"],m["tree"],m["controller"],m["pointer_commit"],
-           cur["version"],cur["database"]["sha256"],run_key,m["window"],identity["run"],
+           cur["version"],cur["database"]["sha256"],run_key,scope,identity["run"],
            identity["attempt"],folder,now,Client,cache)
 
 
@@ -269,9 +287,14 @@ def local(action,root,m,online=False):
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("action",choices=["prior","inspect","prepare","replay","run","resume","verify","finalize","deliver","all","cleanup"])
+    parser.add_argument("action",choices=["hosted","prior","inspect","prepare","replay","run","resume","verify","finalize","deliver","all","cleanup"])
     parser.add_argument("--online",action="store_true",help="read missing assets or acquire live football evidence")
     args=parser.parse_args()
+    if args.action=="hosted":
+        from squad_pipeline.cloud.hosted_guard import require_hosted
+        require_hosted()
+        from .production_entry import main as dispatch
+        return dispatch()
     base=Path.home()/"Desktop"/"Futbol"
     home=ROOT.parent
     if (home.parent!=base/".cloud" or base.resolve()!=base or ROOT.name!="app" or

@@ -60,6 +60,7 @@
         "PYTHONPATH": "${{ github.workspace }}",
         "FUTOGRAMA_FIRST_FORMAL_RUN": "${{ vars.FUTOGRAMA_FIRST_FORMAL_RUN }}",
         "FUTOGRAMA_PLAN_ID": "${{ inputs.plan_id }}",
+        "FUTOGRAMA_WINDOW_PROTOCOL": "v1",
         "FUTOGRAMA_DRIVER_HEAD": "${{ github.sha }}"
       },
       "outputs": {
@@ -104,7 +105,7 @@
         {
           "name": "Execute explicit cloud operation",
           "id": "run",
-          "run": "python -m ops.cloud.production_entry"
+          "run": "python -m ops.cloud.workload_session hosted"
         },
         {
           "name": "Report production operation status",

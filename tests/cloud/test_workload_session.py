@@ -79,7 +79,7 @@ class Continuous(unittest.TestCase):
 
     def test_window_and_fence(self):
         store=Shared()
-        ledger=Ledger(store,lambda b:self.assertTrue(b["app"]))
+        ledger=Ledger(store,lambda b:bool(b["app"]))
         pointer=store.pointer
         binding=dict(self.ctx.binding(),origin="hosted")
         owner=ledger.claim(1,pointer,binding)
@@ -171,3 +171,25 @@ class Continuous(unittest.TestCase):
         r,body=client.fetch("https://www.fotmob.com/players/1","due_detail")
         self.assertFalse(body)
         self.assertNotEqual(r["status"],"SUCCESS")
+
+    def test_window_clock_and_denied_writers(self):
+        from squad_pipeline.workload.authority import planned_window
+        at=lambda minute:datetime(2026,12,22,0,minute,tzinfo=timezone.utc)
+        self.assertEqual(planned_window(at(17),[1,2]),window(2026,[2,1],"2026-12-22"))
+        self.assertEqual(planned_window(at(16),[1,2]),window(2026,[2,1],"2026-12-21"))
+        store=Shared()
+        for origin,allow in [("mac-copy",True),("hosted",False)]:
+            with self.assertRaises(PermissionError):
+                Ledger(store,lambda _:allow).claim(1,store.pointer,dict(self.ctx.binding(),origin=origin))
+        self.assertEqual(store.head,1)
+
+    def test_copy_receipt_preserves_prior_production_run(self):
+        from ops.cloud.daily_outcome import save
+        path=self.path/"working.sqlite"
+        with closing(sqlite3.connect(path)) as db,db:
+            db.execute("CREATE TABLE live_runs(run_id,finished_at,payload_json)")
+            db.execute("INSERT INTO live_runs VALUES('formal','2026-12-21','{}')")
+        save(path,self.path,{"club_recovery":{"engine":"workload/2"}},self.ctx)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute("SELECT payload_json FROM live_runs").fetchone()[0],"{}")
+            self.assertEqual(db.execute("SELECT run,attempt FROM daily_outcome").fetchone(),("mac-unique","1"))

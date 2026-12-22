@@ -16,10 +16,13 @@ class Ledger:
         self.approval=approval
 
     def claim(self,expected,pointer,binding,*,takeover=None):
-        self.approval(binding)
+        if self.approval(binding) is not True or binding.get("origin") not in ("mac-formal","hosted","takeover"):
+            raise PermissionError("writer_approval")
         head,live,state=self.store.read()
         if head!=expected or live!=pointer or live["current"]["database"]["sha256"]!=binding["parent"]:
             raise StaleWriter("parent_changed")
+        if not binding.get("window"):
+            raise ValueError("missing_window")
         if binding["window"] in state.get("completed",{}):
             return None
         previous=state.get("owner")
@@ -34,7 +37,8 @@ class Ledger:
 
     def complete(self,token,pointer,child=None,proof=None):
         expected,n,binding=token
-        self.approval(binding)
+        if self.approval(binding) is not True or binding.get("origin") not in ("mac-formal","hosted","takeover"):
+            raise PermissionError("writer_approval")
         head,live,state=self.store.read()
         if (head!=expected or live!=pointer or state["generation"]!=n or
             state["owner"]!=binding or not proof):
@@ -98,3 +102,70 @@ def ensure_object(path,lookup,send,readback):
     if remote["size"]!=path.stat().st_size or readback(remote)!=digest:
         raise ValueError("asset_readback")
     return remote
+
+
+def planned_window(at,clubs):
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+    if at.tzinfo is None or not clubs:
+        raise ValueError("missing_window")
+    local=at.astimezone(ZoneInfo("Asia/Shanghai"))
+    due=local.replace(hour=8,minute=17,second=0,microsecond=0)
+    if due>local:
+        due-=timedelta(days=1)
+    return window(due.year-int(due.month<7),clubs,due.date().isoformat())
+
+
+def hosted_claim(store,work):
+    """Called before downloading a parent. A stopped owner needs explicit reconciliation."""
+    import os
+    from datetime import datetime,timezone
+    from ..cloud.hosted_guard import require_hosted,require_mode
+    from .plans import REPO,WORKFLOW,validate,verify_runtime,read_plan
+    from .session import git,write
+    root=require_hosted()
+    require_mode("update")
+    env=os.environ
+    event=env["GITHUB_EVENT_NAME"]
+    controller=env["FUTOGRAMA_DRIVER_HEAD"]
+    application=git("rev-parse","HEAD")
+    tree=git("rev-parse","HEAD^{tree}")
+    review=json.loads(env["REVIEWED_SOFTWARE"])
+    if (event not in ("schedule","workflow_dispatch") or env.get("FUTOGRAMA_WINDOW_PROTOCOL")!="v1"
+        or env.get("GITHUB_REPOSITORY")!=REPO or env.get("GITHUB_REF")!="refs/heads/main"
+        or env.get("GITHUB_WORKFLOW_REF")!=REPO+"/.github/workflows/"+WORKFLOW+"@refs/heads/main"
+        or env.get("EXPECTED_CODE_SHA")!=application or env.get("FUTOGRAMA_MODE")!="update"
+        or not env["GITHUB_RUN_ID"].isdigit() or not env["GITHUB_RUN_ATTEMPT"].isdigit()
+        or review.get("state")!="approved" or review.get("sha")!=application or review.get("tree")!=tree):
+        raise PermissionError("window_approval")
+    authority=GitAuthority(store)
+    head,pointer,state=authority.read()
+    if controller!=head:
+        raise StaleWriter("controller_changed")
+    current=pointer["current"]
+    clubs=[x["club_id"] for x in json.loads((root/"ops/cloud/clubs.json").read_bytes()) if x["enabled"]]
+    at=datetime.now(timezone.utc)
+    day=planned_window(at,clubs)
+    if day in state.get("completed",{}):
+        return None
+    intent=env.get("FUTOGRAMA_PLAN_ID") or ""
+    if event=="workflow_dispatch":
+        plan=validate(read_plan(store,head),intent,application,tree,current,clubs,at)
+        verify_runtime(head,plan,application)
+        if plan.get("window")!=day:
+            raise PermissionError("plan_window")
+    elif intent:
+        raise PermissionError("scheduled_plan")
+    binding=dict(origin="hosted",controller=head,parent=current["database"]["sha256"],
+                 version=current["version"],app=application,tree=tree,window=day,plan=intent,
+                 run=env["GITHUB_RUN_ID"],attempt=env["GITHUB_RUN_ATTEMPT"])
+    def check(owner):
+        if owner!=binding or json.loads(env["REVIEWED_SOFTWARE"])!=review or git("rev-parse","HEAD")!=application:
+            raise PermissionError("owner_changed")
+        return True
+    ledger=Ledger(authority,check)
+    token=ledger.claim(head,pointer,binding)
+    if not token:
+        return None
+    write(work/"window.json",dict(controller=head,claim=token[0],generation=token[1],owner=binding))
+    return ledger,token

@@ -5,7 +5,6 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
-import tarfile
 
 from ..core import ROOT, BASE
 from ..cloud.quality import sha
@@ -40,7 +39,7 @@ def preflight(work):
     return 0 if all(r.get("status")=="SUCCESS" for r in client.records) and client.records else 2
 
 
-def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None):
+def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None,controller=None):
     require_hosted()
     if isolated:
         if (os.environ.get("FUTBOL_CLOUD_ENABLED")!="false" or
@@ -64,7 +63,7 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None)
     if intent:
         if not isolated:
             plan=read_plan(store,base)
-            verify_runtime(base,plan,app)
+            verify_runtime(controller or base,plan,app)
         clubs=[c["club_id"] for c in json.loads((ROOT/"ops/cloud/clubs.json").read_text()) if c["enabled"]]
         tree=os.environ["EXPECTED_TREE"] if isolated else json.loads(os.environ["REVIEWED_SOFTWARE"])["tree"]
         validate(plan,intent,app,tree,pointer["current"],clubs,at or now())
@@ -74,16 +73,8 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None)
     asset="daily-evidence-"+rid+("-"+attempt if intent and attempt!="1" else "")
     uid="workload-"+rid+"-"+attempt
     began=(at or now()).isoformat()
-    from .resume import Checkpoint,archive as pack_evidence
-    checkpoint=final_checkpoint=None
-    restored_daily=False
-    resumed_phases=[]
-    if not isolated and "backfill" in modes:
-        checkpoint=Checkpoint(store,work,app,base,parent,plan)
-        final_checkpoint=Checkpoint(store,work/"daily-checkpoint",app,base,parent,plan,"daily")
-        restored_daily=final_checkpoint.restore(Path(database),owner)
-        if not restored_daily:
-            checkpoint.restore(Path(database),owner)
+    from .resume import archive as pack_evidence
+    # Hosted jobs have no durable local disk. Never represent unsynchronized phases as remote recovery.
     phases=[]
     records=[]
     with closing(sqlite3.connect(database)) as db:
@@ -94,9 +85,7 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None)
         for mode in modes:
             resumed=one(db,"SELECT result FROM wl_phase WHERE parent=? AND run=? AND phase=?",(parent,owner,mode))
             if resumed:
-                phases.append(json.loads(resumed))
-                resumed_phases.append(phases[-1])
-                continue
+                raise RuntimeError("existing_phase_requires_reconciliation")
             tick=now() if mode=="daily" and intent else (at or now())
             year=tick.astimezone(MADRID).date()
             season=year.year-int(year.month<7)
@@ -108,8 +97,7 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None)
             scope=RunScope(mode,first,tick,parent,owner)
             client=Client(uid+"-"+mode,budget=160 if mode=="backfill" else 750,
                           allowed_hosts=set(HOSTS)|{"www.fotmob.com"})
-            stage=checkpoint if mode=="backfill" else final_checkpoint
-            live=Evidence(db,scope,client,stage.tag if stage else asset)
+            live=Evidence(db,scope,client,asset)
             def inputs():
                 if mode=="backfill":
                     # Current scope, then prior response bodies, before requesting missing detail.
@@ -126,21 +114,14 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None)
                 yield from live
             print("WORKLOAD",ENGINE,app,mode,rid,attempt,flush=True)
             from .session import execute_phase
-            result=execute_phase(db,scope,live,inputs(),now,attempt,stage)
+            result=execute_phase(db,scope,live,inputs(),now,attempt)
             records.extend(client.records)
-            if stage:
-                stage.save(database,records if mode=="daily" else client.records,owner)
-                advance(store,intent,rid,mode.upper(),checkpoint=stage.tag)
+            if intent and not isolated:
+                advance(store,intent,rid,mode.upper(),synchronized=False)
             phases.append(result)
             print("WORKLOAD_END",mode,client.calls,result["changes"],flush=True)
         final=snapshot(db)
         rebuilt=dict(before)
-        for stage in reversed(resumed_phases):
-            for k in stage["delta"]["added"]:
-                rebuilt.pop(k,None)
-            for k,(old,new) in stage["delta"]["revised"].items():
-                rebuilt[k]=old
-        before=dict(rebuilt)
         for stage in phases:
             for k,v in stage["delta"]["added"].items():
                 if k in rebuilt:
@@ -170,18 +151,6 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None)
     latest.parent.mkdir(parents=True,exist_ok=True)
     latest.write_text(dump(report))
     archive=pack_evidence(work,"daily-evidence.tar.gz",records,latest)
-    if checkpoint and resumed_phases:
-        restored=(final_checkpoint if restored_daily else checkpoint).work/"resumed-stage.tar.gz"
-        combined=work/"merged-evidence.tar.gz"
-        with tarfile.open(combined,"x:gz") as out:
-            for origin,path in enumerate((restored,archive)):
-                with tarfile.open(path,"r:gz") as src:
-                    for item in src:
-                        data=src.extractfile(item) if item.isfile() else None
-                        if item.name.startswith("metadata/"):
-                            item.name="metadata/"+str(origin)+"-"+item.name.split("/")[-1]
-                        out.addfile(item,data)
-        archive=combined
     if store.head()!=(base,pointer):
         raise RuntimeError("parent_changed")
     return dict(club_exit=0 if status=="SUCCESS" else 2,club_recovery=delivered,
