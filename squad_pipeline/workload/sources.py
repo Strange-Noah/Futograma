@@ -108,7 +108,7 @@ def sky(raw, url, catalog):
                 rows.append(r)
         times(rows, duration)
     return dict(provider="Sky", native=url.rsplit("/",1)[-1], names=names,
-                ids=catalog.get(url, []), comp=COMP.get(competition), label=competition,
+                ids=[t["id"] for t in catalog.get(url, [])], comp=COMP.get(competition), label=competition,
                 kickoff=when, score="-".join(score), final=final, duration=duration, sides=sides)
 
 

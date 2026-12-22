@@ -109,8 +109,14 @@ def split_replay(path,scope,stream,clock):
         first=RunScope("replay",scope.start,scope.until,scope.parent,"initial")
         run(first,db,subset(False),clock)
         before=snapshot(db)
-        pending={uid:json.loads(raw) for uid,raw in db.execute(
-            "SELECT id,subject FROM wl_gap WHERE state='OPEN' AND kind='field'")}
+        pending={}
+        for uid,kind,raw,reason in db.execute("SELECT id,kind,subject,reason FROM wl_gap WHERE state='OPEN'"):
+            if kind=="field":
+                pending[uid]=json.loads(raw)
+            elif (kind=="player" and reason=="unconfirmed_bench") or kind=="minutes":
+                mid,team,pid=json.loads(raw)
+                if isinstance(team,int):
+                    pending[uid]=["CLUB",mid,team,pid,"minutes" if kind=="minutes" else "participation"]
         daily=RunScope("daily",scope.start,scope.until+timedelta(days=1),scope.parent,"late")
         _,queue=claim_due(db,daily)
         due={uid for batch in queue.values() for uid,_,_ in batch}
@@ -128,7 +134,8 @@ def split_replay(path,scope,stream,clock):
             if not match or match[0]>=(daily.until-timedelta(days=3)).date().isoformat():
                 continue
             for k,v in {**resumed["delta"]["added"],**resumed["delta"]["revised"]}.items():
-                if json.loads(k)==[domain,m,str(t),str(p)]:
+                from squad_pipeline.workload.gaps import proved
+                if json.loads(k)==[domain,m,str(t),str(p)] and proved(*after[k]):
                     for url,(tasks,digest) in selected.served.items():
                         if uid in tasks and db.execute("""SELECT 1 FROM wl_support s JOIN wl_claim c ON s.claim=c.id
                             JOIN wl_response r ON c.response=r.id WHERE s.mid=? AND s.pid=? AND r.digest=?""",

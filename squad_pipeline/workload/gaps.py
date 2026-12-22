@@ -153,6 +153,16 @@ def claim_due(db,scope):
     for m,url in db.execute("SELECT match_id,url FROM international_acquisition_queue WHERE match_id IS NOT NULL"):
         by_mid[m].add(url)
     blocked={u for u,state in db.execute("SELECT url,state FROM match_retry_queue UNION SELECT url,state FROM international_acquisition_queue") if any(x in state.upper() for x in ("QUARANT","MANUAL","HUMAN","ESCALAT"))}
+    native_ids=defaultdict(set)
+    for pid,native in db.execute("SELECT player_id,provider_player_id FROM verified_identity_links WHERE provider='FotMob'"):
+        native_ids[pid].add(str(native))
+    tables={t for t, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "validation_player_aliases" in tables:
+        for pid,native in db.execute("SELECT player_id,substr(provider_key,8) FROM validation_player_aliases WHERE provider_key LIKE 'fotmob:%'"):
+            native_ids[pid].add(str(native))
+    if "players" in tables:
+        for pid, in db.execute("SELECT player_id FROM players WHERE identity_status='SOURCE_NATIVE_ONLY'"):
+            native_ids[pid].add(str(pid))
     queue={}
     mids=set()
     for r in due(db,scope):
@@ -176,12 +186,19 @@ def claim_due(db,scope):
         if mid is not None:
             mids.add(str(mid))
             urls.update(by_mid[mid])
-        if pid and (not urls or typ=="management" or typ=="field" and field in ("management","participation","minutes")):
-            for native, in db.execute("SELECT provider_player_id FROM verified_identity_links WHERE player_id=? AND provider='FotMob'",(pid,)):
-                urls.add("https://www.fotmob.com/players/"+str(native))
+        if pid and (not urls or typ in ("management","player","minutes","timeline")
+                    or typ=="field" and field in ("management","participation","minutes")):
+            if len(native_ids[pid])==1:
+                native=next(iter(native_ids[pid]))
+                if native.isdecimal() and int(native)>0:
+                    urls.add("https://www.fotmob.com/players/"+native)
         urls.update(u for u, in db.execute("SELECT url FROM wl_gap_source WHERE id=?",(r["id"],)))
         for url in sorted(urls-blocked-{None}):
-            if urlsplit(url).scheme!="https":
+            parsed=urlsplit(url)
+            if (pid and parsed.hostname=="www.fotmob.com" and parsed.path.startswith("/players/")
+                and native_ids[pid]!={parsed.path.split("/")[2]}):
+                continue
+            if parsed.scheme!="https":
                 continue
             db.execute("INSERT OR IGNORE INTO wl_gap_source VALUES(?,?,?)",(r["id"],url,r["dependency"]))
             item=queue.setdefault(url,[rank,r["first_seen"],[]])

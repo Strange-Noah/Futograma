@@ -92,6 +92,32 @@ class Registry:
                 return next(iter(exact))
         raise ValueError("ambiguous_name" if hits else "identity")
 
+    def missing_fixture(self,mid,provider,ids,teams,comp,kick,final_score):
+        # A canonical fixture may have been registered before the match projection.
+        db=self.db
+        row=db.execute("""SELECT home_key,away_key,competition_key FROM canonical_fixtures
+            WHERE domain='CLUB' AND match_id=?""",(mid,)).fetchone()
+        if not row or str(row[2])!=comp or len(ids)!=2 or not final_score:
+            return False
+        fields={k:json.loads(v) for k,v in db.execute("""SELECT field,value_json
+            FROM canonical_field_values WHERE match_id=? AND state='VERIFIED' AND value_json IS NOT NULL""",(mid,))}
+        if (not fields.get("kickoff") or instant(fields["kickoff"])!=kick
+            or fields.get("match_status") not in ("COMPLETED","FINISHED")):
+            return False
+        for i,k in enumerate(("home","away")):
+            if k+"_score" in fields and str(fields[k+"_score"])!=final_score.split("-")[i]:
+                return False
+            mapped=one(db,"SELECT entity_id FROM canonical_provider_entities WHERE kind='TEAM' AND provider=? AND provider_id=?",
+                       (provider,str(ids[i])))
+            if mapped and mapped!=row[i]:
+                return False
+            if teams[i] is not None:
+                if row[i]!="club:"+str(teams[i]):
+                    return False
+            elif mapped!=row[i]:
+                return False
+        return True
+
     def bind(self, f, scope):
         db=self.db
         provider,native=f["provider"],f["native"]
@@ -175,7 +201,8 @@ class Registry:
                             ok=False
                 if ok:
                     options.append(r)
-            if len(options)>1 or (prior or here) and not options:
+            recover=prior and not here and self.missing_fixture(prior,provider,ids,teams,comp,kick,score(f["score"]))
+            if len(options)>1 or (prior or here) and not options and not recover:
                 raise ValueError("order_or_kickoff")
             if options:
                 r=options[0]
@@ -195,7 +222,7 @@ class Registry:
                     for r in rows:
                         if r["local_date"]==day and set(teams).intersection({r["home_id"],r["away_id"]}-{None}):
                             raise ValueError("schedule_change")
-                mid="fx_w_"+key(comp,names,kick.isoformat())[:28]
+                mid=prior if recover else "fx_w_"+key(comp,names,kick.isoformat())[:28]
                 meta=dict(home_team=names[0],away_team=names[1],competition=f["label"],
                           source_evidence=[f["source"]],duration_minutes=f["duration"])
                 db.execute("INSERT OR IGNORE INTO competitions(competition_id,name) VALUES(?,?)",(f["comp"],f["label"]))

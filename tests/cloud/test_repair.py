@@ -112,6 +112,37 @@ class Repair(unittest.TestCase):
         self.assertEqual(len(claim_due(db,self.s)[1]),1)
 
 
+    def test_bench_detail_not_masked_by_sheet(self):
+        self.test_due_survives_window_and_restart()
+        self.db.executescript("""
+            INSERT INTO verified_identity_links VALUES(7,'FotMob','8');
+            INSERT INTO wl_gap VALUES('bench','player','["m",2,7]','unconfirmed_bench','dep',
+                '2026-11-01T00:00:00Z','2026-11-01T00:00:00Z','OPEN',0,'review');
+        """)
+        url="https://www.fotmob.com/players/8"
+        self.assertEqual(claim_due(self.db,self.s)[1][url][0][0],"bench")
+        self.db.execute("INSERT INTO verified_identity_links VALUES(7,'FotMob','9')")
+        self.assertNotIn(url,claim_due(self.db,self.s)[1])
+
+    def test_registered_without_projection_checks_both_teams_and_score(self):
+        from squad_pipeline.workload.resolve import Registry
+        self.db.executescript("""
+          CREATE TABLE canonical_fixtures(match_id,domain,home_key,away_key,competition_key);
+          INSERT INTO canonical_fixtures VALUES('m','CLUB','club:2','other','47');
+          CREATE TABLE canonical_provider_entities(kind,provider,provider_id,entity_id);
+          INSERT INTO canonical_provider_entities VALUES('TEAM','Sky','13','other');
+          CREATE TABLE canonical_field_values(match_id,field,value_json,state);
+          INSERT INTO canonical_field_values VALUES('m','kickoff','"2027-02-02T00:00:00Z"','VERIFIED');
+          INSERT INTO canonical_field_values VALUES('m','home_score','1','VERIFIED');
+          INSERT INTO canonical_field_values VALUES('m','match_status','"COMPLETED"','VERIFIED');
+        """)
+        reg=Registry.__new__(Registry)
+        reg.db=self.db
+        valid=lambda away,score:reg.missing_fixture("m","Sky",["12",away],[2,None],"47",self.s.until,score)
+        self.assertTrue(valid("13","1-1"))
+        self.assertFalse(valid("13","2-1"))
+        self.assertFalse(valid("14","1-1"))
+
     def test_old_side_late_profile_and_same_day_retry(self):
         import hashlib
         from squad_pipeline.workload.update import run
