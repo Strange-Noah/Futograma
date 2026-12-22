@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-22T18:25:58+08:00",
+  "updated_at": "2026-12-22T23:55:10+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261222-003",
   "next_task": "HIST-20261222-003",
@@ -166,15 +166,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261222-003.md",
       "instruction_commit": "a61c575b0c82d9fff9ba5d0bd4eb0d9f19197b44",
-      "status": "BLOCKED",
+      "status": "RUNNING",
       "supersedes": "HIST-20261222-002",
-      "latest_receipt": "receipts/HIST-20261222-003-v1-003.md",
+      "latest_receipt": "receipts/HIST-20261222-003-v1-004.md",
       "decision": "decisions/20261222-continuous-local.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "使用已获准且可访问既有 HTTP 代理和 gh 身份的本机执行环境复测。采用登记版 3b3fd0d4 与现场核实的最新历史父版恢复第九批，连续执行第十批和后续有效批次，再合并交付。不投递 Actions。"
+      "next_action": "核实冻结与视图基线，连续计算第十批及后续有效批次，集中交付。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261222-003-v1-003.md"
+  "latest_receipt": "receipts/HIST-20261222-003-v1-004.md"
 }
