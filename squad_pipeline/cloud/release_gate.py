@@ -2,11 +2,16 @@
 import hashlib,json,re
 from .pages_contract import decode, validate, VERSION
 
-def require_ci(runs,sha,repository='Strange-Noah/Futograma'):
+def require_ci(runs,sha,repository='Strange-Noah/Futograma',*,tree=None):
     matching=[r for r in runs if r.get('head_sha')==sha and r.get('path')=='.github/workflows/ci.yml' and r.get('head_repository',{}).get('full_name')==repository]
     if not matching:raise ValueError('SAME_COMMIT_CI_NOT_FOUND')
-    latest=max(matching,key=lambda r:(r['run_number'],r.get('run_attempt',1)))
+    main=[x for x in matching if x.get("event")=="push" and x.get("head_branch")=="main"]
+    latest=max(main or matching,key=lambda r:(r['run_number'],r.get('run_attempt',1)))
     if latest.get('status')!='completed' or latest.get('conclusion')!='success':raise ValueError('SAME_COMMIT_CI_NOT_SUCCESSFUL')
+    if latest.get("event")!="push" or latest.get("head_branch")!="main":
+        raise ValueError("MAIN_PUSH_REQUIRED")
+    if tree is not None and (latest.get("head_commit") or {}).get("tree_id")!=tree:
+        raise ValueError("CI_TREE_MISMATCH")
     return latest['id']
 
 def verify_frontend(manifest,pointer,data_head,frontend_commit,browser_bytes=None):

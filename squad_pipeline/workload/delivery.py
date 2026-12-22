@@ -82,7 +82,7 @@ def project(db,obj,as_of):
                 load=totals(games,report.get("complete",False))
                 windows={str(n):totals((r for r in rows if
                          0<=(last-date.fromisoformat(r["date"])).days<n),report.get("complete",False) and (last-timedelta(days=n-1)).isoformat()>=start) for n in (7,14,28)}
-                entries[pid]=dict(intervals=current,known=load,windows=windows,
+                entries[pid]=dict(intervals=current,national_status=report.get("national_windows",{}).get(pid,{}).get("state","INSUFFICIENT"),known=load,windows=windows,
                     opportunities=report.get("regulars",{}).get(pid),
                     competitions={k:totals(r for r in games if r["competition"]==k)
                                 for k in sorted({r["competition"] for r in games if r["competition"]})})

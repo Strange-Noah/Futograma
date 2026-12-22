@@ -125,15 +125,9 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None)
                             live.done.add("/".join(r["url"].split("/")[:5]))
                 yield from live
             print("WORKLOAD",ENGINE,app,mode,rid,attempt,flush=True)
-            result=run(scope,db,inputs(),now)
+            from .session import execute_phase
+            result=execute_phase(db,scope,live,inputs(),now,attempt,stage)
             records.extend(client.records)
-            result.update(checkpoint=stage.tag if stage else None,national_calendar=live.national,directory=live.directory,
-                          attempt=attempt,network=dict(live.health),calls=client.calls,
-                          since=getattr(live,"since",None),directories=len(live.calendar))
-            # Each successful scope records its own watermark in wl_scan/wl_progress.
-            db.execute("UPDATE wl_phase SET result=? WHERE parent=? AND run=? AND phase=?",
-                       (dump(result),parent,owner,mode))
-            db.commit()
             if stage:
                 stage.save(database,records if mode=="daily" else client.records,owner)
                 advance(store,intent,rid,mode.upper(),checkpoint=stage.tag)

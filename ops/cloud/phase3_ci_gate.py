@@ -19,8 +19,10 @@ def verify(runs, sha, tree, receipt, context, runtime):
                 or type(receipt.get('run')) is not int or receipt['run'] <= 0
                 or receipt.get('conclusion') != 'success'):
             raise ValueError('INVALID_OR_REVOKED_SOFTWARE_APPROVAL')
+    if runtime!="3.14":
+        raise ValueError("PYTHON_RUNTIME_MISMATCH")
     try:
-        return require_ci(runs, sha), 'live'
+        return require_ci(runs, sha,tree=tree), 'live'
     except ValueError as exc:
         if receipt is None or str(exc) != 'SAME_COMMIT_CI_NOT_FOUND':
             raise

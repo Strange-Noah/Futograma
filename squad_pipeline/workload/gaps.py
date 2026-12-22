@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS wl_transition(id TEXT,stamp TEXT,state TEXT,proof TEX
 CREATE TABLE IF NOT EXISTS wl_binding(claim TEXT PRIMARY KEY,domain TEXT,mid TEXT,source TEXT,native TEXT);
 CREATE INDEX IF NOT EXISTS wl_bound_match ON wl_binding(domain,mid);
 CREATE TABLE IF NOT EXISTS wl_scan(kind TEXT,subject TEXT,stamp TEXT,start TEXT,stop TEXT,proof TEXT,items TEXT,verified INTEGER,PRIMARY KEY(kind,subject,stamp));
+CREATE TABLE IF NOT EXISTS wl_nt_scope(pid INTEGER,first_day TEXT,last_day TEXT,observed TEXT,proof TEXT,PRIMARY KEY(pid,proof));
 CREATE TABLE IF NOT EXISTS wl_national(pid INTEGER,team TEXT,start TEXT,stop TEXT,proof TEXT,PRIMARY KEY(pid,team,start));
 CREATE TABLE IF NOT EXISTS wl_superseded(old TEXT PRIMARY KEY,new TEXT,proof TEXT);
 CREATE TABLE IF NOT EXISTS wl_merge(old TEXT,new TEXT,stamp TEXT,PRIMARY KEY(old,new));
@@ -143,6 +144,10 @@ def claim_due(db,scope):
     for src,native,url in db.execute("""SELECT json_extract(c.payload,'$.provider'),json_extract(c.payload,'$.native'),r.url
             FROM wl_claim c JOIN wl_response r ON c.response=r.id WHERE json_extract(c.payload,'$.personal') IS NOT 1"""):
         by_native[src,str(native)].add(url)
+    for raw,proof in db.execute("SELECT items,proof FROM wl_scan WHERE verified=1"):
+        for item in json.loads(raw):
+            if item.get("native") and item.get("url"):
+                by_native["FotMob",str(item["native"])].add(item["url"])
     for m,src,native in db.execute("SELECT match_id,provider,provider_match_id FROM canonical_fixture_sources"):
         by_mid[m].update(by_native[src,str(native)])
     for m,url in db.execute("SELECT match_id,url FROM international_acquisition_queue WHERE match_id IS NOT NULL"):
@@ -235,3 +240,26 @@ def windows(db,pid,spans,first,last,stamp):
             out.append(dict(team=team,start=lo,through=hi,catalog=state,expected=len(items) if state.startswith("VERIFIED") else None,
                     pending=todo,proof=source,identity=proof,complete=state.startswith("VERIFIED") and not todo))
     return out
+
+
+def national_status(db,pid,spans,first,last,stamp):
+    checks=windows(db,pid,spans,first,last,stamp)
+    lo=min(max(first,x["start"]) for x in spans)
+    hi=max(min(last,(date.fromisoformat(x["end"])-timedelta(days=1)).isoformat()) for x in spans)
+    proof=one(db,"""SELECT proof FROM wl_nt_scope WHERE pid=? AND first_day<=? AND last_day>=?
+        AND observed<=? ORDER BY observed DESC LIMIT 1""",(pid,lo,hi,stamp[:10]))
+    rows=list(db.execute("""SELECT madrid_date FROM international_appearances JOIN international_matches USING(match_id)
+         WHERE player_id=? AND madrid_date BETWEEN ? AND ?""",(pid,lo,hi)))
+    overlap=any(managed(spans,d) for d, in rows)
+    if proof and (checks or overlap):
+        state="CONFLICT"
+    elif proof:
+        state="NOT_APPLICABLE"
+    elif not checks:
+        state="INSUFFICIENT"
+    elif all(x["catalog"]=="VERIFIED_EMPTY" for x in checks):
+        state="CONFLICT" if overlap else "EMPTY"
+    else:
+        state="APPLICABLE"
+    return dict(state=state,scope_proof=proof,windows=checks,
+        complete=state in {"NOT_APPLICABLE","EMPTY"} or state=="APPLICABLE" and all(x["complete"] for x in checks))

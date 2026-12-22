@@ -48,6 +48,8 @@ def main():
         raise ValueError('PRODUCTION_ONLY')
     for name in ['index.html', 'app.js', 'style.css']:
         shutil.copyfile(ROOT / 'web' / name, out / name)
+    from ops.cloud.pages_target import target
+    (out/"target.json").write_text(json.dumps(target((out/"data/manifest.json").read_bytes(),frontend,ROOT/"web"),sort_keys=True))
     (out / '.nojekyll').touch()
     with open(os.environ['GITHUB_OUTPUT'], 'a') as stream:
         stream.write(f"data_commit={head}\nsqlite_sha256={receipt['sqlite_sha256']}\n")

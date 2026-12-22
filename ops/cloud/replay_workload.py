@@ -68,6 +68,35 @@ def compare(previous,actual,target):
                 prior_diff=[(k,v,found.get(k)) for k,v in old.items() if found.get(k)!=v])
 
 
+class RetainedClient:
+    """No network. Serve only requested, digest-matching observations."""
+    def __init__(self,stream):
+        import hashlib
+        self.index={}
+        self.calls=0
+        self.budget=10000
+        self.requests=[]
+        for r,b in stream:
+            if r.get("http_status",200)!=200 or r.get("transport_mode")=="TEST_TRANSPORT":
+                continue
+            if hashlib.sha256(b).hexdigest()!=r["sha256"]:
+                raise ValueError("archive_digest")
+            url=r.get("requested_url") or r["url"]
+            from urllib.parse import urlsplit
+            part=urlsplit(url)
+            if part.hostname=="www.fotmob.com" and part.path.startswith("/players/"):
+                url="https://www.fotmob.com/players/"+part.path.split("/")[2]
+            self.index.setdefault(url,[]).append((r,b))
+
+    def fetch(self,url,purpose,conditional=True):
+        self.calls+=1
+        self.requests.append(url)
+        if url not in self.index:
+            return {"status":"FAILED","error":"not_retained"},b""
+        r,b=max(self.index[url],key=lambda x:x[0].get("response_timestamp") or x[0].get("acquired_at") or "")
+        return dict(r,status="SUCCESS",http_status=200),b
+
+
 def split_replay(path,scope,stream,clock):
     """Delay all profile bodies, without consulting the target or selecting players."""
     import contextlib
@@ -85,7 +114,10 @@ def split_replay(path,scope,stream,clock):
         daily=RunScope("daily",scope.start,scope.until+timedelta(days=1),scope.parent,"late")
         _,queue=claim_due(db,daily)
         due={uid for batch in queue.values() for uid,_,_ in batch}
-        resumed=run(daily,db,subset(True),clock)
+        from squad_pipeline.workload.evidence import Evidence
+        client=RetainedClient(subset(True))
+        selected=Evidence(db,daily,client,"retained")
+        resumed=run(daily,db,selected.targeted(),clock)
         after=snapshot(db)
         verified=[]
         for uid in sorted(set(resumed["gaps"]["closed"]) & pending.keys() & due):
@@ -97,12 +129,16 @@ def split_replay(path,scope,stream,clock):
                 continue
             for k,v in {**resumed["delta"]["added"],**resumed["delta"]["revised"]}.items():
                 if json.loads(k)==[domain,m,str(t),str(p)]:
-                    verified.append((uid,pending[uid],match[0],before.get(k),after[k]))
+                    for url,(tasks,digest) in selected.served.items():
+                        if uid in tasks and db.execute("""SELECT 1 FROM wl_support s JOIN wl_claim c ON s.claim=c.id
+                            JOIN wl_response r ON c.response=r.id WHERE s.mid=? AND s.pid=? AND r.digest=?""",
+                            (m,p,digest)).fetchone():
+                            verified.append((uid,pending[uid],match[0],before.get(k),after[k],url,digest))
         if run(daily,db,(),clock)!=resumed:
             raise AssertionError("receipt_restart")
     with contextlib.closing(sqlite3.connect(path)) as db:
         daily.run="repeat"
-        repeat=run(daily,db,subset(True),clock)
+        repeat=run(daily,db,Evidence(db,daily,client,"retained").targeted(),clock)
         if snapshot(db)!=after or any(repeat["delta"].values()):
             raise AssertionError("duplicate_on_replay")
-    return dict(verified=verified,delta=resumed['delta'],repeat=repeat['delta'])
+    return dict(verified=verified,requests=client.requests,served=selected.served,delta=resumed['delta'],repeat=repeat['delta'])

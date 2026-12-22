@@ -162,7 +162,14 @@ class Repair(unittest.TestCase):
         self.s.until+=timedelta(days=1)
         stream=[(dict(url=url,sha256=hashlib.sha256(raw).hexdigest(),acquired_at=self.s.stamp),raw)]
         self.s.run="next"
-        result=run(self.s,db,stream,clock)
+        from ops.cloud.replay_workload import RetainedClient
+        from squad_pipeline.workload.evidence import Evidence
+        stream[0][0]["http_status"]=200
+        client=RetainedClient(stream+[(dict(stream[0][0],url=url+"9"),raw)])
+        fetch=Evidence(db,self.s,client,"retained")
+        result=run(self.s,db,fetch.targeted(),clock)
+        self.assertEqual(client.requests,[url])
+        self.assertIn(gid,fetch.served[url][0])
         self.assertEqual(list(result["delta"]["added"].values()),[["SUBSTITUTE_USED",23]],result["failures"])
         self.assertIn(gid,result["gaps"]["closed"])
         self.assertEqual(result["changes"]["membership"],1)
@@ -176,9 +183,20 @@ class Repair(unittest.TestCase):
         from squad_pipeline.workload.delivery import project
         self.assertEqual(classify(db,8,"2027-01-02")[0],"outside")
         db.execute("INSERT INTO club_management_events VALUES('e2',9825,7,'FIRST_TEAM','2026-08-01',NULL,'2026-08-01','VERIFIED','DAY','[]','test')")
-        for p in [7,8]:
-            db.execute("INSERT INTO wl_national VALUES(?,?,'2026-08-01','2027-01-01','term')",(p,str(p)))
-            scan(db,"national",p,self.s,"no_games",[],True)
+        db.execute("INSERT INTO players VALUES(7,'Other Player','SOURCE_NATIVE_ONLY')")
+        def profile(pid,history):
+            d=dict(id=pid,careerHistory=dict(careerItems={"national team":history}))
+            raw=('<script id="__NEXT_DATA__">'+dump(dict(props=dict(pageProps=d)))+'</script>').encode()
+            self.s.run="profile-"+str(pid)+str(len(history))
+            run(self.s,db,[(dict(url="https://www.fotmob.com/players/"+str(pid),sha256=hashlib.sha256(raw).hexdigest(),acquired_at=self.s.stamp),raw)],clock)
+        profile(7,{})
+        self.assertEqual(coverage(db,self.s)[0]["national_windows"]["7"]["state"],"INSUFFICIENT")
+        profile(7,dict(coverage=dict(verified=True,noApplicableWindow=True,allLevels=True,participantId=7,
+                      **{"from":"2026-07-01","through":"2026-12-31"})))
+        profile(8,dict(teamEntries=[dict(participantId=8,teamId=8,startDate="2026-08-01")]))
+        scan(db,"national",8,self.s,"no_games",[],True)
+        nt=coverage(db,self.s)[0]["national_windows"]
+        self.assertEqual([nt["7"]["state"],nt["8"]["state"]],["NOT_APPLICABLE","EMPTY"])
         obj=dict(clubs=[dict(club_id="9825",players=[dict(player_id=str(p)) for p in (7,8)])],
                  records={str(p):[dict(match_type="CLUB",match_id="m",club_id="9825",minutes=n,
                       date="2026-10-01",competition="test")] for p,n in ((7,60),(8,23))})
@@ -193,6 +211,9 @@ class Repair(unittest.TestCase):
             self.assertIs(h["players"]["8"]["known"]["complete"],verified)
             self.assertEqual(bool(obligations(dict(engine="workload",collection="COMPLETE",phases=[dict(coverage=result)]),{"clubs":[1]})),not verified)
 
+
+        profile(7,dict(teamEntries=[dict(participantId=7,teamId=7,startDate="2026-09-01")],other=True))
+        self.assertEqual(coverage(db,self.s)[0]["national_windows"]["7"]["state"],"CONFLICT")
 
     def test_explicit_revision_and_independent_dispute(self):
         from squad_pipeline.workload.update import select_actor_versions

@@ -101,6 +101,19 @@ def ingest_events(db,pid,profile,source,day,clubs):
             (uid,cid,pid,status,when,None,day,"VERIFIED",precision,dump([source,row]),tag))
         changed.add((cid,pid))
     teams=((profile.get("careerHistory") or {}).get("careerItems") or {}).get("national team",{})
+    # Only an explicit negative statement with a bounded, fully checked period.
+    # Missing history, an empty array or a failed request is never an exclusion.
+    scope=teams.get("coverage") or {}
+    if (scope.get("verified") is True and scope.get("noApplicableWindow") is True
+        and scope.get("allLevels") is True and not teams.get("hasUncertainData")
+        and str(scope.get("participantId"))==str(profile["id"]) and source.get("sha256")):
+        try:
+            a,b=[date.fromisoformat(scope[k]).isoformat() for k in ("from","through")]
+        except (KeyError,TypeError,ValueError):
+            pass
+        else:
+            if a<=b<=day:
+                db.execute("INSERT OR IGNORE INTO wl_nt_scope VALUES(?,?,?,?,?)",(pid,a,b,day,source["id"]))
     for row in teams.get("teamEntries",[]):
         if str(row.get("participantId"))!=str(profile["id"]) or not row.get("teamId") or row.get("hasUncertainData"):
             continue

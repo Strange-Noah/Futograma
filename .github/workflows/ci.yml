@@ -1,7 +1,11 @@
 {
   "name": "Portable regression checks",
   "on": {
-    "push": {},
+    "push": {
+      "branches": [
+        "main"
+      ]
+    },
     "pull_request": {},
     "workflow_dispatch": {}
   },

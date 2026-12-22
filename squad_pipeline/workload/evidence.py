@@ -24,6 +24,9 @@ from . import one, dump, key, instant, MADRID
 def download(store, tag, name, work, checksum=None):
     if not re.fullmatch("(daily-evidence-[0-9]+(?:-[0-9]+)?|club-sources-[0-9]+)",tag):
         raise ValueError("asset_tag")
+    from .session import Cache
+    if isinstance(store,Cache):
+        return store.archive(tag,name,checksum)
     release=store.api("GET",store.base+"/releases/tags/"+tag)
     matches=[x for x in release["assets"] if x["name"]==name]
     if not matches:
@@ -109,6 +112,7 @@ class Evidence:
         self.health=Counter()
         self.calendar={}
         self.seen=set()
+        self.served={}
         self.done=set()
         self.national={}
         self.directory=[]
@@ -142,6 +146,17 @@ class Evidence:
                ON CONFLICT(id) DO UPDATE SET last_seen=excluded.last_seen,state='OPEN',
                attempts=wl_gap.attempts+1,reason=excluded.reason""",
                (key("fetch",url),"fetch",dump(url),str(error)[:90],key(kind),stamp,stamp,kind))
+
+    def targeted(self):
+        _,queue=claim_due(self.db,self.scope)
+        for url,tasks in queue.items():
+            if self.client.calls>=self.client.budget:
+                break
+            pair=self.request(url,"due_detail")
+            attempted(self.db,self.scope,tasks)
+            if pair:
+                self.served[url]=([x[0] for x in tasks],pair[0]["sha256"])
+                yield pair
 
     def __iter__(self):
         db,scope=self.db,self.scope

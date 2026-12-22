@@ -45,12 +45,17 @@ class GitHubStore:
     # Never forward a repository token to a signed CDN location or emit that location into logs.
     url=target.geturl();headers={'Accept':'application/octet-stream','User-Agent':'FutbolSnapshot/1.0'}
   raise UploadFailed('ASSET_REDIRECT_LIMIT')
- def restore(self,dest,previous=False):
+ def restore(self,dest,previous=False,cache=None):
   head,pointer=self.head()
   if not pointer:raise FileNotFoundError('DATA_REPOSITORY_NOT_BOOTSTRAPPED;NO_DATABASE_IN_CODE_REPOSITORY')
   if pointer.get('schema_version')!=1:raise ValueError('POINTER_SCHEMA_UNSUPPORTED')
   m=pointer['previous'] if previous else pointer['current']
   if not m:raise FileNotFoundError('NO_PREVIOUS_SNAPSHOT')
+  if cache is not None:
+   from .quality import snapshot
+   snapshot(cache.restore(m,self.download),dest)
+   if self.head()!=(head,pointer):raise StaleWriter('RESTORE_PARENT_CHANGED')
+   return head,pointer
   zipped=Path(str(dest)+'.download.gz');self.download(m['asset_id'],zipped)
   if sha(zipped)!=m['compressed']['sha256'] or zipped.stat().st_size!=m['compressed']['size']:raise UploadFailed('RESTORED_ASSET_HASH_SIZE_MISMATCH')
   unpack(zipped,dest);inspect(dest,m['database']);return head,pointer
@@ -68,7 +73,7 @@ class GitHubStore:
   remote_digest=asset.get('digest')
   if remote_digest and remote_digest!='sha256:'+sha(path):raise UploadFailed('ASSET_REPORTED_DIGEST_MISMATCH')
   return asset
- def publish(self,snapshot,compressed,expected_head,code_commit,allow_bootstrap=False):
+ def publish(self,snapshot,compressed,expected_head,code_commit,allow_bootstrap=False,*,fence=None):
   if not re.fullmatch(r'[a-f0-9]{40}',code_commit):raise ValueError('REAL_CODE_COMMIT_SHA_REQUIRED')
   head,old=self.head()
   if head!=expected_head:raise StaleWriter('BASE_HEAD_ALREADY_STALE')
@@ -80,6 +85,11 @@ class GitHubStore:
   if sha(verify)!=m['compressed']['sha256']:raise UploadFailed('UPLOADED_ASSET_READBACK_FAILED')
   checkdb=Path(str(snapshot)+'.verify-restore.'+m['version']+'.sqlite');unpack(verify,checkdb);inspect(checkdb,m['database']);self.api('PATCH',self.base+'/releases/'+str(release['id']),dict(draft=False))
   pointer=dict(schema_version=1,generation=(old['generation']+1 if old else 1),current=m,previous=old['current'] if old else None)
+  if fence is not None:
+   ledger,token=fence
+   if expected_head!=token[0] or code_commit!=token[2]["app"]:raise StaleWriter("publication_binding")
+   actual=ledger.complete(token,old,pointer,proof=m["database"]["sha256"])
+   return actual,pointer
   # Commit has exactly the expected parent. A concurrent descendant makes force=false reject it.
   commit=self.api('GET',self.base+'/git/commits/'+expected_head);blob=self.api('POST',self.base+'/git/blobs',dict(content=base64.b64encode((json.dumps(pointer,ensure_ascii=False,indent=2)+'\n').encode()).decode(),encoding='base64'));tree=self.api('POST',self.base+'/git/trees',dict(base_tree=commit['tree']['sha'],tree=[dict(path='current.json',mode='100644',type='blob',sha=blob['sha'])]));new=self.api('POST',self.base+'/git/commits',dict(message='data: '+m['version'],tree=tree['sha'],parents=[expected_head]));self.api('PATCH',self.base+'/git/refs/heads/'+urllib.parse.quote(self.ref,safe='/'),dict(sha=new['sha'],force=False));actual,p=self.head()
   if actual!=new['sha'] or p!=pointer:raise UploadFailed('PUBLISHED_POINTER_READBACK_MISMATCH')

@@ -6,7 +6,9 @@ from pathlib import Path
 import sqlite3
 
 
-def identity():
+def identity(context=None):
+    if context is not None:
+        return context.run,str(context.attempt)
     return (os.environ.get('GITHUB_RUN_ID','local'),os.environ.get('GITHUB_RUN_ATTEMPT','1'))
 
 
@@ -48,17 +50,17 @@ def obligations(recovery,audit):
     return outstanding
 
 
-def save(database,work,result):
+def save(database,work,result,context=None):
     recovery=result.get('club_recovery',{})
     audit=result.get('audits',{})
     pending=obligations(recovery,audit)
-    record=dict(run=list(identity()),club_recovery=recovery,audits=audit,remaining=pending,
+    record=dict(run=list(identity(context)),origin=context.origin if context else "hosted",club_recovery=recovery,audits=audit,remaining=pending,
                 club_exit=result.get('club_exit'),next_action='RESUME_DUE_SCOPES' if pending else 'NORMAL')
     raw=json.dumps(record,ensure_ascii=False,allow_nan=False)
     with closing(sqlite3.connect(database)) as db,db:
         db.execute("""CREATE TABLE IF NOT EXISTS daily_outcome(
             run TEXT, attempt TEXT, payload TEXT, PRIMARY KEY(run,attempt))""")
-        db.execute('INSERT OR REPLACE INTO daily_outcome VALUES(?,?,?)',(*identity(),raw))
+        db.execute('INSERT OR REPLACE INTO daily_outcome VALUES(?,?,?)',(*identity(context),raw))
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='live_runs'").fetchone():
             last=db.execute("SELECT run_id,payload_json FROM live_runs WHERE finished_at IS NOT NULL ORDER BY finished_at DESC,rowid DESC LIMIT 1").fetchone()
             if last:

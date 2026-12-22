@@ -12,7 +12,7 @@ for attempt in range(8):
   if manifest==staged and all(json.loads(manifest)['version'].get(k)==v for k,v in expected.items()):
    with urllib.request.urlopen(url.rstrip('/')+'/data/browser.json',timeout=30) as r:
     if hashlib.file_digest(r,'sha256').hexdigest()==expected_browser:
-     for name in ('index.html','app.js','style.css'):
+     for name in ('index.html','app.js','style.css','target.json'):
       with urllib.request.urlopen(url.rstrip('/')+'/'+name,timeout=20) as asset:
        if hashlib.file_digest(asset,'sha256').digest()!=hashlib.sha256((Path('.cloud/pages')/name).read_bytes()).digest():
         raise ValueError('STATIC_ASSET_MISMATCH')

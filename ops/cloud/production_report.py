@@ -125,7 +125,8 @@ def publish(s,record,ref=REPORT_REF):
         if base64.b64decode(item['content'])!=body:raise RuntimeError('DURABLE_REPORT_READBACK_FAILED')
     return dict(ref=ref,commit=commit['sha'],latest='reports/production/latest.json',run='reports/production/runs/'+rid+'.json')
 
-def supplement(report,old,new,terminal):
+def supplement(report,old,new,terminal,origin="hosted"):
+    report["execution_origin"]=origin
     from .daily_outcome import compare
     before,after=match_state(old),match_state(new)
     report['match_counts']=compare(old,new,delta(before,after),before,after)
@@ -143,7 +144,12 @@ def supplement(report,old,new,terminal):
         report['publishable']=bool(report.get('snapshot_publication',{}).get('published'))
         report['workload_summary']=[{k:phase[k] for k in ('phase','changes','network','directories')}
                                     for phase in workload['phases']]
-    report['collection_completed']=report['formal_ingestion']=True
+    report['collection_completed']=True
+    if origin=="mac-copy":
+        report.update(formal_ingestion=False,transport="NOT_REQUESTED",deployment="NOT_REQUESTED",
+                      status="COPY_ONLY",publishable=False)
+        return
+    report['formal_ingestion']=True
     report['transport']='DELIVERED' if report.get('site_publication') else 'PENDING'
     report['deployment']='AWAIT_INDEPENDENT_READBACK'
     report['delivery_target']={k:report.get('snapshot_publication',{}).get(k) for k in ('version','sha256')}

@@ -1,4 +1,4 @@
-"""Manual REST client via an already authenticated gh. Defaults to preflight only."""
+"""Standby-only manual REST client via an already authenticated gh. Defaults to preflight only."""
 import argparse
 import base64
 from datetime import datetime,timezone

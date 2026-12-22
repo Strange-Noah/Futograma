@@ -24,7 +24,7 @@ class ReviewedCI(unittest.TestCase):
 
     def test_failure_wins(self):
         row = dict(id=21,head_sha='x',path=self.proof['workflow'],run_number=21,
-                   head_repository=dict(full_name='Strange-Noah/Futograma'),status='completed',conclusion='failure')
+                   event="push",head_branch="main",head_commit=dict(tree_id="y"),head_repository=dict(full_name='Strange-Noah/Futograma'),status='completed',conclusion='failure')
         with self.assertRaisesRegex(ValueError,'NOT_SUCCESSFUL'):
             verify([row], 'x','y',self.proof,self.env,'3.14')
         row['conclusion']='success'

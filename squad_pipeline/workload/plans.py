@@ -8,9 +8,9 @@ import subprocess
 from . import dump, key, instant
 
 REPO="Strange-Noah/Futograma-data"
-TASK="CUR-20261222-001"
-INSTRUCTION="b9d91771f9f4a83732d6708b1d9b38bf9c337b93"
-PLAN="reports/production/20261222/workload-001/plan.json"
+TASK="CUR-20261222-002"
+INSTRUCTION="14e06a57f49fcfb0cbb8c5b000fc6be838a6603c"
+PLAN="reports/production/"+TASK[4:12]+"/local-"+TASK[-3:]+"/plan.json"
 WORKFLOW="data-platform.yml"
 
 

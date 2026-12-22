@@ -15,9 +15,17 @@ def ensure_ref(s,ref,head):
  if not s.api('GET',s.base+'/git/ref/heads/'+ref,allow404=True):s.api('POST',s.base+'/git/refs',dict(ref='refs/heads/'+ref,sha=head))
 def commit_tree(s,ref,files,message):
  head=s.api('GET',s.base+'/git/ref/heads/'+ref)['object']['sha'];entries=[]
+ if ref=='site':
+  import hashlib
+  current=s.api('GET',s.base+'/git/trees/'+head+'?recursive=1')
+  if current.get('truncated'):raise ValueError('SITE_TREE_TRUNCATED')
+  known={x['path']:x['sha'] for x in current['tree'] if x['type']=='blob'}
+  def oid(b):return hashlib.sha1(b'blob '+str(len(b)).encode()+b'\x00'+b).hexdigest()
+  files={k:v for k,v in files.items() if oid(v)!=known.get(k)}
+  if not files:return head
  for path,body in files.items():
   blob=s.api('POST',s.base+'/git/blobs',dict(content=base64.b64encode(body).decode(),encoding='base64'));entries.append(dict(path=path,mode='100644',type='blob',sha=blob['sha']))
- tree=s.api('POST',s.base+'/git/trees',dict(tree=entries));commit=s.api('POST',s.base+'/git/commits',dict(message=message,tree=tree['sha'],parents=[head]));s.api('PATCH',s.base+'/git/refs/heads/'+ref,dict(sha=commit['sha'],force=False))
+ tree=s.api('POST',s.base+'/git/trees',dict(tree=entries,**({'base_tree':current['sha']} if ref=='site' else {})));commit=s.api('POST',s.base+'/git/commits',dict(message=message,tree=tree['sha'],parents=[head]));s.api('PATCH',s.base+'/git/refs/heads/'+ref,dict(sha=commit['sha'],force=False))
  if s.api('GET',s.base+'/git/ref/heads/'+ref)['object']['sha']!=commit['sha']:raise RuntimeError('REF_READBACK_FAILED')
  return commit['sha']
 def publish_site(s,work,code_commit):

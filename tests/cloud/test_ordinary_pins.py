@@ -13,7 +13,7 @@ class OrdinaryPins(unittest.TestCase):
         self.sha='a'*40
         self.tree='b'*40
         self.ci=dict(id=17,run_number=2,head_sha=self.sha,status='completed',conclusion='success',
-                     head_repository=dict(full_name='Strange-Noah/Futograma'),path='.github/workflows/ci.yml')
+                     event="push",head_branch="main",head_commit=dict(tree_id=self.tree),head_repository=dict(full_name='Strange-Noah/Futograma'),path='.github/workflows/ci.yml')
         self.review=dict(sha=self.sha,tree=self.tree,workflow=self.ci['path'],python='3.14',
                          run=17,conclusion='success',state='proposed')
 

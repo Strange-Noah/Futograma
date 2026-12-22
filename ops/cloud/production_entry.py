@@ -31,12 +31,27 @@ def publish_site(s,work,code_commit):
 
 
 def transport(s,work,code_commit,expected):
-    work.mkdir(parents=True,exist_ok=False);head,p=s.restore(work/'source.sqlite')
+    work.mkdir(parents=True,exist_ok=False)
+    head,p=s.head()
+    source=work.parent/'update/candidate.sqlite'
+    if not source.is_file():
+        source=work/'source.sqlite'
+        head,p=s.restore(source)
+    from squad_pipeline.cloud.quality import inspect
+    inspect(source,p["current"]["database"])
     if head!=expected:raise RuntimeError('TRANSPORT_BASE_CHANGED')
     if s.ref=='main':
         head=s.api('GET',s.base+'/commits?path=current.json&sha='+head+'&per_page=1')[0]['sha']
-    p=dict(p,dataset_ref=s.ref);m=export_all_matches(work/'source.sqlite',work/'site',head,p,roster_day(),False);application.ensure_ref(s,'site',head)
-    files={str(x.relative_to(work/'site')):x.read_bytes() for x in (work/'site').rglob('*') if x.is_file()}
+    p=dict(p,dataset_ref=s.ref)
+    folder=work.parent/'update/site'
+    if (folder/'data/manifest.json').is_file():
+        from squad_pipeline.cloud.export_publish import validate_export
+        m=validate_export(source,folder,p,head)
+    else:
+        folder=work/'site'
+        m=export_all_matches(source,folder,head,p,roster_day(),False)
+    application.ensure_ref(s,'site',head)
+    files={str(x.relative_to(folder)):x.read_bytes() for x in folder.rglob('*') if x.is_file()}
     files['publication.json']=json.dumps(dict(data_commit=head,version=m['version'],code_commit=code_commit,roster_reference_timezone='Asia/Shanghai')).encode()
     from squad_pipeline.cloud.release_gate import verify_frontend
     verify_frontend(m,p,head,code_commit,files['data/browser.json'])
@@ -60,14 +75,15 @@ def save_audit(db,club,first,cutoff,state,detail):
             (club,first,cutoff,state,json.dumps(detail)))
 
 
-def run_audits(database, work, captures, start, cutoff):
+def run_audits(database, work, captures, start, cutoff,context=None):
     """Run the accepted supplementary engine; failures never become football facts."""
     from squad_pipeline.reconstruction.engine import run as audit
     from squad_pipeline.reconstruction.retained_adapter import RetainedAdapter
     from squad_pipeline.source_interface import EvidenceStore,SourceService
     work=Path(work);work.mkdir(parents=True,exist_ok=False)
-    service=SourceService(EvidenceStore(work/'sources',archives=[ROOT],records=captures),
-        'daily-audits-'+os.environ['GITHUB_RUN_ID'],set(HOSTS),max_calls=20,max_bytes=12000000)
+    root=context.root if context else ROOT
+    service=SourceService(EvidenceStore(work/'sources',archives=[root],records=captures),
+        'daily-audits-'+(context.run if context else os.environ['GITHUB_RUN_ID']),set(HOSTS),max_calls=20,max_bytes=12000000)
     db=sqlite3.connect(database);db.row_factory=sqlite3.Row;results=[];errors=[]
     try:
         clubs=[r[0] for r in db.execute('SELECT club_id FROM clubs ORDER BY club_id')]
@@ -77,7 +93,7 @@ def run_audits(database, work, captures, start, cutoff):
             first=min(start,previous[0]) if previous else start
             db.execute('SAVEPOINT supplementary_audit')
             try:
-                adapter=RetainedAdapter(db,ROOT,club,source_service=service)
+                adapter=RetainedAdapter(db,root,club,source_service=service)
                 result=audit(db,adapter,first,cutoff,mode='INCREMENTAL',max_attempts=20)
                 payload=json.dumps(result,ensure_ascii=False,sort_keys=True,allow_nan=False)
                 (work/('club-'+str(club)+'.json')).write_text(payload+'\n')
@@ -100,7 +116,7 @@ def run_audits(database, work, captures, start, cutoff):
     records=[]
     for item in service.client.records:
         item=dict(item)
-        if item.get('path'):item['path']=str((service.store.root/item['path']).relative_to(ROOT))
+        if item.get('path'):item['path']=str((service.store.root/item['path']).relative_to(root))
         records.append(item)
     summary=dict(stages=['R1','R2','R5','R3_R4','R6'],clubs=results,operational_errors=errors,
         source_calls=service.client.calls,source_bytes=service.bytes,
@@ -108,10 +124,13 @@ def run_audits(database, work, captures, start, cutoff):
     (work/'summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2)+'\n')
     return summary,records
 
-def with_audits(original):
+def with_audits(original,context=None):
     def update(database,work,isolated=False,at=None):
         from squad_pipeline.cloud.incremental import bounds
         at=at or datetime.now(timezone.utc);work=Path(work)
+        if context is not None and (not isolated or context.origin!="mac-copy" or
+                Path(database).resolve()!=context.root/"working.sqlite" or not work.resolve().is_relative_to(context.root)):
+            raise PermissionError("local_audit_scope")
         db=sqlite3.connect(database)
         exists=db.execute("SELECT 1 FROM sqlite_master WHERE name='pipeline_checkpoints'").fetchone()
         checkpoint=db.execute("SELECT completed_at FROM pipeline_checkpoints WHERE scope='international'").fetchone() if exists else None
@@ -119,6 +138,16 @@ def with_audits(original):
         start,end=bounds(checkpoint[0] if checkpoint else None,at,settings['lookback_hours'])
         result=original(database,work,isolated=isolated,at=at)
         captures=[]
+        if context is not None:
+            captures=result.pop("captures")
+            summary,more=run_audits(database,work/"audits",captures,start.date().isoformat(),
+                 (end.date()+timedelta(days=1)).isoformat(),context)
+            summary["audit_tool_commit"]=context.app
+            context.objects.capture(more,context.root)
+            final=dict(result,audits=summary,audit_sources=more)
+            from .daily_outcome import save
+            save(database,work,final,context)
+            return final
         with tarfile.open(result['evidence_archive'],'r:gz') as archive:
             for item in archive:
                 if item.isfile() and item.name.startswith('metadata/') and item.name.endswith('.json'):

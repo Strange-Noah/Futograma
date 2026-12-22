@@ -46,12 +46,15 @@ def difference(old,new):
                 disappeared=sorted(old.keys()-new.keys()))
 
 
-def run(scope, db, evidence, clock):
+def run(scope, db, evidence, clock, *, atomic=False):
     db.row_factory=sqlite3.Row
     db.execute("PRAGMA foreign_keys=ON")
-    db.executescript(DDL)
     from . import gaps
-    gaps.migrate(db)
+    if not atomic:
+        db.executescript(DDL)
+        gaps.migrate(db)
+    elif not db.in_transaction:
+        raise RuntimeError("batch_transaction_required")
     token=(scope.parent,scope.run,scope.mode)
     prior=one(db,"SELECT result FROM wl_phase WHERE parent=? AND run=? AND phase=?",token)
     if prior:
@@ -62,7 +65,7 @@ def run(scope, db, evidence, clock):
     gaps.plan_gaps(db,scope)
     revisiting={json.loads(r["subject"])[0 if r["kind"]!="field" else 1] for r in gaps.due(db,scope)
                 if r["kind"] in {"management","actor","minutes","timeline","player","field"}}
-    db.commit()
+    if not atomic:db.commit()
     seen=set()
     failures=Counter()
     club_ids={str(x[0]) for x in db.execute("SELECT club_id FROM clubs")}
@@ -157,8 +160,8 @@ def run(scope, db, evidence, clock):
             except (ValueError,TypeError,KeyError,StopIteration,AttributeError,IndexError) as exc:
                 gap("source",url,str(exc)[:70] or type(exc).__name__,digest)
             if len(touched)%25==0:
-                db.commit()
-        db.commit()
+                if not atomic:db.commit()
+        if not atomic:db.commit()
 
     if scope.mode in ("backfill","replay"):
         from .evidence import retained
@@ -230,7 +233,7 @@ def run(scope, db, evidence, clock):
                     db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=? AND state='OPEN'",
                                (key("management",[cid,pid]),))
     reg.members=roster(db,scope.start,stop)
-    db.commit()
+    if not atomic:db.commit()
     batches=defaultdict(list)
     def order(f):
         has_ids=bool(catalog.get(f["source"]["url"])) if f["provider"]=="Sky" else bool(f["ids"])
@@ -252,7 +255,7 @@ def run(scope, db, evidence, clock):
                 db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=? AND state='OPEN'",(key("fixture",[f["provider"],f["native"]]),))
         except (ValueError,TypeError,KeyError) as exc:
             gap("fixture",[f["provider"],f["native"]],str(exc),f["claim"])
-    db.commit()
+    if not atomic:db.commit()
     from .membership import classify
     reviews={}
     def review(mid,pid,day):
@@ -329,7 +332,7 @@ def run(scope, db, evidence, clock):
                 gap("player",[mid,team,pid],str(exc),claims)
         db.execute("INSERT OR IGNORE INTO wl_progress VALUES(?,?,?)",
                    (key(ENGINE,mid,sorted(f["claim"] for f,_ in batch)),scope.stamp,dump([domain,mid])))
-        db.commit()
+        if not atomic:db.commit()
     from .audit import reconcile, coverage
     reconcile(db)
     gaps.reconcile(db,scope,previous)
@@ -348,7 +351,7 @@ def run(scope, db, evidence, clock):
                 coverage=matrix,observed=len(touched),profiles=len(profiles),sources=dict(checks),
                 failures=dict(failures),changes=dict(changes),delta=diff)
     db.execute("INSERT INTO wl_phase VALUES(?,?,?,?)",(*token,dump(result)))
-    db.commit()
+    if not atomic:db.commit()
     return result
 
 

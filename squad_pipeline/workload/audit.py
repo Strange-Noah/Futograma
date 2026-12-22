@@ -73,7 +73,7 @@ def reconcile(db):
 def coverage(db, scope):
     out=[]
     from .scope import opportunities, PLAYED
-    from .gaps import windows as national_windows, calendar, proved
+    from .gaps import national_status, calendar, proved
     from .membership import classify
     national={}
     for period,first,end,cid,pool,games,rows,ranks,bridge,exceptions,delta in opportunities(db,scope):
@@ -106,8 +106,8 @@ def coverage(db, scope):
                 if not sp:
                     continue
                 checked=one(db,"SELECT stamp FROM wl_progress WHERE id=?",("profile:"+str(p),))
-                checks=national_windows(db,p,sp,first,last,scope.stamp)
-                windows[str(p)]=dict(windows=checks,complete=bool(checks) and all(x["complete"] for x in checks),checked_at=checked,scanned=bool(checked and checked>=scope.stamp),
+                checks=national_status(db,p,sp,first,last,scope.stamp)
+                windows[str(p)]=dict(**checks,checked_at=checked,scanned=bool(checked and checked>=scope.stamp),
                     appearances=sum(1 for q,d,s,n in nt if p==q and s not in ("UNUSED_SUBSTITUTE","NOT_IN_MATCHDAY_SQUAD")),
                     explicit_nonappearance=sum(1 for q,d,s,n in nt if p==q and s in ("UNUSED_SUBSTITUTE","NOT_IN_MATCHDAY_SQUAD")))
             state,directory,proof=calendar(db,"club",cid,first,last,scope.stamp)

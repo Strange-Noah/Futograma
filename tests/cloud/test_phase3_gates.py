@@ -6,11 +6,11 @@ class ReleaseGates(unittest.TestCase):
         return sample()
     def test_same_commit_ci_required(self):
         with self.assertRaisesRegex(ValueError,'NOT_FOUND'):require_ci([], 'new')
-        run=dict(id=1,head_sha='new',path='.github/workflows/ci.yml',head_repository=dict(full_name='Strange-Noah/Futograma'),run_number=1,status='completed',conclusion='failure')
+        run=dict(id=1,head_sha='new',path='.github/workflows/ci.yml',event="push",head_branch="main",head_commit=dict(tree_id="test"),head_repository=dict(full_name='Strange-Noah/Futograma'),run_number=1,status='completed',conclusion='failure')
         with self.assertRaisesRegex(ValueError,'NOT_SUCCESSFUL'):require_ci([run],'new')
         run['conclusion']='success';self.assertEqual(require_ci([run],'new'),1)
     def test_newer_failed_rerun_blocks_old_success(self):
-        base=dict(head_sha='s',path='.github/workflows/ci.yml',head_repository=dict(full_name='Strange-Noah/Futograma'),run_number=1,status='completed')
+        base=dict(head_sha='s',path='.github/workflows/ci.yml',event="push",head_branch="main",head_commit=dict(tree_id="test"),head_repository=dict(full_name='Strange-Noah/Futograma'),run_number=1,status='completed')
         with self.assertRaises(ValueError):require_ci([dict(base,id=1,run_attempt=1,conclusion='success'),dict(base,id=1,run_attempt=2,conclusion='failure')],'s')
     def test_source_drift_is_blocked(self):
         m,p,b=self.fixture()

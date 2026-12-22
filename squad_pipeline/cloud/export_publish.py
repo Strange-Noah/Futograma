@@ -18,10 +18,10 @@ def validate_export(database,out,pointer,head):
         verify_frontend(manifest,pointer,head,current['code_commit'],body)
     return manifest
 
-def publish_with_export_preflight(store,snapshot,compressed,expected_head,code_commit,out,as_of,acceptance=True):
+def publish_with_export_preflight(store,snapshot,compressed,expected_head,code_commit,out,as_of,acceptance=True,*,fence=None):
     out=Path(out);stage=out/'prepublication-export';site=out/'site';staged=dict(current=dict(database=inspect(snapshot),version='UNPUBLISHED_PREFLIGHT',code_commit=code_commit),dataset_ref=store.ref)
     export_all_matches(snapshot,stage,expected_head,staged,as_of,acceptance);validate_export(snapshot,stage,staged,expected_head)
     # All consumer schema/count/version paths above execute before the compare-and-swap.
-    head,pointer=store.publish(snapshot,compressed,expected_head,code_commit);pointer=dict(pointer,dataset_ref=store.ref)
+    head,pointer=store.publish(snapshot,compressed,expected_head,code_commit,**({"fence":fence} if fence else {}));pointer=dict(pointer,dataset_ref=store.ref)
     export_all_matches(snapshot,site,head,pointer,as_of,acceptance);manifest=validate_export(snapshot,site,pointer,head)
     return head,pointer,manifest

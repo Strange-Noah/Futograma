@@ -19,6 +19,7 @@ function renderLoad(){
   }
   if(!p.intervals.length) line('管理区间待核实，保留原始出场记录。');
   const label=x=>x.records?(x.complete?'已核 ':'已知 ')+'俱乐部 '+x.club+' 分钟 · 国家队 '+x.national+' 分钟 · 合计 '+x.total+' 分钟 · 分钟待核 '+x.unknown+' 人场':'无已核记录';
+  if(p.national_status)line('国家队窗口 · '+({NOT_APPLICABLE:'已证不适用',EMPTY:'窗口内无比赛',APPLICABLE:'有适用窗口',INSUFFICIENT:'资料不足',CONFLICT:'证据冲突'}[p.national_status]));
   line('本期已知 · '+label(p.known));
   for(const [days,x] of Object.entries(p.windows))line('近 '+days+' 日 · '+label(x),'p');
   for(const [competition,x] of Object.entries(p.competitions))line(competition+' · '+x.total+' 已知分钟');
