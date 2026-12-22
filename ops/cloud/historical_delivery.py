@@ -245,7 +245,9 @@ def stage(store, handoff, source, temp, automatic=False, observers=None, *, depe
     directory = temp / 'restore'
     if dependencies is not None:
         if automatic:
-            raise ValueError('SELECTIVE_RESTORE_NOT_FULL_RECOVERY')
+            if not isinstance(dependencies,dict) or dependencies.get('purpose')!='HISTORICAL_ISOLATED':
+                raise ValueError('SCOPED_CONTEXT_REQUIRED')
+            return verify(store,handoff,directory,source,dependencies=dependencies)
         return verify(store,handoff,directory,source,dependencies=dependencies)
     verified = verify(store, handoff, directory, source, stream_delivered=automatic,observers=observers)
     if automatic:
@@ -2197,7 +2199,7 @@ def run_delivery(request_path, entry_path, base_checkout):
         raise ValueError('UNKNOWN_WORKLOAD_PIPELINE')
     extra_records = {}
     if workload:
-        modules = {"__init__.py":"f0c0e39a26a00874d804af1cab47ae789cf87d548b44d1266e3d01ead55d5df7","collect.py":"ea59b4baaf4e4de1ae03f2e77d8e95b8eca258bea3799b663239923f20742c0e","engine.py":"764a01df5ed32fdbd422d12036fccb44f7cfd372cd228b199647581676ad3da6","facts.py":"3547bc80bf5fd2267c4a1c9d541de1bf0f3140c63f3c1b9d79162fd3455e5ab0","history.py":"ff74b5809c803a74b6285b75bb00b0a6268d0a2ec8414d1c0d539ee9268c707f","view.py":"d3aa77db7291f19307062169be36fbaeb6675bad1d66ed1903578b24c8ec9534"}
+        modules = {"__init__.py":"f0c0e39a26a00874d804af1cab47ae789cf87d548b44d1266e3d01ead55d5df7","collect.py":"52ee9a9540e4cd37dd2a7b5dad757e2eb40945f3cd45283b93e3b441ef8ce2d0","engine.py":"740ba52464c0b9267c62c8b605c0d2feec82dfde6ea7ec09b1d2cacf67c11199","facts.py":"e4f1f8160d92a9c88505e82ed02f8794af9a1d4553567068e76cd1a9643aaeda","history.py":"7ab5de9d6fd5f88fca6a75f67966fda7dda93fe3a347a00982b2e766b0470f68","view.py":"c5ce7745b29d295e76e4cd5119f7f1b37157e111e7550f95c7ceb4e8f5541299"}
         folder = Path(__file__).parent / 'historical_workload'
         if {p.name:sha(p) for p in folder.glob('*.py')} != modules:
             raise ValueError('WORKLOAD_BINDING')

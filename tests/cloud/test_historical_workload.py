@@ -731,3 +731,45 @@ class CurrentObligations(unittest.TestCase):
         self.assertEqual(len(spells[0]['games']),1)
         self.assertEqual(spells[0]['games'][0]['page_sha256'],'older')
         self.assertIsNone(spells[0]['games'][0]['minutes'])
+
+
+class WindowedWorkload(unittest.TestCase):
+    def setUp(self):
+        from ops.cloud import historical_discovery as d
+        self.d=d
+        self.event=dict(domain='N',level='SENIOR',teams=['a','b'],score='1-0',
+                        competition='wc',kickoff='2025-01-01T23:45:00+00:00')
+
+    def test_utc_midnight(self):
+        self.assertEqual(self.d.physical(self.event,dict(self.event,kickoff='2025-01-02T00:45:00+01:00')),'ALIAS')
+
+    def test_no_reverse(self):
+        self.assertEqual(self.d.physical(self.event,dict(self.event,teams=['b','a'])),'CONFLICT')
+
+    def test_level_and_unknown(self):
+        self.assertEqual(self.d.physical(self.event,dict(self.event,level='U21')),'DISTINCT')
+        self.assertEqual(self.d.physical(self.event,dict(self.event,kickoff=None)),'INSUFFICIENT')
+
+    def test_loan_boundary(self):
+        periods=[['1:u','2024-01-01','2024-01-22','FIRST_TEAM'],['1:u','2024-01-22','2024-02-01','LOAN']]
+        self.assertIsNone(self.d.member(periods,'2024-01-22','1','C'))
+        self.assertEqual(self.d.member(periods,'2024-01-21','1','C'),'1:u')
+
+    def test_ambiguous_or_revoked(self):
+        p=dict(source='s',side='a',number='2',player='p',unique=True,proof=['x'],method='VERIFIED_ID')
+        for other in (dict(p,player='q'),dict(p,revoked=True)):
+            self.assertIsNone(self.d.bind_person(self.d.numbers([p,other]),p))
+        self.assertIsNone(self.d.bind_person(self.d.numbers([]),p))
+
+    def test_unknown_and_fill(self):
+        row=dict(match='a',player='x',role='STARTER',team='1',minutes=None)
+        self.assertEqual(self.d.adjudicate(None,row),'ADD')
+        self.assertEqual(self.d.adjudicate(row,dict(row,minutes=45)),'FILL')
+        self.assertEqual(self.d.adjudicate(dict(row,minutes=46),dict(row,minutes=45)),'CONFLICT')
+        self.assertEqual(self.d.adjudicate(None,dict(row,role='LISTED')),'LISTED')
+
+    def test_invalidate_one(self):
+        p={k:'a' for k in self.d.FIELDS}
+        actual=dict(self.d.actions({'x':p,'y':dict(p,cursor='next')},{'x':p,'y':p}))
+        self.assertEqual(actual['x']['action'],'SKIP')
+        self.assertEqual(actual['y']['changed'],['cursor'])

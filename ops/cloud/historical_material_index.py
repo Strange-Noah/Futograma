@@ -7,15 +7,17 @@ from squad_pipeline.cloud.quality import sha
 from ops.cloud.historical_squad_material import SKY
 
 
-def references(root,track,spec,database):
+def references(root,track,spec,database,*,required=None):
     """Recover an archive only through the checked-out handoff and its two matching reports."""
     prior=track.get('autonomous',{})
     refs={}
     def include(item):
+        if required is not None and item['sha256'] not in required:
+            return
         if refs.setdefault(item['path'],item['sha256'])!=item['sha256']:raise ValueError('REPLAY_PACK_CONFLICT')
     for item in [*prior.get('response_bundles',[]),*spec.get('response_bundles',[])]:include(item)
     path=track.get('report','')
-    if re.fullmatch(r'reports/historical/\d{8}/[A-Za-z0-9_-]+\.md',path):
+    if required is None and re.fullmatch(r'reports/historical/\d{8}/[A-Za-z0-9_-]+\.md',path):
         start=(root/path).with_suffix('')
         evidence,club=(start.with_name(start.name+s) for s in ('-evidence.json','-club.json'))
         if evidence.is_file() and club.is_file():
@@ -151,3 +153,24 @@ def roster_sources(db,mid,club,hints,review=None):
         match=SKY.fullmatch(item['url'])
         if match and str(item['native'])==match[1]:
             yield dict(provider='Sky',sha256=item['sha256'],url=item['url'],via='PACK',pack=item['pack'])
+
+def materialize_window(graph,key,read_object,folder):
+    """Resolve a requested business window only. No implicit fetch on a cache miss."""
+    from .historical_squad_material import index
+    from squad_pipeline.international_store import digest
+    row=graph['groups'][key]
+    if digest(row['scope'])!=key or row['scope']['database']!=graph['database']:
+        raise ValueError('UNBOUND_WINDOW')
+    x={name:json.loads(read_object(token)) for name,token in row['inputs'].items()}
+    need=set(row['dependencies']['raw'])
+    for token in sorted(need):
+        if not re.fullmatch('[a-f0-9]{64}',token):
+            raise ValueError('BAD_OBJECT')
+        path=folder/(token+'.response')
+        if not path.exists():
+            path.write_bytes(read_object(token))
+    bodies,_=index(folder,required=need)
+    if bodies.keys()!=need:
+        raise ValueError('NOT_LOADED_NOT_VERIFIED')
+    x['objects']={t:p.read_bytes() for t,p in bodies.items()}
+    return x

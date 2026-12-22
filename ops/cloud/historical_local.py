@@ -29,7 +29,7 @@ from squad_pipeline.international_store import digest
 DATA = 'Strange-Noah/Futograma-data'
 BRANCH = 'codex/historical-cloud-handoff-20261125'
 DEV = 'codex/historical-continuation-20261216'
-OWNER = 'HIST-20261222-003'
+from .historical_dependencies import TASK as OWNER
 
 
 def require(ok, reason):
@@ -165,7 +165,10 @@ class Transport(delivery.HistoricalStore):
         return target
 
 
-def prepare(store, base, args, tree):
+def prepare(store, base, args, tree, *, scope=None):
+    if scope is not None:
+        from .historical_dependencies import local_restore
+        return local_restore(store,base,scope)
     def fetch(path):
         return store.inputs(base,args.parent,path)
     h=read(fetch('historical-handoff.json'))
@@ -190,13 +193,13 @@ def prepare(store, base, args, tree):
                  'historical-workload-origin.json',audit['registration_source']):
         fetch(path)
     spec=read(fetch('historical-replay-inputs.json'))
-    for item in track['autonomous'].get('response_bundles',[])+spec.get('response_bundles',[]):
+    from .historical_material_index import references
+    full=getattr(args,'disaster_recovery',False)
+    chosen=None if full else set(getattr(args,'packs',()))
+    for item in references(base,track,spec,args.database,required=chosen):
         fetch(item['path'])
-    for key in h['latest_delivery']['files']:
-        require(re.fullmatch('[a-zA-Z0-9_-]+',key),'REPORT_NAME')
-        fetch('historical-workload-'+key+'.json')
     h['historical_execution'].update(code_commit=args.code,ref=DEV)
-    return h,engine.previous_delivery(base,h)
+    return h,engine.previous_delivery(base,h,required=None if full else set(getattr(args,'reports',())),fetch=fetch)
 
 
 def baseline_check(candidate,matrix,h,frozen):
@@ -301,7 +304,10 @@ def compatible(old,new,prior,current,changes):
     return dict(parents=[old['parent'],new['parent']],compatibility=digest(a),proof=entry['proof_sha256'])
 
 
-def execute(args, store, root, lease=None):
+def execute(args, store, root, lease=None, *, scope=None):
+    if scope is not None:
+        require(args.action=='restore','RESTORE_ONLY')
+        return prepare(store,root,args,scope['tree'],scope=scope)
     tree=checked_checkout(ROOT,args.code)
     # Only clean an aborted first restore if this exact session marked ownership
     # before staging and never reached the engine.
@@ -435,6 +441,9 @@ def main():
     ap.add_argument('action',choices=['restore','batch','publish'])
     for name in ('repository','branch','parent','database','restore','code','workspace'):
         ap.add_argument('--'+name,required=True)
+    ap.add_argument('--validation-only',action='store_true')
+    ap.add_argument('--scope',type=Path)
+    ap.add_argument('--disaster-recovery',action='store_true')
     ap.add_argument('--batch')
     ap.add_argument('--rebind-from')
     ap.add_argument('--count',type=int,default=1)
@@ -454,6 +463,18 @@ def main():
     temp.mkdir(exist_ok=True)
     tempfile.tempdir=os.environ['TMPDIR']=str(temp)
     with exclusive(root) as lease:
+        if args.validation_only or args.scope or not args.disaster_recovery:
+            from . import historical_dependencies as dep
+            from .historical_validate import remote,boundary
+            require(args.action=='restore' and args.validation_only and args.scope and not args.disaster_recovery
+                    and not args.rebind_from and not args.batch and args.count==1 and args.restore==dep.RESTORE,
+                    'ISOLATED_RESTORE_ONLY')
+            with dep.meter(root,'restore'),boundary('restore'):
+                scope=dep.verify_scope(root,dep.binding(root,args.parent,args.code,args.database),args.scope)
+                summary=execute(args,remote(root),root,lease,scope=scope)
+                print('RESTORE',summary['mode'],digest(summary))
+            return
+        require(OWNER!='HIST-20261223-002','NO_PRODUCTION_AUTHORITY')
         require(not (root/'published.json').exists(),'SESSION_DELIVERED')
         token=subprocess.check_output(['gh','auth','token','--hostname','github.com'],text=True).strip()
         store=Transport(token,root)

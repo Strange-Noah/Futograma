@@ -15,6 +15,9 @@ from .facts import replay, require
 from .view import views, plus, destinations
 
 
+from ops.cloud.historical_dependencies import windowed
+
+
 def read(path):
     return json.loads(path.read_bytes())
 
@@ -252,6 +255,7 @@ def club_formal(db):
                 'participation_status,minutes FROM player_match_minutes')})
 
 
+@windowed
 def delta(before, after):
     m,a = before
     n,b = after
@@ -280,6 +284,7 @@ def resume(db,name):
     return {}
 
 
+@windowed
 def schedule(views, careers=None, records=(),reviews=None):
     tasks = defaultdict(list)
     for key,group in views.items():
@@ -340,6 +345,7 @@ def schedule(views, careers=None, records=(),reviews=None):
     return main
 
 
+@windowed
 def settle(history,queue,output,dated,base,db=None,views=None):
     pending = {kind+':'+key:requests for _,_,(kind,key),requests in queue}
     legacy = {x[1][2] for _,x in base['missing'] if x[0] in ('CALLUP_OR_COMPLETE_SHEET','POSITIVE_PARTICIPATION_MINUTES')}
@@ -423,16 +429,22 @@ def packages(items,limit=2500):
     return dict(observations=index,**parts)
 
 
-def previous_delivery(root,handoff):
+def previous_delivery(root,handoff,*,required=None,fetch=None):
     d = handoff.get('latest_delivery',{})
     if d.get('pipeline')!='historical_workload':
         return {}
     checks = {}
     import re
+    if required is not None:
+        require(set(required)<=d['files'].keys(),'UNKNOWN_REPORT')
     for key,expected in d['files'].items():
+        if required is not None and key not in required:
+            continue
         require(re.fullmatch('[a-zA-Z0-9_-]+',key) and d['folder']=='historical-workload-','REPORT_PATH')
         path = root/(d['folder']+key+'.json')
         require(path.resolve().is_relative_to(root.resolve()) and not path.is_symlink(),'REPORT_SCOPE')
+        if fetch and not path.exists():
+            fetch(path.name)
         value = read(path)
         require(digest(value)==expected,'PRIOR_REPORT_DIGEST:'+key)
         checks[key] = dict(sha256=sha(path),bytes=path.stat().st_size)
@@ -481,6 +493,7 @@ def replay_checkpoint(path):
         compare_frozen(args['snapshots'],cold)
 
 
+@windowed
 def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules,*,local=None):
     run = (local['url'] if local else
            'https://github.com/Strange-Noah/Futograma-data/actions/runs/'+os.environ['GITHUB_RUN_ID'])
@@ -538,11 +551,19 @@ def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules,*,loc
         start = destinations(db,current,origin,current,retained=True,dated=dated)
         reviews=[]
         tasks = schedule(current,dated['careers'],start['records'],reviews)
-        history = collect(db,base,old_http,refs,archive,work,prior,tasks,dated['careers'],current,matrix)
+        planned=recommend(old_http.get('tasks',{}),tasks,old_http.get('lineup_trace',{}),
+            old_http.get('pages',{}),old_http.get('actions',{}).get('tasks',{}),holds=old_http.get('holds'))
+        live=[row for row in tasks if planned['tasks'][':'.join(row[2])]['action'] in
+              ('NEW_TASK','FETCH_PENDING','NEXT_PAGE','DISCOVERY_REQUIRED','COVERAGE_GAP')]
+        history = collect(db,base,old_http,refs,archive,work,prior,live,dated['careers'],current,matrix)
+        history['execution_plan']=planned
         history['low_frequency']=reviews
         from .collect import acquire_histories
         history['career_batch'] = acquire_histories(db,store,work,read(root/'historical-source-inputs.json'),
                                                     current,prior,history,dated['covered'],supplemental,archive[0])
+        for name,task in old_http.get('tasks',{}).items():
+            if name in planned['tasks']:
+                history['tasks'].setdefault(name,task)
         if history['career_batch']['found'] or history.get('pages'):
             dated = profiles(db,supplemental,history.get('pages'))
         registrations.extend(dated['spells'])
@@ -635,10 +656,11 @@ if __name__=='__main__':
     import sys
     replay_checkpoint(Path(sys.argv[1]))
 
+@windowed
 def recommend(tasks,queue,trace,pages,prior=None,*,low=(),policy=None,processed=False,holds=None,natives=None):
     """Describe work, never grant authority to perform it. Scope every dependency."""
     from . import facts,collect,history,view
-    versions=policy or {m.__name__.split('.')[-1]:sha(Path(m.__file__)) for m in (facts,collect,history,view)}
+    versions=policy or dict(facts='match-clock-v2',collect='directory-v2',history='native-v2',view='interval-v1')
     actions={}; counts=Counter()
     for _,_,(kind,key),requests in queue:
         name=kind+':'+str(key)
@@ -656,6 +678,9 @@ def recommend(tasks,queue,trace,pages,prior=None,*,low=(),policy=None,processed=
             routes=digest(sorted(r[0] for r in t.get('routes',[]))))
         old=(prior or {}).get(name,{}).get('dependencies')
         changed=sorted(k for k in deps if old and old.get(k)!=deps[k])
+        # Legacy implementation checksums are not field versions.
+        if not policy and old and all(len(str(v))==64 for v in old.get('parser',{}).values()):
+            changed=[k for k in changed if k!='parser']
         state=t.get('state')
         if not t:
             action='NEW_TASK'

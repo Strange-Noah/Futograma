@@ -16,6 +16,8 @@ def retained_files(files, streamed, written):
 
 def bundle(root, candidate, parent, assets, writer, streamed=None, *, inherit=False, selection=None):
     if selection is not None:
+        if 'dependencies' in selection and plan(parent,selection['objects'])['dependencies']!=selection['dependencies']:
+            raise ValueError('SELECTION_PARENT_CHANGED')
         if selection.get('omitted_status')!='NOT_LOADED_NOT_VERIFIED':
             raise ValueError('INVALID_INHERITANCE_SCOPE')
         inherit=True
@@ -224,6 +226,8 @@ def plan(manifest, required=None):
     """None is disaster recovery. An explicit set never certifies omitted objects."""
     files = {r['path']:r for r in manifest['files']}
     need = set(files) if required is None else set(required)
+    if any(not isinstance(p,str) or p.startswith('/') or '..' in p.split('/') for p in need):
+        raise ValueError('UNSAFE_LAYER_PATH')
     if len(files)!=len(manifest['files']) or need-files.keys():
         raise ValueError('UNRESOLVED_LAYER_DEPENDENCY')
     layers=manifest['evidence_archive']['layers']
@@ -239,6 +243,7 @@ def restore_selected(store, root, manifest, assets, required):
     """Fetch only unresolved dependencies, checking each selected layer end to end."""
     from .verify_historical_handoff import relative_path
     from .historical_local_state import safe
+    root.mkdir(parents=True,exist_ok=True)
     request=plan(manifest,required)
     todo=[]
     for item in manifest['files']:

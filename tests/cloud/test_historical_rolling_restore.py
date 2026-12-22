@@ -265,3 +265,25 @@ class RangeRecovery(unittest.TestCase):
         self.assertEqual(plan(manifest)['bytes'],10)
         with self.assertRaises(ValueError):
             plan(manifest,{'other'})
+
+
+class ScopedLayerValidation(unittest.TestCase):
+    def test_missing_is_not_loaded(self):
+        from ops.cloud.historical_layers import plan
+        with self.assertRaises(ValueError):
+            plan({'files':[]},{'absent'})
+
+    def test_changed_selection_rejected(self):
+        from ops.cloud.historical_layers import bundle
+        parent=dict(files=[],evidence_archive=dict(layers=[]))
+        with self.assertRaisesRegex(ValueError,'SELECTION_PARENT'):
+            bundle(None,None,parent,[],None,selection=dict(dependencies='stale',objects=[]))
+
+    def test_shard_integrity_no_fallback(self):
+        from ops.cloud.historical_dependencies import blob
+        class Corrupt:
+            base=''
+            def api(self,*args):
+                return dict(content='YQ==',sha='old')
+        with self.assertRaises(ValueError):
+            blob(Corrupt(),'old')

@@ -11,6 +11,9 @@ from squad_pipeline.live_parse import canon
 from squad_pipeline.source_interface import EvidenceStore, SourceRequest
 
 
+from ops.cloud.historical_dependencies import windowed
+
+
 def catalogue_tasks(db,matrix,queue):
     from ops.cloud import historical_catalogue as cat
     sources = cat.index([ROOT/'.cloud'])
@@ -101,6 +104,7 @@ def exhausted(record,dependency,route=None):
             or (record.get('status')=='UNAVAILABLE' and record.get('reason') in ('HTTP_404','HTTP_410')))
 
 
+@windowed
 def collect(db, base, history, refs, stock, work, prior, queue, careers, previous, matrix=None):
     from ops.cloud import historical_national as national
     from squad_pipeline.international_store import digest
@@ -524,7 +528,7 @@ def venue_map():
         'Asia/Seoul':['Goyang','Suwon'],'Asia/Baghdad':['Basra'],'Asia/Almaty':['Astana'],
         'America/New_York':['Charlotte NC','Tampa FL','Orlando FL','Foxborough MA','Philadelphia PA','Miami Gardens FL'],
         'America/Chicago':['Houston TX'],'America/Sao_Paulo':['São Paulo','Brasilia'],
-        'America/Caracas':['Maturín'],'Africa/Casablanca':['Berkane','Fès'],'Atlantic/Reykjavik':['Reykjavík']}
+        'America/Argentina/Buenos_Aires':['Buenos Aires'],'America/Caracas':['Maturín'],'Africa/Casablanca':['Berkane','Fès'],'Atlantic/Reykjavik':['Reykjavík']}
     for zone,cities in additional.items():
         if zone in available:
             values.update({city:zone for city in cities})
@@ -533,6 +537,7 @@ def venue_map():
     return values
 
 
+@windowed
 def acquire_histories(db,store,work,source,previous,prior,history,covered,supplemental=None,archive=None):
     """Resolve unknown dates from stored native IDs and signed profile captures."""
     from ops.cloud.historical_membership import registered_profiles
@@ -637,6 +642,7 @@ def acquire_histories(db,store,work,source,previous,prior,history,covered,supple
     counters.update(calls=service.client.calls,found=len(found),remaining=len(tasks.keys()-records.keys()))
     return counters
 
+@windowed
 def national_rows(raw,native,pid,record,pages=()):
     from .history import join
     from squad_pipeline.identity_sources import next_data

@@ -9,6 +9,9 @@ from squad_pipeline.identity_sources import next_data
 from squad_pipeline.international_store import digest
 
 
+from ops.cloud.historical_dependencies import windowed
+
+
 def join(games):
     by_match=defaultdict(list)
     for row in games:
@@ -188,6 +191,7 @@ def merge(careers, reports):
     return careers
 
 
+@windowed
 def season_index(db,observations,fixtures,paths,players=None):
     """Rebuild independent personal timelines from already verified season directories.
 

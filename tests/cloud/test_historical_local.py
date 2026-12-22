@@ -352,3 +352,27 @@ class ValidationScope(unittest.TestCase):
                     database='same',restore='same',tree='same',parent=folder.name)
             with patch.object(cli,'registered'),self.assertRaisesRegex(ValueError,'BUSINESS_INPUT_DRIFT'):
                 cli.compatible(binding(a),binding(b),a,b,[('historical-software.json','modified'),('proof','added')])
+
+
+class WindowSafety(unittest.TestCase):
+    def test_blind_offline(self):
+        from ops.cloud.historical_validate import boundary
+        import socket
+        for mode in ('blind-run','blind-prepare','real-delta','repeat-check'):
+            with boundary(mode),self.assertRaises(PermissionError):
+                socket.create_connection(('example.invalid',443))
+
+    def test_scope_noninterchangeable(self):
+        from ops.cloud.historical_dependencies import verify_scope,save,digest
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp).resolve()
+            path=root/'scope.json'
+            save(path,dict(scope={'parent':'old'},signature=digest({'parent':'old'})))
+            with self.assertRaises(ValueError):
+                verify_scope(root,{'parent':'new'},path)
+
+    def test_no_external_sample(self):
+        from ops.cloud.historical_validate import boundary
+        from urllib.request import urlopen
+        with boundary('real-sample'),self.assertRaises(PermissionError):
+            urlopen('https://example.invalid/players/1')

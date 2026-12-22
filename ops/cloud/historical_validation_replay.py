@@ -189,3 +189,55 @@ def offline(root,db,inputs,sample,parent):
                 old=dict(outcomes),lineup=trace,cross=dict(old),recommendation=actions,
                 regression=dict(source='B12_B13_VERIFIED_DELTA_FIXTURE',keys=saved,net=206,reopened=revised['counts']),
                 database_writes=0,consumed=0)
+
+def run_stage(root,mode,scope):
+    from . import historical_experiment as ex
+    from .historical_dependencies import save,DATABASE
+    from .historical_validate import remote
+    from contextlib import closing
+    import sqlite3
+    cold=scope['mode']=='indexed'
+    steps=(['cold-check'] if cold else ['baseline-check','blind-prepare','blind-run','blind-score',
+                                        'real-sample','real-delta'])+['repeat-check','summary']
+    require(mode in steps and read(root/'context.json')['scope']==digest(scope),'RESTORE_REQUIRED')
+    folder=root/'reports'
+    folder.mkdir(exist_ok=True)
+    def prior(step):
+        entry=read(folder/(step+'.json'))
+        require(entry['scope']==digest(scope) and digest(entry['result'])==entry['digest'],'REPORT_DRIFT')
+        return entry['result']
+    done={k:prior(k) for k in steps[:steps.index(mode)]}
+    dest=folder/(mode+'.json')
+    if dest.exists():
+        print('REUSE',mode,digest(prior(mode)))
+        return
+    if mode=='cold-check':
+        result=ex.cold(root,remote(root))
+    elif mode=='blind-run':
+        result=ex.predict(root,done['blind-prepare'])
+    elif mode=='blind-score':
+        result=ex.score(root,done['blind-prepare'],done['blind-run'])
+    elif mode=='repeat-check':
+        result=ex.repeat(root)
+        require(result['digest']==done[steps[-3]]['digest'],'REPEAT_DRIFT')
+    elif mode=='summary':
+        result=dict(inputs=scope,stages={k:digest(v) for k,v in done.items()},production=False,
+                    formal_increment=0,actions=False)
+    else:
+        file=root/'baseline.sqlite'
+        require(sha(file)==DATABASE,'DB_DRIFT')
+        with closing(sqlite3.connect(file.as_uri()+'?mode=ro&immutable=1',uri=True)) as db:
+            db.row_factory=sqlite3.Row
+            source=ex.Source(root,db)
+            if mode=='baseline-check':
+                result=source.baseline()
+            elif mode=='blind-prepare':
+                result=source.prepare()
+            elif mode=='real-sample':
+                result=ex.sample(source)
+            elif mode=='real-delta':
+                result=ex.real(source,done['real-sample']['profiles'])
+            else:
+                raise ValueError('MODE')
+    save(dest,dict(scope=digest(scope),stage=mode,result=result,digest=digest(result)))
+    print(mode,digest(result))

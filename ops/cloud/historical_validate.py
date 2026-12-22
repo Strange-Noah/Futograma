@@ -21,7 +21,8 @@ from squad_pipeline.international_store import digest
 from ops.cloud.historical_local import Transport, BRANCH, DEV, git, checked_checkout, require
 from ops.cloud.historical_local_state import safe, read, save, exclusive
 
-OWNER = 'HIST-20261223-001'
+from . import historical_dependencies as dep
+OWNER = dep.TASK
 STEPS = ('preflight','restore-check','history-sample','replay','acceptance-check','summary')
 
 
@@ -31,11 +32,12 @@ def deny(*args, **kwargs):
 
 @contextmanager
 def boundary(mode):
-    if mode not in STEPS:
+    if mode not in dep.MODES+('restore','history-sample','replay'):
         deny()
-    hosts = {'preflight':{'api.github.com'},'restore-check':{
+    hosts = {'preflight':{'api.github.com'},'restore':{
         'api.github.com','release-assets.githubusercontent.com','objects.githubusercontent.com','github.com'},
-        'history-sample':{'www.fotmob.com','pub.fotmob.com'}}.get(mode,set())
+        'real-sample':{'www.fotmob.com','pub.fotmob.com','www.11v11.com','www.skysports.com'},
+        'cold-check':{'api.github.com'}}.get(mode,set())
     original = OpenerDirector.open
     def restricted(opener, req, *args, **kw):
         parsed = urlsplit(req if isinstance(req,str) else req.full_url)
@@ -360,7 +362,7 @@ def execute(root,mode,binding):
 
 def main():
     parser=argparse.ArgumentParser(allow_abbrev=False)
-    parser.add_argument('mode',choices=STEPS)
+    parser.add_argument('mode',choices=dep.MODES)
     for key in ('workspace','database','code','parent'):
         parser.add_argument('--'+key,required=True)
     args=parser.parse_args()
@@ -372,8 +374,15 @@ def main():
     binding=dict(code=args.code,tree=checked_checkout(ROOT,args.code),
                  database=args.database,parent=args.parent)
     os.umask(0o077)
-    with exclusive(root),boundary(args.mode):
-        execute(root,args.mode,binding)
+    with exclusive(root),dep.meter(root,args.mode),boundary(args.mode):
+        b=dep.binding(root,args.parent,args.code,args.database)
+        if args.mode=='preflight':
+            scope=dep.preflight(remote(root),root,b)
+            print('PREFLIGHT',scope['mode'],digest(scope))
+            return
+        scope=dep.verify_scope(root,b,root/'scope.json')
+        from .historical_validation_replay import run_stage
+        run_stage(root,args.mode,scope)
 
 
 if __name__=='__main__':

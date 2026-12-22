@@ -8,6 +8,9 @@ from ops.cloud.historical_batch import unit_window
 from .facts import rows
 
 
+from ops.cloud.historical_dependencies import windowed
+
+
 def plus(day, n):
     return (date.fromisoformat(day[:10])+timedelta(days=n)).isoformat()
 
@@ -45,6 +48,7 @@ def rolling(entries, on):
             for n in (7,14,28)}
 
 
+@windowed
 def person(cid, pid, lo, hi, events, eligibility_rows, observed, facts, possible, links):
     boundaries = {lo,hi}
     for c,start,end,status,ref in events:
@@ -129,6 +133,7 @@ def combine(original, live):
     return sorted(merged.values(),key=lambda x:(x[0],x[1],str(x[2]))),additions,conflicts
 
 
+@windowed
 def occurrence_context(db,frozen):
     from squad_pipeline.canonical_fixture import instant
     from ops.cloud.historical_national import team_labels
@@ -165,6 +170,7 @@ def occurrence_context(db,frozen):
     return info,roles
 
 
+@windowed
 def separate_overlaps(facts,frozen,info,roles,club=None):
     """Do not count simultaneous appearances twice. Preserve both claims for audit."""
     groups = defaultdict(list)
@@ -200,6 +206,7 @@ def separate_overlaps(facts,frozen,info,roles,club=None):
     return keep,review
 
 
+@windowed
 def views(db, matrix, registrations, previous, frozen=None, careers=None, *, retained_management=None):
     context,squads = occurrence_context(db,frozen or {})
     names = {r[0]:r[1] for r in db.execute('SELECT player_id,display_name FROM players')}
@@ -387,6 +394,7 @@ def trace_scope(records,dated):
             dependency=digest([p,day,r.get('evidence'),state,active,other,edge]))
 
 
+@windowed
 def destinations(db, view, domains, previous, *, retained=False, dated=None):
     reverse, indexed, ledger = defaultdict(list), defaultdict(list), {}
     def index(groups):

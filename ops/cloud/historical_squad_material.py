@@ -13,13 +13,18 @@ from ops.cloud.historical_batch import unit_window
 SKY = re.compile(r'https://www\.skysports\.com/football/[a-z0-9-]+/teams/(\d+)')
 
 
-def index(root):
+def index(root,*,required=None):
     bodies = {}
     records = defaultdict(dict)
     for path in sorted(root.rglob('*')):
         if path.is_symlink() or not path.is_file():
             continue
         if path.suffix in ('.response','.html','.pdf') and re.fullmatch('[0-9a-f]{64}', path.stem):
+            if required is not None:
+                if path.stem not in required:
+                    continue
+                if sha(path)!=path.stem:
+                    raise ValueError('BODY_DIGEST')
             bodies.setdefault(path.stem, path)
         if path.parent.name == 'artifacts' and path.suffix == '.json':
             value = json.loads(path.read_bytes())

@@ -110,7 +110,10 @@ class EvidenceArchiveReader:
             self.path = None
 
 
-def restore_candidate(store, candidate, root, manifest, automatic):
+def restore_candidate(store, candidate, root, manifest, automatic, *, scope=None):
+    if scope is not None:
+        from .historical_dependencies import materialize
+        return materialize(store,root.parent,scope)
     """Share only verified immutable responses before allocating SQLite and its transport."""
     saved=0
     if automatic:
@@ -126,6 +129,10 @@ def verify(store, handoff, root, code, *, stream_delivered=False, observers=None
     executed = subprocess.check_output(['git', '-C', str(code), 'rev-parse', 'HEAD'], text=True).strip()
     if executed != handoff['code_commit']:
         raise ValueError('EXECUTED_CODE_COMMIT_MISMATCH')
+    if isinstance(dependencies,dict) and dependencies.get('purpose')=='HISTORICAL_ISOLATED':
+        if handoff['database_sha256']!=dependencies['database']:
+            raise ValueError('CANDIDATE_CHANGED')
+        return restore_candidate(store,None,root,None,False,scope=dependencies)
     manifest_file = root / 'manifest.json'
     store.download(handoff['manifest_asset']['id'], manifest_file)
     if sha(manifest_file) != handoff['manifest_asset']['sha256']:

@@ -14,6 +14,9 @@ from squad_pipeline.international_store import digest, evidence, put_appearance,
 from squad_pipeline.live_parse import Tree, uk_datetime, canon
 
 
+from ops.cloud.historical_dependencies import windowed
+
+
 def rows(db, table):
     if db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
         yield from (dict(x) for x in db.execute('SELECT * FROM '+table))
@@ -28,6 +31,7 @@ def identity(label):
     return ' '.join(label.casefold().split())
 
 
+@windowed
 def bind(label, names, side, opposed, counts):
     # A debut can be anchored by an independent affiliation, not a prior appearance.
     key = identity(label)
@@ -52,6 +56,7 @@ def decision(previous, own, role, minutes):
     return 'CONFLICT' if minutes is not None and value != minutes else 'EXISTING'
 
 
+@windowed
 def promote(db, mid, pid, team, day, role, minutes, proof):
     old = db.execute('SELECT represented_team_key,participation_status,minutes FROM '
                      'international_appearances WHERE match_id=? AND player_id=?', (mid, pid)).fetchone()
@@ -208,6 +213,7 @@ def side_clocks(people,duration):
     return complete
 
 
+@windowed
 def sky_rows(db, parsed, m, url, token, names, affiliation, record, careers=None):
     labels = [m['home'], m['away']]
     require(list(map(canon, parsed['teams'])) == list(map(canon, labels)), 'WRONG_TEAMS')
@@ -506,6 +512,7 @@ def store_event(db,event):
         return result
 
 
+@windowed
 def scoped_occurrence(db,row,event):
     """Recheck a prior appearance without changing the match or linking competing team IDs."""
     info = row['differences']
@@ -550,6 +557,39 @@ def closed_side(indices,timeline,swaps):
     return len(cautions)==len(set(cautions))
 
 
+def sheet_side(row,header,sections):
+    players = {}
+    indices = {}
+    for group in ('Starting lineup','On the bench'):
+        for text,entries in sections.get(group,[]):
+            for name,native in entries:
+                indices.setdefault(native,[]).append((name,group))
+    swaps = []
+    for text,entries in sections.get('Substitutions',[]):
+        if len(entries)!=2:
+            continue
+        (a,i),(b,j) = entries
+        hit = re.fullmatch(re.escape(a)+r'\s+for\s+'+re.escape(b)+r'\s+(\d{1,2})(?:\+\d+)?(?:[′\x27])?',text)
+        if hit and int(hit[1])<=90:
+            swaps.append((i,j,int(hit[1])))
+    explicit = swaps_from_text(row['timelines'].get(header,{}).get('Substitutions',[]),indices)
+    swaps = sorted(set(swaps+explicit))
+    row.setdefault('timed_changes',{})[header] = len(swaps)
+    closed = row.get('duration')==90 and closed_side(indices,row['timelines'].get(header,{}),swaps)
+    row.setdefault('ledger_verified',{})[header] = closed
+    for native,values in indices.items():
+        name,group = values[0]
+        xi = group=='Starting lineup'
+        events = [['sub-off' if j==native else 'sub-on',dict(base=n)] for i,j,n in swaps if native in (i,j)]
+        role,mins = played(xi,events,row.get('duration'))
+        if closed and mins is None and role!='LISTED':
+            start = 0 if xi else next(n for i,j,n in swaps if i==native)
+            if start<90:
+                mins = 90-start
+        players[native] = role,mins,events
+    return indices,players
+
+
 def appearances(db, row, data, names, affiliation, records, careers=None):
     item = row['item']
     row['headings'] = data['headings']
@@ -557,34 +597,13 @@ def appearances(db, row, data, names, affiliation, records, careers=None):
     row['sections'] = {k:{s:len(rows) for s,rows in v.items()} for k,v in data['teams'].items()}
     for header,sections in data['teams'].items():
         side = [i for i,t in enumerate(item['teams']) if canon(t)==canon(header)]
-        indices = {}
-        for group in ('Starting lineup','On the bench'):
-            for text,entries in sections.get(group,[]):
-                for name,native in entries:
-                    indices.setdefault(native,[]).append((name,group))
-        swaps = []
-        for text,entries in sections.get('Substitutions',[]):
-            if len(entries)!=2:
-                continue
-            (a,i),(b,j) = entries
-            hit = re.fullmatch(re.escape(a)+r'\s+for\s+'+re.escape(b)+r'\s+(\d{1,2})(?:\+\d+)?(?:[′\x27])?',text)
-            if hit and int(hit[1])<=90:
-                swaps.append((i,j,int(hit[1])))
-        explicit = swaps_from_text(row['timelines'].get(header,{}).get('Substitutions',[]),indices)
-        swaps = sorted(set(swaps+explicit))
-        row.setdefault('timed_changes',{})[header] = len(swaps)
-        closed = row.get('duration')==90 and closed_side(indices,row['timelines'].get(header,{}),swaps)
-        row.setdefault('ledger_verified',{})[header] = closed
+        indices,players = sheet_side(row,header,sections)
+        closed = row['ledger_verified'][header]
         counts = Counter(identity(name) for values in indices.values() for name,_ in values)
         for native,values in indices.items():
             name,group = values[0]
+            role,mins,events = players[native]
             xi = group=='Starting lineup'
-            events = [['sub-off' if j==native else 'sub-on',dict(base=n)] for i,j,n in swaps if native in (i,j)]
-            role,mins = played(xi,events,row.get('duration'))
-            if closed and mins is None and role!='LISTED':
-                start = 0 if xi else next(n for i,j,n in swaps if i==native)
-                if start<90:
-                    mins = 90-start
             result = dict(match=row.get('match'),source_match=row.get('native'),day=row.get('day'),team=None,name=name,side=header,
                           native=native,candidates=sorted(map(str,names.get(identity(name),()))),
                           role=role,minutes=mins,events=events,sha256=row['sha256'],
@@ -652,6 +671,7 @@ def retain_detail(raw):
     return result
 
 
+@windowed
 def recover_detail(db,row):
     """A missing format does not erase an independently attested fixture."""
     item,detail = row['item'],row['detail']
@@ -826,6 +846,7 @@ def personal_sheet(db,panel,source,record,observations):
             entry['outcome'] = 'REVIEW:'+str(exc)[:100]
 
 
+@windowed
 def independent_numbers(db, observations):
     """Cross-check a provider number on a game also proven by a different source."""
     corroborated = defaultdict(list)
@@ -868,6 +889,7 @@ def independent_numbers(db, observations):
     return numbers
 
 
+@windowed
 def reconcile_numbers(db, observations, fixtures):
     # The target sheet itself must put the same provider ID on this side.
     # Neither a historical affiliation nor a name alone transfers between games.
@@ -906,6 +928,7 @@ def reconcile_numbers(db, observations, fixtures):
             x.update(outcome='REVIEW:'+str(exc)[:100])
 
 
+@windowed
 def replay(db, baseline, refs, index, hints, zones, cache, careers=None):
     paths, by_token = index
     routes = defaultdict(set)
@@ -1055,6 +1078,7 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None):
     return dict(fixtures=fixtures, panels=panels, observations=observations, clubs=clubs,
                 personal=season_index(db,observations,fixtures,paths))
 
+@windowed
 def bound_person(db, row, pid, expected=(), numbers=None):
     """Physical match, date, side and identity are separate from the clock."""
     pid=str(pid)
