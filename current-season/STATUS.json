@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-23T01:42:08+08:00",
+  "updated_at": "2026-12-23T02:13:14+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "CUR-20261222-002",
-  "next_task": "CUR-20261222-002",
+  "business_task": "CUR-20261223-001",
+  "next_task": "CUR-20261223-001",
   "tasks": {
     "CUR-20261218-001": {
       "version": 1,
@@ -244,7 +244,7 @@
       "version": 1,
       "instruction": "instructions/CUR-20261222-002.md",
       "instruction_commit": "14e06a57f49fcfb0cbb8c5b000fc6be838a6603c",
-      "status": "BLOCKED",
+      "status": "SUPERSEDED",
       "supersedes": "CUR-20261222-001",
       "latest_receipt": "receipts/CUR-20261222-002-v1-005.md",
       "decision": "decisions/20261222-local-production-and-actions.md",
@@ -252,7 +252,22 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "确认私仓可用免费预算后，复核最新父版、自然运行、窗口、审批及写锁，按对应窗口重新核准单次计划。只经原正式写入者执行未完成阶段，至多一次晋升，续验独立恢复、传输、Pages、公网以及后续自然调度。"
+      "next_action": "由 CUR-20261223-001 接续本机正式生产、网站交付及验收后清理。不得重派旧计划。",
+      "superseded_by": "CUR-20261223-001"
+    },
+    "CUR-20261223-001": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261223-001.md",
+      "instruction_commit": "fa46e017fa2eca4f0b63fdebc2363c5f474753e5",
+      "status": "READY",
+      "supersedes": "CUR-20261222-002",
+      "latest_receipt": null,
+      "decision": "decisions/20261223-mac-formal-production.md",
+      "authority": [
+        "CURRENT",
+        "INSTALL-2"
+      ],
+      "next_action": "原生产工程 Agent 立即保存并独立恢复本轮成果，使用已装版本在 Mac 受控完成正式生产、原子晋升、传输与网站验收，远端验收后清理本轮临时数据。不等待私仓 Actions 预算。"
     }
   },
   "latest_receipt": "receipts/CUR-20261222-002-v1-005.md",
