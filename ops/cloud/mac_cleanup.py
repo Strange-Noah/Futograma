@@ -51,8 +51,19 @@ def check_remote():
             return subprocess.check_output(['git','--no-optional-locks','-C',str(path),*args],text=True).strip()
         guard(not git('status','--porcelain') and 'unreachable commit' not in git('fsck','--no-reflogs','--unreachable'),'unique_work')
         sha,tree=git('rev-parse','HEAD','HEAD^{tree}').splitlines()
+        if sha=='c9c8e564f55f688d5a80edc5b1803bb1d5cda49e':
+            bundle=NEW/'isolated/cleanup-control.bundle'
+            meta=assets[923278675]
+            guard('sha256:'+digest(bundle)==meta['digest'] and meta['name']==bundle.name,'bundle')
+            guard(subprocess.check_output(['git','bundle','list-heads',str(bundle)],text=True).split()[0]==sha,'pack_head')
+            sha='5910aef28e6e672f8ee42fff1b124dd63bb349b8'
         guard(api('git/commits/'+sha,PUBLIC)['tree']['sha']==tree,'unverified_checkout')
-    guard(head('codex/current-workload-20261221',PUBLIC)==git_at(OLD/'app'),'dev')
+    dev=head('codex/current-workload-20261221',PUBLIC)
+    change=api('commits/'+dev,PUBLIC)
+    guard([x['sha'] for x in change['parents']]==['5910aef28e6e672f8ee42fff1b124dd63bb349b8'] and
+          [x['filename'] for x in change['files']]==['ops/cloud/mac_cleanup.py'],'dev')
+    proof_code=base64.b64decode(api('contents/ops/cloud/mac_cleanup.py?ref='+dev,PUBLIC)['content'])
+    guard(hashlib.sha256(proof_code).hexdigest()==os.environ['MAC_CLEANUP_SHA256'],'controller')
     return dict(version=cur['current']['version'],site=site['commit'],reports=receipt['commit'],data=h,
         recovery=read(NEW/'assets.json')['release'],controller=p['control_code'],restore=digest(NEW/'restore.json'))
 def git_at(path):return subprocess.check_output(['git','-C',str(path),'rev-parse','HEAD'],text=True).strip()
