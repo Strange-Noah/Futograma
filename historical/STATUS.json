@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-23T00:48:33+08:00",
+  "updated_at": "2026-12-23T01:01:51+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261222-003",
   "next_task": "HIST-20261222-003",
@@ -173,7 +173,7 @@
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "从已核第十四批恢复。优先补证未决赛制、时长、国家队身份和俱乐部管理期，有新证据或新登记适配器再扩批。不得重跑已提交批次、发送旧请求或降低最终验收标准。"
+      "next_action": "先读[第十至十四批独立复核](decisions/20261223-local-b10-b14-review.md)。第十四批合并交付已核，保持 CHECKPOINT。按原 003 在新证据或新登记适配器可用后接续，不重跑已交付批次。"
     }
   },
   "latest_receipt": "receipts/HIST-20261222-003-v1-007.md"
