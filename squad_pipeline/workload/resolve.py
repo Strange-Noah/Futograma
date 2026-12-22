@@ -74,6 +74,16 @@ class Registry:
         # A same-match alias has no authority over future fixtures.
         hits = {p for p,n,s in self.sides[team,mid] if n == name}
         if not hits:
+            # A profile without a shirt number can corroborate one unique, exact
+            # verified name only within this fixture and this ordered team.
+            aligned={p for p,n,s in peers if n==name}
+            if (len(aligned)==1 and aligned==self.names[name] and provider!="FotMob"
+                    and row["role"] in {"starters","bench"} and row.get("shirt")
+                    and not any(p not in aligned and s==row["shirt"] for p,n,s in peers)):
+                verified={p for p, in self.db.execute("SELECT player_id FROM verified_name_aliases WHERE source_name=?",(row["name"],))}
+                if verified==aligned:
+                    return next(iter(aligned))
+        if not hits:
             hits = {p for p in self.names[name] if managed(self.members.get((team,p),[]),day)}
         if not hits and len(row["name"].split())>1:
             hits={p for p,n,shirt in peers if n==name and shirt and shirt==row["shirt"]}
@@ -284,6 +294,45 @@ class Registry:
                    (provider,native,mid,domain,f["claim"]))
         db.execute("INSERT OR IGNORE INTO wl_binding VALUES(?,?,?,?,?)",(f["claim"],domain,mid,provider,native))
         return domain,mid,teams,day
+
+
+def complete_schedule(db,mid,batch):
+    """Project a corroborated final score, retaining the original scheduled decision."""
+    state,result,kickoff=db.execute("SELECT match_state,result,kickoff FROM matches WHERE match_id=?",(mid,)).fetchone()
+    if state not in ("SCHEDULED","NOT_STARTED"):
+        return
+    evidence=[f for f,_ in batch if f["final"] and instant(f["kickoff"])==instant(kickoff) and score(f["score"])]
+    scores={score(f["score"]) for f in evidence}
+    if len(scores)!=1 or len({f["provider"] for f in evidence})<2 or not any(not f.get("personal") for f in evidence):
+        return
+    final=scores.pop()
+    if result and score(result)!=final:
+        return
+    old={field:(raw,state,decision) for field,raw,state,decision in db.execute(
+        "SELECT field,value_json,state,decision_json FROM canonical_field_values WHERE match_id=?",(mid,))}
+    if not old or any(item[1]=="SOURCE_CONFLICT" for item in old.values()):
+        return
+    if "kickoff" not in old or old["kickoff"][1]!="VERIFIED" or instant(json.loads(old["kickoff"][0]))!=instant(kickoff):
+        return
+    values=dict(match_status="COMPLETED",home_score=int(final.split("-")[0]),away_score=int(final.split("-")[1]))
+    for field,value in values.items():
+        if field in old:
+            raw,quality,_=old[field]
+            if quality!="VERIFIED" or not raw:
+                return
+            prior=json.loads(raw)
+            if prior!=value and not (field=="match_status" and prior in ("SCHEDULED","NOT_STARTED","FINISHED")):
+                return
+    proof=dump(dict(engine=ENGINE,claims=sorted({f["claim"] for f in evidence}),old_state=state,old_result=result,
+                    previous={k:old[k] for k in values if k in old}))
+    with group(db):
+        db.execute("CREATE TABLE IF NOT EXISTS wl_completion(mid TEXT PRIMARY KEY,proof TEXT NOT NULL)")
+        db.execute("INSERT INTO wl_completion VALUES(?,?)",(mid,proof))
+        for field,value in values.items():
+            if field not in old or json.loads(old[field][0]) in ("SCHEDULED","NOT_STARTED"):
+                db.execute("INSERT OR REPLACE INTO canonical_field_values VALUES(?,?,?,?,?)",
+                           (mid,field,dump(value),"VERIFIED",proof))
+        db.execute("UPDATE matches SET match_state='COMPLETED',result=? WHERE match_id=?",(final,mid))
 
 
 def decide(rows):

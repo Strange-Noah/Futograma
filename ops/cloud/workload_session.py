@@ -102,11 +102,80 @@ def begin(ctx,m,baseline):
     return path
 
 
+def reusable(ctx,m):
+    """Reuse successful immutable responses only for the same parent, phase and due window."""
+    import re
+    from types import SimpleNamespace
+    source=m.get("reuse")
+    if not source:
+        return {}
+    if not re.fullmatch(r"session-[0-9a-f]{64}",source["session"]):
+        raise ValueError("source_session")
+    path=ctx.root.parent/source["session"]/"working.sqlite"
+    if path.parent==ctx.root or sha(path)!=source["sha256"]:
+        raise ValueError("source_hash")
+    phases={}
+    with closing(readonly(path)) as db:
+        for row, in db.execute("SELECT receipt FROM wl_batch ORDER BY seq"):
+            batch_record=json.loads(row)
+            binding=batch_record["binding"]
+            if (binding["origin"]!="mac-copy" or binding["app"]!=source["app"] or binding["tree"]!=source["tree"]
+                or batch_record["input"]!=key(m["assets"]) or "session-"+binding["plan"]!=source["session"]
+                or any(binding[k]!=ctx.binding()[k] for k in ("window","parent","version","controller","pointer_commit"))):
+                raise ValueError("source_scope")
+            record=batch_record["result"]
+            phases[batch_record["phase"]]=record["captures"]
+        if set(phases)!={"daily","backfill"} or verify_chain(db,SimpleNamespace(parent=ctx.parent,binding=lambda:binding))[0]!=2:
+            raise ValueError("unsealed_source")
+    return phases
+
+
+class ReuseClient:
+    def __init__(self,live,cache,records):
+        self.live=live
+        self.cache=cache
+        self.index={}
+        self.reused=[]
+        for rec in records:
+            if (rec["transport_mode"]=="REAL_HTTP" and rec["http_status"] in (200,301,302,303,307,308)
+                and (rec["http_status"]!=200 or rec.get("status")=="SUCCESS")
+                and rec.get("purpose")!="robots" and rec.get("path")):
+                self.index[rec["url"]]=rec
+
+    @property
+    def budget(self):
+        return self.live.budget
+
+    @property
+    def calls(self):
+        return self.live.calls+len(self.reused)
+
+    @property
+    def records(self):
+        return self.live.records
+
+    def fetch(self,url,purpose,conditional=True):
+        import re
+        rec=self.index.get(url)
+        if not rec:
+            return self.live.fetch(url,purpose,conditional=conditional)
+        digest=rec["sha256"]
+        if not re.fullmatch(r"[0-9a-f]{64}",digest):
+            raise ValueError("source_digest")
+        path=self.cache.objects/digest
+        if path.stat().st_size!=rec["size"] or sha(path)!=digest:
+            raise ValueError("source_digest")
+        reused=dict(rec,path="objects/"+digest,retained_path=rec["path"],reuse_purpose=purpose)
+        self.reused.append(reused)
+        return reused,path.read_bytes()
+
+
 def local_phases(ctx,m,path,baseline):
     from ops.cloud.production_entry import with_audits
     from ops.cloud.production_report import supplement
     from squad_pipeline.cloud.driver import validate_monotonic
     root=ctx.root
+    prior=reusable(ctx,m)
     def execute(database,work,isolated,at):
         phases=[]
         captures=[]
@@ -125,6 +194,7 @@ def local_phases(ctx,m,path,baseline):
                               (f"{year}-{(year+1)%100:02}_{half}",f"{year}/{(year+1)%100:02}",half,a,b,"Europe/Madrid"))
                     client=ctx.client(ctx.run+"-"+mode+"-"+str(ctx.attempt),budget=160 if mode=="backfill" else 750,
                           allowed_hosts=set(HOSTS)|{"www.fotmob.com"},storage_root=root)
+                    client=ReuseClient(client,ctx.objects,prior.get(mode,[]))
                     live=Evidence(db,scope,client,ctx.run+"-"+mode)
                     def inputs():
                         if mode=="backfill":
@@ -135,9 +205,11 @@ def local_phases(ctx,m,path,baseline):
                         yield from live
                     phase=execute_phase(db,scope,live,inputs(),ctx.clock,ctx.attempt,atomic=True)
                     ctx.objects.capture(client.records,root)
-                    if not any(r.get("http_status")==200 for r in client.records):
+                    all_records=client.records+client.reused
+                    phase.update(http_requests=client.live.calls,reused_responses=len(client.reused))
+                    if not any(r.get("http_status")==200 for r in all_records):
                         raise RuntimeError("source_access_missing")
-                    return dict(phase=phase,captures=client.records)
+                    return dict(phase=phase,captures=all_records)
                 record=batch(db,ctx,mode,m["assets"],writer)["result"]
                 phases.append(record["phase"])
                 captures.extend(record["captures"])
@@ -224,6 +296,8 @@ def local_context(root,m,cache):
     day=datetime.fromisoformat(m["window"].split("/")[-1]).date().isoformat()
     scope=window(int(m["season_start"][:4]),clubs,day)
     run_key=key(m["app"],m["tree"],cur["database"]["sha256"],scope,m["assets"],m["instruction"],m["cutoff"],m["pointer_commit"],m["controller"])
+    if m.get("reuse"):
+        run_key=key(run_key,m["reuse"])
     folder=root/("session-"+run_key)
     folder.mkdir(mode=0o700,exist_ok=True)
     state=folder/"identity.json"

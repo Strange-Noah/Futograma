@@ -82,7 +82,7 @@ def run_audits(database, work, captures, start, cutoff,context=None):
     from squad_pipeline.source_interface import EvidenceStore,SourceService
     work=Path(work);work.mkdir(parents=True,exist_ok=False)
     root=context.root if context else ROOT
-    service=SourceService(EvidenceStore(work/'sources',archives=[root],records=captures),
+    service=SourceService(EvidenceStore(work/'sources',archives=[root,context.objects.root] if context else [root],records=captures),
         'daily-audits-'+(context.run if context else os.environ['GITHUB_RUN_ID']),set(HOSTS),max_calls=20,max_bytes=12000000)
     db=sqlite3.connect(database);db.row_factory=sqlite3.Row;results=[];errors=[]
     try:

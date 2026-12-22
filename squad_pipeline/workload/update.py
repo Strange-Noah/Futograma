@@ -276,7 +276,10 @@ def run(scope, db, evidence, clock, *, atomic=False):
         d=one(db,"SELECT madrid_date FROM international_matches WHERE match_id=?",(m,))
         if d:
             review(m,p,d)
+    from .resolve import complete_schedule
     for (domain,mid,day),batch in sorted(batches.items()):
+        if domain=="CLUB":
+            complete_schedule(db,mid,batch)
         batch.sort(key=lambda x: (x[0]["provider"]!="FotMob",bool(x[0].get("personal"))))
         anchors=defaultdict(list)
         people=defaultdict(list)

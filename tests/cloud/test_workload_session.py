@@ -129,6 +129,36 @@ class Continuous(unittest.TestCase):
         self.assertFalse(unchanged(goal,files.get))
         self.assertFalse(unchanged(dict(goal,frontend="next"),files.get))
 
+    def test_raw_reuse_stays_within_bound_session(self):
+        from types import SimpleNamespace
+        from ops.cloud.workload_session import ReuseClient,reusable
+        source=self.path/("session-"+"a"*64)
+        source.mkdir()
+        ctx=replace(self.ctx,plan="a"*64,root=source)
+        cache=Cache(self.path,[])
+        live=SimpleNamespace(calls=0,budget=4,records=[],fetch=self.fail)
+        data=b"response"
+        digest=hashlib.sha256(data).hexdigest()
+        obj=cache.objects/digest
+        obj.write_bytes(data)
+        rec=dict(transport_mode="REAL_HTTP",purpose="due_detail",url="https://www.fotmob.com/players/7",
+                 size=len(data),path="raw/response",sha256=digest,http_status=200,status="SUCCESS")
+        path=source/"working.sqlite"
+        with closing(sqlite3.connect(path)) as db:
+            for stage in ("backfill","daily"):
+                batch(db,ctx,stage,[],lambda:dict(captures=[rec]))
+        spec=dict(assets=[],reuse=dict(session=source.name,app=ctx.app,tree=ctx.tree,sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
+        target=replace(self.ctx,root=self.path/"other",app="next")
+        records=reusable(target,spec)
+        client=ReuseClient(live,cache,records["daily"])
+        self.assertEqual(client.fetch(rec["url"],"due_detail")[1],data)
+        self.assertEqual((live.calls,len(client.reused)),(0,1))
+        with self.assertRaises(ValueError):
+            reusable(replace(target,window="changed"),spec)
+        obj.write_bytes(b"tampered")
+        with self.assertRaises(ValueError):
+            client.fetch(rec["url"],"due_detail")
+
     def test_wrong_tree_and_personal_ci(self):
         run=dict(id=1,run_number=1,head_sha="a",head_repository={"full_name":"Strange-Noah/Futograma"},
            event="push",head_branch="main",path=".github/workflows/ci.yml",status="completed",conclusion="success",head_commit={"tree_id":"t"})

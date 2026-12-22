@@ -32,6 +32,47 @@ class Repair(unittest.TestCase):
         self.assertEqual(decide([report,tor,sky])[1],45)
         self.assertIsNone(decide([report,dict(tor,events=[("out",47)]),sky])[1])
 
+    def test_match_local_profile_without_shirt(self):
+        from squad_pipeline.workload.resolve import Registry
+        from collections import defaultdict
+        reg=Registry.__new__(Registry)
+        reg.db=self.db
+        reg.sides=defaultdict(list)
+        reg.names={src.norm("One Player"):{17}}
+        reg.members={}
+        reg.ids={}
+        self.db.executescript("""
+          CREATE TABLE verified_name_aliases(player_id,source_name);
+          INSERT INTO verified_name_aliases VALUES(17,'One Player');
+        """)
+        name=src.norm("One Player")
+        def attempt(peers):
+            return reg.person("Sky",2,"same","2026-12-12",src.actor("One Player",12,"starters"),peers)
+        self.assertEqual(attempt([(17,name,"")]),17)
+        for peers in ([],[(17,name,""),(18,name,"")],[(17,name,""),(21,"other","12")]):
+            with self.assertRaises(ValueError):
+                attempt(peers)
+
+    def test_completion_requires_consistent_final_evidence(self):
+        from squad_pipeline.workload.resolve import complete_schedule
+        db=self.db
+        db.executescript("""
+        CREATE TABLE matches(match_id,match_state,result,kickoff);
+        INSERT INTO matches VALUES('m','SCHEDULED',NULL,'2026-10-29T12:00:00Z');
+        CREATE TABLE canonical_field_values(match_id,field,value_json,state,decision_json,PRIMARY KEY(match_id,field));
+        INSERT INTO canonical_field_values VALUES('m','kickoff','"2026-10-29T12:00:00Z"','VERIFIED','{}');
+        INSERT INTO canonical_field_values VALUES('m','match_status','"SCHEDULED"','VERIFIED','{}');
+        """)
+        def side(provider,score):
+            return dict(provider=provider,claim=provider,score=score,kickoff="2026-10-29T12:00:00Z",final=True),[]
+        a=side("Sky","2-1")
+        complete_schedule(db,"m",[a,a])
+        complete_schedule(db,"m",[a,side("FotMob","2-0")])
+        self.assertEqual(db.execute("SELECT match_state FROM matches").fetchone()[0],"SCHEDULED")
+        complete_schedule(db,"m",[a,side("FotMob","2-1")])
+        self.assertEqual(tuple(db.execute("SELECT match_state,result FROM matches").fetchone()),("COMPLETED","2-1"))
+        self.assertIn("SCHEDULED",db.execute("SELECT proof FROM wl_completion").fetchone()[0])
+
     def test_clock_and_bench(self):
         self.assertEqual((src.minute("46"),src.minute("46",halftime=True),src.minute("45+2")),(46,45,45))
         self.assertIsNone(src.minute("?"))
