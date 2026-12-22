@@ -193,3 +193,75 @@ class RollingRestore(unittest.TestCase):
         self.assertNotIn('next_action',row)
         self.assertNotIn('next_action_priority',row)
         self.assertTrue(row['R1_R6'].startswith('PASS'))
+
+class RangeRecovery(unittest.TestCase):
+    def setUp(self):
+        from collections import Counter
+        from types import SimpleNamespace
+        folder=tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root=Path(folder.name).resolve()
+        self.store=SimpleNamespace(directory=self.root,base='/repos/example',stats=Counter(),token='fixture')
+        self.item=dict(id=3,size=8,sha256=hashlib.sha256(b'abcdefgh').hexdigest())
+
+    def fetch(self,*items,**kw):
+        from ops.cloud.historical_transfer import fetch
+        self.opener=Mock()
+        self.opener.open.side_effect=items
+        return fetch(self.store,self.item,'base',opener=self.opener,pause=lambda x:None,**kw)
+
+    def response(self,data,status=200,content='bytes 4-7/8'):
+        f=io.BytesIO(data)
+        f.status=status
+        f.headers={'Content-Range':content}
+        return f
+
+    def prefix(self):
+        self.assertIsNone(self.fetch(self.response(b'abcdefgh'),checkpoint_bytes=4))
+
+    def test_short_read_and_reuse(self):
+        path=self.fetch(self.response(b'abcd'),self.response(b'efgh',206))
+        self.assertEqual(path.read_bytes(),b'abcdefgh')
+        self.assertEqual(self.fetch(),path)
+        self.assertEqual(self.store.stats['wire_bytes'],8)
+
+    def test_reopen_and_server_ignores_range(self):
+        self.prefix()
+        self.assertEqual(self.fetch(self.response(b'abcdefgh')).stat().st_size,8)
+        self.assertEqual(self.store.stats['range_ignored'],1)
+
+    def test_changed_asset_or_parent(self):
+        self.prefix()
+        self.item.update(size=11)
+        with self.assertRaisesRegex(ValueError,'BINDING_CHANGED'):
+            self.fetch()
+
+    def test_wrong_range_start(self):
+        self.prefix()
+        with self.assertRaisesRegex(ValueError,'RANGE_MISMATCH'):
+            self.fetch(self.response(b'efgh',206,'bytes 3-7/8'))
+        self.assertEqual(self.fetch(self.response(b'efgh',206)).read_bytes(),b'abcdefgh')
+
+    def test_expired_redirect_does_not_forward_auth(self):
+        from urllib.error import HTTPError
+        target='https://release-assets.githubusercontent.com/x'
+        redirect=HTTPError('fixture',302,'',{'Location':target},None)
+        expired=HTTPError(target,403,'',{},None)
+        self.fetch(redirect,expired,self.response(b'abcdefgh'))
+        reqs=[x.args[0] for x in self.opener.open.call_args_list]
+        self.assertEqual([x.has_header('Authorization') for x in reqs],[True,False,True])
+
+    def test_range_not_satisfiable_and_corruption(self):
+        from urllib.error import HTTPError
+        self.prefix()
+        self.fetch(HTTPError('fixture',416,'',{},None),self.response(b'badbytes'),self.response(b'abcdefgh'))
+        self.assertEqual(self.store.stats['corrupt'],1)
+
+    def test_layer_scope(self):
+        from ops.cloud.historical_layers import plan
+        manifest=dict(files=[dict(path='a',layer=0),dict(path='b',layer=1)],
+            evidence_archive=dict(layers=[dict(parts=[dict(id=i,size=5)]) for i in (1,2)]))
+        self.assertEqual(plan(manifest,{'b'})['parts'],[2])
+        self.assertEqual(plan(manifest)['bytes'],10)
+        with self.assertRaises(ValueError):
+            plan(manifest,{'other'})

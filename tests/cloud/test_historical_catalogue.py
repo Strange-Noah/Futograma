@@ -86,3 +86,11 @@ class DirectoryTests(unittest.TestCase):
         entry=dict(fixture=dict(competition_key=42,kickoff='2001-01-10T18:00:00Z'))
         with self.assertRaisesRegex(ValueError,'UNIQUE_SUPPORTED_OFFICIAL_DIRECTORY_REQUIRED'):
             official_packet(db,dict(club_id=1,unit='2000/01-H2'),entry,{},None)
+
+class SeasonBoundary(unittest.TestCase):
+    def test_zero_directory_gap_still_held(self):
+        from ops.cloud.historical_catalogue import gap_routes
+        blocked={}
+        self.assertFalse(list(gap_routes({'unit':dict(missing_from_candidate=[],
+            unverified=[['247','2024','WRONG_DATES']])},unresolved=blocked)))
+        self.assertEqual(blocked['unit']['held'][0][-1],'WRONG_DATES')

@@ -280,3 +280,75 @@ class LocalRestoreLayout(unittest.TestCase):
         (self.base/self.cal).symlink_to(self.entry)
         with self.assertRaisesRegex(ValueError,'PATH_ESCAPE'):
             cli.prepare(self.store,self.base,self.args,'tree')
+
+class ValidationScope(unittest.TestCase):
+    def test_readonly_transport_and_modes(self):
+        from ops.cloud.historical_validate import ReadOnly,boundary
+        store=ReadOnly('test',Path('.'))
+        for fn,args in ((store.upload,(1,'x')),(store.api,('POST','/releases')),
+                        (store.publish,()),(store.prune,()),(store.api,('PATCH','/git/refs/'))):
+            with self.assertRaises(PermissionError):
+                fn(*args)
+        for mode in ('batch','publish','continuous'):
+            with self.assertRaises(PermissionError),boundary(mode):
+                pass
+
+    def test_offline_network_denied(self):
+        from ops.cloud.historical_validate import boundary
+        import socket
+        from urllib.request import urlopen
+        with boundary('replay'),self.assertRaises(PermissionError):
+            socket.create_connection(('example.invalid',443))
+        with boundary('history-sample'),self.assertRaises(PermissionError):
+            urlopen('https://api.github.com/repos/example')
+
+    def test_rebind_after_crash(self):
+        from ops.cloud import historical_local_state as state
+        with tempfile.TemporaryDirectory() as t:
+            r=Path(t).resolve()
+            db=r/'candidate.sqlite'
+            with closing(sqlite3.connect(db)) as conn:
+                conn.execute('CREATE TABLE proof(v)')
+            old=dict(parent='before',database=sha(db),inputs='first',code='a',restore='r')
+            new=dict(old,parent='after',inputs='second',code='b')
+            frozen=r/'frozen.json'
+            state.save(frozen,[])
+            setup=r/'setup.json'
+            state.save(setup,dict(binding=old,frozen=sha(frozen)))
+            Journal(r,db,old,lambda:'before').recover()
+            j=Journal(r,db,new,lambda:'after')
+            proof=dict(parents=['before','after'],compatibility='same')
+            with self.assertRaises(ValueError):
+                j.rebind(setup,old,frozen,proof,None)
+            with exclusive(r) as lock:
+                state.save(frozen,[1])
+                with self.assertRaises(ValueError):
+                    j.rebind(setup,old,frozen,proof,lock)
+                state.save(frozen,[])
+                save=state.save
+                def crash(path,obj):
+                    if path==setup:
+                        raise OSError
+                    save(path,obj)
+                with patch.object(state,'save',crash),self.assertRaises(OSError):
+                    j.rebind(setup,old,frozen,proof,lock)
+                j.rebind(setup,old,frozen,proof,lock)
+                self.assertEqual(j.recover()['upgrades'][0]['before'],old)
+                self.assertEqual(state.read(setup)['binding'],new)
+
+    def test_changed_business_inputs(self):
+        from ops.cloud.historical_local_state import save
+        from squad_pipeline.international_store import digest
+        with tempfile.TemporaryDirectory() as t:
+            a,b=Path(t).resolve()/'a',Path(t).resolve()/'b'
+            a.mkdir();b.mkdir()
+            save(a/'historical-software.json',dict(versions={'u':{}}))
+            save(b/'historical-software.json',dict(versions=dict(u={},v=dict(method='local',proof='proof',proof_sha256='p'))))
+            save(b/'proof',{})
+            save(a/'historical-handoff.json',dict(database='original'))
+            save(b/'historical-handoff.json',dict(database='changed'))
+            def binding(folder):
+                return dict(code='v' if folder==b else 'u',inputs=digest({p.name:sha(p) for p in folder.iterdir()}),
+                    database='same',restore='same',tree='same',parent=folder.name)
+            with patch.object(cli,'registered'),self.assertRaisesRegex(ValueError,'BUSINESS_INPUT_DRIFT'):
+                cli.compatible(binding(a),binding(b),a,b,[('historical-software.json','modified'),('proof','added')])

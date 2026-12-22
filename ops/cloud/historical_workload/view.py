@@ -200,7 +200,7 @@ def separate_overlaps(facts,frozen,info,roles,club=None):
     return keep,review
 
 
-def views(db, matrix, registrations, previous, frozen=None, careers=None):
+def views(db, matrix, registrations, previous, frozen=None, careers=None, *, retained_management=None):
     context,squads = occurrence_context(db,frozen or {})
     names = {r[0]:r[1] for r in db.execute('SELECT player_id,display_name FROM players')}
     events, elig, leads = defaultdict(list), defaultdict(list), defaultdict(list)
@@ -220,6 +220,16 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None):
                 events[r['player_id']].append(item)
         elif start:
             leads[r['club_id'],r['player_id']].append([start,end,'management',r['event_id']])
+    if retained_management is not None:
+        # Raw normalized inputs recovered from the checksum-bound historical checkpoint.
+        # Do not override a changed current event. Normal acquisition never takes this path.
+        for pid,rows_ in retained_management.items():
+            target=events[int(pid)]
+            if any(x not in rows_ for x in target):
+                raise ValueError('CURRENT_MANAGEMENT_CHANGED')
+            for row in rows_:
+                if row not in target:
+                    target.append(row)
     for c,p,start,end,token,*kind in registrations:
         events[p].append([c,start,end,kind[0] if kind else 'FIRST_TEAM',token])
     for r in rows(db,'player_eligibility'):
@@ -361,15 +371,23 @@ def trace_scope(records,dated):
         target = spells[p]
         active = [x for x in target if day and x[1]<=day<x[2]]
         other = [x for x in dated.get('external',{}).get(p,[]) if day and x[1]<=day<x[2]]
-        state = ('DATE_UNKNOWN' if not day else 'CONFLICTING_SPELLS' if active and other else
+        state = ('DATE_UNKNOWN' if not day else 'CONFLICTING_SPELLS' if (active and other) or len({x[0] for x in active})>1 else
                  'TARGET_PERIOD_NOT_PROJECTED' if active else
                  'EXTERNAL_SENIOR_EVIDENCE' if len({x[0] for x in other})==1 else
                  'CONFLICTING_SPELLS' if other else 'OTHER_PERIOD_ONLY' if target else
                  'NO_VERIFIED_PROFILE' if p not in dated['covered'] else 'NO_DATED_SPELL')
-        r['scope_check'] = dict(state=state,targets=target,external=other)
+        if other and any(x[3] in ('FIRST_TEAM','LOAN_IN','CONFLICT') for x in r.get('candidates',[])):
+            state='CONFLICTING_SPELLS'
+        edge=any(day in (x[1],x[2]) for x in target+dated.get('external',{}).get(p,[]))
+        external=(state=='EXTERNAL_SENIOR_EVIDENCE' and not edge and
+                  all(x[3] in ('FIRST_TEAM','LOAN_IN') and x[4] for x in other))
+        r['scope_check']=dict(state=state,targets=target,external=other,boundary=edge,
+            loan_review=any(x[3]=='LOAN_IN' for x in other),
+            route='LOW_FREQUENCY' if external else 'REVIEW' if not active or other or edge else 'TARGET',
+            dependency=digest([p,day,r.get('evidence'),state,active,other,edge]))
 
 
-def destinations(db, view, domains, previous, *, retained=False):
+def destinations(db, view, domains, previous, *, retained=False, dated=None):
     reverse, indexed, ledger = defaultdict(list), defaultdict(list), {}
     def index(groups):
         result = {}
@@ -434,5 +452,7 @@ def destinations(db, view, domains, previous, *, retained=False):
         if a!=b:
             changes.append([*k,a,b,'NEW' if k in fresh and not a else 'WITHDRAWN' if not b else 'REALLOCATED',
                             ((b and b[1]) or 0)-((a and a[1]) or 0)])
+    if dated is not None:
+        trace_scope(records,dated)
     return dict(records=records,changes=changes,net=sum(x[-1] for x in changes),
                 breakdown=dict(Counter(x['reason'] for x in records)))

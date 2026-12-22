@@ -595,3 +595,139 @@ class LiveRegression(unittest.TestCase):
         """)
         v = views(self.db,self.matrix,[[2,7,'2024-07-01','2025-01-01','proof']],{})[0]
         self.assertEqual([r[0] for r in v[self.unit]['7']['possible']],['2024-09-02']*2)
+
+class CurrentObligations(unittest.TestCase):
+    def test_external_day_is_not_global(self):
+        from ops.cloud.historical_workload.view import trace_scope
+        rows=[dict(player_id='1',reason='MISSING_ROSTER',day='2024-07-0'+str(i),
+                   match_id=i,evidence=str(i),follow=['management','1']) for i in range(1,5)]
+        dated=dict(spells=[[2,1,'2024-07-03','2024-07-07','id','FIRST_TEAM']],covered=[],
+                   external={'1':[[3,'2024-07-01','2024-07-04','LOAN_IN','a']]})
+        trace_scope(rows,dated)
+        low=[]
+        q=schedule({},records=rows,reviews=low)
+        self.assertEqual(len(q[0][3]),3)
+        self.assertEqual([x['match'] for x in low],[2])
+        dated['spells'][0][2]='2024-07-02'
+        trace_scope(rows,dated)
+        self.assertEqual(len(schedule({},records=rows)[0][3]),4)
+
+    def test_observed_profile_still_needs_pages(self):
+        from ops.cloud.historical_workload.history import demands
+        tasks=dict(t=dict(kind='history',targets=[['8456:2024/25-H1','1',0,10,[['a','b']],'x']]))
+        self.assertEqual(len(demands(tasks,{'1':dict(state='PARTIAL')},{'1':{'9'}})),1)
+
+    def test_conflicting_clock_not_summed(self):
+        from ops.cloud.historical_workload.history import join
+        game=dict(provider_match_id='m',minutes=30)
+        self.assertEqual(len(join([game,game])),1)
+        self.assertIsNone(join([game,dict(game,minutes=9)])[0]['minutes'])
+        self.assertIsNone(join([dict(game,minutes=None)])[0]['minutes'])
+
+    def test_actions_when_no_new_minutes(self):
+        from ops.cloud.historical_workload.engine import recommend
+        queue=[[2,1,['history','7'],[['unit','7',1,2,[['a','b']],'map']]]]
+        old={'history:7':dict(state='PROFILE_READ',profile=['FOUND','digest'])}
+        self.assertFalse(recommend({},queue,{}, {})['pause'])
+        page=dict(state='PARTIAL',pages=[dict(sha256='p',earliest='c',latest='d',cursor='url')])
+        self.assertEqual(recommend(old,queue,{}, {'7':page})['counts'],{'NEXT_PAGE':1})
+        first=recommend(old,queue,{}, {},policy={'view':'a'})
+        self.assertTrue(recommend(old,queue,{}, {},first['tasks'],policy={'view':'a'})['pause'])
+        self.assertEqual(recommend(old,queue,{}, {},first['tasks'],policy={'view':'b'})['counts'],{'OFFLINE_REPLAY':1})
+        queue[0][3][0][5]='updated'
+        self.assertFalse(recommend(old,queue,{}, {},first['tasks'],policy={'view':'a'})['pause'])
+
+    def test_same_name_wrong_team_and_reverse_alias(self):
+        from ops.cloud.historical_workload.facts import bound_person,evidence_index
+        from unittest.mock import Mock,patch
+        db=Mock()
+        from unittest.mock import MagicMock
+        db.execute.return_value=MagicMock()
+        db.execute.return_value.fetchone.return_value=['d','A','B']
+        row=dict(match='m',name='Alex',candidates=['1','2'],team='A',sha256='proof',day='d')
+        self.assertEqual(bound_person(db,row,'1',{'B'}),'DATE_OR_SIDE_CONFLICT')
+        self.assertEqual(bound_person(db,dict(row,sha256=None),'1'),'MISSING_MATCH_PROOF')
+        with patch('ops.cloud.historical_workload.facts.dated_side',return_value={'B':{1}}):
+            self.assertEqual(bound_person(db,row,'1'),'OPPOSING_SIDE')
+        panel=dict(provider='FotMob',status='PARSED',native='123',teams=['B','A'],**row)
+        self.assertFalse(evidence_index(db,dict(observations=[],panels=[panel]),{})[0])
+
+    def test_resume_verified_page(self):
+        from ops.cloud.historical_workload.history import walk
+        from squad_pipeline.source_interface import EvidenceStore
+        from unittest.mock import Mock,patch
+        from pathlib import Path
+        import tempfile,json
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t).resolve()
+            target=dict(player='7',club=8456,native='77',start='2024-07-01')
+            service=Mock()
+            service.store=EvidenceStore(root)
+            def page(d,c):
+                return dict(matches=[dict(matchDate=dict(utcTime=d+'T00:00:00Z'))],previous=c)
+            data=dict(data=dict(id='77',gender='male',initialMatchesPage=page('2025-01-01','https://pub.fotmob.com/p')))
+            def fetch(req):
+                payload=data if 'www.' in req.url else page('2024-07-01',None)
+                return Mock(outcome='FOUND',artifact=service.store.import_body(req,json.dumps(payload).encode(),
+                    dict(response_timestamp='2026-01-01',http_status=200)))
+            service.acquire.side_effect=fetch
+            with patch('ops.cloud.historical_workload.history.next_data',side_effect=json.loads),patch(
+                    'ops.cloud.historical_workload.collect.national_rows',return_value=[]):
+                first=walk(service,target,root/'index')
+                self.assertEqual(first['state'],'WINDOW_REACHED')
+                self.assertEqual(first,walk(service,target,root/'index',online=False))
+                self.assertEqual(service.acquire.call_count,2)
+
+
+    def test_page_failures_retain_observations(self):
+        from ops.cloud.historical_workload.history import walk
+        from squad_pipeline.source_interface import EvidenceStore
+        from unittest.mock import Mock,patch
+        from pathlib import Path
+        import tempfile,json
+        target=dict(player='7',club=8456,native='77',start='2024-07-01')
+        def row(d):
+            return dict(matchDate=dict(utcTime=d+'T00:00:00Z'))
+        cursor='https://pub.fotmob.com/page'
+        cases=[(dict(matches=[]),'EMPTY_PAGE'),
+               (dict(matches=[row('2025-02-01')]),'CURSOR_MISSING'),
+               (dict(matches=[row('2025-04-01')],previous=None),'OUT_OF_ORDER'),
+               (dict(matches=[row('2025-02-01')],previous=cursor),'CURSOR_LOOP'),
+               (dict(matches=[row('2025-02-01')],previous=None,playerId='6'),'UNVERIFIED_PAGE'),
+               ('RATE_LIMITED','RATE_LIMITED'),('REPEATED','REPEATED_PAGE')]
+        for page,issue in cases:
+            with self.subTest(issue=issue),tempfile.TemporaryDirectory() as t:
+                root=Path(t).resolve()
+                service=Mock()
+                service.store=EvidenceStore(root)
+                data=dict(data=dict(id='77',gender='male',initialMatchesPage=dict(
+                    matches=[row('2025-03-01')],previous=cursor)))
+                def fetch(req):
+                    if 'www.' not in req.url and page=='RATE_LIMITED':
+                        return Mock(outcome='RATE_LIMITED',reason='429')
+                    raw=data if 'www.' in req.url or page=='REPEATED' else page
+                    return Mock(outcome='FOUND',artifact=service.store.import_body(req,json.dumps(raw).encode(),
+                        dict(response_timestamp='2026-01-01',http_status=200)))
+                service.acquire.side_effect=fetch
+                with patch('ops.cloud.historical_workload.history.next_data',side_effect=json.loads),patch(
+                        'ops.cloud.historical_workload.collect.national_rows',return_value=[1]):
+                    result=walk(service,target,root/'index')
+                self.assertEqual(result['state'],'PARTIAL')
+                self.assertEqual(result['careers'],[1])
+                self.assertIn(issue,str(result['errors']))
+
+    def test_independent_page_games_preserve_unknown(self):
+        from ops.cloud.historical_workload.collect import national_rows
+        from unittest.mock import patch
+        game=dict(id=123,teamId=1,opponentTeamId=2,opponentTeamName='Italy',
+                  isHomeTeam=True,matchDate=dict(utcTime='2024-08-01T00:00:00Z'),
+                  playedInMatch=True,leagueId=1)
+        team=dict(participantId=7,teamId=1,team='France',startDate='2022-01-01')
+        data=dict(id=7,gender='male',careerHistory=dict(careerItems={
+            'national team':dict(teamEntries=[team])}))
+        with patch('squad_pipeline.identity_sources.next_data',return_value=dict(data=data)):
+            spells=national_rows(b'raw','7','7',dict(observed='2026-01-01',sha256='profile'),
+                [(dict(sha256='older',url='url'),[game,game])])
+        self.assertEqual(len(spells[0]['games']),1)
+        self.assertEqual(spells[0]['games'][0]['page_sha256'],'older')
+        self.assertIsNone(spells[0]['games'][0]['minutes'])

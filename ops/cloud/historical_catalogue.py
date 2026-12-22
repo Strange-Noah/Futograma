@@ -30,6 +30,7 @@ def season_scope(db,row):
         (w['club_id'],f'{year}-07-01',f'{year+1}-07-01')) if r[0] in DOMESTIC}
     ids=set(GLOBAL)
     for league in leagues:ids.update((league,*DOMESTIC[league]))
+    # League identification is not evidence of full-season coverage.
     return sorted((str(n),native_season(n,row['unit'][:-3])) for n in ids if not calendar_exception(n,row['unit'][:-3])),len(leagues)==1
 
 
@@ -225,7 +226,9 @@ def compare(db,row,sources,body=None,extra=()):
                 ref=None
                 hold.append(['official',row['unit'],str(exc)[:120]])
     # Require a replayable calendar even after every individual join succeeds.
-    return dict(supplemental=supplemental,diagnostics=diagnostics,window=w,league_bound=league,official_calendar=ref,bindings=bindings,exceptions=exceptions,canonical=len(scope),bound=bound,unmatched_canonical=other,
+    return dict(season_complete=bool(league and used and scope and not
+                (other or miss or conflicts or hold) and len(bound)==len(scope)),
+                supplemental=supplemental,diagnostics=diagnostics,window=w,league_bound=league,official_calendar=ref,bindings=bindings,exceptions=exceptions,canonical=len(scope),bound=bound,unmatched_canonical=other,
                 missing_from_candidate=miss,conflicts=conflicts,unverified=hold,directories=used)
 
 
@@ -364,10 +367,13 @@ def dependency_view(diff):
     return dict(diff,supplemental=[stable(v) for v in diff.get('supplemental',[])],club_calendar=stable(ref),official_calendar=stable(diff.get('official_calendar')))
 
 
-def gap_routes(differences):
+def gap_routes(differences, *, unresolved=None):
     """Follow actual edition links once across tracked sides. Never invent an opponent ID."""
     grouped=defaultdict(list)
     for key,diff in sorted(differences.items()):
+        if unresolved is not None and not diff.get('season_complete'):
+            unresolved[key]=dict(held=diff.get('unverified',[]),missing=len(diff['missing_from_candidate']),
+                                 unmatched=len(diff.get('unmatched_canonical',[])))
         for item in diff['missing_from_candidate']:
             f=item['fixture']
             native=str(f['provider_match_id'])

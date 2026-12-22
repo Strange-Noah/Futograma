@@ -14,7 +14,7 @@ def main():
     root=ROOT.parent
     if (root.parent!=Path('/Users/strangenoah/Desktop/Futbol') or
             not root.name.startswith('.hist-local-') or ROOT.name!='code' or
-            safe(root,root/'.owner').read_text().strip()!='HIST-20261222-003' or
+            safe(root,root/'.owner').read_text().strip() not in ('HIST-20261222-003','HIST-20261223-001') or
             os.getenv('GITHUB_ACTIONS') or safe(root,ROOT/'.cloud').exists()):
         raise RuntimeError('REQUIRE_CLEAN_LOCAL_TEST_CHECKOUT')
     sys.path.insert(0,str(ROOT/'tests/cloud'))
@@ -39,7 +39,7 @@ def main():
         if p.exists():
             p.rmdir()
     (ROOT/'.cloud').rmdir()
-    if not result.wasSuccessful() or result.skipped or result.testsRun!=58:
+    if not result.wasSuccessful() or result.skipped or result.testsRun!=59:
         raise SystemExit(1)
 
 

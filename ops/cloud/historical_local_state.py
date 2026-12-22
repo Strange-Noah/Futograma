@@ -50,7 +50,7 @@ def exclusive(root):
     lock = safe(root, root/'writer.lock')
     with lock.open('a+') as handle:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
+        yield handle
 
 
 def assert_parent(expected, actual):
@@ -116,6 +116,41 @@ class Journal:
                 raise ValueError('RESULT_DIGEST')
         return state
 
+    def rebind(self, setup, previous, frozen, proof, lease):
+        """The journal is the commit point. A crash before setup update is replayable."""
+        meta=read(setup)
+        lock=safe(self.root,self.root/'writer.lock')
+        if (not lease or lease.closed or not os.path.samestat(os.fstat(lease.fileno()),lock.stat())
+                or meta['binding']!=previous or sha(frozen)!=meta['frozen'] or self.undo.exists()
+                or proof.get('parents')!=[previous['parent'],self.binding['parent']]
+                or not proof.get('compatibility') or any(previous[k]!=self.binding[k]
+                   for k in ('database','restore'))):
+            raise ValueError('REBIND_GUARD')
+        fcntl.flock(lease,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        assert_parent(self.binding['parent'],self.remote())
+        state=read(self.state)
+        settle_db(self.database)
+        if state['database']!=sha(self.database):
+            raise ValueError('REBIND_CANDIDATE')
+        if state['batches']:
+            last=state['batches'][-1]
+            if last['after']!=state['database'] or sha(safe(self.root,self.root/last['result']))!=last['digest']:
+                raise ValueError('REBIND_RESULT')
+        elif state['database']!=previous['database']:
+            raise ValueError('REBIND_DATABASE')
+        event=dict(before=previous,after=self.binding,position=state['position'],proof=proof,
+                   candidate=state['database'],frozen=meta['frozen'])
+        if state['binding']==previous:
+            state.setdefault('upgrades',[]).append(event)
+            state['binding']=self.binding
+            assert_parent(self.binding['parent'],self.remote())
+            save(self.state,state)
+        elif state['binding']!=self.binding or state.get('upgrades',[])[-1:]!=[event]:
+            raise ValueError('REBIND_CHAIN')
+        meta.update(binding=self.binding,upgrades=state['upgrades'])
+        save(setup,meta)
+        return meta
+
     def batch(self, token, run, matrix=None):
         if not re.fullmatch('[A-Za-z0-9_-]{1,80}',token):
             raise ValueError('BATCH_ID')
@@ -136,7 +171,8 @@ class Journal:
         item = dict(id=token,result=result.name,digest=sha(result),before=state['database'],
                     after=current,counts=report['counts'],dispatch=report['dispatch'],
                     net=report['net'],added=report.get('added',[]),archives=report.get('archives',[]),
-                    delta=report.get('local_delta'),transfer=report.get('transfer'))
+                    delta=report.get('local_delta'),transfer=report.get('transfer'),
+                    execution_binding=self.binding,position=state['position']+1)
         state['batches'].append(item)
         state.update(position=state['position']+1,database=current)
         assert_parent(self.binding['parent'],self.remote())

@@ -120,9 +120,9 @@ def restore_candidate(store, candidate, root, manifest, automatic):
     return head,pointer,saved
 
 
-def verify(store, handoff, root, code, *, stream_delivered=False, observers=None):
+def verify(store, handoff, root, code, *, stream_delivered=False, observers=None, dependencies=None):
     streamed={}
-    root.mkdir(exist_ok=False)
+    root.mkdir(exist_ok=dependencies is not None)
     executed = subprocess.check_output(['git', '-C', str(code), 'rev-parse', 'HEAD'], text=True).strip()
     if executed != handoff['code_commit']:
         raise ValueError('EXECUTED_CODE_COMMIT_MISMATCH')
@@ -132,6 +132,12 @@ def verify(store, handoff, root, code, *, stream_delivered=False, observers=None
         raise ValueError('HANDOFF_MANIFEST_HASH_MISMATCH')
     manifest = json.loads(manifest_file.read_text())
     archive = manifest['evidence_archive']
+    if dependencies is not None:
+        from ops.cloud.historical_layers import restore_selected
+        if manifest['candidate_sha256']!=handoff['database_sha256']:
+            raise ValueError('SELECTIVE_DATABASE_DRIFT')
+        required=dependencies(manifest) if callable(dependencies) else dependencies
+        return restore_selected(store,root,manifest,handoff['evidence_assets'],set(required))
     if 'layers' in archive:
         from ops.cloud.historical_layers import restore, stream_plan
         if stream_delivered:

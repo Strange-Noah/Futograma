@@ -23,7 +23,7 @@ def catalogue_tasks(db,matrix,queue):
         unit = str(row['club_id'])+':'+row['unit']
         try:
             d = cat.compare(db,row,sources)
-            review[unit] = dict(missing=len(d['missing_from_candidate']),held=d['unverified'],bound=len(d['bound']))
+            review[unit] = dict(missing=len(d['missing_from_candidate']),held=d['unverified'],bound=len(d['bound']),season_complete=d['season_complete'])
             for item in d['missing_from_candidate']:
                 mid = 'catalogue:'+str(item['fixture']['provider_match_id'])
                 urls[item['fixture']['url']] = mid
@@ -48,6 +48,8 @@ def personal_targets(views,careers):
             p = x['player']
             for spell in careers.get(p,[]):
                 for game in spell.get('games',[]):
+                    if game.get('conflicts'):
+                        continue
                     try:
                         day = madrid(game['kickoff'])
                     except (ValueError,TypeError,KeyError):
@@ -61,7 +63,8 @@ def personal_targets(views,careers):
                     names = [spell['team'],game['opponent']]
                     v = game.get('minutes')
                     mid = game['provider_match_id']
-                    if (type(v) not in (int,float) or v<=0 or v>120 or int(v)!=v or game.get('played') is False
+                    if ((v is None and game.get('played') is not True) or (v is not None and
+                            (type(v) not in (int,float) or v<=0 or v>120 or int(v)!=v)) or game.get('played') is False
                             or not all(re.fullmatch('[1-9][0-9]*',str(z)) for z in [mid,*ids,game.get('competition')])
                             or ids[0]==ids[1]):
                         continue
@@ -70,7 +73,7 @@ def personal_targets(views,careers):
                         names.reverse()
                     claim = dict(native=mid,pid=p,provider_player=spell['native'],represented=spell['team_id'],
                                  teams=names,ids=ids,day=day,kickoff=game['kickoff'],competition=game['competition'],
-                                 minutes=int(v),path=game['path'],sha256=spell['source'],url=game.get('url'))
+                                 minutes=int(v) if v is not None else None,path=game['path'],sha256=game.get('page_sha256') or spell['source'],url=game.get('url'))
                     item = [unit,p,rank,x['priority'],[[day,plus(day,1)]],x['dependency'],claim]
                     if item not in targets['fotmob:'+mid]:
                         targets['fotmob:'+mid].append(item)
@@ -87,7 +90,11 @@ def directory_label(label):
     return label
 
 
-def exhausted(record,dependency):
+def exhausted(record,dependency,route=None):
+    if record.get('status')=='FOUND' and record.get('sha256'):
+        return False
+    if route and record.get('route') and route!=record['route']:
+        return False
     if record.get('dependency')!=dependency:
         return False
     return (record.get('status')=='NOT_FOUND' or record.get('tries',0)>=2
@@ -163,7 +170,7 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
         old = refs.get(url,{})
         if old.get('sha256') in stock[0]:
             r = dict(old,url=url,action='CACHE')
-        elif exhausted(old,dep) or (old.get('reason') in ('HTTP_404','HTTP_410') and
+        elif exhausted(old,dep,route) or (old.get('reason') in ('HTTP_404','HTTP_410') and
                                     old.get('status')=='UNAVAILABLE' and old.get('route')==route):
             r = dict(old,action='RETAINED')
         elif service.client.calls>=service.client.budget or service.bytes>=service.max_bytes or time.monotonic()>=service.deadline:
@@ -257,7 +264,7 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
             tasks[name]['routes'].append([url,r.get('action'),r.get('status'),r.get('sha256')])
     return dict(refs=saved,calendar_batch=directory_log,holds=service.checkpoint(state,int(time.time())),ledger=ledger,
                 calls=service.client.calls,bytes=service.bytes,waiting=len(deferred),tasks=tasks,catalogue=review,
-                profile_records=history.get('profile_records',{}))
+                profile_records=history.get('profile_records',{}),pages=history.get('pages',{}),prior_actions=history.get('actions',{}).get('tasks',{}))
 
 
 def periods(data,native,observed,targets):
@@ -373,7 +380,7 @@ def senior_days(rows,native,observed,anchors,national):
     return result
 
 
-def profiles(db,supplemental=None):
+def profiles(db,supplemental=None,history_pages=None):
     import base64
     import gzip
     import hashlib
@@ -438,6 +445,8 @@ def profiles(db,supplemental=None):
                             details['anchors'].append([c,a,refs])
         except (ValueError,KeyError,TypeError,AttributeError,OSError) as exc:
             review.append([str(k),str(exc)[:80]])
+    from .history import merge
+    merge(careers,history_pages or {})
     return dict(spells=spells,captures=len(records),review=review,covered=sorted(records),careers=careers,
                 snapshot_links=supplemental or {},senior_review=diagnostics,external=external)
 
@@ -524,7 +533,7 @@ def venue_map():
     return values
 
 
-def acquire_histories(db,store,work,source,previous,prior,history,covered,supplemental=None):
+def acquire_histories(db,store,work,source,previous,prior,history,covered,supplemental=None,archive=None):
     """Resolve unknown dates from stored native IDs and signed profile captures."""
     from ops.cloud.historical_membership import registered_profiles
     from ops.cloud.historical_batch import write
@@ -537,7 +546,7 @@ def acquire_histories(db,store,work,source,previous,prior,history,covered,supple
     natives = defaultdict(set)
     for native,pid in db.execute("SELECT provider_player_id,player_id FROM verified_identity_links WHERE provider='FotMob'"):
         if re.fullmatch(r'[1-9]\d*',str(native)):
-            natives[str(pid)].add(native)
+            natives[str(pid)].add(str(native))
     for p,r in (supplemental or {}).items():
         natives[p].add(r['native'])
     for task in history['tasks'].values():
@@ -547,19 +556,38 @@ def acquire_histories(db,store,work,source,previous,prior,history,covered,supple
         if k in visited or len(natives[k])!=1:
             continue
         for req in task['targets']:
+            if req[0]=='unmapped' and any(x['evidence']==req[5] and x['day']==req[4][0][0]
+                    for x in history.get('low_frequency',[])):
+                continue
             for a,b in req[4]:
                 days[k].add(a)
             priority[k] += task['weight']
     tasks = {k:[dict(date=d) for d in sorted(days[k])] for k in sorted(days,key=lambda k:(-priority[k],k))}
     counters = dict(requested=len(tasks),calls=0,found=0,remaining=0)
-    if not tasks:
+    from .history import demands,walk
+    pages=history.setdefault('pages',{})
+    pending=demands(history['tasks'],pages,natives)
+    if not tasks and not pending:
         return counters
-    service = HistoricalService(EvidenceStore(work/'career-captures'),'historical-senior',
-                                {'www.fotmob.com'},max_calls=115,max_bytes=32000000)
+    prior_roots={path.parent.parent for path in (archive or {}).values()
+                 if path.parent.name=='bodies' and path.parent.parent.name=='career-captures'}
+    service = HistoricalService(EvidenceStore(work/'career-captures',archives=prior_roots),'historical-senior',
+                                {'www.fotmob.com','pub.fotmob.com'},max_calls=115,max_bytes=32000000)
     state = dict(prior,origin_holds=history.get('holds',{}))
     service.configure(state,sha(ROOT/'squad_pipeline/source_interface.py'),time.monotonic()+300)
     service.profile_limit = 114
     service.profile_bytes = service.max_bytes
+    counters['pagination']=len(pending)
+    for target in pending:
+        if service.client.calls>=service.profile_limit or service.bytes>=service.profile_bytes:
+            break
+        old=pages.get(target['player'])
+        if old and old.get('pages') and old['pages'][-1].get('cursor') and 'pub.fotmob.com' in service.holds:
+            continue
+        report=walk(service,target,work/'career-index',prior=old)
+        pages[target['player']]=report
+        if report['errors'] and report['errors'][-1].startswith('BUDGET_EXHAUSTED') and not service.holds:
+            break
     folder = work/'career-material'
     folder.mkdir(exist_ok=True)
     try:
@@ -609,7 +637,8 @@ def acquire_histories(db,store,work,source,previous,prior,history,covered,supple
     counters.update(calls=service.client.calls,found=len(found),remaining=len(tasks.keys()-records.keys()))
     return counters
 
-def national_rows(raw,native,pid,record):
+def national_rows(raw,native,pid,record,pages=()):
+    from .history import join
     from squad_pipeline.identity_sources import next_data
     from squad_pipeline.international_discovery import level
     from datetime import date
@@ -618,7 +647,11 @@ def national_rows(raw,native,pid,record):
         return []
     timeline = []
     through = date.fromisoformat(record['observed'][:10]).isoformat()
-    rows = list(d.get('recentMatches') or [])+list((d.get('initialMatchesPage') or {}).get('matches') or [])
+    rows=[]
+    for meta,label,group in [(record,'recentMatches',d.get('recentMatches')),
+                             (record,'initialMatchesPage.matches',(d.get('initialMatchesPage') or {}).get('matches')),
+                             *((meta,'matches',group) for meta,group in pages)]:
+        rows.extend((meta,label+'['+str(i)+']',r) for i,r in enumerate(group or []) if isinstance(r,dict))
     section = (d.get('careerHistory',{}).get('careerItems',{}).get('national team') or {})
     for i,t in enumerate(section.get('teamEntries') or []):
         if (str(t.get('participantId'))!=native or not t.get('teamId') or not t.get('team')
@@ -633,20 +666,21 @@ def national_rows(raw,native,pid,record):
             continue
         item = dict(pid=str(pid),native=native,roster_name=d.get('name'),team=t['team'],team_id=str(t['teamId']),
                     lo=lo,hi=min(hi,through),source=record['sha256'],path='national team/teamEntries/'+str(i),games=[])
-        for pos,m in enumerate(rows):
+        for meta,path,m in rows:
             if str(m.get('teamId'))!=item['team_id'] or not m.get('id'):
                 continue
-            stamp = (m.get('matchDate') or {}).get('utcTime')
-            if not stamp or not '2024-06-30'<=stamp[:10]<'2026-07-01':
+            stamp = (m.get('matchDate') or {}).get('utcTime') if isinstance(m.get('matchDate'),dict) else None
+            if not isinstance(stamp,str) or not '2024-06-30'<=stamp[:10]<'2026-07-01':
                 continue
             name = m.get('opponentTeamName')
             if not name or not isinstance(m.get('isHomeTeam'),bool):
                 continue
             game = dict(provider_match_id=str(m['id']),kickoff=stamp,opponent=name,
                         home=m['isHomeTeam'],minutes=m.get('minutesPlayed'),opponent_id=str(m.get('opponentTeamId') or ''),
-                        competition=str(m.get('leagueId') or ''),played=m.get('playedInMatch'),url=record.get('url'),
-                        path='personal_match_history['+str(pos)+']')
+                        competition=str(m.get('leagueId') or ''),played=m.get('playedInMatch'),url=meta.get('url'),
+                        page_sha256=meta['sha256'],path=path)
             if game not in item['games']:
                 item['games'].append(game)
+        item['games']=join(item['games'])
         timeline.append(item)
     return timeline

@@ -2,7 +2,10 @@
 from collections import defaultdict
 
 
-def audit(queue, tasks, observations):
+def audit(queue, tasks, observations, *, db=None, output=None, views=None):
+    from .historical_workload.facts import evidence_index,bound_person
+    if db is not None:
+        aliases,sides,loads,numbers=evidence_index(db,output,views)
     links = defaultdict(set)
     seen = defaultdict(list)
     for name, task in tasks.items():
@@ -34,4 +37,35 @@ def audit(queue, tasks, observations):
                              status=r['outcome'], evidence=r.get('sha256')) for r in review],
             state=('OBSERVED' if matched else 'IDENTITY_REVIEW' if review else
                    'NO_TARGET_OBSERVATION' if rows else 'NO_ROWS'))
+        if db is None:
+            continue
+        prior=tasks.get(direct,{})
+        physical=aliases.get(key,set()) if key.startswith('fotmob:') else {key}
+        actual=next(iter(physical)) if len(physical)==1 else None
+        material=list(seen.get(actual,())) if actual else []
+        unique={}
+        for r in material:
+            for pid in ids.intersection({str(r.get('player')),*map(str,r.get('candidates') or [])}):
+                status=bound_person(db,r,pid,sides[actual,pid],numbers)
+                k=(actual,r.get('team'),pid,r.get('source'),r.get('native'),r.get('sha256'))
+                unique[k]=dict(player=pid,team=r.get('team'),provider=r.get('source'),
+                    native=r.get('native'),minutes=r.get('minutes'),sha256=r.get('sha256'),
+                    side=r.get('side'),name=r.get('name'),role=r.get('role'),
+                    status=status,observed=str(r.get('player'))==pid)
+        facts=[list(x) for x in db.execute('SELECT player_id,represented_team_key,minutes '
+            'FROM international_appearances WHERE match_id=? ORDER BY player_id',(actual,))
+            if str(x[0]) in ids and (not sides[actual,str(x[0])] or x[1] in sides[actual,str(x[0])])]
+        observed={x['player'] for x in unique.values() if x['observed'] and x['status']=='FACT_BOUND'}
+        raw=sorted({r['sha256'] for r in material if r.get('sha256')}|
+                   {r[3] for r in prior.get('routes',()) if r[3]})
+        observations_bound=sorted({x['player'] for x in unique.values() if x['observed'] and x['status'] not in
+                           ('DATE_OR_SIDE_CONFLICT','MISSING_MATCH_PROOF','OPPOSING_SIDE')})
+        results[key].update(target_observations=observations_bound,primary=any(x[2]<11 for x in targets),old=prior.get('state'),
+            direct_routes=len(prior.get('routes',())),body_refs=raw,
+            unique_rows=len({(r.get('team'),r.get('source'),r.get('native'),r.get('name'),r.get('sha256')) for r in material}),
+            physical=actual,physical_rows=len(material),binding='UNIQUE' if actual else 'UNRESOLVED_ALIAS',
+            parsed_rows=bool(material),identity=list(unique.values()),verified_targets=sorted(observed),
+            facts=facts,loads=sorted(pid for pid in ids if (actual,pid) in loads),
+            action='CHECK_ALIAS' if not actual else 'REVIEW_ID' if unique and not observations_bound else
+                   'CHECK_REMAINING_TARGETS' if material else 'REPARSE' if raw else 'DISCOVER_SOURCE')
     return results

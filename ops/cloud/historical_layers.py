@@ -14,7 +14,11 @@ def retained_files(files, streamed, written):
     return saved
 
 
-def bundle(root, candidate, parent, assets, writer, streamed=None, *, inherit=False):
+def bundle(root, candidate, parent, assets, writer, streamed=None, *, inherit=False, selection=None):
+    if selection is not None:
+        if selection.get('omitted_status')!='NOT_LOADED_NOT_VERIFIED':
+            raise ValueError('INVALID_INHERITANCE_SCOPE')
+        inherit=True
     old = parent['evidence_archive']
     layers = list(old.get('layers', [dict(size=old['size'], sha256=old['sha256'], parts=assets)]))
     if [p for layer in layers for p in layer['parts']] != assets:
@@ -56,7 +60,7 @@ def bundle(root, candidate, parent, assets, writer, streamed=None, *, inherit=Fa
         entry['layer'] = live.index(entry['layer'])
     parts = [p for group in layers for p in group['parts']]
     return files, dict(format='flat-v1', layers=layers, sha256=digest(layers), size=sum(g['size'] for g in layers),
-                       parts=parts, added_bytes=writer.size, new_objects=len(additions))
+                       parts=parts, added_bytes=writer.size if additions else 0, new_objects=len(additions))
 
 
 def archived_trials(manifest):
@@ -104,7 +108,7 @@ def stream_plan(handoff, manifest):
     return {path: token for path, token in plan.items() if path not in required}
 
 
-def restore(store, root, manifest, assets, streamed=None, observers=None):
+def restore(store, root, manifest, assets, streamed=None, observers=None, *, required=None):
     import hashlib
     streamed=streamed or {}
     retained_files(manifest['files'],streamed,[])
@@ -116,11 +120,16 @@ def restore(store, root, manifest, assets, streamed=None, observers=None):
             or digest(layers) != spec['sha256'] or sum(p['size'] for p in parts) != spec['size']
             or len({p['id'] for p in parts}) != len(parts)):
         raise ValueError('EVIDENCE_PART_MANIFEST_MISMATCH')
+    selected=plan(manifest,required) if required is not None else None
     pending = {}
     for f in manifest['files']:
+        if selected and f['path'] not in required:
+            continue
         relative_path(f['member'])
         pending.setdefault((f['layer'], f['member']), []).append(f)
     for index, group in enumerate(layers):
+        if selected and index not in selected['layers']:
+            continue
         with closing(EvidenceArchiveReader(store, group['parts'], root)) as stream:
             with tarfile.open(fileobj=stream, mode='r|gz') as tar:
                 for member in tar:
@@ -175,6 +184,8 @@ def restore(store, root, manifest, assets, streamed=None, observers=None):
                 raise ValueError('EVIDENCE_LAYER_MISMATCH')
     if pending:
         raise ValueError('EVIDENCE_MEMBERS_MISSING')
+    if selected:
+        return selected['dependencies'],selected['bytes']
     return digest(layers), sum(g['size'] for g in layers)
 
 
@@ -208,3 +219,37 @@ def immutable_cache(root,manifest):
 
 def reserve(size,free):
     if free<size+256*1024**2:raise ValueError('INSUFFICIENT_PEAK_SPACE')
+
+def plan(manifest, required=None):
+    """None is disaster recovery. An explicit set never certifies omitted objects."""
+    files = {r['path']:r for r in manifest['files']}
+    need = set(files) if required is None else set(required)
+    if len(files)!=len(manifest['files']) or need-files.keys():
+        raise ValueError('UNRESOLVED_LAYER_DEPENDENCY')
+    layers=manifest['evidence_archive']['layers']
+    indices=sorted({files[p]['layer'] for p in need})
+    parts=[p for i in indices for p in layers[i]['parts']]
+    return dict(mode='DISASTER' if required is None else 'SELECTED',
+                objects=sorted(need),untouched=len(files)-len(need),layers=indices,
+                parts=[p['id'] for p in parts],bytes=sum(p['size'] for p in parts),
+                dependencies=digest([files[p] for p in sorted(need)]))
+
+
+def restore_selected(store, root, manifest, assets, required):
+    """Fetch only unresolved dependencies, checking each selected layer end to end."""
+    from .verify_historical_handoff import relative_path
+    from .historical_local_state import safe
+    request=plan(manifest,required)
+    todo=[]
+    for item in manifest['files']:
+        if item['path'] not in required:
+            continue
+        target=safe(root,root/relative_path(item['path']))
+        if not target.exists():
+            todo.append(item['path'])
+        elif not target.is_file() or sha(target)!=item['sha256'] or target.stat().st_size!=item['size']:
+            raise ValueError('MATERIALIZED_OBJECT_CHANGED')
+    if todo:
+        restore(store,root,manifest,assets,required=set(todo))
+    return dict(request,verified=sorted(required),retrieved=len(todo),
+                omitted_status='NOT_LOADED_NOT_VERIFIED')

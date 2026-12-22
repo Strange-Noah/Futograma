@@ -893,7 +893,7 @@ def reconcile_numbers(db, observations, fixtures):
         if left==right or x['team'] not in (left,right):
             continue
         other = right if x['team']==left else left
-        if int(pid) in dated_side(db,x['day'],x['match'])[other]:
+        if bound_person(db,x,pid,{x['team']},numbers)!='INDEPENDENT_ID_REVIEW':
             continue
         proof = dict(provider='11v11',url=row['url'],sha256=x['sha256'],location='players/'+x['native'],
                      label=x['name'],events=x['events'],provider_match_id=row['native'],
@@ -921,8 +921,15 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None):
             if SKY.fullmatch(r['url']):
                 routes[r['url']].add(r['sha256'])
     fixtures, panels, observations, clubs = [], [], [], []
+    parsers={}
     def parse(kind, token, fn):
-        key = 'fields-v4:'+kind+':'+token
+        from inspect import getsource
+        import hashlib
+        adapter=club_detail if kind.startswith('FotMob:') else fn
+        if adapter not in parsers:
+            parsers[adapter]=hashlib.sha256(getsource(adapter).encode()).hexdigest()
+        revision=parsers[adapter]
+        key = 'fields-v5:'+kind+':'+revision+':'+token
         if key not in cache:
             path = paths.get(token)
             require(path is not None, 'NO_BODY')
@@ -1044,4 +1051,60 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None):
             except (ValueError,KeyError,TypeError,AttributeError,IndexError) as exc:
                 row['panel_review'] = str(exc)[:100]
     reconcile_numbers(db,observations,fixtures)
-    return dict(fixtures=fixtures, panels=panels, observations=observations, clubs=clubs)
+    from .history import season_index
+    return dict(fixtures=fixtures, panels=panels, observations=observations, clubs=clubs,
+                personal=season_index(db,observations,fixtures,paths))
+
+def bound_person(db, row, pid, expected=(), numbers=None):
+    """Physical match, date, side and identity are separate from the clock."""
+    pid=str(pid)
+    mid,team=row.get('match'),row.get('team')
+    match=db.execute('SELECT madrid_date,home_team_key,away_team_key FROM international_matches '
+                     'WHERE match_id=?',(mid,)).fetchone()
+    if not match or not row.get('sha256') or not team or team not in tuple(match)[1:]:
+        return 'MISSING_MATCH_PROOF'
+    if (row.get('day') and row['day']!=match[0]) or (expected and team not in expected):
+        return 'DATE_OR_SIDE_CONFLICT'
+    other=match[1] if team==match[2] else match[2]
+    if int(pid) in dated_side(db,match[0],mid)[other]:
+        return 'OPPOSING_SIDE'
+    existing=db.execute('SELECT represented_team_key,participation_status,minutes FROM '
+        'international_appearances WHERE player_id=? AND match_id=?',(pid,mid)).fetchone()
+    if existing and (existing[0]!=team or (existing[2] is not None and row.get('minutes') is not None
+                                            and existing[2]!=row['minutes'])):
+        return 'FACT_CONFLICT'
+    if str(row.get('player'))==pid and existing and row.get('outcome') in ('EXISTING','ADD','FILL'):
+        return 'FACT_BOUND'
+    if [str(p) for p in row.get('candidates') or []]!=[pid]:
+        return 'AMBIGUOUS'
+    if row.get('source')=='11v11':
+        key=(row.get('native'),identity(row.get('name','')),team,pid)
+        if any(a[0]!=mid and a[1]!=row['sha256'] for a in (numbers or {}).get(key,())):
+            return 'INDEPENDENT_ID_REVIEW'
+    return 'NEED_VERIFIED_NUMBER_OR_SAME_GAME_SHEET'
+
+
+def evidence_index(db,output,views):
+    """Only a panel already bound by the ordered fixture parser can supply aliases."""
+    aliases=defaultdict(set)
+    if any(p.get('provider')=='FotMob' for p in output.get('panels',[])):
+        for native,mid in db.execute("""SELECT i.provider_match_id,i.match_id
+            FROM international_match_provider_ids i JOIN international_matches m USING(match_id)
+            JOIN persistent_source_evidence e USING(evidence_id)
+            WHERE i.provider='FotMob' AND e.body_sha256 IS NOT NULL"""):
+            aliases['fotmob:'+str(native)].add(mid)
+    for panel in output.get('panels',[]):
+        if panel.get('provider')!='FotMob' or panel.get('status')!='PARSED' or not panel.get('sha256'):
+            continue
+        m=db.execute('SELECT madrid_date,home_team_key,away_team_key FROM international_matches '
+                     'WHERE match_id=?',(panel.get('match'),)).fetchone()
+        if m and list(m)==[panel.get('day'),*panel.get('teams',[])]:
+            aliases['fotmob:'+str(panel['native'])].add(panel['match'])
+    sides=defaultdict(set)
+    loads=set()
+    for group in views.values():
+        for pid,x in group.items():
+            for day,mid,side in x['possible']+x.get('explore',[]):
+                sides[mid,pid].add(side)
+            loads.update((mid,pid) for _,kind,mid,*_ in x['included'] if kind=='N')
+    return aliases,sides,loads,independent_numbers(db,output['observations'])

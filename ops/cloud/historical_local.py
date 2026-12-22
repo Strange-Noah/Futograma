@@ -73,6 +73,12 @@ class Transport(delivery.HistoricalStore):
         self.downloaded={}
         self.peak=0
 
+    def bind_assets(self, parent, items):
+        from ops.cloud.historical_local_state import assert_parent
+        assert_parent(parent,getattr(self,'asset_parent',parent))
+        self.asset_parent=parent
+        self.assets_by_id={x['id']:x for x in items}
+
     def measure(self):
         size=sum(p.stat().st_blocks*512 for p in self.directory.rglob('*')
                  if p.is_file() and not p.is_symlink())
@@ -81,6 +87,13 @@ class Transport(delivery.HistoricalStore):
     def download(self, asset_id, dest):
         if dest is not None:
             dest=safe(self.directory,Path(dest))
+        if dest is not None and asset_id in getattr(self,'assets_by_id',{}):
+            from ops.cloud.historical_transfer import fetch
+            source=fetch(self,self.assets_by_id[asset_id],self.asset_parent)
+            if not dest.exists():
+                os.link(source,dest)
+            require(sha(dest)==self.assets_by_id[asset_id]['sha256'],'CACHED_DESTINATION_DRIFT')
+            return dest
         last=self.downloaded.get(asset_id)
         if dest is not None and last and last[0].is_file() and sha(last[0])==last[1]:
             if dest!=last[0]:
@@ -161,6 +174,8 @@ def prepare(store, base, args, tree):
             h['database_sha256']==ready['database_sha256']==args.database and
             ready['status']==h['status']=='HANDOFF_READY' and
             ready['database_version']==h['database_version'],'HANDOFF_BINDING')
+    if hasattr(store,'bind_assets') and 'database_asset' in h:
+        store.bind_assets(args.parent,[h['manifest_asset'],h['database_asset'],*h['evidence_assets']])
     policy=read(fetch('historical-software.json'))['versions'][args.code]
     proof=fetch(policy['proof']).read_bytes() if policy.get('method')=='local' else None
     registered(policy,args.code,tree,proof)
@@ -265,7 +280,28 @@ def publish(store,parent,code,pointer,candidate,h,matrix,temp,state):
             shutil.rmtree(out)
 
 
-def execute(args, store, root):
+def compatible(old,new,prior,current,changes):
+    versions=read(current/'historical-software.json')
+    entry=versions['versions'].get(new['code'])
+    require(entry and entry.get('method')=='local' and new['code']!=old['code'],'REBIND_VERSION')
+    registered(entry,new['code'],new['tree'],safe(current,current/entry['proof']).read_bytes())
+    previous=read(prior/'historical-software.json')
+    require(new['code'] not in previous['versions'] and
+            versions==dict(previous,versions={**previous['versions'],new['code']:entry}) and
+            sorted(changes)==sorted([('historical-software.json','modified'),(entry['proof'],'added')]),
+            'REBIND_NON_REGISTRATION')
+    def inputs(folder,binding):
+        files={str(p.relative_to(folder)):sha(safe(folder,p)) for p in folder.rglob('*') if p.is_file()}
+        require(digest(files)==binding['inputs'],'SESSION_DRIFT')
+        proofs={entry['proof'],previous['versions'][old['code']].get('proof')}
+        return {k:v for k,v in files.items() if k.removeprefix('.verified/')!='historical-software.json'
+                and k.removeprefix('.verified/').replace('/.verified/','/') not in proofs}
+    a,b=inputs(prior,old),inputs(current,new)
+    require(a==b and old['database']==new['database'] and old['restore']==new['restore'],'BUSINESS_INPUT_DRIFT')
+    return dict(parents=[old['parent'],new['parent']],compatibility=digest(a),proof=entry['proof_sha256'])
+
+
+def execute(args, store, root, lease=None):
     tree=checked_checkout(ROOT,args.code)
     # Only clean an aborted first restore if this exact session marked ownership
     # before staging and never reached the engine.
@@ -317,6 +353,16 @@ def execute(args, store, root):
         for p in [*temp.glob('readonly-*.json'),*temp.glob('*.json.gz')]:
             p.unlink()
     meta=read(setup)
+    if meta['binding']!=binding and getattr(args,'rebind_from',None):
+        old=meta['binding']
+        require(old['parent']==args.rebind_from and args.action=='restore','SESSION_DRIFT')
+        diff=store.api('GET',store.base+'/compare/'+old['parent']+'...'+head)
+        require(diff['ahead_by']==1 and diff['behind_by']==0 and diff['commits'][0]['sha']==head,
+                'REGISTRATION_ANCESTRY')
+        proof=compatible(old,binding,safe(root,root/('inputs-'+old['parent'])),base,
+                         [(r['filename'],r['status']) for r in diff['files']])
+        journal=Journal(root,local_path(read(checkpoint)['candidate']),binding,lambda:store.head()[0])
+        meta=journal.rebind(setup,old,temp/'frozen.json',proof,lease)
     require(meta['binding']==binding and sha(temp/'frozen.json')==meta['frozen'],'SESSION_DRIFT')
     frozen=read(temp/'frozen.json')
     print(json.dumps(dict(baseline=meta['baseline'],restore=meta['stats'])),flush=True)
@@ -341,6 +387,7 @@ def execute(args, store, root):
             if any(b['id']==token for b in state['batches']):
                 continue
             work=safe(cloud,checkpoint.parent/('local-'+token))
+            start_stats=store.stats.copy()
             def run(previous):
                 require(not work.exists(),'INTERRUPTED_BATCH_USE_FRESH_ID')
                 work.mkdir()
@@ -353,7 +400,8 @@ def execute(args, store, root):
                                  for p in work.rglob('*') if p.is_file() and p.suffix!='.gz']
                 report['archives']=[dict(asset=k,path=str(p.relative_to(ROOT)),sha256=token)
                                     for k,(p,token) in store.downloaded.items() if p.is_relative_to(work)]
-                report['transfer']=dict(store.stats)
+                report['transfer']=dict(batch=dict(store.stats-start_stats),cumulative=dict(store.stats),
+                                        restore=meta['stats'])
                 report['local_delta']=files['historical-workload-delta.json']
                 (temp/'restart-input.json').unlink(missing_ok=True)
                 store.measure()
@@ -361,7 +409,7 @@ def execute(args, store, root):
             state=journal.batch(token,run,matrix)
             item=state['batches'][-1]
             print(json.dumps({k:item[k] for k in ('id','counts','dispatch','net')}),flush=True)
-            if not item['dispatch']['runnable'] and not any(item['counts'][k] for k in
+            if item['dispatch']['actions']['pause'] and not any(item['counts'][k] for k in
                                                             ('matches','appearances','filled')):
                 break
     if args.action=='publish':
@@ -388,6 +436,7 @@ def main():
     for name in ('repository','branch','parent','database','restore','code','workspace'):
         ap.add_argument('--'+name,required=True)
     ap.add_argument('--batch')
+    ap.add_argument('--rebind-from')
     ap.add_argument('--count',type=int,default=1)
     args=ap.parse_args()
     require(args.repository==DATA and args.branch==BRANCH and not os.getenv('GITHUB_ACTIONS'),
@@ -404,12 +453,12 @@ def main():
     temp=safe(root,root/'tmp')
     temp.mkdir(exist_ok=True)
     tempfile.tempdir=os.environ['TMPDIR']=str(temp)
-    with exclusive(root):
+    with exclusive(root) as lease:
         require(not (root/'published.json').exists(),'SESSION_DELIVERED')
         token=subprocess.check_output(['gh','auth','token','--hostname','github.com'],text=True).strip()
         store=Transport(token,root)
         try:
-            summary=execute(args,store,root)
+            summary=execute(args,store,root,lease)
             print(json.dumps(summary))
         finally:
             if (root/'restoring.json').is_file() and not (root/'progress.json').exists():

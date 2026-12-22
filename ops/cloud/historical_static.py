@@ -100,6 +100,60 @@ def update_static_progress(previous, projection):
     return status
 
 
+def build_local(key, unit, metadata, database, freeze, verdict, work, release):
+    if (('sha256' in metadata and (sha(database)!=metadata['sha256'] or
+            verdict.get('sqlite_sha256')!=metadata['sha256'])) or verdict.get('data_accepted') is not True
+            or digest({k:v for k,v in freeze.items() if k!='freeze_sha256'})!=freeze['freeze_sha256']
+            or freeze['freeze_sha256']!=verdict['frozen_union_sha256']
+            or not freeze.get('observed_population_accepted') or not freeze.get('player_ids')
+            or any(freeze['unit'].get(k)!=v for k,v in unit.items())):
+        raise ValueError('STATIC_BINDING')
+    players=freeze['player_ids']
+    results={}
+    values = project(database, unit, players)
+    counts = {}
+    for domain in ('club', 'national'):
+        counts[domain + '_rows'] = len(values[domain + '_appearances'])
+        counts[domain + '_fixtures'] = len(values[domain + '_fixtures'])
+        counts[domain + '_unknown_minutes'] = sum(row['minutes'] is None for row in values[domain + '_appearances'])
+    if any(counts[field] != verdict[field] for field in counts if field in verdict):
+        results[key] = dict(status='SCOPED_ACCEPTANCE_COUNTS_DIFFER', counts=counts)
+        return results[key],None
+    payload = dict(unit=unit, unit_key=key, original=metadata, original_acceptance=verdict,
+                   frozen_roster=freeze, facts=values, facts_sha256=digest(values), counts=counts,
+                   retained_evidence_release=release)
+    if 'national_coverage' in verdict:
+        scope=verdict['national_coverage']
+        payload['national_coverage']=scope
+        if scope.get('version') in ('national-graded-v3','national-graded-v4'):
+            payload.pop('retained_evidence_release')
+            payload['immutable_evidence']=snapshot_evidence(verdict,sha(database))
+            by_key={(r[0],r[1]):r for r in scope['dispositions']}
+            facts=values['national_appearances']
+            if len(facts)!=len(by_key) or len(by_key)!=len(scope['dispositions']):raise ValueError('LOAD_SCOPE')
+            groups={}
+            for row in facts:
+                k=(row['match_id'],row['player_id'])
+                category=by_key[k][2]
+                if row['minutes']!=by_key[k][3] or category not in ('FORMAL','SUPPLEMENTARY_OBSERVATION','NOT_APPLICABLE'):
+                    raise ValueError('LOAD_MISMATCH')
+                groups.setdefault(category,[]).append(row)
+            payload['workload']={k:dict(rows=len(v),matches=len({x['match_id'] for x in v}),
+                 known_minutes=sum(x['minutes'] for x in v if x['minutes'] is not None),
+                 unknown=sum(x['minutes'] is None for x in v)) for k,v in groups.items()}
+            payload['formal_national_keys']=[list(k) for k,r in by_key.items() if r[2]=='FORMAL']
+    bundle = gzip.compress(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode(), mtime=0)
+    if json.loads(gzip.decompress(bundle)) != payload:
+        raise ValueError('STATIC_PROJECTION_LOCAL_READBACK_MISMATCH')
+    dest = work / (key.replace(':', '-').replace('/', '_') + '.json.gz')
+    dest.write_bytes(bundle)
+    results[key] = dict(status='STATIC_EQUIVALENT', database_bytes=database.stat().st_size,
+                        static_bytes=dest.stat().st_size, counts=counts, facts_sha256=payload['facts_sha256'])
+    if json.loads(gzip.decompress(dest.read_bytes()))!=payload:
+        raise ValueError('STATIC_DISK_READBACK')
+    return results[key],dest
+
+
 def publish_static(store, handoff, config, matrix, work, receipt, selected=(), recovered_frozen_inputs=None, *, regression=False):
     if selected and not set(selected) <= set(handoff['accepted_snapshots']):
         raise ValueError('STATIC_PROJECTION_REQUIRES_ACCEPTED_TARGETS')
@@ -143,45 +197,9 @@ def publish_static(store, handoff, config, matrix, work, receipt, selected=(), r
                 or fingerprint != verdict.get('frozen_union_sha256')):
             results[key] = dict(status='ORIGINAL_FREEZE_BINDING_NOT_VERIFIED')
             continue
-        values = project(database, unit, players)
-        counts = {}
-        for domain in ('club', 'national'):
-            counts[domain + '_rows'] = len(values[domain + '_appearances'])
-            counts[domain + '_fixtures'] = len(values[domain + '_fixtures'])
-            counts[domain + '_unknown_minutes'] = sum(row['minutes'] is None for row in values[domain + '_appearances'])
-        if any(counts[field] != verdict[field] for field in counts if field in verdict):
-            results[key] = dict(status='SCOPED_ACCEPTANCE_COUNTS_DIFFER', counts=counts)
+        results[key],dest=build_local(key,unit,metadata,database,freeze,verdict,work,handoff['release'])
+        if not dest:
             continue
-        payload = dict(unit=unit, unit_key=key, original=metadata, original_acceptance=verdict,
-                       frozen_roster=freeze, facts=values, facts_sha256=digest(values), counts=counts,
-                       retained_evidence_release=handoff['release'])
-        if 'national_coverage' in verdict:
-            scope=verdict['national_coverage']
-            payload['national_coverage']=scope
-            if scope.get('version') in ('national-graded-v3','national-graded-v4'):
-                payload.pop('retained_evidence_release')
-                payload['immutable_evidence']=snapshot_evidence(verdict,sha(database))
-                by_key={(r[0],r[1]):r for r in scope['dispositions']}
-                facts=values['national_appearances']
-                if len(facts)!=len(by_key) or len(by_key)!=len(scope['dispositions']):raise ValueError('LOAD_SCOPE')
-                groups={}
-                for row in facts:
-                    k=(row['match_id'],row['player_id'])
-                    category=by_key[k][2]
-                    if row['minutes']!=by_key[k][3] or category not in ('FORMAL','SUPPLEMENTARY_OBSERVATION','NOT_APPLICABLE'):
-                        raise ValueError('LOAD_MISMATCH')
-                    groups.setdefault(category,[]).append(row)
-                payload['workload']={k:dict(rows=len(v),matches=len({x['match_id'] for x in v}),
-                     known_minutes=sum(x['minutes'] for x in v if x['minutes'] is not None),
-                     unknown=sum(x['minutes'] is None for x in v)) for k,v in groups.items()}
-                payload['formal_national_keys']=[list(k) for k,r in by_key.items() if r[2]=='FORMAL']
-        bundle = gzip.compress(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode(), mtime=0)
-        if json.loads(gzip.decompress(bundle)) != payload:
-            raise ValueError('STATIC_PROJECTION_LOCAL_READBACK_MISMATCH')
-        dest = work / (key.replace(':', '-').replace('/', '_') + '.json.gz')
-        dest.write_bytes(bundle)
-        results[key] = dict(status='STATIC_EQUIVALENT', database_bytes=database.stat().st_size,
-                            static_bytes=dest.stat().st_size, counts=counts, facts_sha256=payload['facts_sha256'])
         assets.append((key, dest))
     if assets:
         tag = ('historical-static-regression-' if regression else 'historical-static-') + (os.environ['GITHUB_RUN_ID'] if regression else digest([(k,sha(p))for k,p in assets])[:32])
