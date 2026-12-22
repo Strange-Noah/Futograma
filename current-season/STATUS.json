@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-23T02:13:14+08:00",
+  "updated_at": "2026-12-23T02:20:24+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261223-001",
   "next_task": "CUR-20261223-001",
@@ -259,18 +259,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261223-001.md",
       "instruction_commit": "fa46e017fa2eca4f0b63fdebc2363c5f474753e5",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "CUR-20261222-002",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/CUR-20261223-001-v1-001.md",
       "decision": "decisions/20261223-mac-formal-production.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "原生产工程 Agent 立即保存并独立恢复本轮成果，使用已装版本在 Mac 受控完成正式生产、原子晋升、传输与网站验收，远端验收后清理本轮临时数据。不等待私仓 Actions 预算。"
+      "next_action": "先为唯一成果建立私仓可恢复副本，再由本机正式写入者接续。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261222-002-v1-005.md",
+  "latest_receipt": "receipts/CUR-20261223-001-v1-001.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
