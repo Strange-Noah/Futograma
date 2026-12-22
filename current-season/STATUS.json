@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-22T18:13:48+08:00",
+  "updated_at": "2026-12-22T18:38:38+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261222-002",
   "next_task": "CUR-20261222-002",
@@ -244,18 +244,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261222-002.md",
       "instruction_commit": "14e06a57f49fcfb0cbb8c5b000fc6be838a6603c",
-      "status": "RUNNING",
+      "status": "BLOCKED",
       "supersedes": "CUR-20261222-001",
-      "latest_receipt": "receipts/CUR-20261222-002-v1-001.md",
+      "latest_receipt": "receipts/CUR-20261222-002-v1-002.md",
       "decision": "decisions/20261222-local-production-and-actions.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "校验本机代码树，执行反例修复、本机改造、连续恢复及软件验证。"
+      "next_action": "恢复已有授权的本机 GitHub 与来源网络，或先预置校验匹配的私有对象。重新核对最新父版和在途，按交接续跑。真实验收和精确变更批准齐备前保持单写，禁止旧手动派发。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261222-002-v1-001.md",
+  "latest_receipt": "receipts/CUR-20261222-002-v1-002.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
