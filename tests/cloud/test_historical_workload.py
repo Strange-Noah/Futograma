@@ -59,6 +59,40 @@ class Workload(unittest.TestCase):
         self.assertIsNone(detail_zones(detail,{'Tirana':'Europe/Rome'})['Tirana'])
         self.assertEqual(detail_zones({'labels':{'Venue':['Other, Tirana']}},{}),{})
 
+    def test_corroboration_is_specific_to_number_game_team_and_proof(self):
+        from ops.cloud.historical_workload.facts import independent_numbers
+        from contextlib import closing
+        a=dict(source='11v11',native='first-last-15',player='7',candidates=['7'],match='g',
+               team='first',name='First Last',outcome='EXISTING',role='STARTER',minutes=60,sha256='a')
+        b=dict(a,source='Sky',sha256='b')
+        key=('first-last-15','first last','first','7')
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.executescript("""
+                CREATE TABLE international_fact_evidence(match_id,player_id INTEGER,evidence_id);
+                CREATE TABLE persistent_source_evidence(evidence_id,body_sha256);
+                INSERT INTO international_fact_evidence VALUES('g',7,1);
+            """)
+            self.assertFalse(independent_numbers(db,[a,b]))
+            db.execute("INSERT INTO persistent_source_evidence VALUES(1,'b')")
+            self.assertIn(key,independent_numbers(db,[b,a]))
+            for field,value in [('team','other'),('match','game2'),('minutes',61),('role','SUBSTITUTE_USED'),
+                                ('name','Other Name'),('sha256','a'),('outcome','CONFLICT')]:
+                self.assertFalse(independent_numbers(db,[a,dict(b,**{field:value})]))
+            self.assertFalse(independent_numbers(db,[a,b,dict(a,player='9')]))
+            self.assertFalse(independent_numbers(db,[dict(a,name='Single'),dict(b,name='Single')]))
+
+    def test_replay_source_order(self):
+        import inspect
+        from ops.cloud.historical_workload.facts import replay
+        from squad_pipeline.minute_policy import select
+        body=inspect.getsource(replay)
+        self.assertLess(body.index('personal_sheet('),body.index('sky_rows('))
+        self.assertLess(body.index('sky_rows('),body.index('appearances('))
+        earlier=dict(provider='Sky',status='STARTER',minutes=45)
+        later=dict(earlier,provider='DERIVED_CLOCK',minutes=46)
+        for rows in ([earlier,later],[later,earlier]):
+            self.assertEqual(select(rows)['minutes'],45)
+
     def test_scoped_venue(self):
         from ops.cloud.historical_workload.collect import detail_zones
         info = dict(labels=dict(Venue=['Lower.com Field, Columbus']))

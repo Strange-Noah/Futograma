@@ -245,7 +245,7 @@ def sky_rows(db, parsed, m, url, token, names, affiliation, record, careers=None
                                                          role, minutes, proof))
                 except (ValueError, KeyError, TypeError, sqlite3.IntegrityError) as exc:
                     outcome = 'REVIEW:'+str(exc)[:100]
-        record.append(dict(match=m['match_id'], player=str(pid) if pid is not None else None,
+        record.append(dict(source="Sky",match=m['match_id'], player=str(pid) if pid is not None else None,
                            candidates=sorted(map(str, names.get(identity(label), ()))),
                            team=own, side=side, name=label, role=role, minutes=minutes,
                            events=events, sha256=token, outcome=outcome, career=bridge))
@@ -826,6 +826,86 @@ def personal_sheet(db,panel,source,record,observations):
             entry['outcome'] = 'REVIEW:'+str(exc)[:100]
 
 
+def independent_numbers(db, observations):
+    """Cross-check a provider number on a game also proven by a different source."""
+    corroborated = defaultdict(list)
+    numbers = defaultdict(set)
+    seen = defaultdict(set)
+    def signature(x):
+        return x['match'], x['team'], x['player'], x['role'], x['minutes']
+    for x in observations:
+        if x.get('source') == '11v11':
+            number = x['native'].rsplit('-',1)[-1]
+            if x.get('player'):
+                seen[number].add(x['player'])
+            continue
+        if (x.get('source') not in ('Sky','FotMob') or not x.get('player')
+                or x['outcome'] not in ('EXISTING','ADD','FILL') or not x.get('minutes')):
+            continue
+        corroborated[signature(x)].append(x)
+    for x in observations:
+        if (x.get('source')!='11v11' or x['outcome'] not in ('EXISTING','ADD','FILL')
+                or not x.get('player') or x['candidates']!=[x['player']] or not x.get('minutes')):
+            continue
+        number = x['native'].rsplit('-',1)[-1]
+        if not re.fullmatch('[1-9][0-9]*',number) or seen[number]!={x['player']}:
+            continue
+        specific = (x.get('career') or {}).get('specific_game')
+        if len(x['name'].split())<2 and not specific:
+            continue
+        for other in corroborated[signature(x)]:
+            if other['sha256']==x['sha256']:
+                continue
+            if other['source']=='Sky' and identity(other['name'])!=identity(x['name']):
+                continue
+            if not db.execute("""SELECT 1 FROM international_fact_evidence e
+                 JOIN persistent_source_evidence p USING(evidence_id)
+                 WHERE e.match_id=? AND e.player_id=? AND p.body_sha256=?""",
+                 (x['match'],x['player'],other['sha256'])).fetchone():
+                continue
+            key = (x['native'],identity(x['name']),x['team'],x['player'])
+            numbers[key].add((x['match'],x['sha256'],other['source'],other['sha256']))
+    return numbers
+
+
+def reconcile_numbers(db, observations, fixtures):
+    # The target sheet itself must put the same provider ID on this side.
+    # Neither a historical affiliation nor a name alone transfers between games.
+    numbers = independent_numbers(db,observations)
+    by_hash = {(x.get('match'),x.get('sha256')):x for x in fixtures if x.get('match')}
+    counts = Counter((x['sha256'],x['native'].rsplit('-',1)[-1]) for x in observations
+                     if x.get('source')=='11v11')
+    for x in observations:
+        if (x.get('source')!='11v11' or x['outcome']!='DATED_EVIDENCE_REQUIRED'
+                or len(x['candidates'])!=1 or not x.get('minutes')
+                or x['role'] not in ('STARTER','SUBSTITUTE_USED')):
+            continue
+        pid, = x['candidates']
+        number = x['native'].rsplit('-',1)[-1]
+        if counts[x['sha256'],number]!=1:
+            continue
+        anchors = sorted(a for a in numbers.get((x['native'],identity(x['name']),x['team'],pid),())
+                         if a[0]!=x['match'] and a[1]!=x['sha256'])
+        row = by_hash.get((x['match'],x['sha256']))
+        if not anchors or not row or row.get('scope')=='EXISTING_PLAYER_ONLY':
+            continue
+        left,right = row['teams']
+        if left==right or x['team'] not in (left,right):
+            continue
+        other = right if x['team']==left else left
+        if int(pid) in dated_side(db,x['day'],x['match'])[other]:
+            continue
+        proof = dict(provider='11v11',url=row['url'],sha256=x['sha256'],location='players/'+x['native'],
+                     label=x['name'],events=x['events'],provider_match_id=row['native'],
+                     player_key='11v11:'+number,corroboration=anchors)
+        try:
+            action = atomic(db,lambda:promote(db,x['match'],int(pid),x['team'],x['day'],
+                                               x['role'],x['minutes'],proof))
+            x.update(player=pid,identity_anchor=anchors,outcome=action)
+        except (ValueError,KeyError,TypeError,sqlite3.IntegrityError) as exc:
+            x.update(outcome='REVIEW:'+str(exc)[:100])
+
+
 def replay(db, baseline, refs, index, hints, zones, cache, careers=None):
     paths, by_token = index
     routes = defaultdict(set)
@@ -920,13 +1000,6 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None):
                 promote_club(db,row,paths[row['sha256']])
             except (ValueError,KeyError,TypeError,AttributeError,IndexError,sqlite3.IntegrityError) as exc:
                 row['review'] = str(exc)[:100]
-    for row in fixtures:
-        if row.get('sha256') and row['sha256'] in paths:
-            try:
-                data = parse('11v11:eleven4',row['sha256'],eleven)
-                appearances(db,row,data,names,dated_side(db,row.get('day'),row.get('match')),observations,careers)
-            except (ValueError,KeyError,TypeError,AttributeError,IndexError) as exc:
-                row['panel_review'] = str(exc)[:100]
     lookup = defaultdict(set)
     contexts = {}
     for r in db.execute('''SELECT m.*,h.display_name home,a.display_name away FROM international_matches m
@@ -962,4 +1035,13 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None):
                 row['status'] = 'PARSED' if panel['people'] else 'NO_LINEUP'
             except (ValueError, KeyError, TypeError, AttributeError, IndexError, UnicodeError) as exc:
                 row['status'] = str(exc)[:100]
+    # Apply FotMob, then Sky, then derived clocks in minute policy order.
+    for row in fixtures:
+        if row.get('sha256') and row['sha256'] in paths:
+            try:
+                data = parse('11v11:eleven4',row['sha256'],eleven)
+                appearances(db,row,data,names,dated_side(db,row.get('day'),row.get('match')),observations,careers)
+            except (ValueError,KeyError,TypeError,AttributeError,IndexError) as exc:
+                row['panel_review'] = str(exc)[:100]
+    reconcile_numbers(db,observations,fixtures)
     return dict(fixtures=fixtures, panels=panels, observations=observations, clubs=clubs)
