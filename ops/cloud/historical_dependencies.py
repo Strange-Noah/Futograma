@@ -114,6 +114,11 @@ def blob(store,token,expected=None):
 def preflight(store,root,b):
     changes=ensure_parent(store,b['parent'])
     mode='bootstrap' if b['parent']==BASE else 'indexed'
+    if (root/'first/scope.json').is_file() and (root/'baseline.sqlite').is_file():
+        original=read(root/'first/scope.json')
+        check(original['scope']['parent']==BASE and original['signature']==digest(original['scope'])
+              and sha(root/'baseline.sqlite')==DATABASE,'BOOTSTRAP_DRIFT')
+        mode='bootstrap'
     if mode=='indexed':
         # A registered index is mandatory for all subsequent tasks.
         graph=store.pinned(b['parent'],REPORT+'dependencies.json')
@@ -131,7 +136,7 @@ def verify_scope(root,b,path):
     row=read(path)
     s=row['scope']
     check(row['signature']==digest(s) and all(s[k]==v for k,v in b.items()) and
-          s['mode']==('bootstrap' if b['parent']==BASE else 'indexed') and
+          s['mode']==('bootstrap' if b['parent']==BASE or (root/'first/scope.json').is_file() else 'indexed') and
           s['windows']==['2024-07-01','2026-07-01'] and s['purpose']=='HISTORICAL_ISOLATED','SCOPE_DRIFT')
     if s['mode']=='indexed':
         check(sha(root/'graph.json')==s['graph'],'INDEX_CHANGED')

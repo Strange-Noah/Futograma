@@ -30,6 +30,8 @@ def physical(a,b):
     """Order is significant, including at neutral venues. Time alone never joins games."""
     if any(a.get(k)!=b.get(k) for k in ('level','domain')):
         return 'DISTINCT'
+    if a.get('teams') and b.get('teams') and set(a['teams'])!=set(b['teams']):
+        return 'DISTINCT'
     if not all(a.get(k) and b.get(k) for k in ('teams','kickoff','score','competition','level')):
         return 'INSUFFICIENT'
     if set(a['teams'])!=set(b['teams']):
@@ -48,6 +50,9 @@ def physical(a,b):
         return 'INSUFFICIENT'
     def competition(x):
         key=x['competition']
+        if key in ('FIFA_WORLD_CUP_QUALIFYING:FIFA World Cup South America qualifying',
+                   'OFFICIAL_COMPETITION:FIFA_WCQ_CONMEBOL'):
+            return 'CONMEBOL_WCQ'
         if str(key)=='9806' or 'NATIONS_LEAGUE' in str(key):
             return 'UEFA_NATIONS_LEAGUE'
         return key
@@ -58,8 +63,9 @@ def resolve(event,games):
     outcomes={k:physical(event,x) for k,x in games.items() if abs(
         (datetime.fromisoformat(event['day'])-datetime.fromisoformat(x['day'])).days)<=1}
     hits=[k for k,val in outcomes.items() if val=='ALIAS']
-    if len(hits)==1 and all(v in ('ALIAS','DISTINCT') for v in outcomes.values()):
-        return hits[0]
+    if hits and all(v in ('ALIAS','DISTINCT') for v in outcomes.values()):
+        # Use one stable representative, retaining every original id and source observation.
+        return min(hits)
     if hits or any(v!='DISTINCT' for v in outcomes.values()):
         return None
     key='event:'+digest([event[k] for k in ('domain','level','teams','kickoff','score','competition')])
@@ -195,10 +201,20 @@ def calculate(path,plan,fetch,force=False):
                 pid=f.bound_person(discovery=(links,r))
                 r['player']=pid
                 k='|'.join([r.get('match') or '',pid or ''])
-                prior=load(db,'ledger').get(k) if pid else None
+                ledger=load(db,'ledger') if pid else {}
+                prior=ledger.get(k)
+                if pid and r.get('match'):
+                    aliases=[v for v in ledger.values() if v['player']==pid and v['match'] in games and
+                             physical(games[r['match']],games[v['match']])=='ALIAS']
+                    if aliases:
+                        prior=aliases[0]
+                        k=prior['match']+'|'+pid
+                        r['match']=prior['match']
                 outcome=f.promote(discovery=(prior,r))
                 if context.get('allow') is not None and pid and pid not in context['allow']:
                     outcome='OUTSIDE_SCOPE'
+                if pid and r.get('match') and len(aliases)>1:
+                    outcome='CONFLICT'
                 if outcome in ('ADD','FILL'):
                     r['unit']=view.person(discovery=(context['periods'].get(pid,[]),r['day'],r['team'],r['domain']))
                     r['operation']=outcome
@@ -245,7 +261,7 @@ def replay(x,entries,games):
         mid=f.scoped_occurrence(discovery=(event,games)) if event else None
         known={r['match_id'] for r in x.get('aliases',[]) if event and r['provider']==item['provider']
                and str(r['provider_match_id'])==event['native']}
-        if known and known!={mid}:
+        if known and any(k not in games or not mid or physical(games[mid],games[k])!='ALIAS' for k in known):
             mid=None
         for r in obs:
             r.update(match=mid,domain=x['domain'],day=event and event['day'])
@@ -348,7 +364,9 @@ def biographies(context):
             raw=context['objects'][b['sha256']]
             text=f.nt.flatten(raw)
             title=re.findall(rb'(?is)<h1\b[^>]*>(.*?)</h1>',raw)
-            if len(title)!=1 or normal(b['name']) not in normal(f.nt.flatten(title[0])):
+            names=[f.nt.flatten(t) for t in title] or [f.nt.flatten(t) for t in
+                re.findall(rb'(?is)<title[^>]*>(.*?)</title>',raw)]
+            if not any(normal(b['name']) in normal(t) for t in names):
                 continue
             born=re.search(r'(?i)\b(?:born|birth(?: date)?|date of birth|dob)\s*:?\s*(\d{1,2})(?:st|th|nd|rd)?\s+(\w+)\s+(\d{4})',text)
             if not born or (int(born[1]),born[2][:3].lower(),int(born[3]))!=(

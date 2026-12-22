@@ -773,3 +773,11 @@ class WindowedWorkload(unittest.TestCase):
         actual=dict(self.d.actions({'x':p,'y':dict(p,cursor='next')},{'x':p,'y':p}))
         self.assertEqual(actual['x']['action'],'SKIP')
         self.assertEqual(actual['y']['changed'],['cursor'])
+
+    def test_equivalent_competitions(self):
+        a=dict(self.event,day='2025-01-02',competition='FIFA_WORLD_CUP_QUALIFYING:FIFA World Cup South America qualifying')
+        b=dict(a,competition='OFFICIAL_COMPETITION:FIFA_WCQ_CONMEBOL')
+        self.assertEqual(self.d.resolve(a,{'a':a,'b':b}),'a')
+
+    def test_incomplete_unrelated_game(self):
+        self.assertEqual(self.d.physical(self.event,dict(self.event,teams=['c','d'],kickoff='')),'DISTINCT')

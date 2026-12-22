@@ -35,9 +35,11 @@ class Source:
             for r in group.get('national_teams',[]):
                 self.teams.setdefault(r['team_key'],r['display_name'])
             for r in group['national_fixtures']:
-                self.games[r['match_id']]=dict(domain='N',level='SENIOR',day=r['madrid_date'],
+                import re
+                youth=re.search(r'\bU[ -]?(\d{2})\b',str(r['competition_key']),re.I)
+                self.games[r['match_id']]=dict(domain='N',level=('U'+youth[1] if youth else 'SENIOR'),day=r['madrid_date'],
                     teams=[r['home_team_key'],r['away_team_key']],kickoff=r['kickoff_utc'],
-                    competition=r['competition_key'],score=r['score'])
+                    competition=r['competition_key'],score=str(r['score'] or '').replace(' ','').replace(':','-'))
             for r in group['national_appearances']:
                 p=str(r['player_id'])
                 k=r['match_id']+'|'+p
@@ -155,6 +157,12 @@ class Source:
     def prepare(self):
         root=self.root
         out=root/'blind'
+        # After a code change the original registration is immutable, never re-randomize.
+        if (root/'first').exists():
+            record=read(root/'first/reports/blind-prepare.json')['result']
+            check(record['answer']==digest(read(root/'answers.json')) and
+                  record['database']==sha(out/'input.sqlite'),'SEALED_INPUT_CHANGED')
+            return dict(record,retest=True)
         out.mkdir(exist_ok=False)
         seed=secrets.token_hex(24)
         pool={z['sha256'] for x in self.old('calendar-history')['players'].values() for r in x['rows']
@@ -315,7 +323,39 @@ def sample(src):
     check(len(profiles)<=4,'EXCESS_PROFILES')
     folder=src.root/'profile-data'
     folder.mkdir(exist_ok=True)
+    previous=read(src.root/'source-log.json') if (src.root/'source-log.json').exists() else {}
     for url,r in profiles.items():
+        if url in previous and previous[url].get('sha256'):
+            record=previous[url]
+            check(sha(folder/record['sha256'])==record['sha256'],'REUSED_PROFILE')
+            r.update(record)
+            continue
+        source=url
+        if previous.get(url,{}).get('outcome')=='REDIRECT_REQUIRES_REVIEW' and r['provider']=='11v11':
+            for meta in (src.root/'captures').rglob('*.metadata.json'):
+                old=read(meta)
+                if old.get('url')==url and old.get('http_status')==301:
+                    location=old['headers']['location']
+                    try:
+                        location=location.encode('latin1').decode('utf8')
+                    except UnicodeError:
+                        pass
+                    target=quote(unquote(location),safe=':/')
+                    check(target==url.rstrip('/') and target.startswith('https://www.11v11.com/players/'),
+                          'CROSS_ORIGIN_OR_CHANGED_ID')
+                    r['redirect_from']=source
+                    url=target
+                    for path in (src.root/'captures').rglob('*.metadata.json'):
+                        second=read(path)
+                        if second.get('url')==url and second.get('http_status')==301:
+                            final=second['headers']['location']
+                            check(unquote(final)==unquote(source) and final!=source and
+                                  re.fullmatch(r'https://www\.11v11\.com/players/[a-zA-Z0-9%-]+/',final),
+                                  'UNVERIFIED_REDIRECT')
+                            r['redirect_chain']=[source,target]
+                            url=final
+                            break
+                    break
         request=SourceRequest(r['provider'],'player_history' if r['provider']=='FotMob' else 'historical_report',
               url,'Historical identity only',expected_ids={'player':r['number']},policy='CACHE_FIRST')
         got=controller.acquire(request)
