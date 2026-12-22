@@ -152,12 +152,37 @@ class Continuous(unittest.TestCase):
         records=reusable(target,spec)
         client=ReuseClient(live,cache,records["daily"])
         self.assertEqual(client.fetch(rec["url"],"due_detail")[1],data)
-        self.assertEqual((live.calls,len(client.reused)),(0,1))
+        self.assertEqual((live.calls,client.calls,len(client.reused)),(0,0,1))
         with self.assertRaises(ValueError):
             reusable(replace(target,window="changed"),spec)
         obj.write_bytes(b"tampered")
         with self.assertRaises(ValueError):
             client.fetch(rec["url"],"due_detail")
+
+    def test_deferred_fetch_scope(self):
+        from types import SimpleNamespace
+        from squad_pipeline.workload.evidence import Evidence
+        from squad_pipeline.workload.repository import DDL
+        from unittest.mock import patch
+        import json
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.executescript(DDL)
+            match="https://www.fotmob.com/matches/a-b/1#2"
+            cal="https://www.fotmob.com/teams/1/fixtures"
+            for i,(url,reason,state) in enumerate([(match,"budget","OPEN"),(cal,"budget","OPEN"),
+                                                  (match,"budget","CLOSED"),(match,"timeout","OPEN")]):
+                db.execute("INSERT INTO wl_gap VALUES(?,?,?,?,?,?,?,?,?,?)",
+                          (i,"fetch",json.dumps(url),reason,"d","0","0",state,1,
+                           "national_calendar" if url==cal else "national_match"))
+            live=Evidence(db,SimpleNamespace(end="2026-12-22"),None,"copy")
+            requests=[]
+            live.request=lambda url,kind: requests.append(url)
+            with patch("squad_pipeline.workload.evidence.claim_due",return_value=(set(),{})):
+                self.assertEqual(list(live.deferred_national()),[])
+            self.assertEqual(requests,[match,cal])
+            db.execute("UPDATE wl_gap SET subject=? WHERE action='national_calendar'",(json.dumps("https://invalid.invalid"),))
+            with self.assertRaisesRegex(ValueError,"untrusted_calendar"):
+                list(live.deferred_national())
 
     def test_wrong_tree_and_personal_ci(self):
         run=dict(id=1,run_number=1,head_sha="a",head_repository={"full_name":"Strange-Noah/Futograma"},

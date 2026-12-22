@@ -9,6 +9,8 @@ import time
 
 from squad_pipeline.workload.plans import REPO,WORKFLOW,PLAN,validate
 from squad_pipeline.workload import dump
+from squad_pipeline.workload.authority import LEDGER,planned_window
+from squad_pipeline.cloud.release_gate import require_ci
 
 PUBLIC="Strange-Noah/Futograma"
 BASE="/repos/"+REPO
@@ -21,7 +23,7 @@ def api(method,path,body=None):
         args+=["--input","-"]
     result=subprocess.run(args,input=dump(body) if body is not None else None,text=True,capture_output=True,timeout=40)
     if result.returncode:
-        if method=="GET" and "/releases/tags/" in path and "HTTP 404" in result.stderr:
+        if method=="GET" and ("/releases/tags/" in path or path.startswith(BASE+"/contents/"+LEDGER+"?ref=")) and "HTTP 404" in result.stderr:
             return None
         raise RuntimeError("GitHub request failed: "+method+" "+path.split("?")[0])
     return json.loads(result.stdout) if result.stdout.strip() else {}
@@ -32,15 +34,46 @@ def content(call,repo,path,head):
     return json.loads(base64.b64decode(obj["content"]))
 
 
+def reviewed_application(call,public,app):
+    """Accept the reviewed app or its direct Pages-only installation, never a different tree."""
+    base="/repos/"+PUBLIC
+    if not re.fullmatch("[0-9a-f]{40}",app):
+        raise RuntimeError("invalid_pin")
+    if public!=app:
+        tip=call("GET",base+"/commits/"+public)
+        files=tip["files"]
+        if (tip["sha"]!=public or [p["sha"] for p in tip["parents"]]!=[app]
+                or len(files)!=1 or files[0]["filename"]!=".github/workflows/pages.yml"
+                or files[0]["status"]!="modified"):
+            raise RuntimeError("unreviewed_public_head")
+    pages=content(call,PUBLIC,".github/workflows/pages.yml",public)
+    if pages["env"]["APPROVED_PAGES_SHA"]!=app:
+        raise RuntimeError("frontend_pin")
+    tree=call("GET",base+"/git/commits/"+app)["tree"]["sha"]
+    runs=call("GET",base+"/actions/runs?head_sha="+app+"&per_page=100")
+    if runs["total_count"]!=len(runs["workflow_runs"]):
+        raise RuntimeError("incomplete_ci_history")
+    return tree,require_ci(runs["workflow_runs"],app,tree=tree)
+
+
 def preflight(call,intent,at):
     who=call("GET","/user")["login"]
     head=call("GET",BASE+"/git/ref/heads/main")["object"]["sha"]
-    app=call("GET","/repos/"+PUBLIC+"/git/ref/heads/main")["object"]["sha"]
-    tree=call("GET","/repos/"+PUBLIC+"/git/commits/"+app)["tree"]["sha"]
+    public=call("GET","/repos/"+PUBLIC+"/git/ref/heads/main")["object"]["sha"]
     plan=content(call,REPO,PLAN,head)
+    app=plan["application"]
+    tree,run=reviewed_application(call,public,app)
     pointer=content(call,REPO,"current.json",head)
     clubs=[c["club_id"] for c in content(call,PUBLIC,"ops/cloud/clubs.json",app) if c["enabled"]]
     validate(plan,intent,app,tree,pointer["current"],clubs,at)
+    window=planned_window(at,clubs)
+    if plan.get("window")!=window:
+        raise RuntimeError("plan_window")
+    obj=call("GET",BASE+"/contents/"+LEDGER+"?ref="+head)
+    if obj is not None:
+        ledger=json.loads(base64.b64decode(obj["content"]))
+        if ledger.get("owner") or window in ledger.get("completed",{}):
+            raise RuntimeError("occupied_window")
     if who!=plan["actor"] or call("GET",PATH)["state"]!="active":
         raise RuntimeError("actor_or_workflow")
     if call("GET",BASE+"/releases/tags/workload-intent-"+intent):
@@ -49,6 +82,7 @@ def preflight(call,intent,at):
         flow=content(call,REPO,".github/workflows/"+wf,head)
         rev=json.loads(flow["env"]["REVIEWED_SOFTWARE"])
         if (flow["env"]["EXPECTED_CODE_SHA"]!=app or rev["sha"]!=app or rev["tree"]!=tree or
+            rev["run"]!=run or rev["workflow"]!=".github/workflows/ci.yml" or rev["python"]!="3.14" or
             rev["state"]!="approved" or rev["conclusion"]!="success" or
             flow["concurrency"]!={"group":"futograma-data-authority-and-recovery","queue":"max","cancel-in-progress":False}):
             raise RuntimeError("pins")
@@ -68,9 +102,10 @@ def preflight(call,intent,at):
             if call("GET",p+"/actions/runs?branch=main&per_page=1&status="+state)["total_count"]:
                 raise RuntimeError("busy")
     baseline=[x["id"] for x in recent(call)]
-    if head!=call("GET",BASE+"/git/ref/heads/main")["object"]["sha"]:
+    if (head!=call("GET",BASE+"/git/ref/heads/main")["object"]["sha"] or
+        public!=call("GET","/repos/"+PUBLIC+"/git/ref/heads/main")["object"]["sha"]):
         raise RuntimeError("controller_moved")
-    return dict(id=intent,head=head,app=app,actor=who,baseline=baseline,
+    return dict(id=intent,head=head,public=public,app=app,actor=who,baseline=baseline,
                 workflow=WORKFLOW,ref="main",created=at.isoformat())
 
 
@@ -109,7 +144,7 @@ def dispatch(call,intent,at,submit=False,recover=False,wait=0):
         if record["id"]!=saved["id"] or json.loads(saved["body"])!=ticket:
             raise RuntimeError("intent_readback")
         check=preflight(call,intent,datetime.now(timezone.utc))
-        if any(ticket[k]!=check[k] for k in ("head","actor","app","baseline")):
+        if any(ticket[k]!=check[k] for k in ("head","public","actor","app","baseline")):
             raise RuntimeError("dispatch_state_changed")
         try:
             call("POST",PATH+"/dispatches",dict(ref="main",inputs=dict(mode="update",plan_id=intent)))

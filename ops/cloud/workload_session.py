@@ -148,7 +148,7 @@ class ReuseClient:
 
     @property
     def calls(self):
-        return self.live.calls+len(self.reused)
+        return self.live.calls
 
     @property
     def records(self):
@@ -289,6 +289,52 @@ def finalize(ctx,m,path,baseline):
     return dict(facts_changed=new["business"]!=old["business"],progress_changed=new["recovery"]!=old["recovery"],published=False)
 
 
+def supplement_copy(ctx,m):
+    """A separate, non-publishable snapshot. Keep the sealed parent and its receipts immutable."""
+    if ctx.origin!="mac-copy" or not m.get("reuse"):
+        raise ValueError("copy_source_required")
+    prior=reusable(ctx,m)
+    base=ctx.root.parent/m["reuse"]["session"]/"working.sqlite"
+    dest=ctx.root/"supplement.sqlite"
+    if not dest.exists():
+        temp=ctx.root/(uuid.uuid4().hex+".part")
+        snapshot(base,temp)
+        if sha(base)!=m["reuse"]["sha256"]:
+            raise ValueError("source_changed")
+        temp.replace(dest)
+    with closing(sqlite3.connect(dest)) as db:
+        db.row_factory=sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("BEGIN IMMEDIATE")
+        existing=one(db,"SELECT result FROM wl_phase WHERE parent=? AND run=? AND phase='supplement'",
+                     (ctx.parent,ctx.run))
+        if existing:
+            result=json.loads(existing)
+        else:
+            tick=ctx.clock()
+            from squad_pipeline.workload.authority import planned_window
+            clubs=[r[0] for r in db.execute("SELECT club_id FROM clubs")]
+            if planned_window(tick,clubs)!=ctx.window:
+                raise ValueError("window_changed")
+            scope=RunScope("supplement",m["season_start"],tick,ctx.parent,ctx.run)
+            client=ctx.client(ctx.run+"-supplement-"+str(ctx.attempt),budget=120,
+                              allowed_hosts=set(HOSTS)|{"www.fotmob.com"},storage_root=ctx.root)
+            client=ReuseClient(client,ctx.objects,prior["daily"])
+            live=Evidence(db,scope,client,ctx.run+"-supplement")
+            result=execute_phase(db,scope,live,live.deferred_national(),ctx.clock,ctx.attempt,atomic=True)
+            if result["delta"]["disappeared"] or result["gaps"]["disappeared"]:
+                raise ValueError("lost_rows")
+            ctx.objects.capture(client.records,ctx.root)
+            result.update(binding=ctx.binding(),source=m["reuse"],captures=client.records+client.reused,
+                          reused_responses=len(client.reused))
+            db.execute("UPDATE wl_phase SET result=? WHERE parent=? AND run=? AND phase='supplement'",
+                       (dump(result),ctx.parent,ctx.run))
+            db.commit()
+        write(ctx.root/"supplement.json",result)
+        return dict(origin=ctx.origin,published=False,changes=result["changes"],requests=result["calls"],
+                    reused=result["reused_responses"],network=result["network"])
+
+
 def local_context(root,m,cache):
     cur=m["pointer"]["current"]
     from squad_pipeline.workload.authority import window
@@ -334,6 +380,10 @@ def local(action,root,m,online=False):
         return dict(removed=removed,retained="Unpromoted work, pending evidence and partial downloads")
     paths=prepare(cache,m,download if online and action=="all" else None)
     ctx=local_context(root,m,cache)
+    if action=="supplement":
+        if not online:
+            raise PermissionError("live_sources_require_online")
+        return supplement_copy(ctx,m)
     out={}
     if action in ("replay","all"):
         out["replay"]=replay(ctx,m,paths)
@@ -361,7 +411,7 @@ def local(action,root,m,online=False):
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("action",choices=["hosted","prior","inspect","prepare","replay","run","resume","verify","finalize","deliver","all","cleanup"])
+    parser.add_argument("action",choices=["hosted","prior","inspect","prepare","replay","supplement","run","resume","verify","finalize","deliver","all","cleanup"])
     parser.add_argument("--online",action="store_true",help="read missing assets or acquire live football evidence")
     args=parser.parse_args()
     if args.action=="hosted":

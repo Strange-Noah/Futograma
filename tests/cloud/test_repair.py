@@ -355,6 +355,8 @@ class PlanAndDispatch(unittest.TestCase):
              version="v",parent="b"*64,clubs=[1],created=self.at.isoformat(),
              expires=(self.at+timedelta(hours=2)).isoformat(),actor="operator",
              assets=[dict(tag="daily-evidence-1",sha256="c"*64)])
+        from squad_pipeline.workload.authority import planned_window
+        self.plan["window"]=planned_window(self.at,[1])
         self.plan["id"]=key(self.plan)
         self.log=[]
         self.releases={}
@@ -367,7 +369,14 @@ class PlanAndDispatch(unittest.TestCase):
         if path=="/user":
             return dict(login="operator")
         if "/git/ref/" in path:
-            return dict(object=dict(sha=("d" if REPO in path else "a")*40))
+            return dict(object=dict(sha="d"*40 if REPO in path else getattr(self,"public","a"*40)))
+        if "/commits/" in path and "/git/" not in path:
+            return dict(sha=self.public,parents=[dict(sha="a"*40)],
+                        files=[dict(filename=getattr(self,"changed",".github/workflows/pages.yml"),status="modified")])
+        if "/actions/runs?head_sha=" in path:
+            return dict(total_count=1,workflow_runs=[dict(head_sha="a"*40,head_repository=dict(full_name="Strange-Noah/Futograma"),
+                        path=".github/workflows/ci.yml",head_branch="main",event="push",run_number=1,id=9,
+                        status="completed",conclusion=getattr(self,"ci","success"),head_commit=dict(tree_id="f"*40))])
         if "/git/commits/" in path:
             return dict(tree=dict(sha="f"*40))
         if "/contents/" in path:
@@ -377,8 +386,14 @@ class PlanAndDispatch(unittest.TestCase):
             if ".github/workflows" in path:
                 data={"on":{"workflow_dispatch":{"inputs":{"plan_id":{}}}},
                     "env":{"EXPECTED_CODE_SHA":"a"*40,"REVIEWED_SOFTWARE":dump(dict(
-                       sha="a"*40,tree="f"*40,state="approved",conclusion="success"))},
+                       sha="a"*40,tree="f"*40,state="approved",conclusion="success",run=9,python="3.14",workflow=".github/workflows/ci.yml"))},
                     "concurrency":{"queue":"max","cancel-in-progress":False,"group":"futograma-data-authority-and-recovery"}}
+            if "pages.yml" in path:
+                data=dict(env=dict(APPROVED_PAGES_SHA=getattr(self,"frontend","a"*40)))
+            if "workload/windows.json" in path:
+                if not hasattr(self,"ledger"):
+                    return None
+                data=self.ledger
             return dict(content=base64.b64encode(dump(data).encode()).decode())
         if "/branches?" in path:
             return getattr(self,"branches",[dict(name="codex/current-clock-pages")])
@@ -401,6 +416,30 @@ class PlanAndDispatch(unittest.TestCase):
         if path.endswith("data-platform.yml"):
             return dict(state="active")
         raise AssertionError(path)
+
+    def test_pages_only_tip_and_unrelated_changes(self):
+        from ops.cloud.dispatch_workload import dispatch
+        self.public="e"*40
+        self.assertEqual(dispatch(self.api,self.plan["id"],self.at)["app"],"a"*40)
+        self.changed="web/app.js"
+        with self.assertRaisesRegex(RuntimeError,"unreviewed_public_head"):
+            dispatch(self.api,self.plan["id"],self.at,submit=True)
+        self.assertTrue(all(m=="GET" for m,_ in self.log))
+
+    def test_refuse_wrong_pin_failed_ci_or_reserved_window(self):
+        from ops.cloud.dispatch_workload import dispatch
+        self.frontend="c"*40
+        with self.assertRaisesRegex(RuntimeError,"frontend_pin"):
+            dispatch(self.api,self.plan["id"],self.at,submit=True)
+        self.frontend="a"*40
+        self.ci="failure"
+        with self.assertRaisesRegex(ValueError,"CI_NOT_SUCCESSFUL"):
+            dispatch(self.api,self.plan["id"],self.at,submit=True)
+        self.ci="success"
+        for self.ledger in (dict(owner={"run":"1"}),dict(completed={self.plan["window"]: {}})):
+            with self.assertRaisesRegex(RuntimeError,"occupied_window"):
+                dispatch(self.api,self.plan["id"],self.at,submit=True)
+        self.assertTrue(all(m=="GET" for m,_ in self.log))
 
     def test_writer_lock_retained_clock_is_not_a_lock(self):
         from ops.cloud.dispatch_workload import dispatch

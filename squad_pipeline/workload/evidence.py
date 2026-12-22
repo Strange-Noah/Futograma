@@ -279,6 +279,31 @@ class Evidence:
                 db.execute("INSERT OR REPLACE INTO wl_progress VALUES(?,?,?)",("profile:"+str(pid if pid is not None else url),scope.stamp,pair[0]["sha256"]))
             except (ValueError,KeyError,TypeError,AttributeError):
                 self.health["profile_incomplete"]+=1
+        yield from self.national_pages(team_urls,due,since)
+
+    def deferred_national(self):
+        """Continue only previously budget-deferred requests, without another roster scan."""
+        urls=set()
+        rows=self.db.execute("""SELECT subject,action FROM wl_gap WHERE kind='fetch' AND state='OPEN'
+            AND reason='budget' AND action IN ('national_calendar','national_match')
+            ORDER BY first_seen,id""").fetchall()
+        for raw,action in rows:
+            url=json.loads(raw)
+            if action=="national_calendar":
+                if not re.fullmatch(r"https://www[.]fotmob[.]com/teams/[0-9]+/fixtures",url):
+                    raise ValueError("untrusted_calendar")
+                urls.add(url)
+            else:
+                if not url.startswith("https://www.fotmob.com/matches/"):
+                    raise ValueError("untrusted_match")
+                pair=self.request(url,action)
+                if pair:
+                    yield pair
+        due,_=claim_due(self.db,self.scope)
+        yield from self.national_pages(urls,due,(date.fromisoformat(self.scope.end)-timedelta(days=3)).isoformat())
+
+    def national_pages(self,team_urls,due,since):
+        db,scope=self.db,self.scope
         for url in sorted(team_urls):
             pair=self.request(url,"national_calendar")
             if pair:
