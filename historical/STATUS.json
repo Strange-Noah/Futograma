@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-23T02:22:52+08:00",
+  "updated_at": "2026-12-23T02:29:20+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261223-002",
   "next_task": "HIST-20261223-002",
@@ -192,15 +192,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261223-002.md",
       "instruction_commit": "434674d188699bee70bdd89d68b467884311358e",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "HIST-20261223-001",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/HIST-20261223-002-v1-001.md",
       "decision": "decisions/20261223-match-discovery-cold-start.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "仅限历史专属修复、本机隔离盲测、三场五人场真实新增验证和跨任务冷启动实测。持久化、回读、清理后停报。禁止第十五批、规模化生产、发布和 Actions。"
+      "next_action": "仅执行本次隔离验证，远端回读并清理后停报，不恢复生产或触发 Actions。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261223-001-v1-002.md"
+  "latest_receipt": "receipts/HIST-20261223-002-v1-001.md"
 }
