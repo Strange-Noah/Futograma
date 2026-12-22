@@ -1947,46 +1947,69 @@ def publication_path(temp,candidate):
     return location/'candidate.sqlite.gz'
 
 
-def install_retained_inputs(handoff, entry_path, request, config):
-    recovered_path = handoff.get('workstream_checkpoint', {}).get('audit', {}).get('recovered_frozen_inputs')
-    foundation_path = handoff.get('workstream_checkpoint', {}).get('foundation_freezes')
-    for freeze_path in filter(None, (recovered_path, foundation_path)):
-        base = entry_path.parent.resolve()
-        source = (base / freeze_path).resolve()
-        if not source.is_relative_to(base) or not source.is_file():
-            raise ValueError('RECOVERED_FREEZE_INPUT_PATH_INVALID')
-        inputs = read(source)['units']
-        root = ROOT / '.cloud' / 'recovered-observed-freezes'
-        root.mkdir(exist_ok=True)
-        for freeze in inputs.values():
+def retained_path(entry_path, name, error):
+    # Both local and hosted callers supply the handoff FILE, never a directory.
+    if not entry_path.is_file() or entry_path.is_symlink():
+        raise ValueError('RETAINED_HANDOFF_FILE_REQUIRED')
+    base = entry_path.parent.resolve()
+    if not isinstance(name, str) or not name or Path(name).is_absolute() or '..' in Path(name).parts:
+        raise ValueError(error)
+    source = base / name
+    if source.resolve() != source or not source.is_file():
+        raise ValueError(error)
+    return source
+
+
+def retained_inputs(handoff, entry_path, request):
+    track = handoff.get('workstream_checkpoint', {})
+    audit = track.get('audit', {})
+    freezes = {}
+    for name in (audit.get('recovered_frozen_inputs'), track.get('foundation_freezes')):
+        if not name:
+            continue
+        path = retained_path(entry_path, name, 'RECOVERED_FREEZE_INPUT_PATH_INVALID')
+        units = read(path)['units']
+        if not isinstance(units, dict) or not units:
+            raise ValueError('RECOVERED_FREEZE_INPUT_EMPTY')
+        for freeze in units.values():
             fingerprint = freeze.get('freeze_sha256')
             if (freeze.get('observed_population_accepted') is not True
                     or fingerprint != digest({k: v for k, v in freeze.items() if k != 'freeze_sha256'})):
                 raise ValueError('RECOVERED_FREEZE_FINGERPRINT_MISMATCH')
-            target = root / ('freeze-' + fingerprint + '.json')
-            if target.exists() and read(target) != freeze:
-                raise ValueError('RECOVERED_FREEZE_CONTENT_CONFLICT')
-            if not target.exists():
-                write(target, freeze)
-    calendar_input = request.get('calendar_input') or handoff.get(
-        'workstream_checkpoint', {}).get('audit', {}).get('calendar_input')
-    if calendar_input:
-        base = entry_path.parent.resolve()
-        source = (base / calendar_input).resolve()
-        if not source.is_relative_to(base) or not source.is_file():
-            raise ValueError('RETAINED_CALENDAR_INPUT_PATH_INVALID')
-        material = read(source)
+            freezes[fingerprint] = freeze
+    calendar = None
+    name = request.get('calendar_input') or audit.get('calendar_input')
+    if name:
+        path = retained_path(entry_path, name, 'RETAINED_CALENDAR_INPUT_PATH_INVALID')
+        material = read(path)
         url = 'https://inside.fifa.com/tournament-organisation/international-match-calendars'
         raw = base64.b64decode(material['body_base64'], validate=True)
         if material['url'] != url or hashlib.sha256(raw).hexdigest() != material['sha256']:
             raise ValueError('RETAINED_CALENDAR_FINGERPRINT_MISMATCH')
         datetime.datetime.fromisoformat(material['observed_at'])
-        path = ROOT / '.cloud' / ('fifa-calendar-' + material['sha256'] + '.response')
-        if path.exists() and sha(path) != material['sha256']:
+        calendar = (material['sha256'],raw,material['observed_at'])
+    return freezes,calendar
+
+
+def install_retained_inputs(handoff, entry_path, request, config):
+    freezes,calendar = retained_inputs(handoff,entry_path,request)
+    if freezes:
+        root = ROOT / '.cloud' / 'recovered-observed-freezes'
+        root.mkdir(exist_ok=True)
+        for fingerprint,freeze in freezes.items():
+            target = root / ('freeze-' + fingerprint + '.json')
+            if target.exists() and read(target) != freeze:
+                raise ValueError('RECOVERED_FREEZE_CONTENT_CONFLICT')
+            if not target.exists():
+                write(target, freeze)
+    if calendar:
+        token,raw,stamp = calendar
+        path = ROOT / '.cloud' / ('fifa-calendar-' + token + '.response')
+        if path.exists() and sha(path) != token:
             raise ValueError('RETAINED_CALENDAR_CONTENT_CONFLICT')
         if not path.exists():
             path.write_bytes(raw)
-        config.update(calendar=str(path.relative_to(ROOT)), calendar_observed_at=material['observed_at'])
+        config.update(calendar=str(path.relative_to(ROOT)), calendar_observed_at=stamp)
 
 
 def run_delivery(request_path, entry_path, base_checkout):

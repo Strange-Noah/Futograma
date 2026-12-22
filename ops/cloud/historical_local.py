@@ -125,18 +125,30 @@ class Transport(delivery.HistoricalStore):
             return item
 
     def inputs(self, base, parent, path):
-        target=safe(base,base/relative_path(path))
-        if not target.is_file():
-            item=self.api('GET',self.base+'/contents/'+path+'?ref='+parent)
-            raw=self.read_content(item)
-            require(hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
-                    ==item['sha'],'INPUT_BLOB')
-            target.parent.mkdir(exist_ok=True,parents=True)
-            temp=target.with_suffix('.partial')
-            temp.write_bytes(raw)
-            temp.replace(target)
-            self.stats['input_files']+=1
-            self.stats['input_bytes']+=len(raw)
+        # A Git input is a repository file, unlike a .cloud archive member.
+        require(isinstance(path,str) and re.fullmatch(
+            r'(?:reports/historical/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+[.]json|'
+            r'historical-[A-Za-z0-9_-]+[.]json|HANDOFF_READY)',path), 'INPUT_PATH')
+        target=safe(base,base/path)
+        # Bind each cached file to its original Git blob. Interrupted writes or
+        # invalid cache entries are re-fetched individually under the same parent.
+        proof=safe(base,base/'.verified'/path)
+        if target.is_file() and proof.is_file():
+            data=target.read_bytes()
+            if hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest()==proof.read_text():
+                return target
+        item=self.api('GET',self.base+'/contents/'+path+'?ref='+parent)
+        raw=self.read_content(item)
+        require(hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()
+                ==item['sha'],'INPUT_BLOB')
+        target.parent.mkdir(exist_ok=True,parents=True)
+        temp=safe(base,target.with_name(target.name+'.partial'))
+        temp.write_bytes(raw)
+        temp.replace(target)
+        proof.parent.mkdir(exist_ok=True,parents=True)
+        proof.write_text(item['sha'])
+        self.stats['input_files']+=1
+        self.stats['input_bytes']+=len(raw)
         return target
 
 
@@ -154,11 +166,14 @@ def prepare(store, base, args, tree):
     registered(policy,args.code,tree,proof)
     track=h['workstream_checkpoint']
     audit=track['audit']
-    for path in ('historical-source-inputs.json','historical-reviewed-reports.json',
-                 'historical-workload-origin.json',audit['registration_source'],
-                 track.get('foundation_freezes'),audit.get('calendar_input'),audit.get('recovered_frozen_inputs')):
+    for path in (audit.get('recovered_frozen_inputs'),track.get('foundation_freezes'),audit.get('calendar_input')):
         if path:
             fetch(path)
+    # Verify small inputs before report packs, restore extracts or Release transfers.
+    delivery.retained_inputs(h,base/'historical-handoff.json',{})
+    for path in ('historical-source-inputs.json','historical-reviewed-reports.json',
+                 'historical-workload-origin.json',audit['registration_source']):
+        fetch(path)
     spec=read(fetch('historical-replay-inputs.json'))
     for item in track['autonomous'].get('response_bundles',[])+spec.get('response_bundles',[]):
         fetch(item['path'])
@@ -288,7 +303,7 @@ def execute(args, store, root):
         verified,adopted=delivery.stage(store,h,source,temp,True,engine.stream_observers(h,temp))
         assert_parent(head,verified['data_commit'])
         require(not adopted,'REVIEW_LEGACY_DELTA')
-        delivery.install_retained_inputs(h,base,{},delivery.read(ROOT/relative_path(h['runner_config'])))
+        delivery.install_retained_inputs(h,base/'historical-handoff.json',{},delivery.read(ROOT/relative_path(h['runner_config'])))
         frozen=engine.snapshot(store,h,temp,temp)
         require(all(v.get('original') in ('EQUIVALENT','STREAM_EQUIVALENT')
                     for v in frozen[0].values()),'SNAPSHOT_EQUIVALENCE')

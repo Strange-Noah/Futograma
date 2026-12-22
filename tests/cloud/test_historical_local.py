@@ -155,3 +155,128 @@ Journal(p,db,json.loads(sys.argv[2]),lambda:'v1').batch('b',die)
         cli.registered(r,'c','t',proof)
         with self.assertRaisesRegex(ValueError,'SOFTWARE_PROOF'):
             cli.registered(r,'c','t',proof+b' ')
+
+class LocalRestoreLayout(unittest.TestCase):
+    """Real prepare, blob verification, install and retry. Fake only the network/stage."""
+    def setUp(self):
+        from types import SimpleNamespace
+        from contextlib import ExitStack
+        from squad_pipeline.international_store import digest
+        self.stack=ExitStack()
+        self.addCleanup(self.stack.close)
+        self.root=Path(self.stack.enter_context(tempfile.TemporaryDirectory())).resolve()
+        self.code=self.root/'code'
+        self.code.mkdir()
+        self.base=self.root/('inputs-'+'a'*40)
+        self.base.mkdir()
+        self.args=SimpleNamespace(parent='a'*40,code='b'*40,restore='b'*40,database='d'*64)
+        self.store=cli.Transport('fixture',self.root)
+        self.one='reports/historical/20261126/recovered-observed-freezes.json'
+        self.two='historical-foundation-freezes.json'
+        self.cal='reports/historical/20261126/fifa-calendar-retained.json'
+        self.entry=self.base/'historical-handoff.json'
+        self.cfg={'data_ref':cli.BRANCH,'code_commit':self.args.code,'database_sha256':self.args.database,
+                  'database_version':'base','status':'HANDOFF_READY','historical_execution':{},
+                  'checkpoint':'.cloud/batch/checkpoint.json','matrix':'.cloud/batch/matrix.json',
+                  'runner_config':'.cloud/metadata/config.json','accepted_snapshots':{},
+                  'latest_delivery':dict(files={}),
+                  'workstream_checkpoint':dict(audit=dict(recovered_frozen_inputs=self.one,
+                      calendar_input=self.cal,registration_source='reports/historical/20261216/register.json'),
+                      foundation_freezes=self.two,autonomous={})}
+        self.files={k:{} for k in ('historical-source-inputs.json','historical-reviewed-reports.json',
+            'historical-workload-origin.json','reports/historical/20261216/register.json','historical-replay-inputs.json')}
+        self.files.update({'historical-handoff.json':self.cfg,'HANDOFF_READY':dict(self.cfg),
+            'historical-software.json':dict(versions={self.args.code:dict(sha=self.args.code,tree='tree',
+            state='approved',conclusion='success',workflow='.github/workflows/ci.yml',run=1)})})
+        for k in (self.one,self.two):
+            item=dict(observed_population_accepted=True,unit=k)
+            self.files[k]=dict(units={'unit':dict(item,freeze_sha256=digest(item))})
+        self.files[self.cal]=dict(url='https://inside.fifa.com/tournament-organisation/international-match-calendars',
+            body_base64='YWJj',observed_at='2026-12-21T18:00:00+00:00',sha256=hashlib.sha256(b'abc').hexdigest())
+        self.calls=[]
+        def api(method,url):
+            import base64
+            self.assertEqual(method,'GET')
+            name=url.split('/contents/')[1].split('?')[0]
+            self.calls.append(name)
+            if name not in self.files:
+                raise FileNotFoundError(name)
+            buf=json.dumps(self.files[name]).encode()
+            return dict(content=base64.b64encode(buf),encoding='base64',
+                sha=hashlib.sha1(b'blob '+str(len(buf)).encode()+bytes([0])+buf).hexdigest())
+        self.store.api=api
+        self.store.head=lambda:(self.args.parent,dict(current=dict(database=dict(sha256=self.args.database))))
+        self.store.download=unittest.mock.Mock(side_effect=AssertionError('NO_RELEASE_DOWNLOAD'))
+        self.stack.enter_context(patch.object(cli,'ROOT',self.code))
+        self.stack.enter_context(patch.object(cli.delivery,'ROOT',self.code))
+        self.stack.enter_context(patch.object(cli,'checked_checkout',return_value='tree'))
+        self.stack.enter_context(patch.object(cli,'git',return_value=cli.DEV))
+
+    def test_file_layout_two_freezes_calendar_and_cached_retry(self):
+        def stage(*args):
+            folder=self.code/'.cloud/metadata'
+            folder.mkdir(parents=True)
+            (folder/'config.json').write_text('{}')
+            return dict(data_commit=self.args.parent),False
+        with patch.object(cli.delivery,'stage',side_effect=stage) as start, \
+             patch.object(cli.engine,'snapshot',side_effect=RuntimeError('POST_INSTALL')):
+            with self.assertRaisesRegex(RuntimeError,'POST_INSTALL'):
+                cli.execute(self.args,self.store,self.root)
+        self.assertEqual(start.call_count,1)
+        self.assertEqual(len(list((self.code/'.cloud/recovered-observed-freezes').glob('*.json'))),2)
+        self.assertEqual(next((self.code/'.cloud').glob('fifa-*.response')).read_bytes(),b'abc')
+        config={}
+        cli.delivery.install_retained_inputs(self.cfg,self.entry,{},config)
+        self.assertEqual(config['calendar_observed_at'],self.files[self.cal]['observed_at'])
+        self.assertEqual((self.code/config['calendar']).read_bytes(),b'abc')
+        with self.assertRaisesRegex(ValueError,'HANDOFF_FILE_REQUIRED'):
+            cli.delivery.install_retained_inputs(self.cfg,self.base,{},config)
+        calls=len(self.calls)
+        cli.prepare(self.store,self.base,self.args,'tree')
+        self.assertEqual(len(self.calls),calls)
+
+    def test_missing_input_no_stage_then_clean_retry(self):
+        data=self.files.pop(self.two)
+        with patch.object(cli.delivery,'stage',side_effect=RuntimeError('STAGE_REACHED')) as start:
+            with self.assertRaises(FileNotFoundError):
+                cli.execute(self.args,self.store,self.root)
+            start.assert_not_called()
+            self.store.download.assert_not_called()
+            self.assertFalse((self.code/'.cloud').exists())
+            self.files[self.two]=data
+            with self.assertRaisesRegex(RuntimeError,'STAGE_REACHED'):
+                cli.execute(self.args,self.store,self.root)
+        self.assertEqual(self.calls.count(self.one),1)
+        self.assertEqual(self.calls.count(self.two),2)
+
+    def test_calendar_digest_before_stage(self):
+        self.files[self.cal]['sha256']='b'*64
+        with patch.object(cli.delivery,'stage') as start:
+            with self.assertRaisesRegex(ValueError,'CALENDAR_FINGERPRINT'):
+                cli.execute(self.args,self.store,self.root)
+            start.assert_not_called()
+            self.store.download.assert_not_called()
+            self.assertFalse((self.code/'.cloud').exists())
+
+    def test_freeze_digest_before_stage(self):
+        self.files[self.one]['units']['unit']['freeze_sha256']='c'*64
+        with patch.object(cli.delivery,'stage') as start:
+            with self.assertRaisesRegex(ValueError,'FREEZE_FINGERPRINT'):
+                cli.execute(self.args,self.store,self.root)
+            start.assert_not_called()
+            self.store.download.assert_not_called()
+
+    def test_inputs_are_scoped_and_revalidate_cache(self):
+        for name in ('../historical-handoff.json','/historical-handoff.json',
+                     'reports/historical/../other.json','.cloud/candidate.sqlite','current.json'):
+            with self.assertRaisesRegex(ValueError,'INPUT_PATH'):
+                self.store.inputs(self.base,self.args.parent,name)
+        cli.prepare(self.store,self.base,self.args,'tree')
+        (self.base/self.cal).write_bytes(b'corrupt')
+        before=len(self.calls)
+        cli.prepare(self.store,self.base,self.args,'tree')
+        self.assertEqual(self.calls[before:],[self.cal])
+        (self.base/self.cal).unlink()
+        (self.base/self.cal).symlink_to(self.entry)
+        with self.assertRaisesRegex(ValueError,'PATH_ESCAPE'):
+            cli.prepare(self.store,self.base,self.args,'tree')
