@@ -560,9 +560,9 @@ def apply(candidate,folder,inputs,initial,*,fetch=None):
         # Carry independent reports across disjoint windows. An explicit withdrawal
         # invalidates the affected number and prevents reuse of its cached proof.
         removed=set(resume(db,'withdrawn-proofs'))|set(inputs.get('withdrawn',[]))
-        links=[a for a in links if not set(a.get('proof') or ())&removed]
+        links=[a for a in links if not party.withdrawn(a,removed)]
         prior_bridges=[a for a in old_links if a.get('method')=='DUAL_REPORT'
-                       and not set(a.get('proof',[]))&removed]
+                       and not party.withdrawn(a,removed)]
         links=party.relink(links+prior_bridges)
         cache=resume(db,'parse-v4')
         material=resume(db,'sheet-records')
@@ -640,7 +640,7 @@ def apply(candidate,folder,inputs,initial,*,fetch=None):
         observations=[r for result in candidates.values() for r in result['observations']]
         fixtures=[r for result in candidates.values() for r in result['fixtures']]
         fresh=party.discover(db,observations,inputs['anchors'],paths,panels,aliases)
-        links=party.relink(links+[a for a in fresh if not set(a['proof'])&removed])
+        links=party.relink(links+[a for a in fresh if not party.withdrawn(a,removed)])
         changed_rows=facts_api.reconsider(db,observations,fixtures,links,aliases,inputs.get('permit'))
         # No conclusions are used as input to discover(). A second check must be stable.
         if changed_rows:

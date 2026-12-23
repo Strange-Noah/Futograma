@@ -171,11 +171,22 @@ def discover(db,observations,anchors,paths,existing,aliases):
     return relink(result)
 
 
+def withdrawn(link,removed):
+    """Proof may contain structured career witnesses alongside raw tokens."""
+    def intersects(value):
+        if isinstance(value,dict):
+            return any(map(intersects,value.values()))
+        if isinstance(value,(tuple,list)):
+            return any(map(intersects,value))
+        return isinstance(value,str) and value in removed
+    return bool(removed and intersects(link.get('proof')))
+
+
 def invalidated(anchors,removed):
     """Keep a row live if it has another independent proof."""
     return bool(anchors and removed and all(
         isinstance(a,dict) and a.get('method')=='DUAL_REPORT'
-        and set(a.get('proof') or ()) & removed for a in anchors))
+        and withdrawn(a,removed) for a in anchors))
 
 
 def withdraw_observations(material,removed):

@@ -937,6 +937,14 @@ class JoinedIdentity(unittest.TestCase):
         self.assertIsNone(exits(players,['Sam Lee 75 Y','Sam Lee 84 Y','Sam Lee 85 R'],90))
         self.assertIsNone(exits(players,['Allan 70 R'],90))
 
+    def test_structured_profile_links_can_coexist_with_withdrawals(self):
+        from ops.cloud.historical_workload.identity import withdrawn
+        link=dict(proof=['a',dict(source=dict(sha256='b'),date=None)])
+        self.assertFalse(withdrawn(link,set()))
+        self.assertFalse(withdrawn(link,{'unrelated'}))
+        for token in ('a','b'):
+            self.assertTrue(withdrawn(link,{token}))
+
     def test_anchor_change_reopens_only_dependent_rows(self):
         from ops.cloud.historical_workload.identity import invalidated,withdraw_observations
         removed={'vanished'}
