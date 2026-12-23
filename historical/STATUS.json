@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-24T01:18:26+08:00",
+  "updated_at": "2026-12-24T02:47:05+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261224-002",
-  "next_task": "HIST-20261224-002",
+  "next_task": null,
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -257,15 +257,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261224-002.md",
       "instruction_commit": "1f9718a58029977bcaec54bba97d529d129f59ef",
-      "status": "RUNNING",
+      "status": "COMPLETED",
       "supersedes": "HIST-20261224-001",
-      "latest_receipt": "receipts/HIST-20261224-002-v1-004.md",
+      "latest_receipt": "receipts/HIST-20261224-002-v1-005.md",
       "decision": "decisions/20261224-production.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "正式发布已启动，尚待远端指针、交接及独立恢复确认。中断时先核对远端父版、Release 与候选摘要，禁止盲目重发。"
+      "next_action": "第 143 代正式库已切换并独立恢复，本轮清理完成，等待决策 Chat 复核。无须重发。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261224-002-v1-004.md"
+  "latest_receipt": "receipts/HIST-20261224-002-v1-005.md"
 }
