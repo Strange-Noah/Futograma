@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-23T23:57:13+08:00",
+  "updated_at": "2026-12-24T00:11:17+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261223-005",
-  "next_task": null,
+  "business_task": "HIST-20261224-001",
+  "next_task": "HIST-20261224-001",
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -231,14 +231,27 @@
       "version": 1,
       "instruction": "instructions/HIST-20261223-005.md",
       "instruction_commit": "0599ea7f7cf79f42100e283fca3dec6d83857c7f",
-      "status": "COMPLETED",
+      "status": "SUPERSEDED",
       "supersedes": "HIST-20261223-004",
       "latest_receipt": "receipts/HIST-20261223-005-v1-004.md",
       "decision": "decisions/20261223-identity-offline.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "独立复核见 decisions/20261223-offline-review.md。认可隔离负荷增量和跨场样例，身份、管理冲突、物理日期及自动计划仍有缺口。保留 COMPLETED，暂不整体验收。等待所有者决定，不重领、联网或扩批。"
+      "next_action": "独立复核见 decisions/20261223-offline-review.md。保留 COMPLETED 回执及首测，后续由 HIST-20261224-001 接替。禁止重领。"
+    },
+    "HIST-20261224-001": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261224-001.md",
+      "instruction_commit": "c51742eabde1747e4be9ff8b5c8419e0b193f5f1",
+      "status": "READY",
+      "supersedes": "HIST-20261223-005",
+      "latest_receipt": null,
+      "decision": "decisions/20261224-path-decisions.md",
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "领取后修复共享身份索引、外租管理归属、物理比赛计入日和自动选材四项缺口。从普通准备器开始，用既存材料在隔离副本做同输入回退、盲测回归和未遮蔽负荷验证。分别报告工程效果及真实增量。外部来源请求为零，持久化、回读与清理后暂停，禁止正式生产。"
     }
   },
   "latest_receipt": "receipts/HIST-20261223-005-v1-004.md"
