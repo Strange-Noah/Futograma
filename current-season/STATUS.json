@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-23T18:02:42+08:00",
+  "updated_at": "2026-12-23T18:10:41+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "CUR-20261223-001",
-  "next_task": null,
+  "business_task": "CUR-20261223-002",
+  "next_task": "CUR-20261223-002",
   "tasks": {
     "CUR-20261218-001": {
       "version": 1,
@@ -269,6 +269,20 @@
       ],
       "next_action": "第 33 代本机正式交付、远端恢复保护、公网与清理已验收。12 月 23 日自然日更未执行，单列跟进，不重做已交付窗口。",
       "acceptance": "decisions/20261223-mac-formal-acceptance.md"
+    },
+    "CUR-20261223-002": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261223-002.md",
+      "instruction_commit": "1ccb826878a662d86c160c95617954a3ccab0052",
+      "status": "READY",
+      "supersedes": null,
+      "latest_receipt": null,
+      "decision": "decisions/20261223-temporary-daily-and-coverage.md",
+      "authority": [
+        "CURRENT",
+        "INSTALL-2"
+      ],
+      "next_action": "原生产工程 Agent 立即在本机补跑 12 月 23 日窗口，部署临时日更，优先补全主力归属、逐场参与和国家队负荷，持续推进实际入库与验收。"
     }
   },
   "latest_receipt": "receipts/CUR-20261223-001-v1-003.md",
