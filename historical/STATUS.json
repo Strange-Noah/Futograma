@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-23T22:57:01+08:00",
+  "updated_at": "2026-12-23T23:46:58+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261223-005",
-  "next_task": "HIST-20261223-005",
+  "next_task": null,
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -231,15 +231,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261223-005.md",
       "instruction_commit": "0599ea7f7cf79f42100e283fca3dec6d83857c7f",
-      "status": "RUNNING",
+      "status": "COMPLETED",
       "supersedes": "HIST-20261223-004",
-      "latest_receipt": "receipts/HIST-20261223-005-v1-003.md",
+      "latest_receipt": "receipts/HIST-20261223-005-v1-004.md",
       "decision": "decisions/20261223-identity-offline.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "本机验证最新代码，绑定证明后进行存量离线验证。仅经 GitHub 控制侧持久化，不启动来源请求或规模化生产。"
+      "next_action": "暂停，待决策侧独立复核。未经新正式指令不扩大采集、不恢复规模化生产。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261223-005-v1-003.md"
+  "latest_receipt": "receipts/HIST-20261223-005-v1-004.md"
 }
