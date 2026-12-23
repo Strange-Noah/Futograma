@@ -115,7 +115,7 @@ def guard(s):
     global PUB
     PUB=s.branch('main',False)
     check(ROOT==E and code(E)==[A,T] and not git(E,'status','--porcelain'),'engine')
-    check(not git(C,'status','--porcelain') and code(C)==read(W/'state/pin-next.json'),'control')
+    check(not git(C,'status','--porcelain') and code(C)==read(W/'state/pin-operator.json'),'control')
     check(sys.version_info[:2]==(3,14) and not sys.flags.optimize,'python')
     guardpath(W)
     v=parallel(lambda fn:fn(),[lambda:authorize(s),lambda:queues(s,True),lambda:queues(s,False),
@@ -136,6 +136,44 @@ def cache_parent(s,ptr):
         unpack(z,target)
     inspect(target,cur['database'])
     return target
+
+def restore_delta(parent,archive,dest):
+    with zipfile.ZipFile(archive) as z:
+        m=json.loads(z.read('boundary.json'))
+        check(m['parent']==sha(parent) and m['pages']==sorted(set(m['pages'])),'delta base')
+        check(0<m['length']<1900000000 and all(0<=i*4096<m['length'] for i in m['pages']),'page number')
+        if dest.exists():
+            check(sha(dest)==m['after'],'existing boundary')
+            return dest
+        b=bytearray(parent.read_bytes())
+        with z.open('pages') as f:
+            for i in m['pages']:
+                block=f.read(4096)
+                check(len(block)==4096,'short page')
+                b[i*4096:(i+1)*4096]=block
+            check(not f.read(1),'extra page')
+        tmp=dest.with_name(uuid.uuid4().hex+'.part')
+        tmp.write_bytes(b[:m['length']])
+        inspect(tmp,{'sha256':m['after']})
+        tmp.replace(dest)
+        return dest
+
+def retained_boundary(s,ptr,state,src):
+    latest=s.branch('production-reports')
+    info=s.get('contents/reports/production/latest.json?ref='+latest)
+    report=json.loads(base64.b64decode(s.get('git/blobs/'+info['sha'])['content']))
+    row=state.get('completed',{}).get(report.get('window'))
+    if not row or report.get('status')!='WINDOW_COMPLETE_NO_CHANGE' or report['after']!=ptr['current']:return src
+    check(row['owner']['run']==report['run_id'] and report['control']['task']==ID,'boundary owner')
+    a=report['evidence']
+    folder=W/'state'/report['window']
+    folder.mkdir(exist_ok=True)
+    source=folder/'readback.zip'
+    download(s,a,source)
+    with zipfile.ZipFile(source) as z:
+        check(key(json.loads(z.read('verified.json')),a)==row['proof'],'ledger proof')
+    candidate=folder/'update/candidate.sqlite'
+    return restore_delta(src,source,candidate if candidate.exists() else folder/'restored.sqlite')
 
 def old_chain(db):
     rows=db.execute('select * from wl_batch order by seq').fetchall()
@@ -197,9 +235,57 @@ class Resumable(Client):
             return r,(self.root/r['path']).read_bytes()
         return super().raw(url,purpose,conditional)
 
+def supplement_phase(db,ctx,p,scope,live):
+    import importlib.util
+    spec=importlib.util.spec_from_file_location('mac_coverage',C/'ops/cloud/mac_coverage.py')
+    adapter=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(adapter)
+    daily=W/'state'/p['daily']
+    base=W/'cache/objects'
+    for path in (daily/'objects').iterdir():
+        if re.fullmatch('[0-9a-f]{64}',path.name) and not (base/path.name).exists():
+            check(sha(path)==path.name,'object integrity')
+            import shutil
+            shutil.copyfile(path,base/path.name)
+    metrics=adapter.metric(db,scope)
+    proposal=adapter.plan(db,scope,base)
+    review=adapter.fixture_review(db,scope,base,base)
+    aliases=adapter.apply_catalog(db,review)
+    ids=adapter.accept(db,proposal)
+    pending=adapter.metric(db,scope)['pending']
+    added=adapter.absences(db,scope,base,base,pending)
+    check(not adapter.plan(db,scope,base)['tasks'],'duplicate management')
+    check(not adapter.absences(db,scope,base,base,pending),'duplicate absence')
+    touched={t['player'] for t in proposal['tasks']}
+    by_match=set()
+    for uid,raw in db.execute("SELECT id,subject FROM wl_gap WHERE kind='management' AND reason='match_day' AND state='OPEN'"):
+        mid,pid=json.loads(raw)
+        if pid in touched:by_match.add(mid)
+    # Reuse stored fixture claims immediately for a new management proof.
+    # An interval change invalidates the old prerequisite, never its attempt history.
+    for mid in by_match:
+        for uid,raw in db.execute("SELECT id,subject FROM wl_gap WHERE kind='management' AND reason='match_day' AND state='OPEN' AND json_extract(subject,'$[0]')=?",(mid,)):
+            if json.loads(raw)[1] in touched:
+                db.execute('UPDATE wl_gap SET dependency=? WHERE id=?',(key('effective management',mid,ids),uid))
+    daily_meta=read(daily/'result.json')['club_recovery']['phases'][-1]
+    live.calendar={str(x['club']):{} for x in daily_meta['coverage'] if x['catalog_proof']}
+    live.health['prior_calendar_proofs']=len(live.calendar)
+    live.national=daily_meta['national_calendar']
+    result=execute_phase(db,scope,live,(),now,1,atomic=True)
+    result['replayed_from']=p['daily']
+    result['reuse_count']=len(by_match)
+    result['budget_exhausted']=False
+    result['response_bytes']=0
+    report=dict(plan=proposal,events=ids,aliases=aliases,review=review,absence_facts=added,
+                before=metrics,after=adapter.metric(db,scope),replayed=sorted(by_match))
+    write(F/'coverage-proof.json',report)
+    print('coverage',len(ids),len(aliases),len(added),len(by_match),flush=True)
+    return dict(phase=result,captures=[])
+
 def collect(db,ctx,p,scope):
     client=Resumable(ctx.run,budget=1800,allowed_hosts=set(HOSTS)|{'www.fotmob.com'},storage_root=F)
     live=Indexed(db,scope,client,TAG)
+    if p.get('daily'):return supplement_phase(db,ctx,p,scope,live)
     result=execute_phase(db,scope,live,iter(live),now,1,atomic=True)
     result['reuse_count']=len(live.hits);result['resumed']=client.reused;result['calls']=len(client.records)
     result['response_bytes']=sum((F/x['path']).stat().st_size for x in client.records if x.get('path'))
@@ -212,13 +298,24 @@ def collect(db,ctx,p,scope):
 def stage(ctx,p,src):
     path=F/'work.sqlite'
     if not path.exists():
-        snapshot(src,F/'copy.sqlite')
+        seed=src
+        if p.get('daily'):
+            day=W/'state'/p['daily']
+            daily=read(day/'verified.json')
+            seed=day/'update/candidate.sqlite'
+            check(sha(seed)==daily['candidate'] and sha(day/'readback.zip')==read(day/'evidence.json')['digest'][7:],'verified seed')
+            with closing(readonly(seed)) as one,closing(readonly(src)) as two:
+                check(fingerprints(one)['business']==fingerprints(two)['business'],'seed mismatch')
+        elif p.get('boundary'):
+            seed=W/p['boundary']
+            check(seed.resolve().is_relative_to(W/'state') and sha(seed)==p['boundary_sha'],'seed')
+        snapshot(seed,F/'copy.sqlite')
         with closing(sqlite3.connect(F/'copy.sqlite')) as db:
             write(F/'parent-chain.json',old_chain(db))
             db.execute('delete from wl_batch')
             db.commit();db.executescript(DDL);gaps.migrate(db);db.commit()
         (F/'copy.sqlite').replace(path)
-    scope=RunScope('daily',p['start'],datetime.fromisoformat(p['cutoff']),ctx.parent,ctx.run,tuple(p['clubs']))
+    scope=RunScope('incremental' if p.get('daily') else 'daily',p['start'],datetime.fromisoformat(p.get('evidence_cutoff',p['cutoff'])),ctx.parent,ctx.run,tuple(p['clubs']))
     with closing(sqlite3.connect(path)) as db:
         db.row_factory=sqlite3.Row
         db.execute('PRAGMA foreign_keys=ON')
@@ -339,7 +436,7 @@ def finish(s,p,ptr,h):
     check(pub['data_commit']==data_head and pub['version']==m['version'] and s.branch('site')==site,'publication')
     transport_info=dict(commit=site,publication=pub,manifest=real,ui=ui,records=sum(map(len,browser['records'].values())))
     write(F/'site.json',transport_info)
-    rep.update(executor=read(F/'executor.json'),run_id=p['run'],run_attempt=1,started_at=p['cutoff'],finished_at=now().isoformat(),execution_origin='mac-formal',
+    rep.update(operation='supplement' if p.get('daily') else 'daily',executor=read(F/'executor.json'),run_id=p['run'],run_attempt=1,started_at=p['cutoff'],finished_at=now().isoformat(),execution_origin='mac-formal',
         formal_ingestion=True,application_code_commit=A,control=p,window=p['window'],before=read(F/'parent.json')['current'],after=cur,
         status='PUBLISHED_PARTIAL_COVERAGE' if changed else 'WINDOW_COMPLETE_NO_CHANGE',
         snapshot_publication=dict(published=changed,head=data_head,generation=ptr['generation']),transport=transport_info,
@@ -369,6 +466,14 @@ def run(s,cmd):
     head,ptr,state=authority.read()
     clubs=sorted(r['club_id'] for r in read(E/'ops/cloud/clubs.json') if r['enabled'])
     win=planned_window(clock,clubs)
+    daily=win if cmd=='supplement' else None
+    if daily:
+        folder=W/'state'/daily
+        prior=state.get('completed',{}).get(daily)
+        check(prior and (folder/'receipt.json').exists() and read(folder/'claim.json')[2]==prior['owner'],'daily required')
+        original=read(folder/'plan.json')
+        win=key(ID,'senior_and_fixture',daily,read(folder/'verified.json')['candidate'])
+        check(win in state['completed'] or prior['version']==ptr['current']['version'],'refresh baseline')
     F=W/'state'/win;UP=F/'update'
     F.mkdir(exist_ok=True)
     plan=F/'plan.json'
@@ -388,19 +493,28 @@ def run(s,cmd):
             pointer_commit=latest,window=win,clubs=clubs,parent=cur['database']['sha256'],version=cur['version'],run='mac-'+uuid.uuid4().hex,
             attempt=1,cutoff=clock.isoformat(),day=roster_day(clock),start=str(clock.year-int(clock.month<7))+'-07-01',
             reports=v[5],site=v[6],observed=v[:3],actor=v[4],expires='2026-12-27T00:00:00+08:00')
+        if daily:p.update(daily=daily,evidence_cutoff=original['cutoff'],evidence_receipt=read(folder/'receipt.json'))
+        else:
+            src=cache_parent(s,ptr)
+            prev=retained_boundary(s,ptr,state,src)
+            if prev!=src:p.update(boundary=str(prev.relative_to(W)),boundary_sha=sha(prev))
         p['plan']=key(p)
         write(F/'parent.json',ptr);write(plan,p)
     p=read(plan)
     check(p['plan']==key({k:x for k,x in p.items() if k!='plan'}) and p['window']==win and p['instruction']==AUTH,'plan')
     BASE=p['controller'];REPORT=p['reports'];SITE=p['site']
     binding={k:p[k] for k in ('origin','controller','parent','version','app','tree','window','plan','run','attempt')}
+    if daily and not completed:
+        hour=clock.astimezone(TZ)
+        check(not (7,45)<=(hour.hour,hour.minute)<(8,17),'yield to daily')
     def approve(b):
-        return b==binding and (p['control_code']==code(C) or (p['control_code']==['98460891d21c10d9ef77df77027bdb42a4e8bda7','fbf210f24375494e82e15fa5d35e0710227354fe'] and (F/'claim.json').is_file() and read(F/'claim.json')[2]==b)) and p['app']==A and p['tree']==T and in_term(now()) and planned_window(now(),clubs)==win
+        return b==binding and (p['control_code']==code(C) or (p['control_code']==['98460891d21c10d9ef77df77027bdb42a4e8bda7','fbf210f24375494e82e15fa5d35e0710227354fe'] and (F/'claim.json').is_file() and read(F/'claim.json')[2]==b)) and p['app']==A and p['tree']==T and in_term(now()) and planned_window(now(),clubs)==(daily or win)
     ledger=Ledger(authority,approve)
     if not completed:
         check(ptr==read(F/'parent.json') and v[5:]==[REPORT,SITE],'parent')
         src=cache_parent(s,ptr)
         if not state.get('owner'):
+            check(cmd!='release-failed','nothing to release')
             check(BASE==head and not (F/'claim.json').exists(),'stale')
             token=ledger.claim(BASE,ptr,binding)
         else:
@@ -415,9 +529,26 @@ def run(s,cmd):
         write(F/'executor.json',dict(initial=p['control_code'],current=code(C),time=now().isoformat()))
         print('claimed',token[0],flush=True)
         ctx=RunContext('mac-formal',ledger,A,T,BASE,p['pointer_commit'],p['version'],p['parent'],p['plan'],win,p['run'],1,F,now,Client,Cache(F,[]))
-        if not (F/'verified.json').exists():stage(ctx,p,src)
-        if cmd=='stage-only':return
+        if cmd=='release-failed':
+            check(not (F/'publishing.json').exists() and (F/'failed.json').exists(),'uncertain publication')
+            held()
+            free=dict(state,owner=None)
+            new=authority.swap(token[0],free,None)
+            check(authority.read()==(new,ptr,free),'release')
+            write(F/'released.json',dict(head=new,time=now().isoformat()))
+            return
+        try:
+            if not (F/'verified.json').exists():stage(ctx,p,src)
+        except Exception as error:
+            write(F/'failed.json',dict(at=now().isoformat(),phase='stage',error=type(error).__name__))
+            raise
+        if daily:
+            rec=read(F/'verified.json')
+            check(rec['business_changed'] and not rec['recovery_or_retry_actions']['club_recovery']['delta']['disappeared'],'no recovery benefit')
         check(guard(s)[5:]==[REPORT,SITE],'delivery changed');held()
+        if daily:
+            evidence=read(folder/'evidence.json')
+            check(s.get('releases/assets/'+str(evidence['id']))['digest']==evidence['digest'],'missing daily source')
         if not (F/'evidence.json').exists():seal(s,p,src)
         rep=read(F/'verified.json')
         target=UP/'candidate.sqlite'
@@ -440,7 +571,7 @@ def run(s,cmd):
 
 if __name__=='__main__':
     os.umask(0o077)
-    check(sys.argv[1] in ('run-due','resume','inspect'),'command')
+    check(sys.argv[1] in ('run-due','resume','inspect','supplement','release-failed'),'command')
     with (W/'state/exclusive').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         run(Store(),sys.argv[1])
