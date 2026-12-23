@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-23T20:39:49+08:00",
+  "updated_at": "2026-12-23T21:38:41+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261223-004",
   "next_task": null,
@@ -225,7 +225,7 @@
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "暂停等待历史建设决策 Chat 独立复核。未经新正式授权不再联网、不启动第 15 批或规模化生产。"
+      "next_action": "留出组独立复核见 decisions/20261223-holdout-review.md。保留首测及 COMPLETED，未整体验收，等待所有者决定。不得重领、再次联网、启动第 15 批或扩批。"
     }
   },
   "latest_receipt": "receipts/HIST-20261223-004-v1-002.md"
