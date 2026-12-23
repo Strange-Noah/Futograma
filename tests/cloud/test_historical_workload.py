@@ -294,6 +294,22 @@ class Workload(unittest.TestCase):
         self.assertFalse(check(dict(variant,team='Unrelated U21')))
         self.assertFalse(check(dict(variant,teamName='Different')))
 
+    def test_simultaneous_senior_games_require_supported_competition(self):
+        from ops.cloud.historical_workload.view import separate_overlaps
+        day='2025-05-05'
+        when=day+'T12:00:00+00:00'
+        a=[day,'N','a',90,'STARTER']
+        b=[day,'N','b',89,'STARTER']
+        context=dict(time=when,kickoff=when,sides=['A','B'],score='1-0',
+                     competition='INTERNATIONAL_FRIENDLY',duration=90)
+        for other,reason in [(dict(competition='114'),'SIMULTANEOUS_REVIEW'),
+                             (dict(duration=120),'SIMULTANEOUS_REVIEW'),
+                             (dict(competition='OFFICIAL_COMPETITION:SENIOR_FRIENDLY'),'PHYSICAL_ALIAS')]:
+            info={('N','a'):context,('N','b'):dict(context,**other)}
+            keep,review=separate_overlaps([a,b],{('N','b')},info,{})
+            self.assertEqual(keep,[b])
+            self.assertEqual(review[0]['reason'],reason)
+
     def test_cross_source_game_aliases(self):
         from ops.cloud.historical_workload.view import separate_overlaps
         a = ['2025-05-05','C','a',90,'STARTER']

@@ -213,6 +213,11 @@ def separate_overlaps(facts,frozen,info,roles,club=None):
                 if not same and not (kind=='C' and overlap>=9):
                     continue
                 exact = same and sides and score
+                if exact and kind=='N':
+                    # A time collision may prevent double counting without
+                    # establishing equivalence of the two source fixtures.
+                    aliases=physical_keys({('N',y[2]):a,('N',x[2]):b})
+                    exact=aliases.get(y[2],y[2])==aliases.get(x[2],x[2])
                 reason = ('PHYSICAL_ALIAS' if exact else 'SIMULTANEOUS_REVIEW' if same else 'SQUAD_OVERLAP_REVIEW')
                 review.append(dict(retained=y,other=x,reason=reason,first=a,second=b,common_roles=overlap))
                 break
