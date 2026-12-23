@@ -233,6 +233,18 @@ def run(scope, db, evidence, clock, *, atomic=False):
                     db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=? AND state='OPEN'",
                                (key("management",[cid,pid]),))
     reg.members=roster(db,scope.start,stop)
+    # A roster name alone cannot identify a player. Require a distinct profile
+    # with matching native ID, primary team and a unique verified name.
+    for (native,club),(label,sheet) in squad.items():
+        if native not in profiles or not native.isdecimal():continue
+        rec,profile=profiles[native]
+        team=profile.get('primaryTeam') or {}
+        name=src.norm(label)
+        if (not name or name!=src.norm(profile.get('name') or '') or rec['sha256']==sheet['sha256']
+            or str(team.get('teamId') or team.get('id'))!=club or profile.get('isCoach')):continue
+        verified={p for p, in db.execute('SELECT player_id FROM verified_name_aliases WHERE source_name=?',(label,))}
+        if len(verified)==1 and reg.names[name]==verified:
+            reg.squad_ids[native,club]=name,verified
     if not atomic:db.commit()
     batches=defaultdict(list)
     def order(f):
@@ -277,6 +289,18 @@ def run(scope, db, evidence, clock, *, atomic=False):
         if d:
             review(m,p,d)
     from .resolve import complete_schedule
+    # New ambiguous additions stay pending. Never merge identities by name,
+    # even when two providers report equal minutes for the same shirt.
+    import unicodedata
+    def name_parts(value):
+        tokens=re.findall('[a-z]+',unicodedata.normalize('NFD',value.lower()).encode('ascii','ignore').decode())
+        return (tokens[0],tokens[-1]) if len(tokens)>1 else None
+    people_index={p:name_parts(n) for p,n in db.execute('SELECT player_id,display_name FROM players')}
+    same_side=defaultdict(set)
+    for domain,mid,team,pid in db.execute("""SELECT 'CLUB',match_id,club_id,player_id FROM player_match_minutes
+            UNION ALL SELECT 'NATIONAL',match_id,represented_team_key,player_id FROM international_appearances"""):
+        if people_index.get(pid):
+            same_side[domain,mid,team,people_index[pid]].add(pid)
     for (domain,mid,day),batch in sorted(batches.items()):
         if domain=="CLUB":
             complete_schedule(db,mid,batch)
@@ -309,6 +333,11 @@ def run(scope, db, evidence, clock, *, atomic=False):
             try:
                 if any(x[0]!=team for x in items) or len(claims)<len(items):
                     raise ValueError("duplicate_or_opponent")
+                if pid not in people_index:
+                    people_index[pid]=name_parts(one(db,'SELECT display_name FROM players WHERE player_id=?',(pid,)) or '')
+                twins=same_side[domain,mid,team,people_index[pid]]
+                if people_index[pid] and twins and pid not in twins:
+                    raise ValueError('overlapping_team_identity')
                 rows=select_actor_versions(db,items)
                 state,n,method=decide(rows)
                 claims=[k for k in claims if not one(db,"SELECT 1 FROM wl_superseded WHERE old=?",(k,))]
@@ -316,6 +345,7 @@ def run(scope, db, evidence, clock, *, atomic=False):
                     raise ValueError("no_active_claim")
                 with group(db):
                     state_change=apply(db,domain,mid,team,pid,state,n,method,claims,day,scope.stamp)
+                twins.add(pid)
                 changes[domain+"_"+state_change]+=1
                 db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=? AND state='OPEN'",
                            (key("player",[mid,team,pid]),))

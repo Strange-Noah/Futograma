@@ -147,13 +147,22 @@ class Evidence:
                attempts=wl_gap.attempts+1,reason=excluded.reason""",
                (key("fetch",url),"fetch",dump(url),str(error)[:90],key(kind),stamp,stamp,kind))
 
-    def targeted(self):
-        _,queue=claim_due(self.db,self.scope)
+    def targeted(self,queue=None,limit=None):
+        if queue is None:
+            _,queue=claim_due(self.db,self.scope)
+        used=0
         for url,tasks in queue.items():
+            if url in self.seen:continue
+            if limit is not None and used>=limit:break
+            previous=self.client.calls
             if self.client.calls>=self.client.budget:
                 break
             pair=self.request(url,"due_detail")
-            attempted(self.db,self.scope,tasks)
+            if self.client.calls>previous:
+                attempted(self.db,self.scope,tasks)
+                used+=1
+            elif pair:
+                self.health['retained_due']+=1
             if pair:
                 self.served[url]=([x[0] for x in tasks],pair[0]["sha256"])
                 yield pair
@@ -219,16 +228,7 @@ class Evidence:
                     self.health["squad_unverified"]+=1
         # Reserve budget for the current roster and calendar. Keep unclaimed cursors.
         take=max(0,(self.client.budget-self.client.calls)//3)
-        for url,tasks in queue.items():
-            if take<=0 or self.client.calls>=self.client.budget:
-                break
-            if url in self.seen:
-                continue
-            pair=self.request(url,"due_detail")
-            attempted(db,scope,tasks)
-            take-=1
-            if pair:
-                yield pair
+        yield from self.targeted(queue,take)
         for link in sorted(detail,key=detail.get):
             if self.client.calls>=int(self.client.budget*0.65):
                 break

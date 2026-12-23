@@ -53,7 +53,8 @@ def expected(db,scope):
                     yield ["CLUB",m,c,p,field],rank,[state,n,d,[s["event"] for s in sp if s["start"]<=d<s["end"]]]
         for m,p,status,n in exceptions:
             if status=="pending":
-                yield ["CLUB",m,c,int(p),"management"],2,[n,status]
+                starts,load=ranks.get((c,int(p)),(0,0))
+                yield ["CLUB",m,c,int(p),"management"],1 if starts>=2 or load>=180 else 2,[n,status]
     for m,t,p,n,state in db.execute("""SELECT a.match_id,represented_team_key,player_id,minutes,participation_status
         FROM international_appearances a JOIN international_matches b USING(match_id) WHERE madrid_date BETWEEN ? AND ?""",(scope.start,scope.end)):
         if n is None or state=="APPEARED":
@@ -69,6 +70,7 @@ def expected(db,scope):
 
 
 def plan_gaps(db,scope):
+    # Keep the original first_seen time and old attempt history across reprioritization.
     expected_keys=set()
     for obj,rank,dep in expected(db,scope):
         gid=key("field",obj)
@@ -84,6 +86,9 @@ def plan_gaps(db,scope):
 
 def reconcile(db,scope,before):
     wanted=plan_gaps(db,scope)
+    # Reconciliation below uses the latest physical side day, including cross-midnight games.
+    from .scope import sides
+    side_days={(r['mid'],r['club']):r['day'] for r in sides(db) if r['finished']}
     for gid,raw in db.execute("SELECT id,subject FROM wl_gap WHERE kind='field' AND state='OPEN'").fetchall():
         if gid in wanted:
             continue
@@ -98,7 +103,7 @@ def reconcile(db,scope,before):
         if not resolved and domain=="CLUB":
             from .scope import status_at
             from .membership import intervals
-            day=one(db,"SELECT local_date FROM matches WHERE match_id=?",(mid,))
+            day=side_days.get((mid,team))
             events=list(db.execute("SELECT * FROM club_management_events WHERE club_id=? AND player_id=? AND verification_status='VERIFIED'",(team,pid)))
             if day:
                 rel=status_at(intervals(events,day,"9999-12-31"),events,day)
@@ -163,6 +168,13 @@ def claim_due(db,scope):
     if "players" in tables:
         for pid, in db.execute("SELECT player_id FROM players WHERE identity_status='SOURCE_NATIVE_ONLY'"):
             native_ids[pid].add(str(pid))
+    # Value is evaluated on outstanding keys only. A URL can resolve
+    # several people's obligations and both sides of the same match.
+    weight={}
+    for uid,raw in db.execute("SELECT id,subject FROM wl_gap WHERE state='OPEN' AND kind='field' AND reason='management'"):
+        domain,mid,team,pid,field=json.loads(raw)
+        if domain=='CLUB':
+            weight[uid]=one(db,"SELECT minutes FROM player_match_minutes WHERE match_id=? AND club_id=? AND player_id=?",(mid,team,pid)) or 0
     queue={}
     mids=set()
     for r in due(db,scope):
@@ -204,7 +216,8 @@ def claim_due(db,scope):
             item=queue.setdefault(url,[rank,r["first_seen"],[]])
             item[0]=min(rank,item[0])
             item[2].append((r["id"],r["dependency"],r["first_seen"]))
-    ordered=sorted(queue,key=lambda u:(queue[u][:2],u))
+    ordered=sorted(queue,key=lambda u:(queue[u][0],
+        -sum(weight.get(task[0],0) for task in queue[u][2]),-len(queue[u][2]),queue[u][1],u))
     age=sorted(queue,key=lambda u:(queue[u][1],u))
     sequence=[]
     for i,u in enumerate(ordered):

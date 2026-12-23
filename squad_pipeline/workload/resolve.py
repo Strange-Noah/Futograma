@@ -17,6 +17,7 @@ def score(s):
 class Registry:
     def __init__(self, db, members):
         self.db, self.members = db, members
+        self.squad_ids={}
         self.names = defaultdict(set)
         self.ids = defaultdict(set)
         self.clubs = {canon(n):c for c,n in db.execute("SELECT club_id,name FROM clubs")}
@@ -59,6 +60,17 @@ class Registry:
                    for p,n,shirt in peers):
                 raise ValueError("peer_id_conflict")
             return pid
+        if provider=="FotMob" and isinstance(team,int) and name:
+            native=str(row.get('native') or '')
+            evidence=self.squad_ids.get((native,str(team)))
+            if evidence and evidence[0]==name and len(evidence[1])==1:
+                pid=next(iter(evidence[1]))
+                if self.names[name]=={pid} and managed(self.members.get((team,pid),[]),day):
+                    if any(p!=pid and n==name and shirt and shirt==row.get('shirt') for p,n,shirt in peers):
+                        raise ValueError('roster_peer_dispute')
+                    if native.isdecimal() and int(native)!=pid and self.db.execute('SELECT 1 FROM players WHERE player_id=?',(int(native),)).fetchone():
+                        raise ValueError('roster_identifier_collision')
+                    return pid
         if provider=="FotMob" and isinstance(team,int) and name and row["role"] in {"starters","bench"}:
             native=str(row.get("native") or "")
             # Native ID and independent statistical row, no permanent cross-provider link.
@@ -174,6 +186,12 @@ class Registry:
         if known and registered and known!=registered:
             raise ValueError("fixture_binding")
         prior=known or registered
+        if prior and not national and provider=="FotMob" and len(ids)==2:
+            # A source-specific numeric pair overrides neither a reversed side nor
+            # a contradictory confirmed ID, even if both textual labels match.
+            ordered=db.execute("SELECT home_id,away_id FROM matches WHERE match_id=?",(prior,)).fetchone()
+            if ordered and any(v is not None and str(v)!=str(ids[i]) for i,v in enumerate(ordered)):
+                raise ValueError("ordered_team_disagreement")
         if national:
             if not scope.start<=day<=scope.end:
                 return

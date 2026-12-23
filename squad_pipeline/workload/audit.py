@@ -116,7 +116,13 @@ def coverage(db, scope):
             linked={bound[n] for n in ids if n in bound}
             consistent=state.startswith("VERIFIED") and linked==set(games) and len(ids)==len(linked)
             reasons=[]
-            if not consistent:reasons.append("catalog_"+state.lower())
+            mismatch=[]
+            if not state.startswith('VERIFIED'):mismatch.append('catalog_'+state.lower())
+            if ids-bound.keys():mismatch.append('catalog_unbound')
+            if linked-set(games):mismatch.append('catalog_extra_sides')
+            if set(games)-linked:mismatch.append('catalog_missing_sides')
+            if len(ids&bound.keys())!=len(linked):mismatch.append('catalog_aliases')
+            if not consistent:reasons.extend(mismatch)
             if not any(pool.values()) or any(x[2]=="pending" for x in exceptions):reasons.append("membership")
             if missing or len(counts)!=len(games):reasons.append("club_evidence")
             if any(not proved(s,n) for s,n in rows.values()):reasons.append("field_unknown")
@@ -125,7 +131,8 @@ def coverage(db, scope):
             if not windows or not all(x["complete"] for x in windows.values()):reasons.append("national_window")
             if any(x["conflict"] for x in delta):reasons.append("side_conflict")
             detail=dict(club=cid,bridge=bridge,exceptions=exceptions,side_differences=delta,
-                        catalog_state=state,catalog_proof=proof,unbound=sorted(ids-bound.keys()),
+                        catalog_state=state,catalog_proof=proof,catalog_mismatch=mismatch,
+                        reverse_missing=sorted(set(games)-linked),extra_sides=sorted(linked-set(games)),unbound=sorted(ids-bound.keys()),
                         reasons=reasons,national_windows=windows,
                         checked_profiles=sum(v["scanned"] for v in windows.values()),
                         pending_profiles=sum(not v["scanned"] for v in windows.values()),period=period,verified=sum(map(bool,pool.values())),
