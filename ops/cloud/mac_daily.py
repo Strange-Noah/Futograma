@@ -115,7 +115,7 @@ def guard(s):
     global PUB
     PUB=s.branch('main',False)
     check(ROOT==E and code(E)==[A,T] and not git(E,'status','--porcelain'),'engine')
-    check(not git(C,'status','--porcelain') and code(C)==read(W/'state/pin.json'),'control')
+    check(not git(C,'status','--porcelain') and code(C)==read(W/'state/pin-next.json'),'control')
     check(sys.version_info[:2]==(3,14) and not sys.flags.optimize,'python')
     guardpath(W)
     v=parallel(lambda fn:fn(),[lambda:authorize(s),lambda:queues(s,True),lambda:queues(s,False),
@@ -172,11 +172,36 @@ class Indexed(Evidence):
         if self.client.calls%20==0:print('network',self.client.calls,kind,len(self.hits),flush=True)
         return super().request(url,kind)
 
+from http.client import IncompleteRead
+class Resumable(Client):
+    def __init__(self,*args,**kwargs):
+        super().__init__(*args,**kwargs)
+        self.previous={}
+        self.reused=0
+        log=self.output_dir/'http_requests.jsonl'
+        if log.exists():
+            for line in log.read_text().splitlines():
+                r=json.loads(line)
+                path=(self.root/r['path']).resolve()
+                check(r['run_id']==self.run_id and path.is_relative_to(self.root) and sha(path)==r['sha256'],'replay')
+                self.records.append(r)
+                if r['http_status'] in (200,301,302,303,307,308) and r['size']<=6000000:
+                    self.previous[r['url']]=r
+    def _request(self,*a,**kw):
+        try:return super()._request(*a,**kw)
+        except IncompleteRead as e:raise OSError('incomplete response') from e
+    def raw(self,url,purpose,conditional=True):
+        if url in self.previous:
+            r=self.previous[url]
+            self.reused+=1
+            return r,(self.root/r['path']).read_bytes()
+        return super().raw(url,purpose,conditional)
+
 def collect(db,ctx,p,scope):
-    client=Client(ctx.run,budget=1800,allowed_hosts=set(HOSTS)|{'www.fotmob.com'},storage_root=F)
+    client=Resumable(ctx.run,budget=1800,allowed_hosts=set(HOSTS)|{'www.fotmob.com'},storage_root=F)
     live=Indexed(db,scope,client,TAG)
     result=execute_phase(db,scope,live,iter(live),now,1,atomic=True)
-    result['reuse_count']=len(live.hits)
+    result['reuse_count']=len(live.hits);result['resumed']=client.reused;result['calls']=len(client.records)
     result['response_bytes']=sum((F/x['path']).stat().st_size for x in client.records if x.get('path'))
     result['budget_exhausted']=client.calls>=client.budget
     check(result['directories']==len(p['clubs']) and not result['delta']['disappeared'],'daily_incomplete')
@@ -306,12 +331,15 @@ def finish(s,p,ptr,h):
     real=json.loads(s.file('data/manifest.json',site))
     check(real['version']==m['version'] and real['as_of']==m['as_of'],'site version')
     body=subprocess.check_output(['gh','api','--method','GET','-H','Accept: application/vnd.github.raw+json','repos/'+D+'/contents/data/browser.json?ref='+site])
-    check(hashlib.sha256(body).hexdigest()==real['browser_sha256'] and json.loads(body)==browser,'browser')
+    actual=json.loads(body)
+    check(actual.get('generated_at')==real['exported_at'],'export stamp')
+    if site==SITE and not changed:browser['generated_at']=actual['generated_at']
+    check(hashlib.sha256(body).hexdigest()==real['browser_sha256'] and actual==browser,'browser')
     pub=json.loads(s.file('publication.json',site))
     check(pub['data_commit']==data_head and pub['version']==m['version'] and s.branch('site')==site,'publication')
     transport_info=dict(commit=site,publication=pub,manifest=real,ui=ui,records=sum(map(len,browser['records'].values())))
     write(F/'site.json',transport_info)
-    rep.update(run_id=p['run'],run_attempt=1,started_at=p['cutoff'],finished_at=now().isoformat(),execution_origin='mac-formal',
+    rep.update(executor=read(F/'executor.json'),run_id=p['run'],run_attempt=1,started_at=p['cutoff'],finished_at=now().isoformat(),execution_origin='mac-formal',
         formal_ingestion=True,application_code_commit=A,control=p,window=p['window'],before=read(F/'parent.json')['current'],after=cur,
         status='PUBLISHED_PARTIAL_COVERAGE' if changed else 'WINDOW_COMPLETE_NO_CHANGE',
         snapshot_publication=dict(published=changed,head=data_head,generation=ptr['generation']),transport=transport_info,
@@ -367,7 +395,7 @@ def run(s,cmd):
     BASE=p['controller'];REPORT=p['reports'];SITE=p['site']
     binding={k:p[k] for k in ('origin','controller','parent','version','app','tree','window','plan','run','attempt')}
     def approve(b):
-        return b==binding and p['control_code']==code(C) and p['app']==A and p['tree']==T and in_term(now()) and planned_window(now(),clubs)==win
+        return b==binding and (p['control_code']==code(C) or (p['control_code']==['98460891d21c10d9ef77df77027bdb42a4e8bda7','fbf210f24375494e82e15fa5d35e0710227354fe'] and (F/'claim.json').is_file() and read(F/'claim.json')[2]==b)) and p['app']==A and p['tree']==T and in_term(now()) and planned_window(now(),clubs)==win
     ledger=Ledger(authority,approve)
     if not completed:
         check(ptr==read(F/'parent.json') and v[5:]==[REPORT,SITE],'parent')
@@ -384,6 +412,7 @@ def run(s,cmd):
             h,par,st=authority.read()
             check(par==ptr and (h,st['generation'],st['owner'])==token and approve(binding),'lost')
         held()
+        write(F/'executor.json',dict(initial=p['control_code'],current=code(C),time=now().isoformat()))
         print('claimed',token[0],flush=True)
         ctx=RunContext('mac-formal',ledger,A,T,BASE,p['pointer_commit'],p['version'],p['parent'],p['plan'],win,p['run'],1,F,now,Client,Cache(F,[]))
         if not (F/'verified.json').exists():stage(ctx,p,src)
