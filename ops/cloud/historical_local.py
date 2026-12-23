@@ -414,7 +414,7 @@ def main():
             module=frame.f_globals.get('__name__','')
             if module=='__main__':
                 module='ops.cloud.historical_local'
-            if module.startswith(('ops.cloud.historical','ops.cloud.verify_historical','squad_pipeline.quality_pipeline')) and not code.co_name.startswith('<'):
+            if module.startswith(('ops.cloud.historical','ops.cloud.verify_historical','squad_pipeline.quality_pipeline','squad_pipeline.source_interface','squad_pipeline.live_sources')) and not code.co_name.startswith('<'):
                 name=module+'.'+code.co_qualname
                 if name not in trace and Path(code.co_filename).is_file():
                     trace[name]=dict(line=code.co_firstlineno,sha=sha(Path(code.co_filename)),calls=0)

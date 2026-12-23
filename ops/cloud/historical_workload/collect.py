@@ -136,7 +136,7 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
                     directory_name = directory_label(label)
                     calendar[canon(directory_name),year].add(name)
                     for url in national.routes(directory_name,year):
-                        targets[url].add(directory_name)
+                        targets[url].add(directory_name.casefold())
                         links[url].add(name)
         elif kind in ('history','management'):
             tasks[name]['state'] = 'PROFILE_LOOKUP'
@@ -193,6 +193,8 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
                     'Official','historical_report',url,'Reviewed public report',policy='LIVE_ALLOWED')
                 resp = service.acquire(req)
                 r = dict(url=url,status=resp.outcome,action='REQUEST',reason=getattr(resp,'reason',None))
+                if r.get('reason')=='OFFLINE_MISS':
+                    r.update(status='NOT_LOADED',action='MISS')
                 if resp.outcome=='FOUND':
                     art = resp.artifact
                     path = service.store.root/art.locator
@@ -217,7 +219,7 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
         return r
     def priority(url):
         return (-sum(tasks[n]['weight'] for n in links[url]),url)
-    directories = {d['url']:d for d in base['directories'] if windows is None or d['url'] in targets}
+    directories = {d['url']:d for d in base['directories']}
     directory_log = []
     for url in sorted(targets,key=lambda u:([w[0] for w in windows].index(u) if windows else 0,priority(u))):
         if len(targets[url])!=1 or approved_url(url)!='www.11v11.com':
@@ -538,7 +540,7 @@ def venue_map():
     values = {city:next(iter(z)) for city,z in labels.items() if len(z)==1}
     additional = {
         'America/Guayaquil':['Quito','Guayaquil'],
-        'Europe/Warsaw':['Wrocław'],'Europe/Stockholm':['Solna','Gothenburg'],'Europe/Vilnius':['Kaunas'],
+        'Europe/Warsaw':['Wrocław','Kraków'],'Europe/Stockholm':['Solna','Gothenburg'],'Europe/Vilnius':['Kaunas'],
         'America/Denver':['Salt Lake City'],'America/Bogota':['Bogotá'],
         'Asia/Tbilisi':['Batumi'],'Africa/Dakar':['Diamniadio'],
         'Europe/London':['Glasgow','Wembley Stadium','Emirates Stadium','Villa Park','Cardiff City Stadium'],
@@ -550,12 +552,12 @@ def venue_map():
         'Europe/Amsterdam':['Eindhoven','Groningen','Rotterdam'],
         'Europe/Paris':['Décines-Charpieu','Nantes','Lille'],
         'Europe/Berlin':['Munich','Dortmund','Düsseldorf','Stuttgart','Mainz'],
-        'Europe/Vienna':['Linz','Salzburg'],'Europe/Budapest':['Debrecen','Zalaegerszeg'],'Europe/Istanbul':['Konya'],
+        'Europe/Vienna':['Linz','Salzburg'],'Europe/Budapest':['Debrecen','Zalaegerszeg'],'Europe/Istanbul':['Konya','Izmit'],
         'Europe/Sarajevo':['Zenica'],'Europe/Malta':["Ta'Qali"],'Europe/Chisinau':['Chișinău'],
         'Asia/Seoul':['Goyang','Suwon'],'Asia/Baghdad':['Basra'],'Asia/Almaty':['Astana'],
         'America/New_York':['Landover','East Rutherford NJ','Charlotte NC','Tampa FL','Orlando FL','Foxborough MA','Philadelphia PA','Miami Gardens FL'],
         'America/Chicago':['St Louis','Minneapolis','Houston TX'],'America/Sao_Paulo':['São Paulo','Brasilia'],
-        'America/Argentina/Buenos_Aires':['Buenos Aires'],'America/Caracas':['Maturín'],'Africa/Casablanca':['Berkane','Fès','Tangiers','Tangier','Marrakech','Fez'],'Atlantic/Reykjavik':['Reykjavík']}
+        'America/Asuncion':['Asunción'],'America/Argentina/Buenos_Aires':['Buenos Aires'],'America/Caracas':['Maturín'],'Africa/Casablanca':['Berkane','Fès','Tangiers','Tangier','Marrakech','Fez'],'Atlantic/Reykjavik':['Reykjavík']}
     for zone,cities in additional.items():
         if zone in available:
             values.update({city:zone for city in cities})

@@ -827,3 +827,30 @@ class CareerAndClock(unittest.TestCase):
         self.assertFalse(masked['5'][0]['games'])
         with self.assertRaises(ValueError):
             upgrade({},spells,'bad')
+
+
+class DiscoveryPaths(unittest.TestCase):
+    def test_mixed_case_calendar_demands(self):
+        from ops.cloud.historical_workload.collect import collect
+        from unittest.mock import patch,MagicMock
+        from pathlib import Path
+        import time
+        url='https://www.11v11.com/teams/france/tab/matches/season/2025/'
+        db=sqlite3.connect(':memory:')
+        db.executescript("""CREATE TABLE football_teams(team_key,display_name,team_type,level);
+            INSERT INTO football_teams VALUES ('national:a','france','NATIONAL','SENIOR');
+            CREATE TABLE international_matches(match_id,madrid_date,home_team_key,away_team_key);
+            CREATE TABLE international_acquisition_queue(match_id,url,provider);
+            CREATE TABLE international_match_provider_ids(match_id,provider,evidence_id);
+            CREATE TABLE persistent_source_evidence(source_url,evidence_id);""")
+        service=MagicMock(bytes=0,deadline=time.monotonic()+40,max_bytes=800000)
+        service.client.calls,service.client.budget=0,3
+        service.acquire.return_value.outcome='UNAVAILABLE'
+        tasks=[[2,1,('calendar',k),[['1:2024/25-H1','1',0,2,[['2024-09-01','2024-10-01']]]]]
+               for k in ('national:a','career:France')]
+        with patch('ops.cloud.historical_workload.collect.HistoricalService',return_value=service):
+            out=collect(db,dict(directories=[]),{},{},{},Path('.'),
+                        dict(windows=[[url,'2024-09-01','2024-10-01']]),tasks,{},{})
+        self.assertEqual(len(out['requests']),1)
+        self.assertEqual(len(out['requests'][0]['demands']),2)
+        db.close()

@@ -166,6 +166,8 @@ def group_competition(cup, day):
                 'Africa Cup of Nations':'OFFICIAL_COMPETITION:AFCON',
                 'UEFA European Championship':'OFFICIAL_COMPETITION:UEFA_EURO',
                 'FIFA World Cup':'OFFICIAL_COMPETITION:FIFA_WORLD_CUP'}[stage[1]]
+    if re.fullmatch(r'FIFA World Cup Play-off (?:semi-final|final) Path [A-D]',cup):
+        return WCQ_UEFA
     if cup == 'International Friendly':
         return 'INTERNATIONAL_FRIENDLY'
     if re.fullmatch(r'FIFA World Cup Europe group [A-L]', cup) and european_group_day(day):
@@ -262,7 +264,7 @@ def ordered_occurrence(db,f):
     """Bind an already recorded fixture, never coalesce team entities or move provider IDs."""
     if f.get('level')!='SENIOR' or not f.get('kickoff'):return
     labels=[team_labels(x) for x in f['teams']]
-    if all(len(x)==1 for x in labels):return
+    if not all(labels):return
     hits=[]
     for row in db.execute("""SELECT m.*,h.display_name AS home_name,a.display_name AS away_name
         FROM international_matches m JOIN football_teams h ON h.team_key=m.home_team_key
