@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-23T19:52:53+08:00",
+  "updated_at": "2026-12-23T19:57:04+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261223-004",
   "next_task": "HIST-20261223-004",
@@ -218,15 +218,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261223-004.md",
       "instruction_commit": "b54ad5522b603e4b347f53d0883997a518b13622",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "HIST-20261223-003",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/HIST-20261223-004-v1-001.md",
       "decision": "decisions/20261223-live-validation.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "六项修复后，沿普通生产路径在本机隔离副本直接完成一次有界真实联网验证，核对未缓存来源至实际负荷入库。回读清理后暂停。禁止正式生产、扩批、发布及 Actions。"
+      "next_action": "先修复履历、请求链及归并，离线回归后执行一次受限联网验证、同源回放、消融和冷恢复。禁止正式生产和 Actions。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261223-003-v1-002.md"
+  "latest_receipt": "receipts/HIST-20261223-004-v1-001.md"
 }
