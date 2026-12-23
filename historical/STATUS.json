@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-24T00:42:42+08:00",
+  "updated_at": "2026-12-24T00:55:10+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261224-002",
   "next_task": "HIST-20261224-002",
@@ -257,15 +257,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261224-002.md",
       "instruction_commit": "1f9718a58029977bcaec54bba97d529d129f59ef",
-      "status": "BLOCKED",
+      "status": "RUNNING",
       "supersedes": "HIST-20261224-001",
-      "latest_receipt": "receipts/HIST-20261224-002-v1-002.md",
+      "latest_receipt": "receipts/HIST-20261224-002-v1-003.md",
       "decision": "decisions/20261224-production.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "恢复原 Mac 的 Futbol 工作区后从本回执续办 002，核对分支头与锁，从开发分支另建干净隔离检出，避免覆盖本机断线前的部分编辑。完成自审、Python 3.14 全量回归及登记后按正式指令生产，核验实质差异再交付，远端恢复确认后清理本轮临时副本。"
+      "next_action": "沿 002 完成本机验版、全库生产与核验，实质变化通过验证后更新历史交接。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261224-002-v1-002.md"
+  "latest_receipt": "receipts/HIST-20261224-002-v1-003.md"
 }
