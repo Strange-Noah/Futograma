@@ -238,6 +238,17 @@ def separate_overlaps(facts,frozen,info,roles,club=None):
     return keep,review
 
 
+def merge_management(current,retained):
+    # The full database can contain verified events absent from a reduced archive.
+    # Only a different version of the same event is a binding conflict.
+    originals={r[4]:r for r in current}
+    for row in retained:
+        if row[4] in originals and originals[row[4]]!=row:
+            raise ValueError('CURRENT_MANAGEMENT_CHANGED')
+        if row not in current:
+            current.append(row)
+
+
 def views(db, matrix, registrations, previous, frozen=None, careers=None, *, retained_management=None):
     context,squads = occurrence_context(db,frozen or {})
     names = {r[0]:r[1] for r in db.execute('SELECT player_id,display_name FROM players')}
@@ -259,15 +270,8 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
         elif start:
             leads[r['club_id'],r['player_id']].append([start,end,'management',r['event_id']])
     if retained_management is not None:
-        # Raw normalized inputs recovered from the checksum-bound historical checkpoint.
-        # Do not override a changed current event. Normal acquisition never takes this path.
         for pid,rows_ in retained_management.items():
-            target=events[int(pid)]
-            if any(x not in rows_ for x in target):
-                raise ValueError('CURRENT_MANAGEMENT_CHANGED')
-            for row in rows_:
-                if row not in target:
-                    target.append(row)
+            merge_management(events[int(pid)],rows_)
     for c,p,start,end,token,*kind in registrations:
         row=[c,start,end,kind[0] if kind else 'FIRST_TEAM',token]
         if row not in events[int(p)]:events[int(p)].append(row)

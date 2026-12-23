@@ -411,6 +411,59 @@ def parser():
     return ap
 
 
+def registration_inputs(store,root,meta,binding,base):
+    info=read(meta)
+    old=info['binding']
+    if old==binding:return
+    require(all(old[k]==binding[k] for k in ('task','database','restore')) and
+            old['code']!=binding['code'] and old['parent']!=binding['parent'],'SESSION_DRIFT')
+    change=store.api('GET',store.base+'/compare/'+old['parent']+'...'+binding['parent'])
+    require(change['ahead_by']==1 and not change['behind_by'] and
+            change['commits'][0]['sha']==binding['parent'],'REGISTRATION_CHAIN')
+    prior=safe(root,root/('inputs-'+old['parent']))
+    policy='historical-software.json'
+    previous=read(prior/policy)['versions'][old['code']]['proof']
+    entry=read(store.inputs(base,binding['parent'],policy))['versions'][binding['code']]
+    changes=[(x['filename'],x['status']) for x in change['files']]
+    require(sorted(changes)==sorted([(policy,'modified'),(entry['proof'],'added')]),'REGISTRATION_ONLY')
+    for path in prior.rglob('*'):
+        if not path.is_file():continue
+        rel=str(safe(prior,path).relative_to(prior))
+        if rel.removeprefix('.verified/') in (policy,previous):continue
+        target=safe(base,base/rel)
+        target.parent.mkdir(exist_ok=True,parents=True)
+        if not target.exists():shutil.copyfile(path,target)
+        require(sha(target)==sha(path),'BASE_INPUT_CHANGED')
+    return prior,changes
+
+
+def upgrade_session(args,meta,binding,folder,base,old_inputs,lease,parent):
+    info=read(meta)
+    prior,changes=old_inputs
+    require(info['archive']==args.archive and info['input']==sha(folder/'input.json'),'REBIND_INPUT')
+    def checked(b,storage):
+        return dict(b,inputs=digest({str(p.relative_to(storage)):sha(safe(storage,p))
+                                    for p in storage.rglob('*') if p.is_file()}))
+    proof=compatible(checked(info['binding'],prior),checked(binding,base),prior,base,changes)
+    old=dict(info['binding'],input=info['input'],full=True)
+    new=dict(binding,input=info['input'],full=True)
+    db=folder/'candidate.sqlite'
+    progress=read(folder/'progress.json')
+    if progress['binding']==old:
+        # This step only verifies or rolls back the old local image. The current
+        # remote parent was checked above and is checked again by rebind.
+        Journal(folder,db,old,lambda:proof['parents'][0]).recover()
+    stage=folder/('upgrade-'+old['parent']+'.json')
+    if not stage.exists():save(stage,dict(binding=old,frozen=info['input']))
+    if read(stage)['binding']!=new:
+        def current():
+            parent()
+            return binding['parent']
+        Journal(folder,db,new,current).rebind(stage,old,folder/'input.json',proof,lease)
+    require(read(folder/'progress.json')['binding']==new,'REBIND_STATE')
+    save(meta,dict(info,binding=binding,upgrades=read(stage)['upgrades']))
+
+
 def formal_window(args,root,binding,lease):
     """Controller only. No validation scope, SQL projection or provider client."""
     from .verify_historical_handoff import restore_candidate
@@ -431,8 +484,11 @@ def formal_window(args,root,binding,lease):
     pointer=parent()
     base=safe(root,root/('inputs-'+args.parent))
     base.mkdir(exist_ok=True)
-    h,_=prepare(store,base,args,binding['tree'])
     folder=safe(root,root/'production')
+    old_inputs=None
+    if (folder/'session.json').exists():
+        old_inputs=registration_inputs(store,root,folder/'session.json',binding,base)
+    h,_=prepare(store,base,args,binding['tree'])
     folder.mkdir(exist_ok=True)
     db=safe(folder,folder/'candidate.sqlite')
     meta=folder/'session.json'
@@ -467,6 +523,9 @@ def formal_window(args,root,binding,lease):
         summary=baseline_check(db,matrix,h,(checks,snapshots))
         parent()
         save(meta,dict(binding=binding,archive=args.archive,baseline=summary,input=sha(folder/'input.json')))
+    if old_inputs:
+        require(args.action in ('restore','batch'),'REVERIFY_BEFORE_PUBLISH')
+        upgrade_session(args,meta,binding,folder,base,old_inputs,lease,parent)
     info=read(meta)
     require(info['binding']==binding and info['archive']==args.archive and
             info['input']==sha(folder/'input.json'),'SESSION_DRIFT')

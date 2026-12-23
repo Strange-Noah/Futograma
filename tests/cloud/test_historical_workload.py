@@ -1046,3 +1046,14 @@ class StockProduction(unittest.TestCase):
         view['1:b']['1']['included'][0][3]=89
         with self.assertRaisesRegex(ValueError,'FROZEN_VALUE'):
             compare_frozen({'1:a':obj},view)
+
+    def test_sparse_archive_does_not_discard_current_events(self):
+        from ops.cloud.historical_workload.view import merge_management
+        recent=[1,'2026-09-03',None,'FIRST_TEAM','present']
+        older=[1,'2025-09-03','2026-01-02','LOAN_IN','archived']
+        rows=[recent]
+        merge_management(rows,[older])
+        merge_management(rows,[older])
+        self.assertEqual(rows,[recent,older])
+        with self.assertRaisesRegex(ValueError,'CURRENT_MANAGEMENT_CHANGED'):
+            merge_management(rows,[[1,'2026-09-01',None,'FIRST_TEAM','present']])

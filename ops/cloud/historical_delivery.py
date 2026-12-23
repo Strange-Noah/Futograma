@@ -244,7 +244,7 @@ def overlay_retained_batch(store, handoff, staging, temp):
 def stage(store, handoff, source, temp, automatic=False, observers=None, *, dependencies=None):
     directory = temp / 'restore'
     if dependencies is not None:
-        modules = {"__init__.py":"f0c0e39a26a00874d804af1cab47ae789cf87d548b44d1266e3d01ead55d5df7","collect.py":"1aab0d652c3a18c7216a926ed56484211f24f34647006979ba1fa199ccf7aa9d","engine.py":"230cc3eff1d9c6a8722581d4742831cfba32cde758859b2c4b6abc52e0bab2a5","facts.py":"91dfc100ac5043f5ad35b825a6c8886cc548e39ba48e85e78123d4a66f8dfb78","history.py":"79b384c9f3e966a1b5e73687bc0c6a905a6f68d533c8572edbdb4d542026da83","identity.py":"f491ffab575434c8326723942044219642069697a5085b05365baa6f37b213cd","view.py":"5f3b66019c17aa8d961dbb75d05bb49cec8354789a4174dedcadab46ee02083b"}
+        modules = {"__init__.py":"f0c0e39a26a00874d804af1cab47ae789cf87d548b44d1266e3d01ead55d5df7","collect.py":"1aab0d652c3a18c7216a926ed56484211f24f34647006979ba1fa199ccf7aa9d","engine.py":"230cc3eff1d9c6a8722581d4742831cfba32cde758859b2c4b6abc52e0bab2a5","facts.py":"91dfc100ac5043f5ad35b825a6c8886cc548e39ba48e85e78123d4a66f8dfb78","history.py":"79b384c9f3e966a1b5e73687bc0c6a905a6f68d533c8572edbdb4d542026da83","identity.py":"f491ffab575434c8326723942044219642069697a5085b05365baa6f37b213cd","view.py":"1c7cb62565d85b34a34c28df0109749d3cbb0a4d644179bddfc5accfcc0ae01f"}
         if {p.name:sha(p) for p in (Path(__file__).parent/'historical_workload').glob('*.py')}!=modules:
             raise ValueError('WORKLOAD_BINDING')
         if automatic:

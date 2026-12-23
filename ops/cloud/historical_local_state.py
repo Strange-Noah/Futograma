@@ -118,7 +118,8 @@ class Journal:
     def rebind(self, setup, previous, frozen, proof, lease):
         """The journal is the commit point. A crash before setup update is replayable."""
         meta=read(setup)
-        lock=safe(self.root,self.root/'writer.lock')
+        controller=self.root.parent if self.binding.get('full') and self.root.name=='production' else self.root
+        lock=safe(controller,controller/'writer.lock')
         if (not lease or lease.closed or not os.path.samestat(os.fstat(lease.fileno()),lock.stat())
                 or meta['binding']!=previous or sha(frozen)!=meta['frozen'] or self.undo.exists()
                 or proof.get('parents')!=[previous['parent'],self.binding['parent']]
