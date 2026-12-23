@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-23T17:58:13+08:00",
+  "updated_at": "2026-12-23T18:10:29+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261223-002",
-  "next_task": "HIST-20261223-002",
+  "business_task": "HIST-20261223-003",
+  "next_task": "HIST-20261223-003",
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -192,14 +192,27 @@
       "version": 1,
       "instruction": "instructions/HIST-20261223-002.md",
       "instruction_commit": "434674d188699bee70bdd89d68b467884311358e",
-      "status": "CHECKPOINT",
+      "status": "SUPERSEDED",
       "supersedes": "HIST-20261223-001",
       "latest_receipt": "receipts/HIST-20261223-002-v1-002.md",
       "decision": "decisions/20261223-match-discovery-cold-start.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "独立复核见 decisions/20261223-discovery-checkpoint-review.md。保留 CHECKPOINT 和暂停。普通入口与实验分流，身份取样及赛事准入需修正。等待所有者决策，不自动接续、扩批或发布。"
+      "next_action": "复核见 decisions/20261223-discovery-checkpoint-review.md。未完成事项由 HIST-20261223-003 统一接替，保留原检查点，禁止重领及扩批。"
+    },
+    "HIST-20261223-003": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261223-003.md",
+      "instruction_commit": "d3418a15ad610428219a3038e9f985a527527c08",
+      "status": "READY",
+      "supersedes": "HIST-20261223-002",
+      "latest_receipt": null,
+      "decision": "decisions/20261223-single-production-path.md",
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "落实六项修复，优先彻底移除双轨实现。仅在本机同结构隔离副本沿普通 restore 和 batch 验证盲测、真实新增、跨任务新窗口恢复。生日差异不单独否决身份。回读清理后停报，禁止正式生产、扩批、发布和 Actions。"
     }
   },
   "latest_receipt": "receipts/HIST-20261223-002-v1-002.md"
