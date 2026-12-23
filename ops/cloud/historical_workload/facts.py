@@ -688,16 +688,19 @@ def recover_detail(db,row):
     expected = ' v '.join(item['teams'])+datetime.fromisoformat(day).strftime(', %d %B %Y')
     if detail['headings']!=[expected]:
         return
-    a,b = map(int,item['score'].split('-'))
-    score = item['score'] if a==b else str(max(a,b))+'-'+str(min(a,b))+' to '+item['teams'][int(b>a)]
-    if [nt.normal_score(t) for t in detail['labels'].get('Score',[])]!=[score]:
+    normalized=nt.normal_score(item['score'])
+    a,b=map(int,normalized.split('-'))
+    score=normalized if a==b else str(max(a,b))+'-'+str(min(a,b))+' to '+item['teams'][int(b>a)]
+    text=[nt.normal_score(t) for t in detail['labels'].get('Score',[])]
+    if text!=[score] and not (len(text)==1 and text[0].split(' :: penalties ')[0]==normalized and
+                              ' :: penalties ' in text[0] and text[0].split(' to ')[-1] in item['teams']):
         return
     options = []
     for r in db.execute("""SELECT m.*,h.display_name home,a.display_name away FROM international_matches m
         JOIN football_teams h ON h.team_key=m.home_team_key JOIN football_teams a ON a.team_key=m.away_team_key
         WHERE m.madrid_date IN (?,date(?,'+1 day')) AND h.level='SENIOR' AND a.level='SENIOR' """,(day,day)):
         if (list(map(identity,item['teams']))==[identity(r['home']),identity(r['away'])]
-                and re.sub(r'\s+','',r['score'] or '').replace(':','-')==item['score']):
+                and nt.normal_score(r['score'] or '')==normalized):
             options.append(r)
     bound = {x[0] for x in db.execute("SELECT match_id FROM international_match_provider_ids "
             "WHERE provider='11v11' AND provider_match_id=?",(row['native'],))}

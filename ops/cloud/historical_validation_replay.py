@@ -88,6 +88,6 @@ def run_stage(root,scope):
             links.append(dict(row=dict(row),proofs=proofs,keys=[z for z in actual if z[1]==p and z[3]=='N' and z[4]==mid]))
         result=dict(input=scope['input'],trace=trace,report=report,links=links,observations=rows['observations'],
             fixtures=rows['fixtures'],identities=e.resume(db,'identity-links'),total=sum(z[5] or 0 for z in actual),
-            members=sum(map(len,view.values())),units=len(view),queue=e.resume(db,'queue'))
+            members=sum(map(len,view.values())),units=len(view),queue=e.resume(db,'queue'),actions=e.resume(db,'http').get('actions',{}))
         save(folder/(batch['id']+'-verified.json'),result)
         print(batch['id'],len(links),report['net'],len(actual),result['total'],digest(links))

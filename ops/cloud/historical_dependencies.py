@@ -240,3 +240,28 @@ def build_inputs(folder,context,windows,read_body,*,permit=None):
         safe(folder,folder/(t+'.response')).write_bytes(raw)
     save(folder/'input.json',x)
     return x
+
+
+def load_catalog(catalog,folder,windows,read_blob,*,permit=None):
+    """Transport-only materialization, one GET per verified content blob, no fallback."""
+    cache={}
+    def body(r):
+        token=r['git']
+        if token not in cache:
+            data=read_blob(token)
+            check(hashlib.sha256(data).hexdigest()==r['sha256'],'MATERIAL_HASH')
+            cache[token]=gzip.decompress(data)
+        return cache[token]
+    def source(key):
+        check(key in catalog['objects'],'NOT_LOADED_NOT_VERIFIED')
+        obj=catalog['objects'][key]
+        z=body(obj)
+        return base64.b64decode(json.loads(z)[key],validate=True) if 'member' in obj else z
+    if not windows:
+        return []
+    index=json.loads(body(catalog['context']))
+    check(all(select(index,[w]) for w in windows),'NO_ARCHIVED_WINDOW')
+    schema=json.loads(body(catalog['schema']))
+    build_inputs(folder,index,windows,source,permit=permit)
+    import_project(folder/'base.sqlite',schema)
+    return sorted(cache)

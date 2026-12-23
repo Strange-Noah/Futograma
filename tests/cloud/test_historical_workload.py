@@ -763,17 +763,16 @@ class WindowedWorkload(unittest.TestCase):
         self.assertIsNone(self.d.bind_person(self.d.numbers([]),p))
 
     def test_unknown_and_fill(self):
-        row=dict(match='a',player='x',role='STARTER',team='1',minutes=None)
-        self.assertEqual(self.d.adjudicate(None,row),'ADD')
-        self.assertEqual(self.d.adjudicate(row,dict(row,minutes=45)),'FILL')
-        self.assertEqual(self.d.adjudicate(dict(row,minutes=46),dict(row,minutes=45)),'CONFLICT')
-        self.assertEqual(self.d.adjudicate(None,dict(row,role='LISTED')),'LISTED')
+        from ops.cloud.historical_workload.facts import decision
+        self.assertEqual(decision(None,'1','STARTER',None),'PARTIAL')
+        self.assertEqual(decision(('1','STARTER',None),'1','STARTER',45),'FILL')
+        self.assertEqual(decision(('1','STARTER',46),'1','STARTER',45),'CONFLICT')
 
     def test_invalidate_one(self):
-        p={k:'a' for k in self.d.FIELDS}
-        actual=dict(self.d.actions({'x':p,'y':dict(p,cursor='next')},{'x':p,'y':p}))
-        self.assertEqual(actual['x']['action'],'SKIP')
-        self.assertEqual(actual['y']['changed'],['cursor'])
+        from ops.cloud.historical_dependencies import select
+        d=dict(bodies={'a':'1','b':'2'},directories=[dict(url='t',match_links=[
+            dict(day='2025-01-01',url='a'),dict(day='2025-01-02',url='b')])])
+        self.assertEqual(select(d,[['t','2025-01-01','2025-01-02']]),{'a':'1'})
 
     def test_equivalent_competitions(self):
         a=dict(self.event,day='2025-01-02',competition='FIFA_WORLD_CUP_QUALIFYING:FIFA World Cup South America qualifying')
@@ -791,3 +790,13 @@ class WindowedWorkload(unittest.TestCase):
         from ops.cloud.historical_national import normal_score
         self.assertEqual(normal_score('3 : 2'),'3-2')
         self.assertEqual(normal_score('2 – 2 (4 : 3 pens)'),'2-2 (4-3 pens)')
+
+
+class DetailStages(unittest.TestCase):
+    def test_knockout_and_score(self):
+        from ops.cloud import historical_national as nt
+        from datetime import datetime
+        self.assertEqual(nt.normal_score('2 – 1'),'2-1')
+        for label in ('UEFA Nations League Quarter-final 2nd leg','CONCACAF Gold Cup Final','FIFA World Cup Finals - Round of 32'):
+            self.assertTrue(nt.group_competition(label,datetime(2025,1,1)))
+        self.assertIsNone(nt.group_competition('U21 International Friendly',datetime(2025,1,1)))

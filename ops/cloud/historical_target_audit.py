@@ -6,6 +6,7 @@ def audit(queue, tasks, observations, *, db=None, output=None, views=None):
     from .historical_workload.facts import evidence_index,bound_person
     if db is not None:
         aliases,sides,loads,numbers=evidence_index(db,output,views)
+    physical_ids=(output or {}).get('physical_ids',{})
     links = defaultdict(set)
     seen = defaultdict(list)
     for name, task in tasks.items():
@@ -13,7 +14,7 @@ def audit(queue, tasks, observations, *, db=None, output=None, views=None):
             if mid and status in {'BOUND', 'PARSED'}:
                 links[mid].add(name)
     for row in observations:
-        seen[row.get('match')].append(row)
+        seen[physical_ids.get(row.get('match'),row.get('match'))].append(row)
     results = {}
     for _, _, (kind, key), targets in queue:
         if kind != 'lineup':
@@ -22,7 +23,7 @@ def audit(queue, tasks, observations, *, db=None, output=None, views=None):
         ids = {str(t[1]) for t in targets if t[1] is not None}
         names = sorted(links[key] | ({direct} if direct in tasks else set()))
         proofs = [p for name in names for p in tasks[name].get('parsed', ())]
-        matches = {key}
+        matches = {physical_ids.get(key,key)}
         if key.startswith('fotmob:'):
             matches.update(mid for mid, status, _ in proofs if mid and status in {'BOUND','PARSED'})
         rows = [r for mid in sorted(matches) for r in seen[mid]]
@@ -40,7 +41,7 @@ def audit(queue, tasks, observations, *, db=None, output=None, views=None):
         if db is None:
             continue
         prior=tasks.get(direct,{})
-        physical=aliases.get(key,set()) if key.startswith('fotmob:') else {key}
+        physical=aliases.get(key,set()) if key.startswith('fotmob:') else {physical_ids.get(key,key)}
         actual=next(iter(physical)) if len(physical)==1 else None
         material=list(seen.get(actual,())) if actual else []
         unique={}

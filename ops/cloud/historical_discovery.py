@@ -1,18 +1,8 @@
-"""Windowed discovery and append-only isolated fact ledger shared by both domains."""
-from collections import Counter, defaultdict
-from contextlib import closing
+"""Shared physical comparison and independent identity evidence."""
+from collections import defaultdict
 from datetime import datetime
-import hashlib, json, re, sqlite3
-from .historical_dependencies import check,digest,sha
-
-from .historical_workload.collect import venue_map
-
-FIELDS=('raw','identity','periods','coverage','calendar','parser','cursor','prior')
-def actions(plan,prior,*,force=False):
-    for key,row in sorted(plan.items()):
-        delta=[k for k in FIELDS if row[k]!=prior.get(key,{}).get(k)]
-        yield key,dict(changed=delta,action='HOLD' if row.get('hold') and not row['raw'] else
-            'SKIP' if not delta and not force else 'NOT_LOADED' if not row['raw'] else 'OFFLINE_REPLAY')
+import re
+from squad_pipeline.international_store import digest
 
 
 def physical(a,b):
@@ -42,7 +32,7 @@ def physical(a,b):
         if key in ('FIFA_WORLD_CUP_QUALIFYING:FIFA World Cup South America qualifying',
                    'OFFICIAL_COMPETITION:FIFA_WCQ_CONMEBOL'):
             return 'CONMEBOL_WCQ'
-        if str(key)=='9806' or 'NATIONS_LEAGUE' in str(key):
+        if str(key)=='9806' or 'UEFA_NATIONS_LEAGUE' in str(key):
             return 'UEFA_NATIONS_LEAGUE'
         return key
     return 'ALIAS' if competition(a)==competition(b) else 'INSUFFICIENT'
@@ -82,24 +72,6 @@ def numbers(proofs):
 def bind_person(links,r):
     options=links.get((r['source'],r['number'],r['side']),set())
     return next(iter(options)) if len(options)==1 and r.get('unique') else None
-
-
-def adjudicate(prior,r):
-    if not r.get('match'):
-        return 'MATCH_PENDING'
-    if not r.get('player'):
-        return 'IDENTITY_PENDING'
-    if r['role'] not in ('STARTER','SUBSTITUTE_USED','UNUSED_SUBSTITUTE'):
-        return 'LISTED'
-    if not prior:
-        return 'ADD'
-    if any(prior[k]!=r[k] for k in ('role','team')):
-        return 'CONFLICT'
-    if prior['minutes'] is None and r['minutes'] is not None:
-        return 'FILL'
-    if r['minutes'] is not None and prior['minutes']!=r['minutes']:
-        return 'CONFLICT'
-    return 'DUPLICATE'
 
 
 def biographies(context):

@@ -85,11 +85,14 @@ def verify_snapshot(obj,key,expected):
     return fingerprint
 
 
-def snapshot(store,handoff,work,stream_dir=None):
+def snapshot(store,handoff,work,stream_dir=None,*,selected=None):
     from ops.cloud.historical_static import project
     from .facts import rows
     result,inputs = {},{}
     targets = {k.replace(':','-').replace('/','_')+'.json.gz':k for k in handoff['accepted_snapshots']}
+    if selected is not None:
+        require(set(selected)<=set(targets.values()),'UNKNOWN_SNAPSHOT')
+        targets={k:v for k,v in targets.items() if v in selected}
     for tag in handoff['workstream_checkpoint']['static']['releases']:
         try:
             release = store.api('GET',store.base+'/releases/tags/'+tag)
@@ -437,6 +440,8 @@ def previous_delivery(root,handoff,*,required=None,fetch=None):
         require(re.fullmatch('[a-zA-Z0-9_-]+',key) and d['folder']=='historical-workload-','REPORT_PATH')
         path = root/(d['folder']+key+'.json')
         require(path.resolve().is_relative_to(root.resolve()) and not path.is_symlink(),'REPORT_SCOPE')
+        if not path.exists() and not fetch:
+            raise ValueError('NOT_LOADED_NOT_VERIFIED:'+key)
         if fetch and not path.exists():
             fetch(path.name)
         value = read(path)
@@ -489,6 +494,7 @@ def replay_checkpoint(path):
 
 def apply(candidate,folder,inputs,initial):
     """Single historical workload transaction, including final views and restart check."""
+    from pathlib import Path as FilePath
     from .collect import collect,acquire_histories,venue_map
     from .view import rolling,occurrence_context,physical_keys
     from ..historical_local_state import save
@@ -516,7 +522,7 @@ def apply(candidate,folder,inputs,initial):
         # A directory has its own evidence dependencies, independent of outstanding player obligations.
         deps=dict(calendar=digest(inputs['windows']),raw=digest(inputs['bodies']),
             identity=digest([inputs['anchors'],inputs['profiles'],inputs.get('verified_ids',[])]),management=digest(management),
-            coverage=digest([careers,inputs.get('permit')]),parser='eleven:nominal:3')
+            coverage=digest([careers,inputs.get('permit')]),parser=digest({p.name:sha(p) for p in [*FilePath(__file__).parent.glob('*.py'),FilePath(__file__).parents[1]/'historical_national.py',FilePath(__file__).parents[1]/'historical_discovery.py']}))
         last=resume(db,'material-dependencies')
         changed=sorted(k for k in deps if deps[k]!=last.get(k))
         paths={t:folder/(t+'.response') for t in set(inputs['bodies'].values())|
@@ -534,9 +540,24 @@ def apply(candidate,folder,inputs,initial):
         routing=destinations(db,view,diff,current)
         pending=routing['records']
         after=schedule(view,careers,pending)
-        history['low_frequency']=[]
-        result=settle(history,after,output,dict(careers=careers),base,db,view)
         aliases=physical_keys(occurrence_context(db,frozen)[0])
+        output['physical_ids']=aliases
+        by_event=defaultdict(list)
+        for f in output['fixtures']:
+            if f.get('match'):
+                by_event[aliases.get(f['match'],f['match'])].append([f['url'],'RETAINED',f['status'],f['sha256']])
+        history['tasks']={}
+        for weight,n,(kind,key),targets in live:
+            routes=by_event.get(aliases.get(key,key),[]) if kind in ('minutes','lineup') else []
+            if kind=='calendar':
+                routes=[r for group in by_event.values() for r in group if any(
+                    x['url']==r[0] and key in x.get('teams',[]) for x in output['fixtures'])]
+            history['tasks'][kind+':'+key]=dict(kind=kind,key=key,targets=targets,
+                routes=routes,state='NOT_LOADED_NOT_VERIFIED',weight=weight)
+        history['profile_records']={}
+        history['prior_actions']=policy['tasks']
+        history['low_frequency']=[]
+        result=settle(history,after,output,dict(careers=careers,covered=set(),spells=[]),base,db,view)
         for k,val in [('http',history),('queue',after),('views',view),('parse-v4',cache),
                       ('partial',output),('material-dependencies',deps),('identity-links',links),
                       ('physical-aliases',aliases)]:

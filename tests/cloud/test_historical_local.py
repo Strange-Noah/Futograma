@@ -397,3 +397,25 @@ class SamePath(unittest.TestCase):
         self.assertIn('verify_participation(',inspect.getsource(facts.promote))
         self.assertIn('Journal(',inspect.getsource(cli.execute))
         self.assertIn('engine.apply(',inspect.getsource(cli.execute))
+
+
+class SingleExecutionPath(unittest.TestCase):
+    def test_production_default_denied_same_execute(self):
+        from ops.cloud import historical_local as local
+        args=['batch','--repository',local.DATA,'--branch',local.BRANCH,'--batch','one']
+        for name in ('parent','database','restore','code','workspace'):
+            args+=['--'+name,'test']
+        prod=local.parser().parse_args(args)
+        isolated=local.parser().parse_args(args+['--scope','s','--validation-only'])
+        with self.assertRaises(ValueError):
+            local.authorize(prod)
+        local.authorize(isolated)
+        self.assertEqual((prod.action,prod.count),(isolated.action,isolated.count))
+        self.assertIs(local.main.__globals__['execute'],local.execute)
+        self.assertIs(local.execute.__globals__['engine'].apply,local.engine.apply)
+
+    def test_no_implicit_cold_fallback(self):
+        from ops.cloud.historical_dependencies import load_catalog
+        self.assertEqual(load_catalog({},None,[],self.fail),[])
+        with self.assertRaisesRegex(ValueError,'MATERIAL_HASH'):
+            load_catalog(dict(context=dict(git='g',sha256='bad')),None,[['t','a','b']],lambda t:b'corrupt')

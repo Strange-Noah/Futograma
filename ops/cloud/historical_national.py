@@ -159,6 +159,13 @@ def european_group_day(day):
 
 def group_competition(cup, day):
     """Use the local match date for edition checks on both 11v11 routes."""
+    stage=re.fullmatch(r'(UEFA Nations League|CONCACAF Nations League|CONCACAF Gold Cup|Africa Cup of Nations|UEFA European Championship|FIFA World Cup)(?: [Ff]inals -)? (Round of (?:16|32)|Quarter-final|Semi-final|Final|Play-off|Group [A-L])(?: (?:1st|2nd) leg)?',cup)
+    if stage:
+        return {'UEFA Nations League':CUPS['UNL'],'CONCACAF Nations League':'OFFICIAL_COMPETITION:CONCACAF_NATIONS_LEAGUE',
+                'CONCACAF Gold Cup':'OFFICIAL_COMPETITION:CONCACAF_GOLD_CUP',
+                'Africa Cup of Nations':'OFFICIAL_COMPETITION:AFCON',
+                'UEFA European Championship':'OFFICIAL_COMPETITION:UEFA_EURO',
+                'FIFA World Cup':'OFFICIAL_COMPETITION:FIFA_WORLD_CUP'}[stage[1]]
     if cup == 'International Friendly':
         return 'INTERNATIONAL_FRIENDLY'
     if re.fullmatch(r'FIFA World Cup Europe group [A-L]', cup) and european_group_day(day):
@@ -1571,10 +1578,18 @@ def historical_detail(raw,item,zones):
             exc=ValueError('DETAIL_CUP')
             exc.cup=cup[:160]
             raise exc
-    score=normal_score(rows.get('Score','')).split(' to ')
+    score=normal_score(rows.get('Score',''))
     a,b=map(int,item['score'].split('-'))
-    if a==b:require(score==[item['score']],'DETAIL_DRAW')
-    else:require(score==[str(max(a,b))+'-'+str(min(a,b)),item['teams'][int(b>a)]],'DETAIL_SCORE')
+    shootout=None
+    shoot=re.fullmatch(r'(\d+-\d+) :: penalties (\d+)-(\d+) to (.+)',score)
+    if shoot:
+        require(shoot[4] in item['teams'] and int(shoot[2])>int(shoot[3]),'PENALTY_SCORE')
+        shootout=dict(winner=shoot[4],score=shoot[2]+'-'+shoot[3])
+        require(shoot[1]==item['score'],'DETAIL_SCORE')
+    elif a==b:
+        require(score==item['score'],'DETAIL_DRAW')
+    else:
+        require(score==str(max(a,b))+'-'+str(min(a,b))+' to '+item['teams'][int(b>a)],'DETAIL_SCORE')
     venue=rows['Venue'].split(', ')[-1]
     zone=zones.get(venue)
     if competition=='OFFICIAL_COMPETITION:FIFA_WORLD_CUP' and venue in WORLD_CUP_2026_ZONES:
@@ -1584,12 +1599,16 @@ def historical_detail(raw,item,zones):
     require(zone,'VENUE_ZONE:'+venue)
     text=flatten(raw)
     times=re.findall(r'Kick-off:\s*(\d\d?[.]\d\d[ap]m) local',text)
-    require(len(times)==1 and not re.search(r'extra time|abandoned|postponed|penalty shoot',text,re.I),'DETAIL_CLOCK')
+    require(len(times)==1 and not re.search(r'\b(?:abandoned|postponed)\b',text,re.I),'DETAIL_CLOCK')
+    extra=bool(re.search(r'\bafter extra time\s*[-–]\s*\d+\s*-\s*\d+ at 90 minutes',text,re.I))
+    regulation=bool(re.search(r'extra time not played',text,re.I))
+    require(not (extra and regulation) and (not shootout or extra or regulation),'DETAIL_CLOCK')
+    require(extra or regulation or not re.search(r'(?<!excluding )\bextra time\b|\baet\b',text,re.I),'DETAIL_CLOCK')
     when=datetime.strptime(times[0],'%I.%M%p')
     kick=local_kickoff(day.replace(hour=when.hour,minute=when.minute),zone)
     return dict(native=native[1],provider='11v11',teams=item['teams'],level='SENIOR',day=madrid(kick),
                 kickoff=kick,competition=competition,
-                duration=90,score=item['score'],local_zone=zone)
+                duration=120 if extra else 90,score=item['score'],local_zone=zone,shootout=shootout)
 
 
 def frozen_witness(db,candidates,keys,day):

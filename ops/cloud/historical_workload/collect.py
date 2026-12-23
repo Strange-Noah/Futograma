@@ -510,7 +510,7 @@ def venue_map():
     values = {city:next(iter(z)) for city,z in labels.items() if len(z)==1}
     additional = {
         'America/Guayaquil':['Quito','Guayaquil'],
-        'Europe/Stockholm':['Solna','Gothenburg'],'Europe/Vilnius':['Kaunas'],
+        'Europe/Warsaw':['Wrocław'],'Europe/Stockholm':['Solna','Gothenburg'],'Europe/Vilnius':['Kaunas'],
         'America/Denver':['Salt Lake City'],'America/Bogota':['Bogotá'],
         'Asia/Tbilisi':['Batumi'],'Africa/Dakar':['Diamniadio'],
         'Europe/London':['Glasgow','Wembley Stadium','Emirates Stadium','Villa Park','Cardiff City Stadium'],
