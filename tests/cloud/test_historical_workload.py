@@ -888,3 +888,34 @@ class JoinedIdentity(unittest.TestCase):
     def test_shootout(self):
         from ops.cloud.historical_workload.identity import score_header
         self.assertEqual(score_header('0 (4) Morocco'),(0,4,'Morocco'))
+
+    def test_batch_owns_missing_parent_and_rolls_back(self):
+        from contextlib import closing
+        from ops.cloud.historical_workload.engine import begin_batch
+        pid=-9007199254740997
+        frozen={'unit':{'facts':{'players':[dict(player_id=pid,display_name='Test Player')],
+                                'national_teams':[]}}}
+        careers={str(pid):[dict(pid=pid,native='77',source='a'*64,path='rows/1',
+                               roster_name='Test Player',team='Test',lo='2024-07-01',hi='2025-01-01')]}
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.row_factory=sqlite3.Row
+            db.executescript("""
+                CREATE TABLE players(player_id INTEGER PRIMARY KEY,display_name);
+                CREATE TABLE verified_name_aliases(player_id,source_name);
+                CREATE TABLE verified_identity_links(provider,provider_player_id,player_id);
+                CREATE TABLE football_teams(team_key,display_name,level,team_type);
+                CREATE TABLE football_team_provider_ids(provider,provider_team_id);
+            """)
+            with self.assertRaisesRegex(RuntimeError,'abort batch'),db:
+                names,registry=begin_batch(db,frozen,careers,{},[])
+                self.assertTrue(db.in_transaction)
+                self.assertEqual(registry['created'],[str(pid)])
+                self.assertEqual(names['testplayer'],{pid})
+                raise RuntimeError('abort batch')
+            self.assertIsNone(db.execute('SELECT player_id FROM players').fetchone())
+            for expected in ([str(pid)],[]):
+                with db:
+                    _,registry=begin_batch(db,frozen,careers,{},[])
+                    self.assertTrue(db.in_transaction)
+                    self.assertEqual(registry['created'],expected)
+            self.assertEqual([r[0] for r in db.execute('SELECT player_id FROM players')],[pid])

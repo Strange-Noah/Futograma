@@ -502,6 +502,13 @@ def followups(previous,diff):
     return {domain:dict(facts=[v for k,v in by_key.items() if k[0]==domain]) for domain in ('national','club')}
 
 
+def begin_batch(db,frozen,careers,management,links):
+    """FK parents, facts and checkpoint must commit or roll back together."""
+    from . import identity
+    db.execute('BEGIN IMMEDIATE')
+    return identity.build(db,frozen,careers,management,links)
+
+
 def apply(candidate,folder,inputs,initial,*,fetch=None):
     """Single historical workload transaction, including final views and restart check."""
     from pathlib import Path as FilePath
@@ -548,7 +555,7 @@ def apply(candidate,folder,inputs,initial,*,fetch=None):
         live=list(queue)
         links=acquire_histories(db,paths,folder,inputs,current,prior,previous,[],archive=paths)
         from . import identity as party,facts as facts_api
-        registry,identities=party.build(db,frozen,careers,management,links)
+        registry,identities=begin_batch(db,frozen,careers,management,links)
         old_links=resume(db,'identity-links') or []
         # Carry independent reports across disjoint windows. An explicit withdrawal
         # invalidates the affected number and prevents reuse of its cached proof.
@@ -559,7 +566,6 @@ def apply(candidate,folder,inputs,initial,*,fetch=None):
         cache=resume(db,'parse-v4')
         material=resume(db,'sheet-records')
         zones=venue_map()
-        db.execute('BEGIN IMMEDIATE')
         parsed=[]
         hits=[]
         candidates={}
