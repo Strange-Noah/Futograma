@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-23T22:16:37+08:00",
+  "updated_at": "2026-12-23T22:57:01+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261223-005",
   "next_task": "HIST-20261223-005",
@@ -231,15 +231,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261223-005.md",
       "instruction_commit": "0599ea7f7cf79f42100e283fca3dec6d83857c7f",
-      "status": "CHECKPOINT",
+      "status": "RUNNING",
       "supersedes": "HIST-20261223-004",
-      "latest_receipt": "receipts/HIST-20261223-005-v1-002.md",
+      "latest_receipt": "receipts/HIST-20261223-005-v1-003.md",
       "decision": "decisions/20261223-identity-offline.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "恢复本机同一隔离目录后续办 005，先验证并登记 014ba7b6 或其修复版，再封存首测预测并完成离线对照。禁止重抽样、外部请求与规模化生产。"
+      "next_action": "本机验证最新代码，绑定证明后进行存量离线验证。仅经 GitHub 控制侧持久化，不启动来源请求或规模化生产。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261223-005-v1-002.md"
+  "latest_receipt": "receipts/HIST-20261223-005-v1-003.md"
 }
