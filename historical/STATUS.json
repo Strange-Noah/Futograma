@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-23T03:03:50+08:00",
+  "updated_at": "2026-12-23T17:58:13+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261223-002",
   "next_task": "HIST-20261223-002",
@@ -199,7 +199,7 @@
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "验证完毕已清理并暂停。待独立复核隔离、流量计量、身份与赛事识别。未获新正式授权不得扩批。"
+      "next_action": "独立复核见 decisions/20261223-discovery-checkpoint-review.md。保留 CHECKPOINT 和暂停。普通入口与实验分流，身份取样及赛事准入需修正。等待所有者决策，不自动接续、扩批或发布。"
     }
   },
   "latest_receipt": "receipts/HIST-20261223-002-v1-002.md"
