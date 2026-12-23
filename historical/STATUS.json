@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-23T19:28:16+08:00",
+  "updated_at": "2026-12-23T19:40:34+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261223-003",
   "next_task": "HIST-20261223-003",
@@ -212,7 +212,7 @@
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "等待历史决策 Chat 独立验收。未经新正式授权不得恢复规模化生产或执行第十五批。"
+      "next_action": "独立复核见 decisions/20261223-single-path-review.md。保留 CHECKPOINT。认可归档副本真实写表与有界恢复，未通过联网与归档同路径验收。等待所有者决策，不重领、不生产、不扩批。"
     }
   },
   "latest_receipt": "receipts/HIST-20261223-003-v1-002.md"
