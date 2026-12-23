@@ -75,7 +75,8 @@ class Workload(unittest.TestCase):
             self.assertFalse(independent_numbers(db,[a,b]))
             db.execute("INSERT INTO persistent_source_evidence VALUES(1,'b')")
             self.assertIn(key,independent_numbers(db,[b,a]))
-            for field,value in [('team','other'),('match','game2'),('minutes',61),('role','SUBSTITUTE_USED'),
+            self.assertIn(key,independent_numbers(db,[dict(b,minutes=61),a]))
+            for field,value in [('team','other'),('match','game2'),('role','SUBSTITUTE_USED'),
                                 ('name','Other Name'),('sha256','a'),('outcome','CONFLICT')]:
                 self.assertFalse(independent_numbers(db,[a,dict(b,**{field:value})]))
             self.assertFalse(independent_numbers(db,[a,b,dict(a,player='9')]))
@@ -781,3 +782,12 @@ class WindowedWorkload(unittest.TestCase):
 
     def test_incomplete_unrelated_game(self):
         self.assertEqual(self.d.physical(self.event,dict(self.event,teams=['c','d'],kickoff='')),'DISTINCT')
+
+    def test_unknown_duration_known_exit(self):
+        self.assertEqual(played(True,[['sub-off',{'base':58}]],None),('STARTER',58))
+        self.assertEqual(played(False,[['sub-on',{'base':58}]],None),('SUBSTITUTE_USED',None))
+
+    def test_score_normalization(self):
+        from ops.cloud.historical_national import normal_score
+        self.assertEqual(normal_score('3 : 2'),'3-2')
+        self.assertEqual(normal_score('2 – 2 (4 : 3 pens)'),'2-2 (4-3 pens)')

@@ -221,7 +221,7 @@ class LocalRestoreLayout(unittest.TestCase):
         with patch.object(cli.delivery,'stage',side_effect=stage) as start, \
              patch.object(cli.engine,'snapshot',side_effect=RuntimeError('POST_INSTALL')):
             with self.assertRaisesRegex(RuntimeError,'POST_INSTALL'):
-                cli.execute(self.args,self.store,self.root)
+                cli.disaster_restore(self.args,self.store,self.root)
         self.assertEqual(start.call_count,1)
         self.assertEqual(len(list((self.code/'.cloud/recovered-observed-freezes').glob('*.json'))),2)
         self.assertEqual(next((self.code/'.cloud').glob('fifa-*.response')).read_bytes(),b'abc')
@@ -239,13 +239,13 @@ class LocalRestoreLayout(unittest.TestCase):
         data=self.files.pop(self.two)
         with patch.object(cli.delivery,'stage',side_effect=RuntimeError('STAGE_REACHED')) as start:
             with self.assertRaises(FileNotFoundError):
-                cli.execute(self.args,self.store,self.root)
+                cli.disaster_restore(self.args,self.store,self.root)
             start.assert_not_called()
             self.store.download.assert_not_called()
             self.assertFalse((self.code/'.cloud').exists())
             self.files[self.two]=data
             with self.assertRaisesRegex(RuntimeError,'STAGE_REACHED'):
-                cli.execute(self.args,self.store,self.root)
+                cli.disaster_restore(self.args,self.store,self.root)
         self.assertEqual(self.calls.count(self.one),1)
         self.assertEqual(self.calls.count(self.two),2)
 
@@ -253,7 +253,7 @@ class LocalRestoreLayout(unittest.TestCase):
         self.files[self.cal]['sha256']='b'*64
         with patch.object(cli.delivery,'stage') as start:
             with self.assertRaisesRegex(ValueError,'CALENDAR_FINGERPRINT'):
-                cli.execute(self.args,self.store,self.root)
+                cli.disaster_restore(self.args,self.store,self.root)
             start.assert_not_called()
             self.store.download.assert_not_called()
             self.assertFalse((self.code/'.cloud').exists())
@@ -262,7 +262,7 @@ class LocalRestoreLayout(unittest.TestCase):
         self.files[self.one]['units']['unit']['freeze_sha256']='c'*64
         with patch.object(cli.delivery,'stage') as start:
             with self.assertRaisesRegex(ValueError,'FREEZE_FINGERPRINT'):
-                cli.execute(self.args,self.store,self.root)
+                cli.disaster_restore(self.args,self.store,self.root)
             start.assert_not_called()
             self.store.download.assert_not_called()
 
@@ -376,3 +376,24 @@ class WindowSafety(unittest.TestCase):
         from urllib.request import urlopen
         with boundary('real-sample'),self.assertRaises(PermissionError):
             urlopen('https://example.invalid/players/1')
+
+class SamePath(unittest.TestCase):
+    def test_refuse_production_and_auto(self):
+        from types import SimpleNamespace
+        args=dict(repository=cli.DATA,branch=cli.BRANCH,validation_only=True,scope=Path('scope'),count=1,action='batch',batch='id')
+        cli.authorize(SimpleNamespace(**args))
+        for change in (dict(validation_only=False),dict(action='publish'),dict(count=2),dict(scope=None),dict(branch='main')):
+            with self.assertRaises(ValueError):
+                cli.authorize(SimpleNamespace(**(args|change)))
+
+    def test_no_experimental_dispatch(self):
+        import inspect
+        from ops.cloud.historical_workload import engine,collect,facts,history,view
+        for module in (engine,collect,facts,history,view):
+            source=inspect.getsource(module)
+            self.assertNotIn('@windowed',source)
+            self.assertNotIn('discovery=',source)
+            self.assertNotIn('historical_experiment',source)
+        self.assertIn('verify_participation(',inspect.getsource(facts.promote))
+        self.assertIn('Journal(',inspect.getsource(cli.execute))
+        self.assertIn('engine.apply(',inspect.getsource(cli.execute))

@@ -129,7 +129,7 @@ def verify(store, handoff, root, code, *, stream_delivered=False, observers=None
     executed = subprocess.check_output(['git', '-C', str(code), 'rev-parse', 'HEAD'], text=True).strip()
     if executed != handoff['code_commit']:
         raise ValueError('EXECUTED_CODE_COMMIT_MISMATCH')
-    if isinstance(dependencies,dict) and dependencies.get('purpose')=='HISTORICAL_ISOLATED':
+    if isinstance(dependencies,dict) and dependencies.get('purpose')=='WINDOW':
         if handoff['database_sha256']!=dependencies['database']:
             raise ValueError('CANDIDATE_CHANGED')
         return restore_candidate(store,None,root,None,False,scope=dependencies)

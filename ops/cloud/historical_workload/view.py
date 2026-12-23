@@ -8,9 +8,6 @@ from ops.cloud.historical_batch import unit_window
 from .facts import rows
 
 
-from ops.cloud.historical_dependencies import windowed
-
-
 def plus(day, n):
     return (date.fromisoformat(day[:10])+timedelta(days=n)).isoformat()
 
@@ -48,7 +45,6 @@ def rolling(entries, on):
             for n in (7,14,28)}
 
 
-@windowed
 def person(cid, pid, lo, hi, events, eligibility_rows, observed, facts, possible, links):
     boundaries = {lo,hi}
     for c,start,end,status,ref in events:
@@ -133,7 +129,6 @@ def combine(original, live):
     return sorted(merged.values(),key=lambda x:(x[0],x[1],str(x[2]))),additions,conflicts
 
 
-@windowed
 def occurrence_context(db,frozen):
     from squad_pipeline.canonical_fixture import instant
     from ops.cloud.historical_national import team_labels
@@ -149,7 +144,8 @@ def occurrence_context(db,frozen):
         except (ValueError,TypeError,AttributeError):
             stamp = None
         score = str(r.get('score' if kind=='N' else 'result') or '').replace(' ','').replace(':','-')
-        info[kind,mid] = dict(time=stamp,sides=sides,score=score)
+        info[kind,mid] = dict(time=stamp,sides=sides,score=score,competition=r.get('competition_key'),
+                              day=r.get('madrid_date'),kickoff=r.get('kickoff_utc'))
     def observe(kind,r):
         roles[kind,r['match_id'],str(r.get('club_id',''))][str(r['player_id'])] = r.get('participation_status')
     labels = {r['team_key']:r['display_name'] for r in rows(db,'football_teams')}
@@ -170,7 +166,26 @@ def occurrence_context(db,frozen):
     return info,roles
 
 
-@windowed
+def physical_keys(context):
+    from ops.cloud.historical_discovery import physical
+    from itertools import combinations
+    buckets=defaultdict(list)
+    for (kind,mid),r in context.items():
+        if kind=='N' and r.get('time') and all(r['sides']) and r['score']:
+            buckets[r['time'],tuple(r['sides']),r['score']].append(mid)
+    keys={}
+    for mids in buckets.values():
+        def event(mid):
+            r=context['N',mid]
+            import re
+            youth=re.search(r'\bU[ -]?(\d{2})\b',str(r.get('competition')),re.I)
+            return dict(r,teams=r['sides'],domain='N',level=youth[0] if youth else 'SENIOR')
+        for a,b in combinations(sorted(mids),2):
+            if physical(event(a),event(b))=='ALIAS':
+                keys[b]=keys.get(a,a)
+    return keys
+
+
 def separate_overlaps(facts,frozen,info,roles,club=None):
     """Do not count simultaneous appearances twice. Preserve both claims for audit."""
     groups = defaultdict(list)
@@ -206,7 +221,6 @@ def separate_overlaps(facts,frozen,info,roles,club=None):
     return keep,review
 
 
-@windowed
 def views(db, matrix, registrations, previous, frozen=None, careers=None, *, retained_management=None):
     context,squads = occurrence_context(db,frozen or {})
     names = {r[0]:r[1] for r in db.execute('SELECT player_id,display_name FROM players')}
@@ -297,6 +311,12 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
     for mid,d,h,a in db.execute('SELECT match_id,madrid_date,home_team_key,away_team_key FROM international_matches'):
         for team in (h,a):
             fixtures[team].append([d,mid,team])
+    aliases=physical_keys(context)
+    for t,items in fixtures.items():
+        grouped={}
+        for day,mid,team in items:
+            grouped.setdefault(aliases.get(mid,mid),[day,mid,team])
+        fixtures[t]=list(grouped.values())
     result, totals, dirty = {}, {}, []
     for row in matrix['units']:
         w = unit_window(row)
@@ -319,14 +339,14 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
         for p in sorted(ids):
             k = (cid,p)
             facts,added,conflicts = combine(original[p],[x for x in club[k]+national[p] if x[0] and lo<=x[0]<hi])
-            known = {x[2] for x in facts if x[1]=='N'}
+            known = {aliases.get(x[2],x[2]) for x in facts if x[1]=='N'}
             refs = [x for x in teams[p] if overlaps(x[1],x[2])]
             possible = sorted([x for t in sorted({x[0] for x in refs}) for x in fixtures[t]
-                               if x[0] and lo<=x[0]<hi and x[1] not in known
+                               if x[0] and lo<=x[0]<hi and aliases.get(x[1],x[1]) not in known
                                and any(team==t and a<=x[0] and (not b or x[0]<b) for team,a,b,_ in refs)])
             # Nearby fixtures are exploratory leads, never obligations.
             explore = sorted({tuple(x) for t,a,b,_ in refs for x in fixtures[t]
-                              if x[0] and lo<=x[0]<hi and x[1] not in known and x not in possible
+                              if x[0] and lo<=x[0]<hi and aliases.get(x[1],x[1]) not in known and x not in possible
                               and lo[:4]<=a[:4]<=hi[:4] and plus(a,-12)<=x[0]<=plus(a,12)})
             explore = [list(x) for x in explore]
             obs = [x for x in seen[k] if x[0] and lo<=x[0]<hi]
@@ -394,7 +414,6 @@ def trace_scope(records,dated):
             dependency=digest([p,day,r.get('evidence'),state,active,other,edge]))
 
 
-@windowed
 def destinations(db, view, domains, previous, *, retained=False, dated=None):
     reverse, indexed, ledger = defaultdict(list), defaultdict(list), {}
     def index(groups):

@@ -4,21 +4,10 @@ from contextlib import closing
 from datetime import datetime
 import hashlib, json, re, sqlite3
 from .historical_dependencies import check,digest,sha
-from .historical_workload import facts as f, view, history
+
 from .historical_workload.collect import venue_map
 
 FIELDS=('raw','identity','periods','coverage','calendar','parser','cursor','prior')
-SCHEMA="""
-CREATE TABLE IF NOT EXISTS ledger(k TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS receipts(k TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS observations(k TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS aliases(k TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS evidence(k TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS workload(k TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS windows(k TEXT PRIMARY KEY, value TEXT NOT NULL);
-"""
-
-
 def actions(plan,prior,*,force=False):
     for key,row in sorted(plan.items()):
         delta=[k for k in FIELDS if row[k]!=prior.get(key,{}).get(k)]
@@ -95,41 +84,6 @@ def bind_person(links,r):
     return next(iter(options)) if len(options)==1 and r.get('unique') else None
 
 
-def decode(raw,item,token,labels,domain):
-    data=f.eleven(raw)
-    try:
-        event=f.nt.historical_detail(raw,item,venue_map())
-        event.update(domain=domain,teams=[labels[f.canon(t)] for t in item['teams']])
-        issue=None
-    except (ValueError,KeyError,AssertionError) as exc:
-        event=None
-        issue=str(exc)
-    state=dict(timelines=data['tables'],duration=event and event['duration'])
-    result=[]
-    for side,sections in data['teams'].items():
-        indices,players=f.sheet_side(state,side,sections)
-        for native,entries in indices.items():
-            name,group=entries[0]
-            role,mins,events=players[native]
-            line=next(i for i,(_,names) in enumerate(sections[group],1) if [name,native] in names)
-            result.append(dict(source=item['provider'],url=item['url'],sha256=token,
-                source_match=item['url'].rstrip('/').split('-')[-1],side=side,team=labels.get(f.canon(side)),
-                native=native,number=native.split('-')[-1],name=name,unique=len(entries)==1,
-                role=role,minutes=mins,events=events,closed=state['ledger_verified'][side],
-                locator=[side,group,line],issue=issue))
-    return event,result
-
-
-def put(db,table,k,x):
-    encoded=json.dumps(x,sort_keys=True,ensure_ascii=False)
-    db.execute(f'INSERT INTO {table} VALUES(?,?) ON CONFLICT(k) DO UPDATE SET value=excluded.value '
-               'WHERE value<>excluded.value',(k,encoded))
-
-
-def load(db,table):
-    return {k:json.loads(x) for k,x in db.execute(f'SELECT k,value FROM {table} ORDER BY k')}
-
-
 def adjudicate(prior,r):
     if not r.get('match'):
         return 'MATCH_PENDING'
@@ -148,200 +102,8 @@ def adjudicate(prior,r):
     return 'DUPLICATE'
 
 
-def windows(base,changes):
-    rows=defaultdict(dict)
-    for p,entries in base.items():
-        for day,domain,mid,value,role in entries:
-            rows[p][domain,mid]=[day,domain,mid,value,role]
-    before={p:list(x.values()) for p,x in rows.items()}
-    dates=defaultdict(set)
-    for r in changes:
-        if not r.get('unit'):
-            continue
-        p=r['player']
-        row=[r[k] for k in ('day','domain','match','minutes','role')]
-        rows[p][row[1],row[2]]=row
-        dates[p].update(view.plus(row[0],i) for i in range(28))
-    for p,days in dates.items():
-        for day in sorted(days):
-            yield p+'|'+day,dict(before=view.rolling(before.get(p,[]),day),
-                after=view.rolling(list(rows[p].values()),day))
-
-
-def calculate(path,plan,fetch,force=False):
-    from .historical_workload import engine as e
-    from .historical_workload.collect import collect,acquire_histories
-    from .historical_target_audit import audit
-    with closing(sqlite3.connect(path)) as db,db:
-        db.executescript(SCHEMA)
-        db.execute('BEGIN IMMEDIATE')
-        previous=load(db,'receipts')
-        order=e.recommend(discovery=(plan,previous,force))
-        selected={k:row for k,row in order.items() if row['action']=='OFFLINE_REPLAY'}
-        count=db.total_changes
-        for key in selected:
-            context=fetch(key)
-            check(dependencies(context)==plan[key],'INPUT_PLAN_DRIFT')
-            games=dict(context['games'])
-            existing=load(db,'ledger')
-            for k,row in context['prior'].items():
-                if k not in existing:
-                    put(db,'ledger',k,row)
-            entries=collect(discovery=(context,))
-            proofs=acquire_histories(discovery=(context,))
-            links=f.independent_numbers(discovery=(proofs,))
-            for proof in proofs:
-                put(db,'evidence',digest(proof),proof)
-            observations=f.replay(discovery=(context,entries,games))
-            observations=history.season_index(discovery=(observations,))
-            for r in observations:
-                alias=r['source']+'|'+r['source_match']
-                if r.get('match'):
-                    put(db,'aliases',alias,dict(match=r['match'],event=games[r['match']]))
-                pid=f.bound_person(discovery=(links,r))
-                r['player']=pid
-                k='|'.join([r.get('match') or '',pid or ''])
-                ledger=load(db,'ledger') if pid else {}
-                prior=ledger.get(k)
-                if pid and r.get('match'):
-                    aliases=[v for v in ledger.values() if v['player']==pid and v['match'] in games and
-                             physical(games[r['match']],games[v['match']])=='ALIAS']
-                    if aliases:
-                        prior=aliases[0]
-                        k=prior['match']+'|'+pid
-                        r['match']=prior['match']
-                outcome=f.promote(discovery=(prior,r))
-                if context.get('allow') is not None and pid and pid not in context['allow']:
-                    outcome='OUTSIDE_SCOPE'
-                if pid and r.get('match') and len(aliases)>1:
-                    outcome='CONFLICT'
-                if outcome in ('ADD','FILL'):
-                    r['unit']=view.person(discovery=(context['periods'].get(pid,[]),r['day'],r['team'],r['domain']))
-                    r['operation']=outcome
-                    put(db,'ledger',k,r)
-                    if r['unit']:
-                        put(db,'workload',k,r)
-                r['decision']=outcome
-                put(db,'observations',digest([r['sha256'],r['locator'],r['native']]),r)
-            for k,w in view.views(discovery=(context['base'],load(db,'workload').values())):
-                put(db,'windows',k,w)
-            e.settle(discovery=(db,key,plan[key]))
-        writes=db.total_changes-count
-    with closing(sqlite3.connect('file:'+str(path)+'?mode=ro&immutable=1',uri=True)) as db:
-        out={t:load(db,t) for t in ('aliases','observations','evidence','ledger','workload','windows')}
-        check(db.execute('pragma integrity_check').fetchone()[0]=='ok','LEDGER')
-    return dict(plan=order,writes=writes,digest=digest(out),audit=audit(discovery=(out,)),**out)
-
-
-def dependencies(x):
-    return dict(raw=sorted(x['objects']),parser=x['parser'],calendar=digest(x['calendar']),
-        periods=digest(x['periods']),coverage=digest(x['games']),cursor=x.get('cursor'),
-        identity=digest([x['labels'],x['proofs'],x.get('allow'),x.get('profiles')]),
-        prior=digest([x['base'],x['prior'],x.get('aliases')]))
-
-
-def calendar(x):
-    seen=set()
-    for row in x['calendar']:
-        k=(row['item']['provider'],row['sha256'])
-        if k in seen:
-            continue
-        seen.add(k)
-        yield row
-
-
-def replay(x,entries,games):
-    rows=[]
-    for sheet in entries:
-        item=sheet['item']
-        token=sheet['sha256']
-        raw=x['objects'][token]
-        check(hashlib.sha256(raw).hexdigest()==token,'SOURCE_HASH')
-        event,obs=f.recover_detail(discovery=(raw,item,token,x['labels'],x['domain']))
-        mid=f.scoped_occurrence(discovery=(event,games)) if event else None
-        known={r['match_id'] for r in x.get('aliases',[]) if event and r['provider']==item['provider']
-               and str(r['provider_match_id'])==event['native']}
-        if known and any(k not in games or not mid or physical(games[mid],games[k])!='ALIAS' for k in known):
-            mid=None
-        for r in obs:
-            r.update(match=mid,domain=x['domain'],day=event and event['day'])
-            if event and r['team'] not in event['teams']:
-                r['match']=None
-        rows.extend(obs)
-    return rows
-
-
-def schedule(groups):
-    return {key:dependencies(x) for key,x in groups.items()}
-
-
-def apply(path,plan,fetch,force=False):
-    return calculate(path,plan,fetch,force)
-
-
-def recommend(plan,prior,force):
-    return dict(actions(plan,prior,force=force))
-
-
-def settle(db,key,item):
-    put(db,'receipts',key,item)
-
-
-def collect(x):
-    from .historical_workload.collect import national_rows as rows
-    return rows(discovery=(x,)) if x['domain']=='N' else calendar(x)
-
-
-def season_index(observations):
-    # Discovery precedes any review against an appearance table.
-    return observations
-
-
-def acquire_histories(context):
-    return context['proofs']+biographies(context)
-
-
-def independent_numbers(proofs):
-    return f.reconcile_numbers(discovery=(proofs,))
-
-
-def bound_person(links,row):
-    return f.bind(discovery=(links,row))
-
-
-def scoped_occurrence(event,games):
-    return view.occurrence_context(discovery=(event,games))
-
-
-def views(base,changes):
-    return view.destinations(discovery=(base,changes))
-
-
-def audit(out):
-    from .historical_workload import engine
-    return engine.delta(discovery=(out,))
-
-
-def delta(out):
-    return dict(decisions=dict(Counter(r['decision'] for r in out['observations'].values())),
-        facts=sum('operation' in r for r in out['ledger'].values()),loads=len(out['workload']),
-        minutes=sum(r['minutes'] or 0 for r in out['workload'].values()),
-        unknown=sum(r['minutes'] is None for r in out['workload'].values()))
-
-
-occurrence_context=resolve
-separate_overlaps=physical
-reconcile_numbers=numbers
-bind=bind_person
-person=member
-promote=adjudicate
-destinations=windows
-national_rows=calendar
-recover_detail=decode
-sky_rows=f.unpack_sky
-
-
 def biographies(context):
+    from .historical_workload import facts as f
     import unicodedata
     def normal(name):
         return ''.join(ch for ch in unicodedata.normalize('NFKD',name.casefold()) if ch.isalnum())
@@ -369,9 +131,22 @@ def biographies(context):
             if not any(normal(b['name']) in normal(t) for t in names):
                 continue
             born=re.search(r'(?i)\b(?:born|birth(?: date)?|date of birth|dob)\s*:?\s*(\d{1,2})(?:st|th|nd|rd)?\s+(\w+)\s+(\d{4})',text)
-            if not born or (int(born[1]),born[2][:3].lower(),int(born[3]))!=(
-                    date.day,date.strftime('%b').lower(),date.year):
+            history=text.split('Club history Team')[-1].split('Club stats')[0]
+            matches=set()
+            for row in data['careerHistory']['careerItems']['senior']['teamEntries']:
+                if str(row.get('participantId'))!=a['number'] or not row.get('startDate'):
+                    continue
+                joined=datetime.fromisoformat(row['startDate'][:10]).strftime('%d %b %Y')
+                if normal(row['team']+' '+joined) in normal(history):
+                    matches.add((row['team'],joined))
+            same=bool(born and (int(born[1]),born[2][:3].lower(),int(born[3]))==(
+                    date.day,date.strftime('%b').lower(),date.year))
+            if len(matches)<2 or not a.get('link') or str(a['link']['player_id'])!=a['player']:
+                continue
+            if a['link']['provider_player_id']!=a['number'] or not b['url'].rstrip('/').endswith('-'+b['number']):
                 continue
             out.append(dict(player=a['player'],side=b['side'],source=b['provider'],number=b['number'],
-                method='BIOGRAPHY',proof=[a['sha256'],b['sha256'],dob,a['link']]))
+                method='BIOGRAPHY',basis=sorted(matches),date_conflict=bool(born and not same),
+                birth=[dob,born[0] if born else None],name=b['name'],locator=b['url'],
+                profile=text[text.find('Date of birth'):text.find('Club history Team')][:340],proof=[a['sha256'],b['sha256'],dob,a['link']]))
     return out

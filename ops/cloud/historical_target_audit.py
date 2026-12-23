@@ -2,10 +2,6 @@
 from collections import defaultdict
 
 
-from ops.cloud.historical_dependencies import windowed
-
-
-@windowed
 def audit(queue, tasks, observations, *, db=None, output=None, views=None):
     from .historical_workload.facts import evidence_index,bound_person
     if db is not None:

@@ -29,7 +29,7 @@ from squad_pipeline.international_store import digest
 DATA = 'Strange-Noah/Futograma-data'
 BRANCH = 'codex/historical-cloud-handoff-20261125'
 DEV = 'codex/historical-continuation-20261216'
-from .historical_dependencies import TASK as OWNER
+from . import historical_dependencies as dep
 
 
 def require(ok, reason):
@@ -167,8 +167,9 @@ class Transport(delivery.HistoricalStore):
 
 def prepare(store, base, args, tree, *, scope=None):
     if scope is not None:
-        from .historical_dependencies import local_restore
-        return local_restore(store,base,scope)
+        require(scope['tree']==tree and args.restore==scope['restore'],'BAD_INPUT')
+        return delivery.stage(store,dict(code_commit=args.restore,database_sha256=args.database),
+                              base/'restore-code',base,automatic=True,dependencies=scope)
     def fetch(path):
         return store.inputs(base,args.parent,path)
     h=read(fetch('historical-handoff.json'))
@@ -304,22 +305,10 @@ def compatible(old,new,prior,current,changes):
     return dict(parents=[old['parent'],new['parent']],compatibility=digest(a),proof=entry['proof_sha256'])
 
 
-def execute(args, store, root, lease=None, *, scope=None):
-    if scope is not None:
-        require(args.action=='restore','RESTORE_ONLY')
-        return prepare(store,root,args,scope['tree'],scope=scope)
+def disaster_restore(args,store,root):
+    """Explicit complete archive verification, never accepted by the window CLI."""
     tree=checked_checkout(ROOT,args.code)
-    # Only clean an aborted first restore if this exact session marked ownership
-    # before staging and never reached the engine.
     restoring=safe(root,root/'restoring.json')
-    if restoring.exists():
-        require(read(restoring)==dict(code=args.code,parent=args.parent) and
-                not (root/'progress.json').exists(),'INTERRUPTED_OWNER_MISMATCH')
-        if not (root/'session/setup.json').exists():
-            for path in (root/'session',ROOT/'.cloud'):
-                if safe(root,path).exists():
-                    shutil.rmtree(path)
-        restoring.unlink()
     require(git(ROOT,'branch','--show-current')==DEV,'DEVELOPMENT_BRANCH')
     source=safe(root,root/'restore-code')
     if args.restore==args.code:
@@ -358,138 +347,80 @@ def execute(args, store, root, lease=None, *, scope=None):
         restoring.unlink()
         for p in [*temp.glob('readonly-*.json'),*temp.glob('*.json.gz')]:
             p.unlink()
-    meta=read(setup)
-    if meta['binding']!=binding and getattr(args,'rebind_from',None):
-        old=meta['binding']
-        require(old['parent']==args.rebind_from and args.action=='restore','SESSION_DRIFT')
-        diff=store.api('GET',store.base+'/compare/'+old['parent']+'...'+head)
-        require(diff['ahead_by']==1 and diff['behind_by']==0 and diff['commits'][0]['sha']==head,
-                'REGISTRATION_ANCESTRY')
-        proof=compatible(old,binding,safe(root,root/('inputs-'+old['parent'])),base,
-                         [(r['filename'],r['status']) for r in diff['files']])
-        journal=Journal(root,local_path(read(checkpoint)['candidate']),binding,lambda:store.head()[0])
-        meta=journal.rebind(setup,old,temp/'frozen.json',proof,lease)
-    require(meta['binding']==binding and sha(temp/'frozen.json')==meta['frozen'],'SESSION_DRIFT')
-    frozen=read(temp/'frozen.json')
-    print(json.dumps(dict(baseline=meta['baseline'],restore=meta['stats'])),flush=True)
-    candidate=local_path(read(checkpoint)['candidate'])
-    journal=Journal(root,candidate,binding,lambda:store.head()[0])
+    return read(setup)
+
+
+def execute(args,store,root,lease=None,*,scope=None,trace=None):
+    require(scope and args.action in ('restore','batch') and not lease.closed,'LOCAL_DESTINATION')
+    folder=prepare(store,root,args,scope['tree'],scope=scope)
+    db=folder/'candidate.sqlite'
+    binding=dict(scope=digest(scope),parent=args.parent,database=scope['files']['base.sqlite'])
+    lock=root/'writer.lock'
+    def parent():
+        require(not lease.closed and os.path.samestat(os.fstat(lease.fileno()),lock.stat())
+                and sha(root/'authority.json')==scope['authority'],'LEASE_DRIFT')
+        return read(root/'authority.json')['parent']
+    journal=Journal(folder,db,binding,parent)
     state=journal.recover()
-    matrix=meta['matrix']
-    if state['batches']:
-        matrix=read(root/state['batches'][-1]['result'])['matrix']
-    modules={p.name:sha(p) for p in Path(engine.__file__).parent.glob('*.py')}
-    # Rebuild the per-session archive cache from completed batches after a restart.
-    for item in state['batches']:
-        for row in item.get('archives',[]):
-            file=safe(ROOT,ROOT/row['path'])
-            if file.is_file() and sha(file)==row['sha256']:
-                store.downloaded[row['asset']]=(file,row['sha256'])
-    store.phase='batch'
-    store.measure()
     if args.action=='batch':
-        for offset in range(args.count):
-            token=args.batch+'-'+str(offset+1)
-            if any(b['id']==token for b in state['batches']):
-                continue
-            work=safe(cloud,checkpoint.parent/('local-'+token))
-            start_stats=store.stats.copy()
-            def run(previous):
-                require(not work.exists(),'INTERRUPTED_BATCH_USE_FRESH_ID')
-                work.mkdir()
-                ctx=dict(checked=checked,input=previous['database'],temp=temp,frozen=frozen,
-                         url='local:'+args.code+'/'+token)
-                report,db,files=engine.apply(store,h,work,base,checkpoint,matrix,
-                    lambda stage,**stats:print(stage,flush=True),head,modules,local=ctx)
-                require(db==candidate,'DATABASE_REPLACED')
-                report['added']=[dict(path=str(p.relative_to(ROOT)),sha256=sha(p),size=p.stat().st_size)
-                                 for p in work.rglob('*') if p.is_file() and p.suffix!='.gz']
-                report['archives']=[dict(asset=k,path=str(p.relative_to(ROOT)),sha256=token)
-                                    for k,(p,token) in store.downloaded.items() if p.is_relative_to(work)]
-                report['transfer']=dict(batch=dict(store.stats-start_stats),cumulative=dict(store.stats),
-                                        restore=meta['stats'])
-                report['local_delta']=files['historical-workload-delta.json']
-                (temp/'restart-input.json').unlink(missing_ok=True)
-                store.measure()
-                return report,files
-            state=journal.batch(token,run,matrix)
-            item=state['batches'][-1]
-            print(json.dumps({k:item[k] for k in ('id','counts','dispatch','net')}),flush=True)
-            if item['dispatch']['actions']['pause'] and not any(item['counts'][k] for k in
-                                                            ('matches','appearances','filled')):
-                break
-    if args.action=='publish':
-        require(state['position']>0,'NO_BATCH')
-        checked_checkout(ROOT,args.code)
-        write(matrix_path,matrix)
-        result=publish(store,head,args.code,pointer,candidate,h,matrix,temp,state)
-        if result:
-            save(root/'published.json',dict(head=result[0],database=state['database'],binding=binding))
-            # The store has independently restored the new DB, read each new asset
-            # and checked every Git companion. Remove only this run's owned paths.
-            for path in (base,cloud,temp):
-                shutil.rmtree(safe(root,path))
-            for b in state['batches']:
-                safe(root,root/b['result']).unlink(missing_ok=True)
-    store.measure()
-    return dict(position=state['position'],database=state['database'],stats=store.stats,
-                sampled_peak=store.peak,published=(root/'published.json').exists())
+        if any(i['id']==args.batch for i in state['batches']):
+            print('COMMITTED',args.batch)
+            return
+        access=dep.restricted(folder)
+        def transaction(prior):
+            return engine.apply(db,folder,read(folder/'input.json'),prior['database'])
+        try:
+            state=journal.batch(args.batch,transaction)
+        finally:
+            sys.setprofile(None)
+        save(folder/(args.batch+'-trace.json'),dict(trace=trace,access=sorted(access),denied=5))
+    print(args.action,state['position'],state['database'])
+
+
+def parser():
+    ap=argparse.ArgumentParser(allow_abbrev=False)
+    ap.add_argument('action',choices=['restore','batch','publish'])
+    for k in ('repository','branch','parent','database','restore','code','workspace'):
+        ap.add_argument('--'+k,required=True)
+    ap.add_argument('--scope',type=Path)
+    ap.add_argument('--validation-only',action='store_true')
+    ap.add_argument('--batch')
+    ap.add_argument('--count',type=int,default=1)
+    return ap
+
+
+def authorize(args):
+    require(args.repository==DATA and args.branch==BRANCH and args.validation_only and args.scope
+            and args.count==1 and args.action in ('restore','batch') and
+            bool(args.batch)==(args.action=='batch'),'ISOLATION_REQUIRED')
 
 
 def main():
-    ap=argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('action',choices=['restore','batch','publish'])
-    for name in ('repository','branch','parent','database','restore','code','workspace'):
-        ap.add_argument('--'+name,required=True)
-    ap.add_argument('--validation-only',action='store_true')
-    ap.add_argument('--scope',type=Path)
-    ap.add_argument('--disaster-recovery',action='store_true')
-    ap.add_argument('--batch')
-    ap.add_argument('--rebind-from')
-    ap.add_argument('--count',type=int,default=1)
-    args=ap.parse_args()
-    require(args.repository==DATA and args.branch==BRANCH and not os.getenv('GITHUB_ACTIONS'),
-            'LOCAL_HISTORICAL_ONLY')
-    require(all(re.fullmatch('[0-9a-f]{40}',k) for k in [args.parent,args.restore,args.code])
-            and re.fullmatch('[0-9a-f]{64}',args.database),'VERSION_REQUIRED')
-    require(args.count>=1 and (args.action!='batch' or re.fullmatch('[a-zA-Z0-9_-]{1,64}',args.batch or '')),
-            'BATCH_REQUIRED')
-    root=Path(args.workspace).absolute()
-    require(root==ROOT.parent==root.resolve() and ROOT.name=='code' and
-            root.parent==Path('/Users/strangenoah/Desktop/Futbol') and root.name.startswith('.hist-local-')
-            and safe(root,root/'.owner').read_text().strip()==OWNER,'WORKSPACE_BOUNDARY')
-    os.umask(0o077)
-    temp=safe(root,root/'tmp')
-    temp.mkdir(exist_ok=True)
-    tempfile.tempdir=os.environ['TMPDIR']=str(temp)
+    args=parser().parse_args()
+    authorize(args)
+    root=Path(args.workspace)
+    b=dep.bind(root,args)
     with exclusive(root) as lease:
-        if args.validation_only or args.scope or not args.disaster_recovery:
-            from . import historical_dependencies as dep
-            from .historical_validate import remote,boundary
-            require(args.action=='restore' and args.validation_only and args.scope and not args.disaster_recovery
-                    and not args.rebind_from and not args.batch and args.count==1 and args.restore==dep.RESTORE,
-                    'ISOLATED_RESTORE_ONLY')
-            with dep.meter(root,'restore'),boundary('restore'):
-                scope=dep.verify_scope(root,dep.binding(root,args.parent,args.code,args.database),args.scope)
-                summary=execute(args,remote(root),root,lease,scope=scope)
-                print('RESTORE',summary['mode'],digest(summary))
-            return
-        require(OWNER!='HIST-20261223-002','NO_PRODUCTION_AUTHORITY')
-        require(not (root/'published.json').exists(),'SESSION_DELIVERED')
-        token=subprocess.check_output(['gh','auth','token','--hostname','github.com'],text=True).strip()
-        store=Transport(token,root)
+        scope=dep.verify_scope(root,b,args.scope)
+        trace={}
+        def profile(frame,event,arg):
+            if event!='call':
+                return
+            code=frame.f_code
+            module=frame.f_globals.get('__name__','')
+            if module=='__main__':
+                module='ops.cloud.historical_local'
+            if module.startswith(('ops.cloud.historical','ops.cloud.verify_historical','squad_pipeline.quality_pipeline')) and not code.co_name.startswith('<'):
+                name=module+'.'+code.co_qualname
+                if name not in trace and Path(code.co_filename).is_file():
+                    trace[name]=dict(line=code.co_firstlineno,sha=sha(Path(code.co_filename)),calls=0)
+                if name in trace:
+                    trace[name]['calls']+=1
+        sys.setprofile(profile)
         try:
-            summary=execute(args,store,root,lease)
-            print(json.dumps(summary))
+            execute(args,None,root,lease,scope=scope,trace=trace)
         finally:
-            if (root/'restoring.json').is_file() and not (root/'progress.json').exists():
-                if (read(root/'restoring.json')==dict(code=args.code,parent=args.parent)
-                        and not (root/'session/setup.json').exists()):
-                    for path in (root/'session',ROOT/'.cloud'):
-                        if safe(root,path).exists():
-                            shutil.rmtree(path)
-                    (root/'restoring.json').unlink()
-            save(root/'usage.json',dict(stats=store.stats,sampled_peak=store.peak))
+            sys.setprofile(None)
 
 
 if __name__=='__main__':

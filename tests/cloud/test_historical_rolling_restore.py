@@ -287,3 +287,10 @@ class ScopedLayerValidation(unittest.TestCase):
                 return dict(content='YQ==',sha='old')
         with self.assertRaises(ValueError):
             blob(Corrupt(),'old')
+
+    def test_directory_not_a_static_bundle(self):
+        from ops.cloud.historical_dependencies import select
+        d=dict(directories=[dict(url='team',match_links=[dict(day='2025-02-01',url='a')])],bodies={'a':'token'})
+        self.assertEqual(select(d,[['team','2025-02-01','2025-02-02']]),{'a':'token'})
+        self.assertFalse(select(d,[['other','2025-02-01','2025-02-02']]))
+        self.assertFalse(select(d,[['team','2025-01-01','2025-02-01']]))

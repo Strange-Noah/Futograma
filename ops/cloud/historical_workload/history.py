@@ -9,9 +9,6 @@ from squad_pipeline.identity_sources import next_data
 from squad_pipeline.international_store import digest
 
 
-from ops.cloud.historical_dependencies import windowed
-
-
 def join(games):
     by_match=defaultdict(list)
     for row in games:
@@ -191,7 +188,6 @@ def merge(careers, reports):
     return careers
 
 
-@windowed
 def season_index(db,observations,fixtures,paths,players=None):
     """Rebuild independent personal timelines from already verified season directories.
 
@@ -206,7 +202,7 @@ def season_index(db,observations,fixtures,paths,players=None):
     for pos,r in enumerate(observations):
         pid,token,mid=r.get('player'),r.get('sha256'),r.get('match')
         if (not pid or (players is not None and pid not in players) or r.get('source')!='11v11'
-                or r.get('outcome') not in ('ADD','FILL','EXISTING') or token not in paths
+                or token not in paths
                 or r.get('role') not in ('STARTER','SUBSTITUTE_USED')):
             continue
         panel=sheets.get((mid,token))

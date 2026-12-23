@@ -11,9 +11,6 @@ from squad_pipeline.live_parse import canon
 from squad_pipeline.source_interface import EvidenceStore, SourceRequest
 
 
-from ops.cloud.historical_dependencies import windowed
-
-
 def catalogue_tasks(db,matrix,queue):
     from ops.cloud import historical_catalogue as cat
     sources = cat.index([ROOT/'.cloud'])
@@ -104,10 +101,12 @@ def exhausted(record,dependency,route=None):
             or (record.get('status')=='UNAVAILABLE' and record.get('reason') in ('HTTP_404','HTTP_410')))
 
 
-@windowed
 def collect(db, base, history, refs, stock, work, prior, queue, careers, previous, matrix=None):
     from ops.cloud import historical_national as national
     from squad_pipeline.international_store import digest
+    if 'transport' in prior and prior['transport']=='ARCHIVE_ONLY':
+        from ops.cloud.historical_material_index import select_material
+        return select_material(base,refs,stock,queue,prior)
     saved = dict(history.get('refs',{}))
     refs.update(saved)
     service = HistoricalService(EvidenceStore(work/'workload-sources'),'historical-workload',
@@ -526,19 +525,23 @@ def venue_map():
         'Europe/Vienna':['Linz','Salzburg'],'Europe/Budapest':['Debrecen','Zalaegerszeg'],'Europe/Istanbul':['Konya'],
         'Europe/Sarajevo':['Zenica'],'Europe/Malta':["Ta'Qali"],'Europe/Chisinau':['Chișinău'],
         'Asia/Seoul':['Goyang','Suwon'],'Asia/Baghdad':['Basra'],'Asia/Almaty':['Astana'],
-        'America/New_York':['Charlotte NC','Tampa FL','Orlando FL','Foxborough MA','Philadelphia PA','Miami Gardens FL'],
+        'America/New_York':['Landover','East Rutherford NJ','Charlotte NC','Tampa FL','Orlando FL','Foxborough MA','Philadelphia PA','Miami Gardens FL'],
         'America/Chicago':['Houston TX'],'America/Sao_Paulo':['São Paulo','Brasilia'],
         'America/Argentina/Buenos_Aires':['Buenos Aires'],'America/Caracas':['Maturín'],'Africa/Casablanca':['Berkane','Fès'],'Atlantic/Reykjavik':['Reykjavík']}
     for zone,cities in additional.items():
         if zone in available:
             values.update({city:zone for city in cities})
-    for name in ('Cordoba','Santa Cruz','Santiago','Freiburg','Landover'):
+    for name in ('Cordoba','Santa Cruz','Santiago','Freiburg'):
         values.pop(name,None)
     return values
 
 
-@windowed
 def acquire_histories(db,store,work,source,previous,prior,history,covered,supplemental=None,archive=None):
+    if prior.get('transport')=='ARCHIVE_ONLY':
+        from ops.cloud.historical_discovery import biographies
+        from .facts import cross_source
+        return cross_source(source['anchors'])+biographies(dict(profiles=source['profiles'],
+            objects={p['sha256']:archive[p['sha256']].read_bytes() for p in source['profiles']}))
     """Resolve unknown dates from stored native IDs and signed profile captures."""
     from ops.cloud.historical_membership import registered_profiles
     from ops.cloud.historical_batch import write
@@ -642,7 +645,6 @@ def acquire_histories(db,store,work,source,previous,prior,history,covered,supple
     counters.update(calls=service.client.calls,found=len(found),remaining=len(tasks.keys()-records.keys()))
     return counters
 
-@windowed
 def national_rows(raw,native,pid,record,pages=()):
     from .history import join
     from squad_pipeline.identity_sources import next_data

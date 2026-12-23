@@ -9,15 +9,7 @@ from squad_pipeline.cloud.quality import sha,unpack,inspect
 from squad_pipeline.international_store import digest
 from .historical_local_state import safe,save,read,assert_parent
 
-TASK='HIST-20261223-002'
-BASE='2338cdfdeef9657d245804b6dcd8b9c492a42cca'
-DATABASE='6bda6c8a5d3d8d68f85c2271238ec9a4dbbb30971985cdbfca3b0a312c6a41c4'
-RESTORE='863e5a5ad4c935aa274ecf3960129884498ea61a'
-CONTROL={"HANDOFF_READY":"a14a3de01081cbac301eaa02adb0ca25257d896d","HISTORICAL_UNIT_MATRIX.json":"29313b2a724fa6bf1270d192a7be09c3229d51b4","current.json":"1752d3130f1bb33b31c3b0306e21e7fa727a9c55","historical-batch-request.json":"a1a138ee0c03d39c3980992539152e190c5f0daf","historical-handoff.json":"ee2535cca61319cd9ebaa1b0a62be237beb06486"}
-REPORT='reports/historical/20261223/HIST-20261223-002/'
-PREVIOUS='reports/historical/20261223/HIST-20261223-001/'
-MODES=('preflight','baseline-check','blind-prepare','blind-run','blind-score','real-sample','real-delta',
-       'repeat-check','cold-check','summary')
+MODES=('preflight','verify-output','restore','batch','real-sample','history-sample','replay','blind-prepare','blind-run','real-delta','repeat-check')
 
 
 def check(test,reason):
@@ -67,40 +59,10 @@ def meter(root,mode):
             kib=int(subprocess.check_output(['du','-sk',str(root)]).split()[0])))
 
 
-def binding(root,parent,code,database):
-    from .historical_local import checked_checkout,git
-    check((root/'.owner').read_text().strip()==TASK and root==ROOT.parent and
-          root.name.startswith('.hist-local-20261223-002-') and database==DATABASE and
-          all(re.fullmatch('[0-9a-f]{40}',x) for x in (parent,code)) and
-          not git(ROOT,'status','--porcelain'),'SCOPE_OR_CODE')
-    return dict(task=TASK,parent=parent,code=code,tree=checked_checkout(ROOT,code),
-                database=database,restore=RESTORE,controls=CONTROL)
-
-
 def read_tree(store,head):
     row=store.api('GET',store.base+'/git/trees/'+head)
     check(not row['truncated'],'TREE_INCOMPLETE')
     return {x['path']:x['sha'] for x in row['tree']}
-
-
-def ensure_parent(store,parent):
-    from .historical_local import BRANCH
-    ref=store.api('GET',store.base+'/git/ref/heads/'+BRANCH)
-    assert_parent(parent,ref['object']['sha'])
-    tree=read_tree(store,parent)
-    check(all(tree[k]==v for k,v in CONTROL.items()),'BUSINESS_POINTER_DRIFT')
-    current=parent
-    changes=[]
-    while current!=BASE:
-        commit=store.api('GET',store.base+'/git/commits/'+current)
-        check(len(commit['parents'])==1 and len(changes)<24,'PARENT_ANCESTRY')
-        current=commit['parents'][0]['sha']
-        earlier=read_tree(store,current)
-        diff=sorted(k for k in tree.keys()|earlier.keys() if tree.get(k)!=earlier.get(k))
-        check(set(diff)<={'reports','historical-software.json'},'BUSINESS_TREE_DRIFT')
-        changes.append([current,diff])
-        tree=earlier
-    return changes
 
 
 def blob(store,token,expected=None):
@@ -111,151 +73,168 @@ def blob(store,token,expected=None):
     return data
 
 
-def preflight(store,root,b):
-    changes=ensure_parent(store,b['parent'])
-    mode='bootstrap' if b['parent']==BASE else 'indexed'
-    if (root/'first/scope.json').is_file() and (root/'baseline.sqlite').is_file():
-        original=read(root/'first/scope.json')
-        check(original['scope']['parent']==BASE and original['signature']==digest(original['scope'])
-              and sha(root/'baseline.sqlite')==DATABASE,'BOOTSTRAP_DRIFT')
-        mode='bootstrap'
-    if mode=='indexed':
-        # A registered index is mandatory for all subsequent tasks.
-        graph=store.pinned(b['parent'],REPORT+'dependencies.json')
-        check(graph['database']==DATABASE and graph['controls']==CONTROL and
-              graph['schema']==1 and graph['objects'] and graph['restore']==RESTORE,'INDEX_INCOMPATIBLE')
-        save(root/'graph.json',graph)
-    scope=dict(b,mode=mode,changes=changes,graph=sha(root/'graph.json') if mode=='indexed' else None,
-               windows=['2024-07-01','2026-07-01'],purpose='HISTORICAL_ISOLATED')
-    save(root/'scope.json',dict(scope=scope,signature=digest(scope)))
-    return scope
-
-
 def verify_scope(root,b,path):
     check(path==safe(root,root/'scope.json'),'SCOPE_PATH')
     row=read(path)
     s=row['scope']
-    check(row['signature']==digest(s) and all(s[k]==v for k,v in b.items()) and
-          s['mode']==('bootstrap' if b['parent']==BASE or (root/'first/scope.json').is_file() else 'indexed') and
-          s['windows']==['2024-07-01','2026-07-01'] and s['purpose']=='HISTORICAL_ISOLATED','SCOPE_DRIFT')
-    if s['mode']=='indexed':
-        check(sha(root/'graph.json')==s['graph'],'INDEX_CHANGED')
+    check(row['signature']==digest(s) and all(s.get(k)==v for k,v in b.items()),'BINDING')
+    check(s['purpose']=='WINDOW' and s['case']==read(root/'request.json')['name'] and
+          s['request']==sha(root/'request.json'),'REQUEST_CHANGED')
     return s
 
 
-def bootstrap(store,root,scope):
-    from .historical_transfer import fetch
-    from .historical_local import BRANCH
-    h=store.pinned(BASE,'historical-handoff.json')
-    check(h['database_sha256']==scope['database'] and h['data_ref']==BRANCH and h['code_commit']==RESTORE,'BASE')
-    store.bind_assets(BASE,[h['manifest_asset'],h['database_asset'],*h['evidence_assets']])
-    for key in ('current.json','HANDOFF_READY',h['matrix_file']['path']):
-        store.pinned(BASE,key)
-    check(sha(root/'inputs'/BASE/h['matrix_file']['path'])==h['matrix_file']['sha256'],'MATRIX')
-    manifest=read(fetch(store,h['manifest_asset'],BASE))
-    check(manifest['candidate_sha256']==DATABASE,'CANDIDATE_MANIFEST')
-    packed=fetch(store,h['database_asset'],BASE)
-    dest=safe(root,root/'baseline.sqlite')
-    if not dest.exists():
-        unpack(packed,dest)
-    check(sha(dest)==DATABASE,'CANDIDATE_CHANGED')
-    inspect(dest,read(root/'inputs'/BASE/'current.json')['current']['database'])
-    return h,manifest
+def bind(root,args):
+    from .historical_local import git,checked_checkout,DEV
+    identity=(root/'.owner').read_text().strip()
+    check(root==ROOT.parent==root.resolve() and root.parent==Path('/Users/strangenoah/Desktop/Futbol')
+          and re.fullmatch('HIST-[0-9]{8}-[0-9]{3}',identity)
+          and root.name.startswith('.hist-local-'+identity[5:]+'-') and not os.getenv('GITHUB_ACTIONS')
+          and git(ROOT,'branch','--show-current')==DEV and not git(ROOT,'status','--porcelain'),'ROOT_OR_TREE')
+    return dict(task=identity,code=args.code,tree=checked_checkout(ROOT,args.code),parent=args.parent,database=args.database)
 
 
-def local_restore(store,root,scope):
-    from .historical_delivery import stage
-    from .historical_local import checked_checkout
-    checked_checkout(root/'restore-code',scope['restore'])
-    if scope['mode']=='bootstrap':
-        h,manifest=bootstrap(store,root,scope)
-        context=stage(store,h,root/'restore-code',root,automatic=True,dependencies=scope)
-    else:
-        context=stage(store,dict(code_commit=RESTORE,database_sha256=scope['database']),root/'restore-code',
-                      root,automatic=True,dependencies=scope)
-    save(root/'context.json',dict(scope=digest(scope),context=context))
-    return context
+def preflight(root,args):
+    b=bind(root,args)
+    r=read(root/'request.json')
+    check(re.fullmatch('[a-zA-Z0-9_-]{1,40}',args.case) and args.case==r['name'] and
+          all(r[k]==v for k,v in b.items()) and r['permission']=='LOCAL_COPY_ONLY','INPUT_BINDING')
+    checked=read(root/'authority.json')
+    check(checked['parent']==b['parent'] and checked['database']==b['database'] and
+          checked['task']==b['task'] and checked['restore']==r['restore'] and
+          checked['controls']==r['controls'] and checked['locked'] is False,'STALE_AUTHORITY')
+    scope=dict(b,purpose='WINDOW',case=args.case,request=sha(root/'request.json'),restore=r['restore'],
+               authority=sha(root/'authority.json'),input=r['input'],files=r['files'])
+    save(root/'scope.json',dict(scope=scope,signature=digest(scope)))
+    return scope
+
+
+def hydrate(root,scope):
+    folder=safe(root,root/'jobs'/scope['case'])
+    for name,token in scope['files'].items():
+        check(re.fullmatch(r'(?:input.json|base.sqlite|[0-9a-f]{64}\.response)',name)
+              and sha(safe(folder,folder/name))==token,'INPUT_DIGEST')
+    check(scope['files']['input.json']==scope['input'],'INPUT_SIGNATURE')
+    return folder
 
 
 def materialize(store,root,scope):
-    if scope['mode']=='indexed':
-        graph=read(root/'graph.json')
-        return dict(mode='INDEXED',database=DATABASE,frozen=graph['frozen'],references=graph['references'],
-                    state='NOT_LOADED_NOT_VERIFIED',requested=[])
-    return build_inputs(store,root,scope)
+    from .historical_local_state import clone_closed
+    folder=hydrate(root,scope)
+    target=safe(folder,folder/'candidate.sqlite')
+    if not target.exists():
+        clone_closed(folder/'base.sqlite',target)
+    check(target.stat().st_nlink==1 and not target.samefile(folder/'base.sqlite'),'WRITABLE_ALIAS')
+    return folder
 
 
-def build_inputs(store,root,scope):
-    from .historical_workload import engine
-    from .historical_layers import restore_selected
-    from .historical_transfer import fetch
-    h=read(root/'inputs'/BASE/'historical-handoff.json')
-    manifest=read(root/'asset-cache'/str(h['manifest_asset']['id']))
-    inputs={}
-    for file in ('calendar-history','identity-review','action-plan'):
-        inputs[file]=store.pinned(BASE,PREVIOUS+file+'.json')
-    d=store.pinned(BASE,'historical-workload-spells.json')
-    check(digest(d)==h['latest_delivery']['files']['spells'],'SPELLS')
-    targets={r['sha256'] for x in inputs['identity-review'].values() for r in x['identity']
-             if r['provider']=='11v11' and r.get('side')=='Brazil' and r.get('minutes')}
-    pool={z['sha256'] for x in inputs['calendar-history']['players'].values() for r in x['rows']
-          for z in r['witnesses']}
-    with closing(sqlite3.connect((root/'baseline.sqlite').as_uri()+'?mode=ro&immutable=1',uri=True)) as db:
-        db.row_factory=sqlite3.Row
-        partial=engine.resume(db,'partial')
-        directory={f['directory'] for f in partial['fixtures'] if f.get('sha256') in pool}
-        chosen={f['sha256'] for f in partial['fixtures'] if f.get('sha256') and
-            (f.get('directory') in directory or f['sha256'] in targets)}
-        # The neighbouring non-Brazil fixtures are included before any scoring.
-        check(len(targets)==3 and len(pool)>=35,'REGISTERED_INPUTS')
-    wanted={x['path'] for x in manifest['files'] if x['sha256'] in chosen}
-    selected=restore_selected(store,root/'restore',manifest,h['evidence_assets'],wanted)
-    release={}
-    for key,rec in h['latest_delivery']['snapshot_check'].items():
-        tag=rec['tag']
-        if tag not in release:
-            release[tag]=store.api('GET',store.base+'/releases/tags/'+tag)['assets']
-        asset,=[a for a in release[tag] if a['name']==rec['asset']]
-        check(asset['digest']=='sha256:'+rec['sha256'],'FROZEN_DIGEST')
-        packed=fetch(store,dict(id=asset['id'],sha256=rec['sha256'],size=asset['size']),BASE)
-        obj=json.loads(gzip.decompress(packed.read_bytes()))
-        check(engine.verify_snapshot(obj,key,rec['database'])==rec['freeze'],'FREEZE')
-        dest=safe(root,root/'static'/rec['asset'])
-        dest.parent.mkdir(exist_ok=True)
-        if not dest.exists():
-            os.link(packed,dest)
-        check(sha(dest)==rec['sha256'],'STATIC')
-    return dict(mode='BOOTSTRAP',database=DATABASE,selection=selected,static=len(h['accepted_snapshots']),
-                archived=len(pool),target_sheets=len(targets),transport=dict(store.stats))
+def restricted(folder):
+    """Isolated Python process, no network, subprocess or SQLite outside its working set."""
+    import sys
+    access=set()
+    def guard(event,args):
+        if event.startswith(('socket.','os.fork','os.exec','os.spawn','os.system','subprocess.','ctypes.dlopen',
+                             'sqlite3.load_extension')):
+            raise PermissionError(event)
+        if event in ('open','sqlite3.connect','os.listdir','os.scandir') and args and isinstance(args[0],(bytes,str,Path)):
+            value=os.fsdecode(args[0])
+            if value==':memory:':
+                return
+            p=Path(value.removeprefix('file:').split('?')[0]).resolve()
+            if p.is_relative_to(folder):
+                access.add((event,p.name))
+                return
+            if (p==ROOT.parent/'authority.json' or p.is_relative_to(ROOT) or
+                p.is_relative_to(Path(sys.base_prefix)) or '/zoneinfo/' in str(p) or 'zoneinfo'==p.name):
+                if event=='open' and args[1] and args[1]!='r':
+                    raise PermissionError('READ_ONLY')
+                return
+            raise PermissionError('OUT_OF_WINDOW')
+    sys.addaudithook(guard)
+    import socket
+    for fn in (lambda:open(ROOT.parent/'baseline.sqlite'),lambda:open(ROOT.parent/'answers.json'),
+               lambda:os.listdir(ROOT.parent/'inputs'),lambda:sqlite3.connect('../candidate.sqlite'),socket.socket):
+        try:
+            fn()
+        except PermissionError:
+            continue
+        raise ValueError('LEAK')
+    return access
+
+def project(db):
+    """Only columns read by ordinary workload views and their foreign-key closure."""
+    schema=[tuple(r) for r in db.execute("select type,sql from sqlite_master where sql is not null and name not like 'sqlite_%' order by rowid")]
+    data={}
+    relevant=set("""clubs players football_teams national_affiliation_events international_matches
+      international_appearances verified_identity_links international_match_provider_ids football_team_provider_ids
+      international_schema_migrations validation_roster_membership player_affiliations roster_verification_dossiers
+      matches player_match_minutes squad_observations club_management_events player_eligibility""".split())
+    keep={'matches':'match_id home_id away_id kickoff local_date result',
+          'player_match_minutes':'club_id match_id player_id minutes participation_status played',
+          'squad_observations':'club_id match_id player_id role',
+          'verified_identity_links':'provider provider_player_id player_id verified_at',
+          'club_management_events':'event_id club_id player_id status effective_from end_exclusive observed_on verification_status date_precision',
+          'player_affiliations':'player_id club_id start_date end_date effective_from verified_as_of',
+          'validation_roster_membership':'player_id club_id start_date end_date observed_at first_seen',
+          'roster_verification_dossiers':'player_id club_id start_date end_date verified_as_of first_seen'}
+    evidence=set()
+    for name in sorted(relevant):
+        fields=[r[1] for r in db.execute('pragma table_info('+name+')')]
+        if not fields:
+            continue
+        names=[k for k in fields if name not in keep or k in keep[name].split()]
+        rows=[]
+        for row in db.execute('select '+','.join(names)+' from '+name):
+            r=dict(row)
+            if 'metadata_json' in r:
+                r['metadata_json']=json.dumps({'unloaded_sha256':digest(r['metadata_json'])})
+            if r.get('evidence_id'):
+                evidence.add(r['evidence_id'])
+            rows.append(list(r.values()))
+        data[name]=[names,rows]
+    fields=[r[1] for r in db.execute('pragma table_info(persistent_source_evidence)')]
+    ev=[]
+    for item in db.execute('select * from persistent_source_evidence'):
+        if item['evidence_id'] in evidence:
+            record=dict(item)
+            record['payload_json']=json.dumps({'unloaded_sha256':digest(item['payload_json'])})
+            ev.append(list(record.values()))
+    data['persistent_source_evidence']=[fields,ev]
+    return dict(schema=schema,tables=data)
 
 
-def windowed(fn):
-    """Window jobs use a verified projection. Full transactions keep the complete DB ABI."""
-    from functools import wraps
-    @wraps(fn)
-    def dispatch(*args,discovery=None,**kw):
-        if discovery is None:
-            return fn(*args,**kw)
-        check(not args and not kw,'MIXED_WORKLOAD')
-        from . import historical_discovery
-        return getattr(historical_discovery,fn.__name__)(*discovery)
-    return dispatch
+def import_project(path,projection):
+    check(not path.exists(),'FRESH_COPY')
+    with closing(sqlite3.connect(path)) as db,db:
+        for kind,sql in projection['schema']:
+            if kind=='table':
+                db.execute(sql)
+        for table,(fields,rows) in projection['tables'].items():
+            check(all(re.fullmatch('[a-zA-Z0-9_]+',n) for n in [table,*fields]),'TABLE_SCOPE')
+            db.executemany('insert into '+table+'('+','.join(fields)+') values ('+','.join('?' for _ in fields)+')',rows)
+        for kind,sql in projection['schema']:
+            if kind!='table':
+                db.execute(sql)
+        check(not db.execute('pragma foreign_key_check').fetchone(),'CLOSURE')
 
-def hydrate(store,root,graph,key):
-    from .historical_material_index import materialize_window
-    folder=safe(root,root/'objects')
-    folder.mkdir(exist_ok=True)
-    def obtain(token):
-        check(re.fullmatch('[0-9a-f]{64}',token) and token in graph['objects'],'UNINDEXED')
-        spec=graph['objects'][token]
-        dest=safe(root,folder/(token+'.gz'))
-        if not dest.is_file():
-            data=blob(store,spec['git'],spec['sha256'])
-            tmp=safe(root,dest.with_suffix('.part'))
-            tmp.write_bytes(data)
-            tmp.replace(dest)
-        check(sha(dest)==spec['sha256'] and dest.stat().st_size==spec['size'],'CORRUPT_SHARD')
-        raw=gzip.decompress(dest.read_bytes())
-        check(hashlib.sha256(raw).hexdigest()==token,'RAW_DIGEST')
-        return raw
-    return materialize_window(graph,key,obtain,folder)
+
+def select(directory,windows):
+    return {item['url']:directory['bodies'][item['url']] for d in directory['directories']
+            for item in d['match_links'] if item['url'] in directory['bodies'] and
+            any(team==d['url'] and a<=item['day']<b for team,a,b in windows)}
+
+
+def build_inputs(folder,context,windows,read_body,*,permit=None):
+    selected=select(context,windows)
+    x={k:v for k,v in context.items() if k not in ('bodies','directories','profiles')}
+    x.update(bodies=selected,windows=windows,permit=permit,transport='ARCHIVE_ONLY',
+        directories=[dict(url=d['url'],match_links=[item for item in d['match_links'] if item['url'] in selected])
+            for d in context['directories'] if any(t==d['url'] for t,a,b in windows)])
+    sides={t for d in x['directories'] for r in d['match_links'] for t in r['teams']}
+    x['profiles']=[p for p in context.get('profiles',[]) if p.get('side') in sides]
+    for t in sorted(set(selected.values())|{p['sha256'] for p in x['profiles']}):
+        check(re.fullmatch('[a-f0-9]{64}',t),'INVALID_TOKEN')
+        raw=read_body(t)
+        check(hashlib.sha256(raw).hexdigest()==t,'RAW_BODY')
+        safe(folder,folder/(t+'.response')).write_bytes(raw)
+    save(folder/'input.json',x)
+    return x

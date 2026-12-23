@@ -15,9 +15,6 @@ from .facts import replay, require
 from .view import views, plus, destinations
 
 
-from ops.cloud.historical_dependencies import windowed
-
-
 def read(path):
     return json.loads(path.read_bytes())
 
@@ -255,7 +252,6 @@ def club_formal(db):
                 'participation_status,minutes FROM player_match_minutes')})
 
 
-@windowed
 def delta(before, after):
     m,a = before
     n,b = after
@@ -284,7 +280,6 @@ def resume(db,name):
     return {}
 
 
-@windowed
 def schedule(views, careers=None, records=(),reviews=None):
     tasks = defaultdict(list)
     for key,group in views.items():
@@ -345,7 +340,6 @@ def schedule(views, careers=None, records=(),reviews=None):
     return main
 
 
-@windowed
 def settle(history,queue,output,dated,base,db=None,views=None):
     pending = {kind+':'+key:requests for _,_,(kind,key),requests in queue}
     legacy = {x[1][2] for _,x in base['missing'] if x[0] in ('CALLUP_OR_COMPLETE_SHEET','POSITIVE_PARTICIPATION_MINUTES')}
@@ -484,8 +478,8 @@ def replay_checkpoint(path):
     with closing(sqlite3.connect(Path(args['candidate']).as_uri()+'?mode=ro',uri=True)) as db:
         db.row_factory = sqlite3.Row
         prev = resume(db,'views')
-        cold,totals,_ = views(db,args['matrix'],args['registrations'],{},args['snapshots'],args['careers'])
-        warm,again,changed = views(db,args['matrix'],args['registrations'],prev,args['snapshots'],args['careers'])
+        cold,totals,_ = views(db,args['matrix'],args['registrations'],{},args['snapshots'],args['careers'],retained_management=args.get('management'))
+        warm,again,changed = views(db,args['matrix'],args['registrations'],prev,args['snapshots'],args['careers'],retained_management=args.get('management'))
         require(not changed and digest(cold)==digest(warm)==digest(prev) and totals==again,'REOPEN_VIEW')
         require(digest(schedule(cold,args['careers'],args['records']))==digest(resume(db,'queue')),'REOPEN_QUEUE')
         require(digest(resume(db,'parse-v4'))==args['cache'] and
@@ -493,170 +487,83 @@ def replay_checkpoint(path):
         compare_frozen(args['snapshots'],cold)
 
 
-@windowed
-def apply(store,handoff,work,root,checkpoint,matrix,receipt,parent,modules,*,local=None):
-    run = (local['url'] if local else
-           'https://github.com/Strange-Noah/Futograma-data/actions/runs/'+os.environ['GITHUB_RUN_ID'])
-    checked = local['checked'] if local else previous_delivery(root,handoff)
-    candidate = local_path(read(checkpoint)['candidate'])
-    initial = local['input'] if local else handoff['database_sha256']
-    require(sha(candidate)==initial and all(candidate.resolve()!=(ROOT/x['database']).resolve()
-            for x in handoff['accepted_snapshots'].values()),'ISOLATED_INPUT')
-    track = handoff['workstream_checkpoint']
-    prior = track['autonomous']
-    spec = read(root/'historical-replay-inputs.json')
-    archive = stock.index(ROOT/'.cloud')
-    bundles = packs.references(root,track,spec,handoff['database_sha256'])
-    hints = packs.unpack(root,bundles,work,archive)
-    sources = read(root/'historical-reviewed-reports.json') if (root/'historical-reviewed-reports.json').exists() else {}
-    zones = sources.get('national',{}).get('venue_zones',{})
-    refs = dict(prior.get('reviewed_sources',{}))
-    refs.update(handoff['latest_delivery'].get('reviewed_sources',{}).get('by_url',{}))
-    frozen,snapshots = local['frozen'] if local else snapshot(store,handoff,work)
-    receipt('workload-restore',snapshots=len(frozen),bodies=len(archive[0]))
-    with closing(sqlite3.connect(candidate)) as db, db:
-        db.row_factory = sqlite3.Row
+def apply(candidate,folder,inputs,initial):
+    """Single historical workload transaction, including final views and restart check."""
+    from .collect import collect,acquire_histories,venue_map
+    from .view import rolling,occurrence_context,physical_keys
+    from ..historical_local_state import save
+    from squad_pipeline.international_store import migrate
+    require(candidate==folder/'candidate.sqlite' and sha(candidate)==initial,'ISOLATED_INPUT')
+    matrix=inputs['matrix']
+    frozen=inputs['snapshots']
+    management=inputs['management']
+    careers=inputs['careers']
+    prior=dict(inputs,unloaded=[])
+    base=dict(directories=[],missing=[],club=[],personal={},sky=[])
+    refs={}
+    with closing(sqlite3.connect(candidate)) as db,db:
+        db.row_factory=sqlite3.Row
+        migrate(db)
         db.execute('PRAGMA foreign_keys=ON')
-        # Read-only acquisition planning precedes the write transaction.
-        db.execute('CREATE TABLE IF NOT EXISTS historical_workload_state(name TEXT PRIMARY KEY,checksum TEXT,value TEXT)')
-        base = resume(db,'baseline') or baseline(handoff)
-        cache = resume(db,'parse-v4')
-        previous = resume(db,'views')
-        before = formal(db)
-        club_before = club_formal(db)
-        registrations = []
-        proof = read(root/track['audit']['registration_source'])
-        cohort = read(ROOT/proof['cohorts'])
-        for pid,x in cohort['classifications'].items():
-            ev = x.get('evidence') or {}
-            if (ev.get('source_sha256')==proof['source']['sha256'] and ev.get('scope')=='SENIOR_REGISTRATION'
-                    and ev.get('authority')=='OFFICIAL' and ev.get('source_status')=='SUCCESS' and ev.get('effective_from')
-                    and ev.get('end_exclusive') and ev in x['decision'].get('evidence',[])
-                    and ev.get('official_clubs')==[proof['unit'].split(':')[0]] and x['decision']['cohort']=='FIRST_TEAM'):
-                registrations.append([int(ev['official_clubs'][0]),int(pid),ev['effective_from'],
-                                      ev['end_exclusive'],ev['source_sha256']])
-        from .collect import collect
-        from .collect import profiles,venue_map,snapshot_profiles
-        supplemental = snapshot_profiles(db,snapshots)
-        old_http = resume(db,'http')
-        dated = profiles(db,supplemental,old_http.get('pages'))
-        zones = {**venue_map(),**zones}
-        audit = read(root/'historical-workload-origin.json')
-        origin = {domain:dict(facts=[r for b in audit for r in b['delta'][domain]['facts']])
-                  for domain in ('club','national')}
-        current,_,_ = views(db,matrix,registrations+dated['spells'],{},snapshots,dated['careers'])
-        more = resume(db,'later-keys')
-        for domain,values in more.items():
-            origin[domain]['facts'].extend(values)
-        start = destinations(db,current,origin,current,retained=True,dated=dated)
-        reviews=[]
-        tasks = schedule(current,dated['careers'],start['records'],reviews)
-        planned=recommend(old_http.get('tasks',{}),tasks,old_http.get('lineup_trace',{}),
-            old_http.get('pages',{}),old_http.get('actions',{}).get('tasks',{}),holds=old_http.get('holds'))
-        live=[row for row in tasks if planned['tasks'][':'.join(row[2])]['action'] in
-              ('NEW_TASK','FETCH_PENDING','NEXT_PAGE','DISCOVERY_REQUIRED','COVERAGE_GAP')]
-        history = collect(db,base,old_http,refs,archive,work,prior,live,dated['careers'],current,matrix)
-        history['execution_plan']=planned
-        history['low_frequency']=reviews
-        from .collect import acquire_histories
-        history['career_batch'] = acquire_histories(db,store,work,read(root/'historical-source-inputs.json'),
-                                                    current,prior,history,dated['covered'],supplemental,archive[0])
-        for name,task in old_http.get('tasks',{}).items():
-            if name in planned['tasks']:
-                history['tasks'].setdefault(name,task)
-        if history['career_batch']['found'] or history.get('pages'):
-            dated = profiles(db,supplemental,history.get('pages'))
-        registrations.extend(dated['spells'])
+        before=formal(db)
+        clubs=club_formal(db)
+        current,totals,_=views(db,matrix,[],{},frozen,careers,retained_management=management)
+        compare_frozen(frozen,current)
+        queue=schedule(current,careers)
+        previous=resume(db,'http')
+        policy=recommend(previous.get('tasks',{}),queue,previous.get('lineup_trace',{}),
+            previous.get('pages',{}),previous.get('actions',{}).get('tasks',{}))
+        # A directory has its own evidence dependencies, independent of outstanding player obligations.
+        deps=dict(calendar=digest(inputs['windows']),raw=digest(inputs['bodies']),
+            identity=digest([inputs['anchors'],inputs['profiles']]),management=digest(management),
+            coverage=digest([careers,inputs.get('permit')]),parser='eleven:nominal:3')
+        last=resume(db,'material-dependencies')
+        changed=sorted(k for k in deps if deps[k]!=last.get(k))
+        paths={t:folder/(t+'.response') for t in set(inputs['bodies'].values())|
+               {p['sha256'] for p in inputs['profiles']}}
+        live=[r for r in queue if policy['tasks'][':'.join(r[2])]['action'] not in
+              ('SOURCE_HOLD','MANUAL_PROOF','UNCHANGED_EXHAUSTED')]
+        history=collect(db,base,previous,refs,paths,folder,prior,live,careers,current,matrix)
+        links=acquire_histories(db,None,folder,inputs,current,prior,history,[],archive=paths)
+        cache={} if changed else resume(db,'parse-v4')
         db.execute('BEGIN IMMEDIATE')
-        receipt('workload-acquired',calls=history['calls'],bytes=history['bytes'],waiting=history['waiting'])
-        output = replay(db,base,refs,archive,hints,zones,cache,dated['careers'])
-        history['season_index']=output.pop('personal')
-        after = formal(db)
-        diff = delta(before,after)
-        club_after = club_formal(db)
-        club_diff = delta(club_before,club_after)
-        diff['domains'] = dict(club=club_diff,national=dict(diff))
-        for key in ('minutes','facts','matches'):
-            diff[key] = diff[key]+club_diff[key]
-        receipt('workload-evidence',matches=len(diff['matches']),facts=len(diff['facts']),parsed=len(cache))
-        groups = samples(base,output,db)
-        view,totals,dirty = views(db,matrix,registrations,previous,snapshots,dated['careers'])
-        require(len(view)==len(matrix['units']) and all(k in view for k in snapshots),'SCOPE')
-        checks = compare_frozen(snapshots,view)
-        routing = destinations(db,view,diff['domains'],previous,dated=dated)
-        flows = destinations(db,view,origin,current,retained=True,dated=dated)
-        pending = flows['records']+routing['records']
-        flows['scope_checks'] = dict(Counter(r['scope_check']['state'] for r in flows['records'] if 'scope_check' in r))
-        for domain,items in diff['domains'].items():
-            more.setdefault(domain,[]).extend(r for r in items['facts'] if r[0]=='ADD')
-        persist(db,'later-keys',more)
+        output=replay(db,base,refs,(paths,{}),{},venue_map(),cache,careers,links=links,permit=inputs.get('permit'))
+        diff=dict(national=delta(before,formal(db)),club=delta(clubs,club_formal(db)))
+        view,totals,dirty=views(db,matrix,[],current,frozen,careers,retained_management=management)
+        checks=compare_frozen(frozen,view)
+        routing=destinations(db,view,diff,current)
+        pending=routing['records']
+        after=schedule(view,careers,pending)
         history['low_frequency']=[]
-        queue = schedule(view,dated['careers'],pending,history['low_frequency'])
-        outcome = settle(history,queue,output,dated,base,db,view)
-        persist(db,'http',history)
-        persist(db,'baseline',base)
-        persist(db,'parse-v4',cache)
-        persist(db,'views',view)
-        persist(db,'partial',output)
-        persist(db,'queue',queue)
-        replay(db,base,refs,archive,hints,zones,resume(db,'parse-v4'),dated['careers'])
-        require(formal(db)==after and club_formal(db)==club_after,'REPLAY_DRIFT')
-        again,check,changed = views(db,matrix,registrations,resume(db,'views'),snapshots,dated['careers'])
-        require(not changed and totals==check and digest(view)==digest(again) and
-                digest(schedule(again,dated["careers"],pending))==digest(queue),'CHECKPOINT_DRIFT')
-        require(not db.execute('PRAGMA foreign_key_check').fetchone(),'FOREIGN_KEY')
-        schema = {t:[x[1] for x in db.execute('PRAGMA table_info('+t+')')] for t in
-            ('squad_observations','validation_roster_membership','player_match_minutes','verified_identity_links','matches')}
-    import subprocess,sys
-    from ops.cloud.historical_batch import recount
-    for row in matrix['units']:
-        key = str(row['club_id'])+':'+row['unit']
-        if not row['data_accepted']:
-            if not recount(candidate,row):
-                row.update(canonical_matches=0,canonical_player_rows=0,numeric_minutes=0,unknown_minutes=0,
-                           club_minutes=0,club_competition_coverage=[],canonical_national_matches=0,
-                           canonical_national_player_rows=0,national_numeric_minutes=0)
-            row['working'] = totals[key]
-            require(row['club_minutes']==totals[key]['knownClub'],'MATRIX_WORKLOAD')
-    matrix['candidate'] = str(candidate.relative_to(ROOT))
-    state = (local['temp'] if local else Path(os.environ['RUNNER_TEMP'])/'historical-delivery')/'restart-input.json'
-    write(state,dict(candidate=str(candidate),matrix=matrix,registrations=registrations,snapshots=snapshots,
-                     careers=dated['careers'],records=pending,cache=digest(cache),ledger=digest(history)))
-    subprocess.run([sys.executable,'-B','-m','ops.cloud.historical_workload.engine',str(state)],check=True,cwd=ROOT)
-    experiment = None
-    if not diff['facts'] and not diff['matches']:
-        experiment = withheld(candidate,base,refs,archive,hints,zones,cache,dated['careers'],output)
-    current = sha(candidate)
-    prefix = 'historical-workload-'
-    report = dict(mode='AUTONOMOUS',pipeline='historical_workload',modules=modules,
-        status='VERIFIED_INCREMENT' if diff['facts'] or diff['matches'] else 'REPLAY_VERIFIED',source_ready=handoff['source_ready'],
-        accepted=len(frozen),phase='WORKLOAD',source_requests=history['calls'],waiting=history['waiting'],holds=history['holds'],ordinary_export='NOT_RUN',
-        run=run,input_sha256=initial,
-        output_sha256=current,parent=parent,audit_followup=dict(rounds=0),batches=[],
-        counts=dict(matches=len(diff['matches']),appearances=sum(x[0]=='ADD' for x in diff['facts']),
-                    filled=sum(x[0]=='FILL' for x in diff['facts']),minutes=diff['minutes'],
-                    parsed=len(cache),dirty=len(dirty),queue=len(queue)),
-        totals=totals,holdout=experiment,dispatch=outcome,origin=flows['breakdown'],net=routing['net'],business_changes=len(routing['changes']),samples={k:len(v) for k,v in groups.items()},snapshot_check=frozen,
-        reasons={k:dict(Counter(x.get('status') or x.get('outcome') for x in v)) for k,v in output.items()},
-        directory_batch=history.get('calendar_batch'),career_batch=history["career_batch"],profile_spells=len(dated['spells']),profile_sources=dated['captures'],replay='PASS',resume='PASS',schema=schema,folder=prefix)
-    files = dict(destinations=routing,origin_flow=flows,frozen=checks,spells=dated,acquisition=history,delta=diff,regression=groups,fixtures=output['fixtures'],panels=output['panels'],
-                 examples={k:list(v.values())[:2] for k,v in view.items()},dirty=dirty,queue=queue)
-    for k,v in view.items():
-        files[k.replace(':','-').replace('/','_')] = v
-    files.update(packages(output['observations']))
-    report['previous_files'] = checked
-    report['files'] = {k:digest(v) for k,v in files.items()}
-    track['workload'] = dict(code=handoff['historical_execution']['code_commit'],database=current,
-                             prefix=prefix,baseline=base['database'],modules=modules)
-    receipt('workload-verified',**report['counts'])
-    return report,candidate,{prefix+k+'.json':v for k,v in files.items()}
+        result=settle(history,after,output,dict(careers=careers),base,db,view)
+        aliases=physical_keys(occurrence_context(db,frozen)[0])
+        for k,val in [('http',history),('queue',after),('views',view),('parse-v4',cache),
+                      ('partial',output),('material-dependencies',deps),('identity-links',links),
+                      ('physical-aliases',aliases)]:
+            persist(db,k,val)
+        require(not db.execute('pragma foreign_key_check').fetchone(),'FOREIGN_KEY')
+        db.commit()
+    args=dict(candidate=str(candidate),matrix=matrix,registrations=[],snapshots=frozen,careers=careers,
+              records=pending,cache=digest(cache),ledger=digest(history),management=management)
+    save(folder/'reopen.json',args)
+    replay_checkpoint(folder/'reopen.json')
+    def keyed(v):
+        return sorted([[u,p,*r] for u,g in v.items() for p,x in g.items() for r in x['included']])
+    windows=[]
+    for r in pending:
+        p=r['player_id']
+        def entries(v):
+            return [row for g in v.values() if p in g for row in g[p]['included']]
+        for i in range(28):
+            day=plus(r['day'],i)
+            windows.append([p,day,rolling(entries(current),day),rolling(entries(view),day)])
+    return dict(input_sha256=initial,output_sha256=sha(candidate),resume='PASS',replay='PASS',
+        counts=result,dispatch=policy['counts'],net=routing['net'],diff=diff,changed=changed,
+        units=totals,freeze=checks,queue=digest(after),prior=digest(queue),alias=aliases,
+        workload=[digest(keyed(current)),digest(keyed(view))],n=[len(keyed(current)),len(keyed(view))],
+        windows=windows,route=routing,acquired=history['calls'],loaded=history['selected']),{}
 
 
-if __name__=='__main__':
-    import sys
-    replay_checkpoint(Path(sys.argv[1]))
-
-@windowed
 def recommend(tasks,queue,trace,pages,prior=None,*,low=(),policy=None,processed=False,holds=None,natives=None):
     """Describe work, never grant authority to perform it. Scope every dependency."""
     from . import facts,collect,history,view

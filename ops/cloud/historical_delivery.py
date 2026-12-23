@@ -245,7 +245,7 @@ def stage(store, handoff, source, temp, automatic=False, observers=None, *, depe
     directory = temp / 'restore'
     if dependencies is not None:
         if automatic:
-            if not isinstance(dependencies,dict) or dependencies.get('purpose')!='HISTORICAL_ISOLATED':
+            if not isinstance(dependencies,dict) or dependencies.get('purpose')!='WINDOW':
                 raise ValueError('SCOPED_CONTEXT_REQUIRED')
             return verify(store,handoff,directory,source,dependencies=dependencies)
         return verify(store,handoff,directory,source,dependencies=dependencies)
@@ -2199,7 +2199,7 @@ def run_delivery(request_path, entry_path, base_checkout):
         raise ValueError('UNKNOWN_WORKLOAD_PIPELINE')
     extra_records = {}
     if workload:
-        modules = {"__init__.py":"f0c0e39a26a00874d804af1cab47ae789cf87d548b44d1266e3d01ead55d5df7","collect.py":"52ee9a9540e4cd37dd2a7b5dad757e2eb40945f3cd45283b93e3b441ef8ce2d0","engine.py":"740ba52464c0b9267c62c8b605c0d2feec82dfde6ea7ec09b1d2cacf67c11199","facts.py":"e4f1f8160d92a9c88505e82ed02f8794af9a1d4553567068e76cd1a9643aaeda","history.py":"7ab5de9d6fd5f88fca6a75f67966fda7dda93fe3a347a00982b2e766b0470f68","view.py":"c5ce7745b29d295e76e4cd5119f7f1b37157e111e7550f95c7ceb4e8f5541299"}
+        modules = {"__init__.py":"f0c0e39a26a00874d804af1cab47ae789cf87d548b44d1266e3d01ead55d5df7","collect.py":"65781c5e853008355dbf5ba59f06dbbc3cb84a19ca0d876313610b3797b9ed69","engine.py":"5c73e49ea1be88bb713d1faa75f72c7c1389c2171737fa5cc0aa6e7a2d3ae447","facts.py":"2b8bf1c5c7da9c30d0da2944897590507ff3484f2b1f1eb8c61f5d99f4297d5f","history.py":"97f9e7164a45acd489b2dd97228d9fa39aa571db8c2b02ea3aaa84214dc69a21","view.py":"47a2008186de49b3812491173daadc0e4af61ea4f5dc87b8261736a0b44b4475"}
         folder = Path(__file__).parent / 'historical_workload'
         if {p.name:sha(p) for p in folder.glob('*.py')} != modules:
             raise ValueError('WORKLOAD_BINDING')

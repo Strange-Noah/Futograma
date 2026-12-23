@@ -174,3 +174,29 @@ def materialize_window(graph,key,read_object,folder):
         raise ValueError('NOT_LOADED_NOT_VERIFIED')
     x['objects']={t:p.read_bytes() for t,p in bodies.items()}
     return x
+
+
+def select_material(base,refs,stock,queue,prior):
+    """A request is a team-season/date predicate. Enumerate disclosed links, never infer absent results."""
+    from squad_pipeline.international_store import digest
+    seen=set()
+    for directory in prior['directories']:
+        items=[]
+        for item in directory.get('match_links',[]):
+            if not any(team==directory['url'] and lo<=item['day']<hi for team,lo,hi in prior['windows']):
+                continue
+            t=prior['bodies'].get(item['url'])
+            if not t:
+                prior['unloaded'].append(item['url'])
+                continue
+            if (item['provider'],t) in seen:
+                continue
+            seen.add((item['provider'],t))
+            if t not in stock or sha(stock[t])!=t:
+                raise ValueError('NOT_LOADED_NOT_VERIFIED')
+            refs[item['url']]=dict(sha256=t)
+            items.append(item)
+        if items:
+            base['directories'].append(dict(url=directory['url'],match_links=items))
+    return dict(tasks={},calls=0,bytes=0,waiting=len(prior['unloaded']),pages={},holds=prior.get('holds',{}),
+                unloaded=prior['unloaded'],queue_digest=digest(queue),selected=len(seen))

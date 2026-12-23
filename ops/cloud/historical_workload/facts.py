@@ -14,9 +14,6 @@ from squad_pipeline.international_store import digest, evidence, put_appearance,
 from squad_pipeline.live_parse import Tree, uk_datetime, canon
 
 
-from ops.cloud.historical_dependencies import windowed
-
-
 def rows(db, table):
     if db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
         yield from (dict(x) for x in db.execute('SELECT * FROM '+table))
@@ -31,7 +28,6 @@ def identity(label):
     return ' '.join(label.casefold().split())
 
 
-@windowed
 def bind(label, names, side, opposed, counts):
     # A debut can be anchored by an independent affiliation, not a prior appearance.
     key = identity(label)
@@ -56,7 +52,6 @@ def decision(previous, own, role, minutes):
     return 'CONFLICT' if minutes is not None and value != minutes else 'EXISTING'
 
 
-@windowed
 def promote(db, mid, pid, team, day, role, minutes, proof):
     old = db.execute('SELECT represented_team_key,participation_status,minutes FROM '
                      'international_appearances WHERE match_id=? AND player_id=?', (mid, pid)).fetchone()
@@ -154,6 +149,9 @@ def played(xi, events, duration):
     outgoing = [c for k, c in events if k in ('sub-off', 'red', 'yellow-red', 'second-yellow',
                                                'red-card', 'yellow-red-card')]
     role = 'STARTER' if xi else 'SUBSTITUTE_USED' if incoming else 'LISTED'
+    if not duration and xi and not incoming and len(outgoing)==1 and outgoing[0] and all(k!='?' for k,c in events):
+        n=outgoing[0].get('base')
+        return role,n if isinstance(n,int) and 0<n<=90 else None
     if (not duration or len(incoming) != int(not xi) or len(outgoing) > 1
             or any(k == '?' for k, c in events)):
         return role, None
@@ -213,7 +211,6 @@ def side_clocks(people,duration):
     return complete
 
 
-@windowed
 def sky_rows(db, parsed, m, url, token, names, affiliation, record, careers=None):
     labels = [m['home'], m['away']]
     require(list(map(canon, parsed['teams'])) == list(map(canon, labels)), 'WRONG_TEAMS')
@@ -512,7 +509,6 @@ def store_event(db,event):
         return result
 
 
-@windowed
 def scoped_occurrence(db,row,event):
     """Recheck a prior appearance without changing the match or linking competing team IDs."""
     info = row['differences']
@@ -590,7 +586,7 @@ def sheet_side(row,header,sections):
     return indices,players
 
 
-def appearances(db, row, data, names, affiliation, records, careers=None):
+def appearances(db, row, data, names, affiliation, records, careers=None, links=(), permit=None):
     item = row['item']
     row['headings'] = data['headings']
     row['timelines'] = data.get('tables',{})
@@ -615,6 +611,15 @@ def appearances(db, row, data, names, affiliation, records, careers=None):
             stable = {r[0] for r in db.execute("SELECT player_id FROM verified_identity_links "
                 "WHERE provider='11v11' AND provider_player_id=?",(native.split('-')[-1],))}
             options = names.get(identity(name),set())
+            result.update(location='players/'+native,closed_side=closed)
+            anchors=[a for a in links if a['source']=='11v11' and a['number']==native.rsplit('-',1)[-1]
+                     and canon(a['side'])==canon(header) and a.get('match')!=row['match']
+                     and a.get('lo','')<=row['day']<a.get('hi','9999-12-31')]
+            if anchors:
+                if any(a.get('revoked') for a in anchors) or counts[identity(name)]!=1:
+                    result.update(outcome='IDENTITY_REVOKED_OR_AMBIGUOUS')
+                    continue
+                stable.update(int(a['player']) for a in anchors)
             p = None
             if stable:
                 if len(stable)!=1 or stable & affiliation[opponent] or (options and not stable<=options):
@@ -633,7 +638,12 @@ def appearances(db, row, data, names, affiliation, records, careers=None):
             if p is None:
                 continue
             result.update(player=str(p),outcome='OBSERVED')
+            if anchors:
+                result['anchors']=anchors
             if role=='LISTED':
+                continue
+            if permit is not None and str(p) not in permit:
+                result.update(outcome='OUTSIDE_SCOPE')
                 continue
             if row.get('scope')=='EXISTING_PLAYER_ONLY':
                 prior = db.execute('SELECT represented_team_key,participation_status,minutes FROM international_appearances '
@@ -641,7 +651,7 @@ def appearances(db, row, data, names, affiliation, records, careers=None):
                 if not prior or prior[0]!=own or prior[1]!=role or prior[2] is not None:
                     result.update(outcome='OCCURRENCE_REVIEW')
                     continue
-            proof = dict(provider='11v11',career=result.get('career'),closed_side=closed,scope_review=row.get('differences'),url=row['url'],sha256=row['sha256'],location='players/'+native,
+            proof = dict(provider='11v11',identity_proof=anchors,career=result.get('career'),closed_side=closed,scope_review=row.get('differences'),url=row['url'],sha256=row['sha256'],location='players/'+native,
                          label=name,events=events,provider_match_id=row['url'].rstrip('/').split('-')[-1],
                          player_key='11v11:'+native.split('-')[-1])
             try:
@@ -671,7 +681,6 @@ def retain_detail(raw):
     return result
 
 
-@windowed
 def recover_detail(db,row):
     """A missing format does not erase an independently attested fixture."""
     item,detail = row['item'],row['detail']
@@ -681,12 +690,12 @@ def recover_detail(db,row):
         return
     a,b = map(int,item['score'].split('-'))
     score = item['score'] if a==b else str(max(a,b))+'-'+str(min(a,b))+' to '+item['teams'][int(b>a)]
-    if detail['labels'].get('Score')!=[score]:
+    if [nt.normal_score(t) for t in detail['labels'].get('Score',[])]!=[score]:
         return
     options = []
     for r in db.execute("""SELECT m.*,h.display_name home,a.display_name away FROM international_matches m
         JOIN football_teams h ON h.team_key=m.home_team_key JOIN football_teams a ON a.team_key=m.away_team_key
-        WHERE m.madrid_date=? AND h.level='SENIOR' AND a.level='SENIOR' """,(day,)):
+        WHERE m.madrid_date IN (?,date(?,'+1 day')) AND h.level='SENIOR' AND a.level='SENIOR' """,(day,day)):
         if (list(map(identity,item['teams']))==[identity(r['home']),identity(r['away'])]
                 and re.sub(r'\s+','',r['score'] or '').replace(':','-')==item['score']):
             options.append(r)
@@ -694,7 +703,9 @@ def recover_detail(db,row):
             "WHERE provider='11v11' AND provider_match_id=?",(row['native'],))}
     if len(options)==1 and (not bound or bound=={options[0]['match_id']}):
         m = options[0]
-        row.update(match=m['match_id'],teams=[m['home_team_key'],m['away_team_key']],day=day,
+        if m['madrid_date']!=day and not bound:
+            return
+        row.update(match=m['match_id'],teams=[m['home_team_key'],m['away_team_key']],day=m['madrid_date'],kickoff=m['kickoff_utc'],
                    scope='INDEPENDENT_OCCURRENCE',clock_source='canonical' if m['duration_minutes'] else None,
                    duration=m['duration_minutes'])
     else:
@@ -846,14 +857,13 @@ def personal_sheet(db,panel,source,record,observations):
             entry['outcome'] = 'REVIEW:'+str(exc)[:100]
 
 
-@windowed
 def independent_numbers(db, observations):
     """Cross-check a provider number on a game also proven by a different source."""
     corroborated = defaultdict(list)
     numbers = defaultdict(set)
     seen = defaultdict(set)
     def signature(x):
-        return x['match'], x['team'], x['player'], x['role'], x['minutes']
+        return x['match'], x['team'], x['player'], x['role']
     for x in observations:
         if x.get('source') == '11v11':
             number = x['native'].rsplit('-',1)[-1]
@@ -861,12 +871,12 @@ def independent_numbers(db, observations):
                 seen[number].add(x['player'])
             continue
         if (x.get('source') not in ('Sky','FotMob') or not x.get('player')
-                or x['outcome'] not in ('EXISTING','ADD','FILL') or not x.get('minutes')):
+                or x['outcome'] not in ('EXISTING','ADD','FILL') ):
             continue
         corroborated[signature(x)].append(x)
     for x in observations:
         if (x.get('source')!='11v11' or x['outcome'] not in ('EXISTING','ADD','FILL')
-                or not x.get('player') or x['candidates']!=[x['player']] or not x.get('minutes')):
+                or not x.get('player') or x['candidates']!=[x['player']] ):
             continue
         number = x['native'].rsplit('-',1)[-1]
         if not re.fullmatch('[1-9][0-9]*',number) or seen[number]!={x['player']}:
@@ -889,8 +899,7 @@ def independent_numbers(db, observations):
     return numbers
 
 
-@windowed
-def reconcile_numbers(db, observations, fixtures):
+def reconcile_numbers(db, observations, fixtures, permit=None):
     # The target sheet itself must put the same provider ID on this side.
     # Neither a historical affiliation nor a name alone transfers between games.
     numbers = independent_numbers(db,observations)
@@ -903,6 +912,8 @@ def reconcile_numbers(db, observations, fixtures):
                 or x['role'] not in ('STARTER','SUBSTITUTE_USED')):
             continue
         pid, = x['candidates']
+        if permit is not None and str(pid) not in permit:
+            continue
         number = x['native'].rsplit('-',1)[-1]
         if counts[x['sha256'],number]!=1:
             continue
@@ -928,8 +939,7 @@ def reconcile_numbers(db, observations, fixtures):
             x.update(outcome='REVIEW:'+str(exc)[:100])
 
 
-@windowed
-def replay(db, baseline, refs, index, hints, zones, cache, careers=None):
+def replay(db, baseline, refs, index, hints, zones, cache, careers=None, *, links=(), permit=None):
     paths, by_token = index
     routes = defaultdict(set)
     for token, links in by_token.items():
@@ -980,7 +990,7 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None):
                     from .collect import detail_zones
                     local = detail_zones(row['detail'],nt.fixture_zones(item,zones,(),directory=True))
                     event = nt.historical_detail(paths[token].read_bytes(),item,local)
-                    row['duration'] = event['duration']
+                    row.update(duration=event['duration'],local_day=item['day'],zone=event.get('local_zone'),competition=event['competition'])
                     event['source'] = dict(url=url, sha256=token, directory=directory['url'],
                                            directory_sha256=refs.get(directory['url'], {}).get('sha256'),
                                            scope='FIXTURE_ONLY')
@@ -995,6 +1005,8 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None):
                     if hasattr(exc,'differences'):
                         row['differences'] = exc.differences
                         scoped_occurrence(db,row,event)
+                    if not row.get('match') and row.get('detail') and row.get('native'):
+                        recover_detail(db,row)
     for url,source in sorted(baseline.get('personal',{}).items()):
         token = source['sha256']
         native = url.rsplit('/',1)[-1]
@@ -1070,15 +1082,14 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None):
         if row.get('sha256') and row['sha256'] in paths:
             try:
                 data = parse('11v11:eleven4',row['sha256'],eleven)
-                appearances(db,row,data,names,dated_side(db,row.get('day'),row.get('match')),observations,careers)
+                appearances(db,row,data,names,dated_side(db,row.get('day'),row.get('match')),observations,careers,links,permit)
             except (ValueError,KeyError,TypeError,AttributeError,IndexError) as exc:
                 row['panel_review'] = str(exc)[:100]
-    reconcile_numbers(db,observations,fixtures)
+    reconcile_numbers(db,observations,fixtures,permit)
     from .history import season_index
     return dict(fixtures=fixtures, panels=panels, observations=observations, clubs=clubs,
                 personal=season_index(db,observations,fixtures,paths))
 
-@windowed
 def bound_person(db, row, pid, expected=(), numbers=None):
     """Physical match, date, side and identity are separate from the clock."""
     pid=str(pid)
@@ -1132,3 +1143,25 @@ def evidence_index(db,output,views):
                 sides[mid,pid].add(side)
             loads.update((mid,pid) for _,kind,mid,*_ in x['included'] if kind=='N')
     return aliases,sides,loads,independent_numbers(db,output['observations'])
+
+
+def cross_source(rows):
+    """Identity only. Independent existing observations, excluding the held-out physical events."""
+    peers=defaultdict(list)
+    for r in rows:
+        if r['source'] in ('Sky','FotMob') and r.get('player') and r['outcome']=='EXISTING':
+            peers[r['match'],r['team'],identity(r['name'])].append(r)
+    out=[]
+    for r in rows:
+        if r['source']!='11v11' or not r.get('match') or not r.get('team'):
+            continue
+        for q in peers[r['match'],r['team'],identity(r['name'])]:
+            p=q['player']
+            if (q['role']!=r['role'] or q['sha256']==r['sha256'] or r.get('candidates')!=[p] or
+                q['source']=='Sky' and q.get('candidates')!=[p] or
+                q['source']=='FotMob' and str(q.get('native'))!=p):
+                continue
+            out.append(dict(source='11v11',number=r['native'].rsplit('-',1)[-1],side=r['side'],player=p,
+                match=r['match'],method='CROSS_SOURCE',proof=[r['sha256'],q['sha256'],q['source']],
+                locator='players/'+r['native'],role=r['role']))
+    return out

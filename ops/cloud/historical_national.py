@@ -1538,7 +1538,12 @@ def local_kickoff(wall, zone):
     return valid[0].isoformat()
 
 
+def normal_score(text):
+    return re.sub(r'(?<=\d)\s*[:–—-]\s*(?=\d)','-',str(text).strip())
+
+
 def historical_detail(raw,item,zones):
+    item=dict(item,score=normal_score(item['score']))
     """Bind an archived directory child without deriving any player status from absence."""
     native=re.fullmatch(r'https://www\.11v11\.com/matches/[a-z0-9-]+-(\d+)/',item['url'])
     heads=re.findall(rb'(?is)<h1\b[^>]*>(.*?)</h1>',raw)
@@ -1566,7 +1571,7 @@ def historical_detail(raw,item,zones):
             exc=ValueError('DETAIL_CUP')
             exc.cup=cup[:160]
             raise exc
-    score=rows.get('Score','').split(' to ')
+    score=normal_score(rows.get('Score','')).split(' to ')
     a,b=map(int,item['score'].split('-'))
     if a==b:require(score==[item['score']],'DETAIL_DRAW')
     else:require(score==[str(max(a,b))+'-'+str(min(a,b)),item['teams'][int(b>a)]],'DETAIL_SCORE')
