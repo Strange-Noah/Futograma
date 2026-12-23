@@ -467,15 +467,17 @@ def eleven(raw):
 def swaps_from_text(rows,indices,duration=90):
     """Admit only explicit 'incoming for outgoing clock' records on the stated side."""
     lookup = defaultdict(list)
+    strict = defaultdict(list)
     for native,entries in indices.items():
         if len(entries)==1:
             lookup[identity(entries[0][0])].append(native)
+            strict[parties.exact(entries[0][0])].append(native)
     result = []
     for line in rows:
         hit = re.fullmatch(r"(.+?)\s+for\s+(.+?)\s*(?:[|]\s*)?(\d{1,3})(?:\+\d+)?\s*['’′]?",line.strip())
         if not hit:
             continue
-        i,j = [lookup[identity(hit[k].strip())] for k in (1,2)]
+        i,j = [strict[parties.exact(hit[k])] or lookup[identity(hit[k].strip())] for k in (1,2)]
         minute = int(hit[3])
         if len(i)==len(j)==1 and i!=j and minute<=duration:
             result.append((i[0],j[0],minute))
@@ -546,7 +548,12 @@ def exits(indices,cards,duration):
         if not m or int(m[2])>duration or len(by_name[identity(m[1])])!=1:
             return None
         native=by_name[identity(m[1])][0]
-        if native in sent:return None
+        if native in sent:
+            # A second yellow and its simultaneous red are one dismissal.
+            if m[3]=='R' and cautions[native]==2 and int(m[2])==sent[native]:
+                cautions[native]=0
+                continue
+            return None
         if m[3]=='Y':
             cautions[native]+=1
             if cautions[native]<2:continue
@@ -556,7 +563,7 @@ def exits(indices,cards,duration):
 
 def closed_side(indices,timeline,swaps,duration=90):
     """Each dismissal closes only that player's interval."""
-    if any(len(v)!=1 for v in indices.values()) or len({identity(v[0][0]) for v in indices.values()})!=len(indices):
+    if any(len(v)!=1 for v in indices.values()) or len({parties.exact(v[0][0]) for v in indices.values()})!=len(indices):
         return False
     started={n for n,v in indices.items() if v[0][1]=='Starting lineup'}
     ledger=timeline.get('Substitutions',[])

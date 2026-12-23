@@ -926,3 +926,13 @@ class JoinedIdentity(unittest.TestCase):
         self.assertEqual(competition(name,'2025-01-12'),'OFFICIAL_COMPETITION:FIFA_WCQ_AFC')
         self.assertEqual(competition(name,'2021-01-12'),name)
         self.assertNotEqual(competition(name+' U21','2025-01-12'),'OFFICIAL_COMPETITION:FIFA_WCQ_AFC')
+
+    def test_sheet_tokens_and_simultaneous_dismissal(self):
+        from ops.cloud.historical_workload.facts import swaps_from_text,exits
+        players={'a':[('Al Lan','Starting lineup')],'b':[('Allan','Starting lineup')],
+                 'c':[('Sam Lee','On the bench')]}
+        self.assertEqual(swaps_from_text(['Sam Lee for Al Lan 69'],players),[('c','a',69)])
+        self.assertEqual(swaps_from_text(['Sam Lee for A L Lan 69'],players),[])
+        self.assertEqual(exits(players,['Sam Lee 75 Y','Sam Lee 84 Y','Sam Lee 84 R'],90),{'c':84})
+        self.assertIsNone(exits(players,['Sam Lee 75 Y','Sam Lee 84 Y','Sam Lee 85 R'],90))
+        self.assertIsNone(exits(players,['Allan 70 R'],90))

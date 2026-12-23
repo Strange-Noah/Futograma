@@ -25,6 +25,11 @@ def team(s):
     return min(labels(s))
 
 
+def exact(s):
+    """Token boundaries matter within a sheet even when search keys collide."""
+    return tuple(key(w) for w in re.findall(r'[^\W_]+',unicodedata.normalize('NFC',s),re.UNICODE))
+
+
 def person(s,side=None):
     words=re.findall(r'[^\W_]+',s or '',re.UNICODE)
     if side and team(side)==team('South Korea') and 2<=len(words)<=3:
