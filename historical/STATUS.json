@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-23T21:45:16+08:00",
+  "updated_at": "2026-12-23T21:48:23+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261223-005",
   "next_task": "HIST-20261223-005",
@@ -231,15 +231,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261223-005.md",
       "instruction_commit": "0599ea7f7cf79f42100e283fca3dec6d83857c7f",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "HIST-20261223-004",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/HIST-20261223-005-v1-001.md",
       "decision": "decisions/20261223-identity-offline.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "统一身份索引、实体标准化与跨场证据复用，修正盲测和解析。仅用已有材料沿普通生产路径在隔离副本完成盲测及真实负荷增量对照验证。回读清理后暂停。外部来源请求为零，禁止正式生产、扩批、发布及 Actions。"
+      "next_action": "先封存存量范围与盲测分组，运行 C0 同材料对照。统一实体和跨场重评后用同结构隔离副本核验，完成回读清理后暂停。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261223-004-v1-002.md"
+  "latest_receipt": "receipts/HIST-20261223-005-v1-001.md"
 }
