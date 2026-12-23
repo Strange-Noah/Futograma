@@ -230,3 +230,13 @@ class CheckpointTest(unittest.TestCase):
         errors=Counter()
         self.assertEqual(list(directories(raw,"FotMob",1,"2026-10-15",errors))[0]["native"],"10")
         self.assertEqual(errors["team_directory_row"],1)
+
+
+class DomesticCompetitionTest(unittest.TestCase):
+    def test_provider_scoped_super_cup(self):
+        self.assertEqual(s.competition(222,"Super Cup","ITA"),s.COMP["Italian Super Cup"])
+        self.assertNotIn("Super Cup",s.COMP)
+        for country in ("ESP","DEU",None):
+            self.assertIsNone(s.competition("222","Super Cup",country))
+        self.assertIsNone(s.competition("222","Italian Cup","ITA"))
+        self.assertNotEqual(s.competition("8924","DFL Supercup"),s.COMP["Italian Super Cup"])

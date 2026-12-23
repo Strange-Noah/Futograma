@@ -209,7 +209,7 @@ def fot(raw, url):
     national = [g.get(k+"TeamIsNationalTeam") for k in ("home","away")]
     return dict(provider="FotMob",native=native,ids=ids,names=[t["name"] for t in teams],
                 revision=g.get("revisionId"),replaces_revision=g.get("correctsRevisionId"),
-                comp=competition(g.get("parentLeagueId") or g.get("leagueId"),g.get("leagueName")), label=g.get("leagueName"),
+                comp=competition(g.get("parentLeagueId") or g.get("leagueId"),g.get("leagueName"),g.get("countryCode")), label=g.get("leagueName"),
                 score=status.get("scoreStr"),final=bool(g.get("finished") and status.get("finished")),
                 duration={"FT":90,"AET":120}.get(code),kickoff=g["matchTimeUTCDate"],
                 national=national==[True,True],sides=sides)
@@ -250,7 +250,12 @@ def personal(d, m):
                 kickoff=m["matchDate"]["utcTime"],national=nt,sides=sides,personal=True)
 
 
-def competition(native,label):
+def competition(native,label,country=None):
+    # The generic Super Cup label alone has no country or competition identity.
+    if str(native)=="222":
+        if (country,label)==("ITA","Super Cup"):
+            return COMP["Italian Super Cup"]
+        return None
     # Native keys are provider-scoped. Italian and French cup keys overlap.
     verified = {("141","Coppa Italia"):COMP["Coppa Italia"],
                 ("134","Coupe de France"):COMP["Coupe de France"],

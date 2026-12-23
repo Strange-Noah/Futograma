@@ -115,7 +115,7 @@ def guard(s):
     global PUB
     PUB=s.branch('main',False)
     check(ROOT==E and code(E)==[A,T] and not git(E,'status','--porcelain'),'engine')
-    check(not git(C,'status','--porcelain') and code(C)==read(W/'state/pin-release.json'),'control')
+    check(not git(C,'status','--porcelain') and code(C)==read(W/'state/pin-final.json'),'control')
     check(sys.version_info[:2]==(3,14) and not sys.flags.optimize,'python')
     guardpath(W)
     v=parallel(lambda fn:fn(),[lambda:authorize(s),lambda:queues(s,True),lambda:queues(s,False),
@@ -285,6 +285,21 @@ def supplement_phase(db,ctx,p,scope,live):
 def collect(db,ctx,p,scope):
     client=Resumable(ctx.run,budget=1800,allowed_hosts=set(HOSTS)|{'www.fotmob.com'},storage_root=F)
     live=Indexed(db,scope,client,TAG)
+    if p.get('precursor'):
+        import importlib.util
+        spec=importlib.util.spec_from_file_location('mac_revisit',C/'ops/cloud/mac_revisit.py')
+        module=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        daily=read(W/'state'/p['daily']/'result.json')['club_recovery']['phases'][-1]
+        live.calendar={str(x['club']):{} for x in daily['coverage'] if x['catalog_proof']}
+        live.national=daily['national_calendar']
+        docs=list(module.retained(db,W/'cache/objects',scope.stamp))
+        check(docs and len(live.calendar)==len(p['clubs']),'no retained evidence')
+        write(F/'inputs.json',[r for r,b in docs])
+        live.health['retained_national']=len(docs)
+        phase=execute_phase(db,scope,live,docs,now,1,atomic=True)
+        phase.update(replayed_from=p['precursor'],reuse_count=len(docs),budget_exhausted=False,response_bytes=0)
+        return dict(phase=phase,captures=[])
     if p.get('daily'):return supplement_phase(db,ctx,p,scope,live)
     result=execute_phase(db,scope,live,iter(live),now,1,atomic=True)
     result['reuse_count']=len(live.hits);result['resumed']=client.reused;result['calls']=len(client.records)
@@ -300,7 +315,7 @@ def stage(ctx,p,src):
     if not path.exists():
         seed=src
         if p.get('daily'):
-            day=W/'state'/p['daily']
+            day=W/'state'/(p.get('precursor') or p['daily'])
             daily=read(day/'verified.json')
             seed=day/'update/candidate.sqlite'
             check(sha(seed)==daily['candidate'] and sha(day/'readback.zip')==read(day/'evidence.json')['digest'][7:],'verified seed')
@@ -479,13 +494,20 @@ def run(s,cmd):
     head,ptr,state=authority.read()
     clubs=sorted(r['club_id'] for r in read(E/'ops/cloud/clubs.json') if r['enabled'])
     win=planned_window(clock,clubs)
-    daily=win if cmd=='supplement' else None
+    daily=win if cmd in ('supplement','revisit') else None
     if daily:
         folder=W/'state'/daily
         prior=state.get('completed',{}).get(daily)
         check(prior and (folder/'receipt.json').exists() and read(folder/'claim.json')[2]==prior['owner'],'daily required')
         original=read(folder/'plan.json')
         win=key(ID,'senior_and_fixture',daily,read(folder/'verified.json')['candidate'])
+        precursor=None
+        if cmd=='revisit':
+            precursor=win
+            folder=W/'state'/precursor
+            prior=state.get('completed',{}).get(precursor)
+            check(prior and (folder/'receipt.json').exists() and read(folder/'claim.json')[2]==prior['owner'],'membership required')
+            win=key(ID,'national_claims',precursor,read(folder/'verified.json')['candidate'])
         check(win in state['completed'] or prior['version']==ptr['current']['version'],'refresh baseline')
     F=W/'state'/win;UP=F/'update'
     F.mkdir(exist_ok=True)
@@ -506,7 +528,7 @@ def run(s,cmd):
             pointer_commit=latest,window=win,clubs=clubs,parent=cur['database']['sha256'],version=cur['version'],run='mac-'+uuid.uuid4().hex,
             attempt=1,cutoff=clock.isoformat(),day=roster_day(clock),start=str(clock.year-int(clock.month<7))+'-07-01',
             reports=v[5],site=v[6],observed=v[:3],actor=v[4],expires='2026-12-27T00:00:00+08:00')
-        if daily:p.update(daily=daily,evidence_cutoff=original['cutoff'],evidence_receipt=read(folder/'receipt.json'))
+        if daily:p.update(daily=daily,precursor=precursor,evidence_cutoff=original['cutoff'],evidence_receipt=read(folder/'receipt.json'))
         else:
             src=cache_parent(s,ptr)
             prev=retained_boundary(s,ptr,state,src)
@@ -565,6 +587,9 @@ def run(s,cmd):
             raise
         if daily:
             rec=read(F/'verified.json')
+            if p.get('precursor'):
+                delta=rec['recovery_or_retry_actions']['club_recovery']['delta']
+                check(delta['added'] and all(json.loads(k)[0]=='NATIONAL' for k in delta['added']) and not delta['revised'],'national additions only')
             check(rec['business_changed'] and not rec['recovery_or_retry_actions']['club_recovery']['delta']['disappeared'],'no recovery benefit')
         check(guard(s)[5:]==[REPORT,SITE],'delivery changed');held()
         check((F/'identity-review.json').exists(),'screening required')
@@ -593,7 +618,7 @@ def run(s,cmd):
 
 if __name__=='__main__':
     os.umask(0o077)
-    check(sys.argv[1] in ('run-due','resume','inspect','supplement','release-failed'),'command')
+    check(sys.argv[1] in ('run-due','resume','inspect','supplement','revisit','release-failed'),'command')
     with (W/'state/exclusive').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         run(Store(),sys.argv[1])
