@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-23T18:10:41+08:00",
+  "updated_at": "2026-12-23T18:55:22+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261223-002",
   "next_task": "CUR-20261223-002",
@@ -274,18 +274,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261223-002.md",
       "instruction_commit": "1ccb826878a662d86c160c95617954a3ccab0052",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": null,
-      "latest_receipt": null,
+      "latest_receipt": "receipts/CUR-20261223-002-v1-001.md",
       "decision": "decisions/20261223-temporary-daily-and-coverage.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "原生产工程 Agent 立即在本机补跑 12 月 23 日窗口，部署临时日更，优先补全主力归属、逐场参与和国家队负荷，持续推进实际入库与验收。"
+      "next_action": "保留当前写入者，继续日更结算、临时调度排障、证据适配和逐键入库验收，勿并发领取。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261223-001-v1-003.md",
+  "latest_receipt": "receipts/CUR-20261223-002-v1-001.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
