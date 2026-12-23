@@ -942,8 +942,8 @@ def reconcile_numbers(db, observations, fixtures, permit=None):
 def replay(db, baseline, refs, index, hints, zones, cache, careers=None, *, links=(), permit=None):
     paths, by_token = index
     routes = defaultdict(set)
-    for token, links in by_token.items():
-        for url in links:
+    for token, urls in by_token.items():
+        for url in urls:
             if SKY.fullmatch(url) or '11v11.com/matches/' in url:
                 routes[url].add(token)
     for url, ref in refs.items():
@@ -1057,7 +1057,7 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None, *, link
         ids[str(native)].add(mid)
         if url and SKY.fullmatch(url):
             ids[SKY.fullmatch(url)[1]].add(mid)
-            if token:
+            if token in paths:
                 routes[url].add(token)
     for url, tokens in sorted(routes.items()):
         match = SKY.fullmatch(url)

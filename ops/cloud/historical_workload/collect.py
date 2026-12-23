@@ -540,7 +540,7 @@ def acquire_histories(db,store,work,source,previous,prior,history,covered,supple
     if prior.get('transport')=='ARCHIVE_ONLY':
         from ops.cloud.historical_discovery import biographies
         from .facts import cross_source
-        return cross_source(source['anchors'])+biographies(dict(profiles=source['profiles'],
+        return cross_source(source['anchors'])+source.get('verified_ids',[])+biographies(dict(profiles=source['profiles'],
             objects={p['sha256']:archive[p['sha256']].read_bytes() for p in source['profiles']}))
     """Resolve unknown dates from stored native IDs and signed profile captures."""
     from ops.cloud.historical_membership import registered_profiles

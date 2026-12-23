@@ -71,11 +71,10 @@ def settle_db(path):
 
 
 def clone_closed(src, dest):
-    # macOS clonefile shares immutable extents. Fail closed if APFS cloning fails.
-    if sys.platform=='darwin':
-        subprocess.run(['/bin/cp','-c',str(src),str(dest)],check=True)
-    else:
-        shutil.copyfile(src,dest)
+    # Stay within the worker boundary, including on macOS.
+    if dest.exists() or dest.is_symlink():
+        raise FileExistsError(dest)
+    shutil.copyfile(src,dest)
     with dest.open('rb') as f:
         os.fsync(f.fileno())
     sync_dir(dest.parent)

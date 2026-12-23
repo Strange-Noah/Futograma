@@ -515,7 +515,7 @@ def apply(candidate,folder,inputs,initial):
             previous.get('pages',{}),previous.get('actions',{}).get('tasks',{}))
         # A directory has its own evidence dependencies, independent of outstanding player obligations.
         deps=dict(calendar=digest(inputs['windows']),raw=digest(inputs['bodies']),
-            identity=digest([inputs['anchors'],inputs['profiles']]),management=digest(management),
+            identity=digest([inputs['anchors'],inputs['profiles'],inputs.get('verified_ids',[])]),management=digest(management),
             coverage=digest([careers,inputs.get('permit')]),parser='eleven:nominal:3')
         last=resume(db,'material-dependencies')
         changed=sorted(k for k in deps if deps[k]!=last.get(k))
