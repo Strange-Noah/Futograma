@@ -116,6 +116,14 @@ class Budget:
         finally:
             self.last=time.monotonic()
             row.update(wire=len(body),sha256=hashlib.sha256(body).hexdigest(),end=time.time())
+            if body and self.path.name=='source-budget.json':
+                archive=self.path.parent/'wire'
+                archive.mkdir(exist_ok=True)
+                target=safe(self.path.parent,archive/row['sha256'])
+                if not target.exists():
+                    with target.open('xb') as f:
+                        f.write(body)
+                require(hashlib.sha256(target.read_bytes()).hexdigest()==row['sha256'],'RAW_CHANGED')
             self.state['spent']+=len(body)
             self.state['pending']=False
             save(self.path,self.state)

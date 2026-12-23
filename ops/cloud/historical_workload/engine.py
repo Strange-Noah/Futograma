@@ -493,6 +493,15 @@ def replay_checkpoint(path):
         compare_frozen(args['snapshots'],cold)
 
 
+def followups(previous,diff):
+    """Re-evaluate unresolved assignments from committed batches, including fills."""
+    by_key={}
+    for domain in ('national','club'):
+        for op,mid,p,*row in [*previous.get(domain,{}).get('facts',[]),*diff[domain]['facts']]:
+            by_key[domain,mid,str(p)]=[op,mid,p,*row]
+    return {domain:dict(facts=[v for k,v in by_key.items() if k[0]==domain]) for domain in ('national','club')}
+
+
 def apply(candidate,folder,inputs,initial,*,fetch=None):
     """Single historical workload transaction, including final views and restart check."""
     from pathlib import Path as FilePath
@@ -517,7 +526,9 @@ def apply(candidate,folder,inputs,initial,*,fetch=None):
         clubs=club_formal(db)
         current,totals,_=views(db,matrix,[],{},frozen,careers,retained_management=management)
         compare_frozen(frozen,current)
-        queue=schedule(current,careers)
+        retained=resume(db,'assignment-facts')
+        outstanding=destinations(db,current,retained,current)['records'] if retained else []
+        queue=schedule(current,careers,outstanding)
         previous=resume(db,'http')
         fixed={k:sorted(g,key=lambda p:(-g[p]['priority'],p))[:11] for k,g in current.items()}
         fixed=resume(db,'fixed-priority') or fixed
@@ -576,7 +587,10 @@ def apply(candidate,folder,inputs,initial,*,fetch=None):
         checks=compare_frozen(frozen,view)
         routing=destinations(db,view,diff,current)
         pending=routing['records']
-        after=schedule(view,careers,pending)
+        tracked=followups(retained,diff)
+        outstanding=destinations(db,view,tracked,current)['records']
+        persist(db,'assignment-facts',tracked)
+        after=schedule(view,careers,outstanding)
         aliases=physical_keys(occurrence_context(db,frozen)[0])
         output['physical_ids']=aliases
         by_event=defaultdict(list)
@@ -599,7 +613,7 @@ def apply(candidate,folder,inputs,initial,*,fetch=None):
         require(not db.execute('pragma foreign_key_check').fetchone(),'FOREIGN_KEY')
         db.commit()
     args=dict(candidate=str(candidate),matrix=matrix,registrations=[],snapshots=frozen,careers=careers,
-              records=pending,cache=digest(cache),ledger=digest(history),management=management)
+              records=outstanding,cache=digest(cache),ledger=digest(history),management=management)
     save(folder/'reopen.json',args)
     replay_checkpoint(folder/'reopen.json')
     def keyed(v):

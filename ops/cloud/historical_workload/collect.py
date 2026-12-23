@@ -221,30 +221,39 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
         return (-sum(tasks[n]['weight'] for n in links[url]),url)
     directories = {d['url']:d for d in base['directories']}
     directory_log = []
-    for url in sorted(targets,key=lambda u:([w[0] for w in windows].index(u) if windows else 0,priority(u))):
-        if len(targets[url])!=1 or approved_url(url)!='www.11v11.com':
-            continue
-        label, = targets[url]
-        if url in directories and directories[url].get('match_links') and url not in prior.get('captures',{}):
-            done[url] = dict(url=url,action='CACHE',status='INDEX',sha256=directories[url].get('sha256'))
-            continue
-        ref = get(url)
-        path = stock[0].get(ref.get('sha256'))
-        if path and sha(path)==ref['sha256']:
-            try:
-                items = national.match_links(path.read_bytes(),label,'2024-07-01','2026-07-01')
-                if windows is not None:
-                    items=[x for x in items if any(t==url and a<=x['day']<b for t,a,b in windows)]
-                directories[url] = dict(url=url,match_links=items,team=label,sha256=ref['sha256'])
-                directory_log.append([url,'LINKS',len(items)])
-            except (OSError,ValueError,KeyError,TypeError,IndexError) as exc:
-                directory_log.append([url,str(exc)[:80],0])
-    base['directories'] = list(directories.values())
     paired = defaultdict(set)
     for mid,value in matches.items():
         paired[value].add(mid)
     routes = set(clubs)|set(personal)
-    for directory in directories.values():
+    for mid,url in db.execute("""SELECT match_id,url FROM international_acquisition_queue WHERE provider='Sky'
+                  UNION SELECT b.match_id,p.source_url FROM international_match_provider_ids b
+                  JOIN persistent_source_evidence p USING(evidence_id) WHERE b.provider='Sky'"""):
+        mid = str(mid)
+        if windows is None and mid in matches and by_match[mid] and url and SKY.fullmatch(url):
+            links[url].update(by_match[mid])
+            routes.add(url)
+    candidates = {x['url']:x for x in base.get('club',[])}
+    stopped=False
+    disclosed={}
+    def visit(url):
+        nonlocal stopped
+        if url in done:
+            return
+        if stopped and url not in prior.get('bodies',{}) and url not in prior.get('captures',{}):
+            done[url]=dict(url=url,status='STOPPED',action='DEFERRED')
+            return
+        r = get(url)
+        if consume and url in disclosed and r.get('sha256'):
+            d,item=disclosed[url]
+            stopped=consume(d,item,r) or stopped
+        if url in personal and r.get('sha256'):
+            base.setdefault('personal',{})[url] = dict(claims=personal[url],sha256=r['sha256'])
+        if url in clubs and r.get('sha256'):
+            req,items,key = clubs[url]
+            units = sorted({x['unit'] for x in items})
+            candidates[url] = dict(url=url,unit=units[0],competition=str(items[0]['fixture']['competition_key']),
+                result=dict(sha256=r['sha256'],directories=sorted({x['source']['sha256'] for x in items}),units=units))
+    def expand(directory):
         for item in directory.get('match_links',[]):
             url = item['url']
             if item.get('provider')!='11v11' or approved_url(url)!='www.11v11.com':
@@ -260,36 +269,48 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
                     links[url].add(n)
             if links[url]:
                 routes.add(url)
-    for mid,url in db.execute("""SELECT match_id,url FROM international_acquisition_queue WHERE provider='Sky'
-                  UNION SELECT b.match_id,p.source_url FROM international_match_provider_ids b
-                  JOIN persistent_source_evidence p USING(evidence_id) WHERE b.provider='Sky'"""):
-        mid = str(mid)
-        if windows is None and mid in matches and by_match[mid] and url and SKY.fullmatch(url):
-            links[url].update(by_match[mid])
-            routes.add(url)
-    candidates = {x['url']:x for x in base.get('club',[])}
-    disclosed={x['url']:(d,x) for d in directories.values() for x in d.get('match_links',[])}
+                disclosed[url]=(directory,item)
+
     def order(u):
         if u not in disclosed or not windows:
             return (0,'',priority(u))
         d,x=disclosed[u]
         return (next(i for i,(t,a,b) in enumerate(windows) if t==d['url'] and a<=x['day']<b),x['day'],priority(u))
-    stopped=False
-    for url in sorted(routes,key=order):
-        if stopped and url not in prior.get('bodies',{}) and url not in prior.get('captures',{}):
+
+    def inspect_directory(url):
+        if len(targets[url])!=1 or approved_url(url)!='www.11v11.com':
+            return
+        label, = targets[url]
+        if url in directories and directories[url].get('match_links') and url not in prior.get('captures',{}):
+            done[url] = dict(url=url,action='CACHE',status='INDEX',sha256=directories[url].get('sha256'))
+            return
+        ref = get(url)
+        path = stock[0].get(ref.get('sha256'))
+        if path and sha(path)==ref['sha256']:
+            try:
+                items = national.match_links(path.read_bytes(),label,'2024-07-01','2026-07-01')
+                if windows is not None:
+                    items=[x for x in items if any(t==url and a<=x['day']<b for t,a,b in windows)]
+                directories[url] = dict(url=url,match_links=items,team=label,sha256=ref['sha256'])
+                directory_log.append([url,'LINKS',len(items)])
+            except (OSError,ValueError,KeyError,TypeError,IndexError) as exc:
+                directory_log.append([url,str(exc)[:80],0])
+
+    for url in sorted(targets,key=lambda u:([w[0] for w in windows].index(u) if windows else 0,priority(u))):
+        if stopped:
             done[url]=dict(url=url,status='STOPPED',action='DEFERRED')
             continue
-        r = get(url)
-        if consume and url in disclosed and r.get('sha256'):
-            d,item=disclosed[url]
-            stopped=consume(d,item,r) or stopped
-        if url in personal and r.get('sha256'):
-            base.setdefault('personal',{})[url] = dict(claims=personal[url],sha256=r['sha256'])
-        if url in clubs and r.get('sha256'):
-            req,items,key = clubs[url]
-            units = sorted({x['unit'] for x in items})
-            candidates[url] = dict(url=url,unit=units[0],competition=str(items[0]['fixture']['competition_key']),
-                result=dict(sha256=r['sha256'],directories=sorted({x['source']['sha256'] for x in items}),units=units))
+        inspect_directory(url)
+        if url in directories:
+            expand(directories[url])
+            for detail in sorted((u for u in disclosed if u not in done),key=order):
+                visit(detail)
+    for url,directory in directories.items():
+        if url not in targets:
+            expand(directory)
+    base['directories'] = list(directories.values())
+    for url in sorted(routes,key=order):
+        visit(url)
     base['club'] = list(candidates.values())
     for url,r in done.items():
         for name in sorted(links[url]):

@@ -830,6 +830,14 @@ class CareerAndClock(unittest.TestCase):
 
 
 class DiscoveryPaths(unittest.TestCase):
+    def test_assignment_retry_keeps_other_keys(self):
+        from ops.cloud.historical_workload.engine import followups
+        first=dict(national=dict(facts=[['ADD','m',1,'t','STARTER',None],['ADD','m',2,'t','STARTER',90]]))
+        update=dict(national=dict(facts=[['FILL','m','1','t','STARTER',71]]),club=dict(facts=[]))
+        merged=followups(first,update)
+        self.assertEqual(merged['national']['facts'],[update['national']['facts'][0],first['national']['facts'][1]])
+        self.assertEqual(followups(merged,update),merged)
+
     def test_mixed_case_calendar_demands(self):
         from ops.cloud.historical_workload.collect import collect
         from unittest.mock import patch,MagicMock
