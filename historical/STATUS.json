@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-23T19:57:04+08:00",
+  "updated_at": "2026-12-23T20:39:49+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261223-004",
-  "next_task": "HIST-20261223-004",
+  "next_task": null,
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -218,15 +218,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261223-004.md",
       "instruction_commit": "b54ad5522b603e4b347f53d0883997a518b13622",
-      "status": "RUNNING",
+      "status": "COMPLETED",
       "supersedes": "HIST-20261223-003",
-      "latest_receipt": "receipts/HIST-20261223-004-v1-001.md",
+      "latest_receipt": "receipts/HIST-20261223-004-v1-002.md",
       "decision": "decisions/20261223-live-validation.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "先修复履历、请求链及归并，离线回归后执行一次受限联网验证、同源回放、消融和冷恢复。禁止正式生产和 Actions。"
+      "next_action": "暂停等待历史建设决策 Chat 独立复核。未经新正式授权不再联网、不启动第 15 批或规模化生产。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261223-004-v1-001.md"
+  "latest_receipt": "receipts/HIST-20261223-004-v1-002.md"
 }
