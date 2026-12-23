@@ -51,6 +51,17 @@ def competition(value,stamp):
         return 'UEFA_NATIONS_LEAGUE'
     if v in ('INTERNATIONAL_FRIENDLY','OFFICIAL_COMPETITION:SENIOR_FRIENDLY'):
         return 'SENIOR_FRIENDLY'
+    if '2023-09-01'<=date<'2026-04-01':
+        for conf,pattern in (
+            ('CONMEBOL',r'South America qualifying'),
+            ('AFC',r'Asia (?:2nd|3rd|4th) round group [A-I]'),
+            ('CAF',r'Africa 1st round group [A-I]'),
+            ('UEFA',r'Europe group [A-L]')):
+            if re.fullmatch('FIFA_WORLD_CUP_QUALIFYING:FIFA World Cup '+pattern,v):
+                return 'OFFICIAL_COMPETITION:FIFA_WCQ_'+conf
+    if '2024-06-20'<=date<='2024-07-15' and v in ('OFFICIAL_COMPETITION:COPA_AMERICA',
+            'OFFICIAL_COMPETITION:CONMEBOL_COPA_AMERICA'):
+        return 'COPA_AMERICA'
     return v
 
 

@@ -919,3 +919,10 @@ class JoinedIdentity(unittest.TestCase):
                     self.assertTrue(db.in_transaction)
                     self.assertEqual(registry['created'],expected)
             self.assertEqual([r[0] for r in db.execute('SELECT player_id FROM players')],[pid])
+
+    def test_regional_qualifier_equality_is_scoped(self):
+        from ops.cloud.historical_workload.identity import competition
+        name='FIFA_WORLD_CUP_QUALIFYING:FIFA World Cup Asia 3rd round group B'
+        self.assertEqual(competition(name,'2025-01-12'),'OFFICIAL_COMPETITION:FIFA_WCQ_AFC')
+        self.assertEqual(competition(name,'2021-01-12'),name)
+        self.assertNotEqual(competition(name+' U21','2025-01-12'),'OFFICIAL_COMPETITION:FIFA_WCQ_AFC')

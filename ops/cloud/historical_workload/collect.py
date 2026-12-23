@@ -511,7 +511,9 @@ def detail_zones(detail,zones):
     names = detail.get('labels',{}).get('Venue',[])
     if len(names)!=1:
         return zones
-    scoped = {'Prince Moulay Abdellah Stadium, Rabat':'Africa/Casablanca',
+    scoped = {'Allegiant Stadium, Las Vegas':'America/Los_Angeles',
+              'MetLife Stadium, East Rutherford NJ':'America/New_York',
+              'Prince Moulay Abdellah Stadium, Rabat':'Africa/Casablanca',
               'Estadi Ciutat de València, València':'Europe/Madrid',
               'Red Bull Arena, Leipzig':'Europe/Berlin',
               'Tüpraş Stadium, Istanbul':'Europe/Istanbul',

@@ -738,9 +738,26 @@ def recover_detail(db,row):
             options.append(r)
     bound = {x[0] for x in db.execute("SELECT match_id FROM international_match_provider_ids "
             "WHERE provider='11v11' AND provider_match_id=?",(row['native'],))}
+    if row.get('kickoff') and options:
+        # Each alias must independently agree. A coincident calendar day
+        # does not establish a physical match or permit a global team merge.
+        expected=datetime.fromisoformat(row['kickoff'])
+        if expected.tzinfo is None or not row.get('competition'):return
+        for m in options:
+            if (not m['kickoff_utc'] or datetime.fromisoformat(m['kickoff_utc'])!=expected
+                    or m['match_state'] not in ('FINISHED','COMPLETED')
+                    or m['madrid_date']!=parties.madrid(row['kickoff'])
+                    or parties.competition(m['competition_key'],m['kickoff_utc'])!=
+                       parties.competition(row['competition'],row['kickoff'])
+                    or row.get('duration') and m['duration_minutes']!=row['duration']):
+                return
+        if len({m['duration_minutes'] for m in options})!=1:return
+        row['occurrence_ids']=sorted(m['match_id'] for m in options)
+        if bound:options=[m for m in options if m['match_id'] in bound]
+        elif len(options)>1:options=[min(options,key=lambda m:m['match_id'])]
     if len(options)==1 and (not bound or bound=={options[0]['match_id']}):
         m = options[0]
-        if m['madrid_date']!=day and not bound:
+        if m['madrid_date']!=day and not bound and not row.get('kickoff'):
             return
         row.update(match=m['match_id'],teams=[m['home_team_key'],m['away_team_key']],day=m['madrid_date'],kickoff=m['kickoff_utc'],
                    scope='INDEPENDENT_OCCURRENCE',clock_source='canonical' if m['duration_minutes'] else None,
@@ -1037,8 +1054,11 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None, *, link
                     row.update(match=mid, teams=teams, status='BOUND', day=event['day'],kickoff=event['kickoff'])
                 except (ValueError, KeyError, TypeError, IndexError, sqlite3.IntegrityError) as exc:
                     row.update(status=str(exc)[:100])
-                    if row['status'] in ('DETAIL_CUP','DETAIL_CLOCK') or row['status'].startswith('VENUE_ZONE'):
-                        recover_detail(db,row)
+                    if hasattr(exc,'witness'):
+                        row.update(exc.witness)
+                    if row['status']=='MULTIPLE_SAME_TEAM_FIXTURES':
+                        row['kickoff']=event['kickoff']
+                        row['day']=event['day']
                     if hasattr(exc,'differences'):
                         row['differences'] = exc.differences
                         scoped_occurrence(db,row,event)

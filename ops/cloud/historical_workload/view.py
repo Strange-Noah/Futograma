@@ -145,7 +145,7 @@ def occurrence_context(db,frozen):
             stamp = None
         score = str(r.get('score' if kind=='N' else 'result') or '').replace(' ','').replace(':','-')
         info[kind,mid] = dict(time=stamp,sides=sides,score=score,competition=r.get('competition_key'),
-                              day=r.get('madrid_date'),kickoff=r.get('kickoff_utc'))
+                              day=r.get('madrid_date'),kickoff=r.get('kickoff_utc'),duration=r.get('duration_minutes'))
     def observe(kind,r):
         roles[kind,r['match_id'],str(r.get('club_id',''))][str(r['player_id'])] = r.get('participation_status')
     labels = {r['team_key']:r['display_name'] for r in rows(db,'football_teams')}

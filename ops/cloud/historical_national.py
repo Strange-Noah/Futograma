@@ -1572,6 +1572,9 @@ def historical_detail(raw,item,zones):
         if ('2026-06-11'<=item['day']<='2026-06-27' and
                 re.fullmatch(r'FIFA World Cup (?:finals )?[Gg]roup [A-L]',cup)):
             competition='OFFICIAL_COMPETITION:FIFA_WORLD_CUP'
+        if ('2024-06-20'<=item['day']<='2024-07-14' and
+                re.fullmatch(r'Copa America (?:Quarter-final|Semi-final|Final|3rd place|Group [A-D])',cup)):
+            competition='OFFICIAL_COMPETITION:COPA_AMERICA'
         if not competition:
             exc=ValueError('DETAIL_CUP')
             exc.cup=cup[:160]
@@ -1605,11 +1608,19 @@ def historical_detail(raw,item,zones):
     require(len(times)==1 and not re.search(r'\b(?:abandoned|postponed)\b',text,re.I),'DETAIL_CLOCK')
     extra=bool(re.search(r'\bafter extra time\s*[-–]\s*\d+\s*-\s*\d+ at 90 minutes',text,re.I))
     regulation=bool(re.search(r'extra time not played',text,re.I))
-    require(not (extra and regulation) and (not shootout or extra or regulation),'DETAIL_CLOCK')
+    # A penalty shootout alone says nothing about the duration.
+    # If the archive has no duration statement, only the verified fixture
+    # may supply one. Preserve the parsed local kickoff for that join.
+    needs_duration=bool(shootout and not extra and not regulation)
+    require(not (extra and regulation),'DETAIL_CLOCK')
     require(extra or regulation or not re.search(r'(?<!excluding )\bextra time\b|\baet\b',text,re.I),'DETAIL_CLOCK')
     local=re.sub(r'[.\s]','',times[0].replace(':','.')).upper()
     when=datetime.strptime(local,'%I%M%p' if local.endswith('M') else '%H%M')
     kick=local_kickoff(day.replace(hour=when.hour,minute=when.minute),zone)
+    if needs_duration:
+        exc=ValueError('DETAIL_CLOCK')
+        exc.witness=dict(kickoff=kick,day=madrid(kick),competition=competition,zone=zone)
+        raise exc
     return dict(native=native[1],provider='11v11',teams=item['teams'],level='SENIOR',day=madrid(kick),
                 kickoff=kick,competition=competition,
                 duration=120 if extra else 90,score=item['score'],local_zone=zone,shootout=shootout,clock=dict(planned=planned,actual=actual,local=times[0]))
