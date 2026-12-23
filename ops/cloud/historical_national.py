@@ -221,7 +221,10 @@ def check_fixture_columns(row,keys,f,compatible):
     physical=bool(fields)
     if f['kickoff']:
         try:
-            if datetime.fromisoformat(row['kickoff_utc'])!=datetime.fromisoformat(f['kickoff']):
+            recorded=datetime.fromisoformat(row['kickoff_utc'])
+            actual=datetime.fromisoformat(f['kickoff'])
+            if recorded!=actual and not (f.get('delay_minutes') and
+                    (actual-recorded).total_seconds()==60*f['delay_minutes']):
                 fields.append('kickoff_utc')
         except (ValueError,TypeError):
             fields.append('kickoff_utc')
@@ -276,14 +279,36 @@ def ordered_occurrence(db,f):
     return hits[0] if hits else None
 
 
-def fixture(db,f):
+def fixture(db,f,registry=None):
     source=dict(f['source'],provider=f['provider'],location='match/'+f['native'])
     eid=evidence(db,source,'OFFICIAL_FIXTURE','RENDERED_FACT_LINES_VERIFIED' if source.get('method') else 'RAW_RESPONSE_VERIFIED')
     keys=ordered_occurrence(db,f) or []
     for label in ([] if keys else f['teams']):
         aliases=team_labels(label)
-        found=[k for k,name in db.execute("SELECT team_key,display_name FROM football_teams WHERE team_type='NATIONAL' AND level=?",
-                                     (f['level'],)) if party_key(name) in aliases]
+        if registry:
+            from .historical_workload.identity import team as canonical
+            teams=registry['index']['teams']
+            found=sorted({r[0] for r in teams.get(canonical(label),[]) if len(r)==3 and r[2]==f['level']})
+            ids=f.get('team_ids') or {}
+            supplied=ids.get(label) if isinstance(ids,dict) else ids[f['teams'].index(label)]
+            valid=set()
+            for bucket,entries in teams.items():
+                if not bucket.startswith('provider:'+f['provider']+':'):continue
+                for proof in entries:
+                    if not proof.get('evidence_id'):continue
+                    if supplied is None and proof['team_key'] not in found:continue
+                    if (proof.get('valid_from') or '')<=f['day']<(proof.get('end_exclusive') or '9999-12-31'):
+                        if supplied is None or str(supplied)==str(proof['provider_team_id']):
+                            valid.add(proof['team_key'])
+            if supplied is not None and valid:
+                require(len(valid)==1 and (not found or valid<=set(found)),'TEAM_IDENTITY_CONFLICT')
+                require(db.execute("SELECT 1 FROM football_teams WHERE team_key=? AND team_type='NATIONAL' AND level=?",
+                                   (next(iter(valid)),f['level'])).fetchone(),'TEAM_IDENTITY_CONFLICT')
+            if len(valid)==1:found=list(valid)
+        else:found=[]
+        if not found:
+            found=[k for k,name in db.execute("SELECT team_key,display_name FROM football_teams WHERE team_type='NATIONAL' AND level=?",
+                                         (f['level'],)) if party_key(name) in aliases]
         if len(found)>1:
             # Resolve this occurrence only. Never merge team keys. Prefer an
             # independently evidenced provider mapping valid on this date.

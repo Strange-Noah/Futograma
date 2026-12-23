@@ -254,7 +254,13 @@ def upgrade(context,spells,expected):
             rows[pid]=valid
         else:
             migrated[pid]='UNCHANGED' if records==old.get(pid) else 'RESTORED'
-    return dict(context,careers=rows,career_version=2,career_parent=expected),migrated
+    management=deepcopy(context.get('management',{}))
+    for p,items in spells.get('external',{}).items():
+        group=management.setdefault(str(p),[])
+        for row in items:
+            if row not in group:group.append(row)
+    return dict(context,careers=rows,career_version=2,career_parent=expected,
+                management=management,external=spells.get('external',{}),spells=spells.get('spells',[])),migrated
 
 
 def mask_games(careers,blocked):
@@ -276,8 +282,12 @@ def mask_games(careers,blocked):
 
 
 def build_inputs(folder,context,windows,read_body,*,permit=None):
+    from .historical_prepare import rank_windows
+    if not windows:
+        windows,_=rank_windows(context.get('views',{}),context['careers'],context['directories'],
+                              dict(context.get('index',{}),urls={**context.get('index',{}).get('urls',{}),**context.get('bodies',{})}))
     selected=select(context,windows)
-    x={k:v for k,v in context.items() if k not in ('bodies','directories','profiles')}
+    x={k:v for k,v in context.items() if k not in ('bodies','directories','profiles','views','supplemental')}
     x.update(bodies=selected,windows=windows,permit=permit,
         directories=[dict(d,match_links=[item for item in d['match_links'] if any(
             team==d['url'] and a<=item['day']<b for team,a,b in windows)])
@@ -312,10 +322,9 @@ def load_catalog(catalog,folder,windows,read_blob,*,permit=None):
         obj=catalog['objects'][key]
         z=body(obj)
         return base64.b64decode(json.loads(z)[key],validate=True) if 'member' in obj else z
-    if not windows:
-        return []
+    if not catalog and not windows:return []
     index=json.loads(body(catalog['context']))
-    if index.get('career_version')!=2:
+    if index.get('career_version')!=2 or 'external' not in index:
         check('careers' in catalog,'MIGRATION_REQUIRED')
         index,_=upgrade(index,json.loads(body(catalog['careers'])),catalog['career_parent'])
     schema=json.loads(body(catalog['schema']))

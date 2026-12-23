@@ -116,7 +116,7 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
                 {'www.11v11.com','www.skysports.com','www.fotmob.com'},max_calls=60,max_bytes=48*1024*1024,transport=fetch)
     state = dict(prior,origin_holds={**prior.get('origin_holds',{}),**history.get('holds',{})})
     service.configure(state,sha(ROOT/'squad_pipeline/source_interface.py'),time.monotonic()+500)
-    clubs,details,review = catalogue_tasks(db,matrix,queue) if matrix and windows is None else ({},{},{})
+    clubs,details,review = catalogue_tasks(db,matrix,queue) if matrix and (ROOT/'.cloud').is_dir() else ({},{},{})
     teams = {k:label for k,label in db.execute("SELECT team_key,display_name FROM football_teams WHERE team_type='NATIONAL' AND level='SENIOR'")}
     matches = {str(mid):(d,canon(teams[h]),canon(teams[a])) for mid,d,h,a in db.execute(
             'SELECT match_id,madrid_date,home_team_key,away_team_key FROM international_matches')
@@ -146,7 +146,7 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
     if windows is not None:
         targets={u:s for u,s in targets.items() if u in scope}
     personal = {}
-    for key in list(by_match) if windows is None else []:
+    for key in list(by_match):
         if not re.fullmatch(r'fotmob:[1-9][0-9]*',key):
             continue
         native = key.split(':')[1]
@@ -181,6 +181,8 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
             r=resolved
         elif old.get('sha256') in stock[0]:
             r = dict(old,url=url,action='CACHE')
+        elif prior.get('offline'):
+            r = dict(url=url,status='NOT_LOADED',action='MISS')
         elif exhausted(old,dep,route) or (old.get('reason') in ('HTTP_404','HTTP_410') and
                                     old.get('status')=='UNAVAILABLE' and old.get('route')==route):
             r = dict(old,action='RETAINED')
@@ -230,9 +232,10 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
                   UNION SELECT b.match_id,p.source_url FROM international_match_provider_ids b
                   JOIN persistent_source_evidence p USING(evidence_id) WHERE b.provider='Sky'"""):
         mid = str(mid)
-        if (windows is None or url in prior.get('supplemental',{})) and mid in matches and by_match[mid] and url and SKY.fullmatch(url):
+        if mid in matches and by_match[mid] and url and SKY.fullmatch(url):
             links[url].update(by_match[mid])
             routes.add(url)
+    routes.update(u for u in prior.get('captures',{}) if SKY.fullmatch(u) or '/match/' in u)
     candidates = {x['url']:x for x in base.get('club',[])}
     stopped=False
     disclosed={}
@@ -268,7 +271,7 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
             for n in calendar[party_team(item['teams'][0]),year]|calendar[party_team(item['teams'][1]),year]:
                 if any(len(req)<5 or any(lo<=day<hi for lo,hi in req[4]) for req in tasks[n]['targets']):
                     links[url].add(n)
-            if links[url]:
+            if links[url] or url in prior.get('bodies',{}) or url in prior.get('captures',{}):
                 routes.add(url)
                 disclosed[url]=(directory,item)
 
@@ -342,7 +345,7 @@ def periods(data,native,observed,targets):
             continue
     result = []
     for a,b,cid,r in spells:
-        if (cid not in targets or str(r.get('participantId'))!=native or r.get('teamGender')!='male'
+        if ((targets is not None and cid not in targets) or cid<=0 or str(r.get('participantId'))!=native or r.get('teamGender')!='male'
                 or r.get('hasUncertainData') is not False):
             continue
         if not r.get('endDate'):
@@ -477,15 +480,14 @@ def profiles(db,supplemental=None,history_pages=None):
                 careers[str(k)] = national_rows(raw,native,k,rec)
             except (ValueError,KeyError,TypeError,AttributeError,IndexError) as error:
                 review.append([str(k),'international:'+str(error)[:72]])
-            valid = periods(data,native,rec['observed'],CLUBS)
+            history = periods(data,native,rec['observed'],None)
+            valid = [x for x in history if x[0] in CLUBS]
             for c,a,b,status in valid:
                 if a<'2026-07-01' and b>'2024-07-01':
                     spells.append([c,int(k),a,b,rec['sha256'],status])
             senior = data['careerHistory']['careerItems']['senior']['teamEntries']
-            outside = {r.get('teamId') for r in senior if type(r.get('teamId')) is int
-                       and r['teamId']>0 and r['teamId'] not in CLUBS}
-            external[k] = [[c,a,b,kind,rec['sha256']] for c,a,b,kind in periods(data,native,rec['observed'],outside)
-                           if a<'2026-07-01' and b>'2024-07-01']
+            external[str(k)] = [[c,a,b,kind,rec['sha256']] for c,a,b,kind in history
+                              if c not in CLUBS and a<'2026-07-01' and b>'2024-07-01']
             need = [(d,c,m) for d,c,m in anchors[k] if not any(cid==c and a<=d<b for cid,a,b,_ in valid)]
             if need and str(data.get('id'))==native and data.get('gender')=='male' and not data.get('isCoach'):
                 details = dict(source=rec['sha256'],uncovered=len(need),anchors=[],entries=[

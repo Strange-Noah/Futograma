@@ -141,7 +141,7 @@ class Transport(delivery.HistoricalStore):
         # A Git input is a repository file, unlike a .cloud archive member.
         require(isinstance(path,str) and re.fullmatch(
             r'(?:reports/historical/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+[.]json|'
-            r'historical-[A-Za-z0-9_-]+[.]json|HANDOFF_READY)',path), 'INPUT_PATH')
+                'historical-[A-Za-z0-9_-]+[.]json|HISTORICAL_UNIT_MATRIX[.]json|HANDOFF_READY)',path), 'INPUT_PATH')
         target=safe(base,base/path)
         # Bind each cached file to its original Git blob. Interrupted writes or
         # invalid cache entries are re-fetched individually under the same parent.
@@ -228,7 +228,10 @@ def publish(store,parent,code,pointer,candidate,h,matrix,temp,state):
     report,files=payload['report'],payload['files']
     require(report['output_sha256']==state['database'],'REPORT_DATABASE')
     for key,expected in report['files'].items():
-        require(digest(files['historical-workload-'+key+'.json'])==expected,'REPORT_CORRUPTION')
+        name='historical-workload-'+key+'.json'
+        if name not in files:
+            require(key=='spells' and h['latest_delivery']['files'][key]==expected,'MISSING_DELIVERY')
+        else:require(digest(files[name])==expected,'REPORT_CORRUPTION')
     require(report['accepted']==h['accepted'] and report['source_ready']==h['source_ready']
             and set(report['snapshot_check'])==set(h['accepted_snapshots']),'ACCEPTANCE_DRIFT')
     store.phase='publish_readback'
@@ -258,6 +261,7 @@ def publish(store,parent,code,pointer,candidate,h,matrix,temp,state):
         entry['resume_command']=(f'python3.14 -B -m ops.cloud.historical_local restore --repository {DATA} '
             f'--branch {BRANCH} --parent "$VERIFIED_HEAD" --database {db} --restore {code} '
             f'--code {code} --workspace "$SESSION_ROOT"')
+        entry['resume_command']+=' --archive '+report['archive_path']
         entry['next_action']=dict(h['next_action'],fresh_request_required=False,
             prior_verified_head=parent,entry='ops.cloud.historical_local',
             obligation='Verify current parent and local proof. Resume without sending a workflow request.')
@@ -390,21 +394,164 @@ def parser():
     ap.add_argument('--validation-only',action='store_true')
     ap.add_argument('--batch')
     ap.add_argument('--count',type=int,default=1)
+    ap.add_argument('--archive')
+    ap.add_argument('--worker-fd',type=int,help=argparse.SUPPRESS)
     return ap
 
 
+def formal_window(args,root,binding,lease):
+    """Controller only. No validation scope, SQL projection or provider client."""
+    from .verify_historical_handoff import restore_candidate
+    from .historical_stock import recover
+    from .historical_batch import refresh_matrix
+    checked_checkout(ROOT if args.restore==args.code else root/'restore-code',args.restore)
+    token=subprocess.check_output(['gh','auth','token','--hostname','github.com'],text=True).strip()
+    store=Transport(token,root)
+    def parent():
+        require(not lease.closed and os.path.samestat(os.fstat(lease.fileno()),(root/'writer.lock').stat()),'LEASE')
+        locks=store.api('GET',store.base+'/git/matching-refs/heads/codex/historical')
+        require(not any('lock' in x['ref'] for x in locks),'REMOTE_LOCK')
+        head,pointer=store.head()
+        assert_parent(args.parent,head)
+        require(pointer['current']['database']['sha256']==args.database and
+                pointer['current']['code_commit']==args.restore,'POINTER')
+        return pointer
+    pointer=parent()
+    base=safe(root,root/('inputs-'+args.parent))
+    base.mkdir(exist_ok=True)
+    h,_=prepare(store,base,args,binding['tree'])
+    folder=safe(root,root/'production')
+    folder.mkdir(exist_ok=True)
+    db=safe(folder,folder/'candidate.sqlite')
+    meta=folder/'session.json'
+    temp=folder/'publication'
+    temp.mkdir(exist_ok=True)
+    manifest=temp/'verified-parent.json'
+    if not manifest.exists():store.download(h['manifest_asset']['id'],manifest)
+    require(sha(manifest)==h['manifest_asset']['sha256'],'MANIFEST_DIGEST')
+    spec=read(manifest)
+    require(spec['candidate_sha256']==args.database and
+            spec['evidence_archive']['parts']==h['evidence_assets'],'PARENT_ARCHIVE')
+    if not meta.exists():
+        require(args.action=='restore' and not (folder/'progress.json').exists(),'RESTORE_FIRST')
+        if not db.exists():
+            staged=folder/'full.sqlite'
+            if not staged.exists():
+                head,_,_=restore_candidate(store,staged,folder,spec,False)
+                assert_parent(args.parent,head)
+            require(sha(staged)==args.database,'FULL_DATABASE')
+            os.replace(staged,db)
+        require(sha(db)==args.database,'RESTORE_DIGEST')
+        inspect(db,pointer['current']['database'])
+        matrix_file=store.inputs(base,args.parent,'HISTORICAL_UNIT_MATRIX.json')
+        require(sha(matrix_file)==h['matrix_file']['sha256'],'PARENT_MATRIX')
+        matrix=read(matrix_file)
+        inp=recover(store,root,args.parent,h,spec,folder,db,args.archive,matrix)
+        snapshots=inp['snapshots']
+        checks=h['latest_delivery']['snapshot_check']
+        require(set(checks)==set(snapshots)==set(h['accepted_snapshots']),'FREEZE_SET')
+        for k,obj in snapshots.items():
+            require(engine.verify_snapshot(obj,k,h['accepted_snapshots'][k]['sha256'])==checks[k]['freeze'],'FREEZE')
+        summary=baseline_check(db,matrix,h,(checks,snapshots))
+        parent()
+        save(meta,dict(binding=binding,archive=args.archive,baseline=summary,input=sha(folder/'input.json')))
+    info=read(meta)
+    require(info['binding']==binding and info['archive']==args.archive and
+            info['input']==sha(folder/'input.json'),'SESSION_DRIFT')
+    binding=dict(binding,input=info['input'],full=True)
+    state=Journal(folder,db,binding,lambda:args.parent).recover()
+    if args.action=='restore':
+        print('FULL',state['database'],info['baseline'])
+        return
+    if args.action=='batch':
+        # A clean process inherits neither the controller token nor the network.
+        command=[sys.executable,'-B','-m','ops.cloud.historical_local',*sys.argv[1:],'--worker-fd',str(lease.fileno())]
+        subprocess.run(command,check=True,pass_fds=(lease.fileno(),),
+            env=dict(PATH=os.environ['PATH'],TMPDIR=str(folder),LC_ALL='C'))
+        parent()
+        return
+    require(state['batches'],'EMPTY_BATCH')
+    payload=read(folder/state['batches'][-1]['result'])
+    report=payload['report']
+    require(report['production'] and report['acquired']==0 and report['resume']=='PASS'
+            and report['replay']=='PASS' and state['batches'][0]['before']==args.database,'NOT_FULL_STOCK')
+    if not any((b.get('delta') or {}).get('business') for b in state['batches']):
+        print('UNCHANGED')
+        return
+    engine.replay_checkpoint(folder/'reopen.json')
+    inspect(db)
+    with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True)) as conn:
+        require(conn.execute('pragma integrity_check').fetchone()==('ok',)
+                and not conn.execute('pragma foreign_key_check').fetchone(),'INTEGRITY')
+    target=safe(ROOT,ROOT/relative_path(spec['candidate']))
+    require(target.is_relative_to(ROOT/'.cloud'),'CANDIDATE_PATH')
+    target.parent.mkdir(parents=True,exist_ok=True)
+    if not target.exists():shutil.copyfile(db,target)
+    require(sha(target)==state['database'],'PUBLICATION_DRIFT')
+    matrix=refresh_matrix(read(folder/'input.json')['matrix'],target)
+    for row in matrix['units']:
+        key=str(row['club_id'])+':'+row['unit']
+        row['working']=report['totals'][key]
+    path=safe(ROOT,ROOT/relative_path(h['matrix']))
+    require(path.is_relative_to(ROOT/'.cloud'),'MATRIX_PATH')
+    path.parent.mkdir(parents=True,exist_ok=True)
+    write(path,matrix)
+    save(temp/'streamed.json',{})
+    parent()
+    publish(store,args.parent,args.code,pointer,target,h,matrix,temp,state)
+    head,updated=store.head()
+    require(head!=args.parent and updated['current']['database']['sha256']==state['database'],'PUBLICATION_READBACK')
+    print('PUBLISHED',head,updated['current']['version'],state['database'])
+
+
+def offline_worker(args,root,binding):
+    from .historical_gateway import Channel,check_config,LIMITS,POLICY
+    folder=safe(root,root/'production')
+    session=read(folder/'session.json')
+    require(session['binding']==binding and sha(folder/'input.json')==session['input'],'WORKER_BINDING')
+    inp=read(folder/'input.json')
+    require(inp.get('offline') and not inp.get('stop_first') and not inp.get('permit'),'OFFLINE_ONLY')
+    cap=check_config(dict(access=dict(policy=POLICY,limits=LIMITS,run_id=args.batch,
+        mode='OFFLINE',index=digest(inp['index']),windows=inp['windows'])),inp,{})
+    with os.fdopen(args.worker_fd,'r+') as lease:
+        require(os.path.samestat(os.fstat(lease.fileno()),(root/'writer.lock').stat()),'WORKER_LOCK')
+        db=folder/'candidate.sqlite'
+        journal=Journal(folder,db,dict(binding,input=session['input'],full=True),lambda:args.parent)
+        state=journal.recover()
+        if any(x['id']==args.batch for x in state['batches']):
+            print('COMMITTED',args.batch)
+            return
+        dep.restricted(folder)
+        pipe=Channel(cap,folder)
+        try:
+            state=journal.batch(args.batch,lambda prev:engine.apply(db,folder,inp,prev['database'],
+                fetch=pipe,delivery_run=args.batch),matrix=inp['matrix'])
+        finally:pipe.close()
+        print('FULL_BATCH',state['position'],state['database'],state['batches'][-1]['delta'])
+
+
 def authorize(args):
-    require(args.repository==DATA and args.branch==BRANCH and args.validation_only and args.scope
-            and args.count==1 and args.action in ('restore','batch') and
-            bool(args.batch)==(args.action=='batch'),'ISOLATION_REQUIRED')
+    require(args.repository==DATA and args.branch==BRANCH and args.count==1 and
+            bool(args.batch)==(args.action=='batch'),'INVALID_ACTION')
+    if args.validation_only:
+        require(args.scope and args.action in ('restore','batch') and not getattr(args,'archive',None)
+                and getattr(args,'worker_fd',None) is None,'ISOLATION_REQUIRED')
+        return
+    require(not args.scope and args.action in ('restore','batch','publish') and
+            re.fullmatch(r'reports/historical/[0-9]{8}/HIST-[0-9]{8}-[0-9]{3}/locator[.]json[.]gz',
+                         getattr(args,'archive',None) or '') and
+            (args.worker_fd is None or args.action=='batch'),'FORMAL_BINDING')
 
 
 def main():
     args=parser().parse_args()
     authorize(args)
     root=Path(args.workspace)
-    b=dep.bind(root,args)
+    b=dict(dep.bind(root,args),restore=args.restore)
+    if not args.validation_only and args.worker_fd is not None:
+        return offline_worker(args,root,b)
     with exclusive(root) as lease:
+        if not args.validation_only:return formal_window(args,root,b,lease)
         scope=dep.verify_scope(root,b,args.scope)
         trace={}
         def profile(frame,event,arg):

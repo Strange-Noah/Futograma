@@ -157,11 +157,21 @@ def compare_frozen(frozen,view):
         for p,values in facts.items():
             x = group[str(p)]
             require(x['baseline']==values,'FROZEN_FACT_DRIFT')
-            actual = {(v[1],v[2]):v for field in ('included','unattributed','supplementary') for v in x[field]}
-            actual.update({(r['other'][1],r['other'][2]):r['other'] for r in x.get('overlaps',[])})
+            def projected(item):
+                for field in ('included','unattributed','supplementary'):
+                    yield from item[field]
+                for review in item.get('overlaps',[]):
+                    yield review['other']
+                for original,_ in item.get('conflicts',[]):
+                    yield original
+            actual = {(v[1],v[2]):v for v in projected(x)}
             for row in values:
-                merged = actual[row[1],row[2]]
-                require(merged==row or (row[3] is None and merged[:3]==row[:3] and merged[4]==row[4]),'FROZEN_VALUE')
+                merged=actual.get((row[1],row[2]))
+                if not merged and row[1]=='N':
+                    merged=next((v for u,g in view.items() if u.split(':')[0]==key.split(':')[0] and str(p) in g
+                                 for v in projected(g[str(p)]) if v[1:3]==row[1:3]),None)
+                require(merged and (row[0]==merged[0] or row[1]=='N') and row[4]==merged[4]
+                        and row[3] in (None,merged[3]),'FROZEN_VALUE')
         checks[key] = dict(players=sorted(ids),facts=digest(sorted((str(p),v) for p,v in facts.items())),
                            extra=sorted(set(group)-set(map(str,ids))),added=sum(len(x['dynamic']) for x in group.values()))
     return checks
@@ -509,7 +519,7 @@ def begin_batch(db,frozen,careers,management,links):
     return identity.build(db,frozen,careers,management,links)
 
 
-def apply(candidate,folder,inputs,initial,*,fetch=None):
+def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
     """Single historical workload transaction, including final views and restart check."""
     from pathlib import Path as FilePath
     from .collect import collect,acquire_histories,venue_map
@@ -531,7 +541,8 @@ def apply(candidate,folder,inputs,initial,*,fetch=None):
         db.execute('PRAGMA foreign_keys=ON')
         before=formal(db)
         clubs=club_formal(db)
-        current,totals,_=views(db,matrix,[],{},frozen,careers,retained_management=management)
+        previous_views=resume(db,'views')
+        current,totals,_=views(db,matrix,inputs.get('spells',[]),{},frozen,careers,retained_management=management)
         compare_frozen(frozen,current)
         retained=resume(db,'assignment-facts')
         outstanding=destinations(db,current,retained,current)['records'] if retained else []
@@ -555,7 +566,6 @@ def apply(candidate,folder,inputs,initial,*,fetch=None):
         live=list(queue)
         links=acquire_histories(db,paths,folder,inputs,current,prior,previous,[],archive=paths)
         from . import identity as party,facts as facts_api
-        registry,identities=begin_batch(db,frozen,careers,management,links)
         old_links=resume(db,'identity-links') or []
         # Carry independent reports across disjoint windows. An explicit withdrawal
         # invalidates the affected number and prevents reuse of its cached proof.
@@ -564,6 +574,7 @@ def apply(candidate,folder,inputs,initial,*,fetch=None):
         prior_bridges=[a for a in old_links if a.get('method')=='DUAL_REPORT'
                        and not party.withdrawn(a,removed)]
         links=party.relink(links+prior_bridges)
+        registry,identities=begin_batch(db,frozen,careers,management,links)
         cache=resume(db,'parse-v4')
         material=resume(db,'sheet-records')
         reopened=party.withdraw_observations(material,removed)
@@ -576,6 +587,7 @@ def apply(candidate,folder,inputs,initial,*,fetch=None):
         candidates={}
         def consume(directory,item,record):
             token=record['sha256']
+            if token in removed or token in candidates:return False
             key=dependency(item,token,deps['parser'],[x for x in links if x.get('method')!='DUAL_REPORT'],careers,management,inputs.get('permit'))
             if material.get(token,{}).get('key')==key:
                 hits.append(token)
@@ -589,20 +601,18 @@ def apply(candidate,folder,inputs,initial,*,fetch=None):
             candidates[token]=out
             if inputs.get('stop_first') and not record.get('prior_body') and any(
                     r['outcome'] in ('ADD','FILL') for r in out['observations']):
-                check=views(db,matrix,[],current,frozen,careers,retained_management=management)[0]
+                check=views(db,matrix,inputs.get('spells',[]),current,frozen,careers,retained_management=management)[0]
                 inc={(p,z[2]) for g in check.values() for p,x in g.items() for z in x['included'] if z[1]=='N' and z[3]}
                 return any((r['player'],r['match']) in inc and r['outcome'] in ('ADD','FILL') for r in out['observations'])
             return False
         history=collect(db,base,previous,refs,paths,folder,prior,live,careers,current,matrix,fetch=fetch,consume=consume)
-        supplements=inputs.get('supplemental',{})
+        supplements={r['url']:r['sha256'] for r in history['requests'] if r.get('sha256') in paths
+                     and ('skysports.com/' in r['url'] or 'fotmob.com/match/' in r['url'])}
         panels={}
         seen_reports={}
         for url,t in sorted(supplements.items()):
-            if t not in paths or t in removed:continue
-            requests=[name for name,task in history['tasks'].items()
-                      if task['kind']=='lineup' and str(task['key']) in (url,'fotmob:'+url.rsplit('/',1)[-1])]
-            entry=dict(url=url,sha256=t,status='FOUND',action='CACHE',demands=requests)
-            if not any(r['url']==url for r in history['requests']):history['requests'].append(entry)
+            if t not in paths or t in removed or t in candidates:continue
+            entry=next(r for r in history['requests'] if r['url']==url)
             if 'fotmob.com/match/' in url:
                 name='fields-v5:provider:'+deps['parser']+':'+t
                 if name not in cache:
@@ -619,7 +629,7 @@ def apply(candidate,folder,inputs,initial,*,fetch=None):
         # Route each supplementary original once, outside the individual sheet loop.
         for url,ref in seen_reports.items():
             t=ref['sha256']
-            panel=dict(base,directories=[],personal={},club=[])
+            panel=dict(base,directories=[],personal={},club=[item for item in base['club'] if item['url']==url])
             if t in panels:
                 native=url.rsplit('/',1)[-1]
                 claims=[r[6] for _,_,(kind,k),req in live if kind=='lineup' and k=='fotmob:'+native for r in req]
@@ -657,7 +667,7 @@ def apply(candidate,folder,inputs,initial,*,fetch=None):
         output['parsed']=parsed
         output['hits']=hits
         diff=dict(national=delta(before,formal(db)),club=delta(clubs,club_formal(db)))
-        view,totals,dirty=views(db,matrix,[],current,frozen,careers,retained_management=management)
+        view,totals,dirty=views(db,matrix,inputs.get('spells',[]),current,frozen,careers,retained_management=management)
         checks=compare_frozen(frozen,view)
         routing=destinations(db,view,diff,current)
         pending=routing['records']
@@ -679,14 +689,15 @@ def apply(candidate,folder,inputs,initial,*,fetch=None):
         history['retired']={k:v for k,v in {**previous.get('retired',{}),**previous.get('tasks',{})}.items() if k not in history['tasks']}
         history['prior_actions']=policy['tasks']
         history['low_frequency']=[]
-        result=settle(history,after,output,dict(careers=careers,covered={p for p,x in careers.items() if x},spells=[]),base,db,view)
+        result=settle(history,after,output,dict(careers=careers,covered={p for p,x in careers.items() if x},
+                      spells=inputs.get('spells',[]),external=inputs.get('external',{})),base,db,view)
         for k,val in [('http',history),('queue',after),('views',view),('parse-v4',cache),
                       ('partial',output),('material-dependencies',deps),('identity-links',links),
                       ('physical-aliases',aliases),('careers',careers),('fixed-priority',fixed),('sheet-records',material)]:
             persist(db,k,val)
         require(not db.execute('pragma foreign_key_check').fetchone(),'FOREIGN_KEY')
         db.commit()
-    args=dict(candidate=str(candidate),matrix=matrix,registrations=[],snapshots=frozen,careers=careers,
+    args=dict(candidate=str(candidate),matrix=matrix,registrations=inputs.get('spells',[]),snapshots=frozen,careers=careers,
               records=outstanding,cache=digest(cache),ledger=digest(history),management=management)
     save(folder/'reopen.json',args)
     replay_checkpoint(folder/'reopen.json')
@@ -705,11 +716,42 @@ def apply(candidate,folder,inputs,initial,*,fetch=None):
         for i in range(28):
             day=plus(r['day'],i)
             windows.append([p,day,rolling(entries(current),day),rolling(entries(view),day)])
-    return dict(input_sha256=initial,output_sha256=sha(candidate),resume='PASS',replay='PASS',
+    report=dict(input_sha256=initial,output_sha256=sha(candidate),resume='PASS',replay='PASS',
         counts=result,dispatch=policy['counts'],net=routing['net'],diff=diff,changed=changed,
         units=totals,freeze=checks,queue=digest(after),prior=digest(queue),alias=aliases,
         workload=[digest(keyed(current)),digest(keyed(view))],n=[len(keyed(current)),len(keyed(view))],
-        windows=windows,route=routing,acquired=history['calls'],loaded=history['selected']),{}
+        windows=windows,route=routing,acquired=history['calls'],loaded=history['selected'])
+    if delivery_run is None:return report,{}
+    require(inputs.get('offline') and not history['calls'] and previous_views,'FULL_PARENT_REQUIRED')
+    old=keyed(previous_views)
+    new=keyed(view)
+    prior_rows={tuple(r) for r in old}
+    new_rows={tuple(r) for r in new}
+    delta_rows=dict(added=sorted(new_rows-prior_rows,key=str),removed=sorted(prior_rows-new_rows,key=str))
+    def assignments(groups):
+        return {(unit,p):[row['status'],row['periods']] for unit,g in groups.items() for p,row in g.items()}
+    previous_periods,periods=assignments(previous_views),assignments(view)
+    delta_rows['membership']=[[unit,p,previous_periods.get((unit,p)),periods.get((unit,p))]
+        for unit,p in sorted(previous_periods.keys()|periods.keys())
+        if previous_periods.get((unit,p))!=periods.get((unit,p))]
+    business=bool(delta_rows['membership'] or old!=new or any(r['facts'] or r['matches'] for r in diff.values()))
+    delivery=inputs['delivery']
+    files=dict(delta=diff,destinations=routing,acquisition=history,queue=after,
+               fixtures=output['fixtures'],panels=output['panels'],dirty=dirty,
+               evidence=dict(identities=identities,reopened=reopened,withdrawn=sorted(removed)),
+               changes=delta_rows,stock=dict(windows=inputs['windows'],bodies=inputs['bodies'],
+                   captures=inputs['captures'],missing=inputs['missing_material']))
+    files.update({u.replace(':','-').replace('/','_'):g for u,g in view.items()})
+    files.update(packages(output['observations']))
+    current_files={k:digest(z) for k,z in files.items()}
+    report.update(production=True,pipeline='historical_workload',mode='OFFLINE',
+        status='COMMITTED',run=delivery_run,source_requests=0,totals=totals,
+        accepted=delivery['accepted'],source_ready=delivery['source_ready'],
+        snapshot_check=delivery['snapshot_check'],archive_origin=inputs['archive_origin'],
+        archive_path=inputs['archive_path'],folder='historical-workload-',files={'spells':delivery['files']['spells'],**current_files},
+        changed_files=sorted(current_files),local_delta=dict(business=business,membership=len(delta_rows['membership']),added=len(new_rows-prior_rows),
+          removed=len(prior_rows-new_rows),minutes=sum(r[5] or 0 for r in new)-sum(r[5] or 0 for r in old)))
+    return report,{'historical-workload-'+k+'.json':z for k,z in files.items()}
 
 
 def recommend(tasks,queue,trace,pages,prior=None,*,low=(),policy=None,processed=False,holds=None,natives=None):

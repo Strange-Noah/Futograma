@@ -28,7 +28,8 @@ def physical(a,b):
         if any(t.tzinfo is None for t in times):
             return 'INSUFFICIENT'
         if times[0]!=times[1]:
-            return 'CONFLICT'
+            if not any(z.get('delay_minutes') and (times[i]-times[1-i]).total_seconds()==60*z['delay_minutes']
+                       for i,z in enumerate((a,b))):return 'CONFLICT'
     except ValueError:
         return 'INSUFFICIENT'
     def competition(x):

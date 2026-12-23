@@ -131,21 +131,28 @@ def combine(original, live):
 
 def occurrence_context(db,frozen):
     from squad_pipeline.canonical_fixture import instant
-    from ops.cloud.historical_national import team_labels
     info,roles = {},defaultdict(dict)
     def add(kind,r,labels):
         mid = r['match_id']
         native = ('home_id','away_id') if kind=='C' else ('home_team_key','away_team_key')
         sides = [str(r.get(k) or '') for k in native]
         if kind=='N':
-            sides = [min(team_labels(labels[x])) if labels.get(x) else x for x in sides]
+            from .identity import team
+            sides = [team(labels[x]) if labels.get(x) else x for x in sides]
         try:
             stamp = instant(r.get('kickoff' if kind=='C' else 'kickoff_utc'))
         except (ValueError,TypeError,AttributeError):
             stamp = None
+        day=r.get('madrid_date')
+        if kind=='N' and stamp:
+            from .identity import madrid
+            day=madrid(r['kickoff_utc'])
         score = str(r.get('score' if kind=='N' else 'result') or '').replace(' ','').replace(':','-')
+        # An older date-only frozen listing must not erase a verified kickoff.
+        if kind=='N' and not stamp and info.get((kind,mid),{}).get('time'):
+            return
         info[kind,mid] = dict(time=stamp,sides=sides,score=score,competition=r.get('competition_key'),
-                              day=r.get('madrid_date'),kickoff=r.get('kickoff_utc'),duration=r.get('duration_minutes'))
+                              day=day,kickoff=r.get('kickoff_utc'),duration=r.get('duration_minutes'))
     def observe(kind,r):
         roles[kind,r['match_id'],str(r.get('club_id',''))][str(r['player_id'])] = r.get('participation_status')
     labels = {r['team_key']:r['display_name'] for r in rows(db,'football_teams')}
@@ -198,9 +205,13 @@ def separate_overlaps(facts,frozen,info,roles,club=None):
             keep.extend(items)
             continue
         choices = []
-        def priority(x):
-            return ((kind,x[2]) not in frozen,x[3] is None,not str(x[2]).startswith('source-uefa:'),str(x[2]))
-        for x in sorted(items,key=priority):
+        clocks={x[3] for x in items if x[3] is not None}
+        disputed=len(clocks)>1 and len({info.get((kind,x[2]),{}).get('time') for x in items})==1
+        if disputed and all(info.get((kind,x[2]),{}).get('time') for x in items):
+            for x in items:
+                review.append(dict(retained=None,other=x,reason='MINUTES_CONFLICT',first=info[kind,x[2]],second=None,common_roles=0))
+            continue
+        for x in sorted(items,key=lambda x:x[3] is None):
             b = info.get((kind,x[2]),{})
             for y in choices:
                 a = info.get((kind,y[2]),{})
@@ -258,7 +269,8 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
                 if row not in target:
                     target.append(row)
     for c,p,start,end,token,*kind in registrations:
-        events[p].append([c,start,end,kind[0] if kind else 'FIRST_TEAM',token])
+        row=[c,start,end,kind[0] if kind else 'FIRST_TEAM',token]
+        if row not in events[int(p)]:events[int(p)].append(row)
     for r in rows(db,'player_eligibility'):
         elig[r['club_id'],r['player_id']].append(r)
     evidence_rows = [r for items in elig.values() for r in items]
@@ -285,6 +297,14 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
             if day and r.get('player_id') is not None:
                 leads[r.get('club_id'),r['player_id']].append([day[:10],r.get('end_exclusive') or r.get('end_date'),table,digest(r)])
     club, national, seen, teams, fixtures = (defaultdict(list) for _ in range(5))
+    def dated(x):
+        if x[1]!='N':return x
+        return [context.get(('N',x[2]),{}).get('day') or x[0],*x[1:]]
+    snapshot_rows=defaultdict(list)
+    for unit,obj in frozen.items():
+        for p,rows_ in frozen_input(obj)[1].items():
+            for x in rows_:
+                if x[1]=='N':snapshot_rows[int(unit.split(':')[0]),p].append(dated(x))
     for r in db.execute('SELECT p.*,m.local_date AS day FROM player_match_minutes p JOIN matches m USING(match_id)'):
         x = dict(r)
         club[r['club_id'],r['player_id']].append([r['day'],'C',r['match_id'],r['minutes'],
@@ -302,8 +322,9 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
             if isinstance(meta,dict) and meta.get('policy')=='workload-v1':
                 if invalidated(meta['source'].get('identity_proof'),withdrawn):
                     continue
-        national[r['player_id']].append([r['day'],'N',r['match_id'],r['minutes'],r['participation_status']])
-        teams[r['player_id']].append([r['represented_team_key'],r['day'],plus(r['day'],1),r['match_id']])
+        day=context['N',r['match_id']]['day'] or r['day']
+        national[r['player_id']].append([day,'N',r['match_id'],r['minutes'],r['participation_status']])
+        teams[r['player_id']].append([r['represented_team_key'],day,plus(day,1),r['match_id']])
     for r in rows(db,'national_affiliation_events'):
         start = r['effective_from'] or r['observed_on']
         if start and r.get('evidence_id'):
@@ -325,7 +346,7 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
                     teams[int(p)].append([options[0],x['lo'],plus(x['hi'],1),x['source']])
     for mid,d,h,a in db.execute('SELECT match_id,madrid_date,home_team_key,away_team_key FROM international_matches'):
         for team in (h,a):
-            fixtures[team].append([d,mid,team])
+            fixtures[team].append([context['N',mid]['day'] or d,mid,team])
     aliases=physical_keys(context)
     for t,items in fixtures.items():
         grouped={}
@@ -347,13 +368,17 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
         obj = frozen.get(key,{})
         roster,original,labels = frozen_input(obj)
         ids.update(roster | original.keys())
+        ids.update(p for (owner,p),group in snapshot_rows.items() if owner==cid and any(lo<=x[0]<hi for x in group))
         extras = defaultdict(list)
         for e in obj.get('facts',{}).get('eligibility',[]):
             extras[e['player_id']].append(e)
         group = []
         for p in sorted(ids):
             k = (cid,p)
-            facts,added,conflicts = combine(original[p],[x for x in club[k]+national[p] if x[0] and lo<=x[0]<hi])
+            signed=[x for x in original[p] if x[1]=='C']+[x for x in snapshot_rows[k] if lo<=x[0]<hi]
+            facts,added,conflicts = combine(signed,[x for x in club[k]+list(map(dated,national[p])) if x[0] and lo<=x[0]<hi])
+            unresolved={a[2] for a,b in conflicts if a[3]!=b[3] and None not in (a[3],b[3])}
+            facts=[x for x in facts if x[2] not in unresolved]
             known = {aliases.get(x[2],x[2]) for x in facts if x[1]=='N'}
             refs = [x for x in teams[p] if overlaps(x[1],x[2])]
             possible = sorted([x for t in sorted({x[0] for x in refs}) for x in fixtures[t]

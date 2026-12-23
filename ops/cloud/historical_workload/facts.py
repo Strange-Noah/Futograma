@@ -31,12 +31,10 @@ def identity(label):
     return parties.key(label)
 
 
-def bind(label, names, side, opposed, counts):
-    # A debut can be anchored by an independent affiliation, not a prior appearance.
-    key = identity(label)
-    key=key if key in names else label.casefold()
-    options = set(names.get(key, ()))
-    if len(label.split()) < 2 or counts[key] != 1:
+def bind(label, names, side, opposed, counts, country=None):
+    key = parties.person(label,country)
+    options = parties.candidates(names,label,country)
+    if len(label.split()) < 2 or counts.get(key,0) != 1:
         return None
     candidates = options & side
     if len(candidates) != 1 or candidates & opposed or len(options) != 1:
@@ -168,10 +166,9 @@ def played(xi, events, duration):
 
 def career_identity(label,names,counts,opposite,own,day,stamp,home,away,careers):
     """Separate provider-native career verification from a single-token match label."""
-    key = identity(label)
-    key=key if key in names else label.casefold()
-    candidates = set(names.get(key,set())) | set(names.get(parties.person(label,own),set()))
-    if len(candidates)!=1 or counts[key]!=1 or candidates & opposite:
+    key=parties.person(label,own)
+    candidates=parties.candidates(names,label,own)
+    if len(candidates)!=1 or counts.get(key,0)!=1 or candidates & opposite:
         return None,None
     pid, = candidates
     for r in careers.get(str(pid),[]):
@@ -223,7 +220,7 @@ def sky_rows(db, parsed, m, url, token, names, affiliation, record, careers=None
             datetime.fromisoformat(m['kickoff_utc'].replace('Z', '+00:00')), 'MOVED')
     if m['score'] and parsed['score'].strip('-'):
         require(parsed['score'] == re.sub(r'\s+', '', m['score']).replace(':', '-'), 'SCORE')
-    counts = Counter(identity(p[1]) for p in parsed['people'])
+    counts = Counter(parties.person(p[1],p[0]) for p in parsed['people'])
     clocks = side_clocks(parsed['people'],m['duration_minutes']) if parsed['status'] in ('4','8') else {}
     for side, label, xi, events in parsed['people']:
         which = [i for i, s in enumerate(labels) if parties.team(s) == parties.team(side)]
@@ -233,7 +230,7 @@ def sky_rows(db, parsed, m, url, token, names, affiliation, record, careers=None
         own = None
         if len(which) == 1:
             own = team[which[0]]
-            pid = bind(label, names, affiliation[own], affiliation[team[1-which[0]]], counts)
+            pid = bind(label, names, affiliation[own], affiliation[team[1-which[0]]], counts,side)
             if pid is None and careers:
                 pid,bridge = career_identity(label,names,counts,affiliation[team[1-which[0]]],side,m['madrid_date'],
                                              m['kickoff_utc'],m['home'],m['away'],careers)
@@ -244,7 +241,7 @@ def sky_rows(db, parsed, m, url, token, names, affiliation, record, careers=None
         proof = dict(provider='Sky', url=url, sha256=token, label=label, events=events,
                      side_ledger_minutes=from_side,career=bridge,
                      location='lineup/'+side+'/'+label, provider_match_id=SKY.fullmatch(url)[1])
-        outcome = 'TEAM_LABEL' if not own else identify_issue(names.get(identity(label),set()),affiliation[team[1-which[0]]])
+        outcome = 'TEAM_LABEL' if not own else identify_issue(parties.candidates(names,label,side),affiliation[team[1-which[0]]])
         if pid is not None:
             outcome = 'OBSERVED'
             if role != 'LISTED':
@@ -254,7 +251,7 @@ def sky_rows(db, parsed, m, url, token, names, affiliation, record, careers=None
                 except (ValueError, KeyError, TypeError, sqlite3.IntegrityError) as exc:
                     outcome = 'REVIEW:'+str(exc)[:100]
         record.append(dict(source="Sky",native='sky-name:'+str(own)+':'+canon(label).replace(' ',''),day=m['madrid_date'],match=m['match_id'], player=str(pid) if pid is not None else None,
-                           candidates=sorted(map(str, names.get(identity(label), ()))),
+                           candidates=sorted(map(str, parties.candidates(names,label,side))),
                            team=own, side=side, name=label, role=role, minutes=minutes,
                            events=events, sha256=token, outcome=outcome, career=bridge))
 
@@ -496,9 +493,9 @@ def competition_alias(info,event):
     return None
 
 
-def store_event(db,event):
+def store_event(db,event,registry=None):
     try:
-        return atomic(db,lambda:nt.fixture(db,event))
+        return atomic(db,lambda:nt.fixture(db,event,registry))
     except ValueError as error:
         info = getattr(error,'differences',{})
         exact = competition_alias(info,event)
@@ -508,7 +505,7 @@ def store_event(db,event):
         mapped = dict(event,competition=exact,source=dict(event['source'],observed_competition=event['competition'],
                                                         alias_evidence=info))
         def attach():
-            mid,keys = nt.fixture(db,mapped)
+            mid,keys = nt.fixture(db,mapped,registry)
             require(mid==info['match'] and list(keys)==list(info['existing_keys']),'ALIAS_SCOPE')
             return mid,keys
         result = atomic(db,attach)
@@ -634,13 +631,13 @@ def appearances(db, row, data, names, affiliation, records, careers=None, links=
         side = [i for i,t in enumerate(item['teams']) if parties.team(t)==parties.team(header) and (not penalty or ok)]
         indices,players = sheet_side(row,header,sections)
         closed = row['ledger_verified'][header]
-        counts = Counter(identity(name) for values in indices.values() for name,_ in values)
+        counts = Counter(parties.person(name,header) for values in indices.values() for name,_ in values)
         for native,values in indices.items():
             name,group = values[0]
             role,mins,events = players[native]
             xi = group=='Starting lineup'
             result = dict(match=row.get('match'),source_match=row.get('native'),day=row.get('day'),team=None,name=name,side=header,
-                          native=native,candidates=sorted(map(str,names.get(identity(name),()))),
+                          native=native,candidates=sorted(map(str,parties.candidates(names,name,header))),
                           role=role,minutes=mins,events=events,sha256=row['sha256'],
                           player=None,outcome='MATCH_PENDING' if not row.get('match') else 'TEAM_LABEL',source='11v11')
             records.append(result)
@@ -649,15 +646,15 @@ def appearances(db, row, data, names, affiliation, records, careers=None, links=
             own,opponent = row['teams'][side[0]],row['teams'][1-side[0]]
             stable = {r[0] for r in db.execute("SELECT player_id FROM verified_identity_links "
                 "WHERE provider='11v11' AND provider_player_id=?",(native.split('-')[-1],))}
-            options = set(names.get(identity(name),set())) | set(names.get(parties.person(name,header),set()))
+            options = parties.candidates(names,name,header)
             result['candidates']=sorted(map(str,options))
-            result.update(location='players/'+native,closed_side=closed,unambiguous=counts[identity(name)]==1)
+            result.update(location='players/'+native,closed_side=row['ledger_verified'][header],unambiguous=counts[parties.person(name,header)]==1)
             anchors=[a for a in links if a['source']=='11v11' and a['number']==native.rsplit('-',1)[-1]
                      and parties.team(a['side'])==parties.team(header) and a.get('match')!=row['match']
                      and a.get('physical') not in (row['match'],row.get('physical',row['match']))
                      and a.get('lo','')<=row['day']<a.get('hi','9999-12-31')]
             if anchors:
-                if any(a.get('revoked') for a in anchors) or counts[identity(name)]!=1:
+                if any(a.get('revoked') for a in anchors) or counts[parties.person(name,header)]!=1:
                     result.update(outcome='IDENTITY_REVOKED_OR_AMBIGUOUS')
                     continue
                 stable.update(int(a['player']) for a in anchors)
@@ -669,7 +666,7 @@ def appearances(db, row, data, names, affiliation, records, careers=None, links=
                 p = next(iter(stable))
                 result['identity_anchor'] = native
             else:
-                p = bind(name,names,affiliation[own],affiliation[opponent],counts)
+                p = bind(name,names,affiliation[own],affiliation[opponent],counts,header)
             if p is None and careers:
                 p,bridge = career_identity(name,names,counts,affiliation[opponent],header,row['day'],
                                            row.get('kickoff'),*item['teams'],careers)
@@ -750,13 +747,14 @@ def recover_detail(db,row):
         # does not establish a physical match or permit a global team merge.
         expected=datetime.fromisoformat(row['kickoff'])
         if expected.tzinfo is None or not row.get('competition'):return
+        from ..historical_discovery import physical
+        def event(teams,stamp,competition,duration,delay=None):
+            return dict(domain='N',level='SENIOR',score=normalized,teams=teams,kickoff=stamp,
+                        duration=duration,competition=competition,delay_minutes=delay)
+        incoming=event(item['teams'],row['kickoff'],row['competition'],row.get('duration'),row.get('delay_minutes'))
         for m in options:
-            if (not m['kickoff_utc'] or datetime.fromisoformat(m['kickoff_utc'])!=expected
-                    or m['match_state'] not in ('FINISHED','COMPLETED')
-                    or m['madrid_date']!=parties.madrid(row['kickoff'])
-                    or parties.competition(m['competition_key'],m['kickoff_utc'])!=
-                       parties.competition(row['competition'],row['kickoff'])
-                    or row.get('duration') and m['duration_minutes']!=row['duration']):
+            if m['match_state'] not in ('FINISHED','COMPLETED') or physical(incoming,
+                    event([m['home'],m['away']],m['kickoff_utc'],m['competition_key'],m['duration_minutes']))!='ALIAS':
                 return
         if len({m['duration_minutes'] for m in options})!=1:return
         row['occurrence_ids']=sorted(m['match_id'] for m in options)
@@ -766,7 +764,7 @@ def recover_detail(db,row):
         m = options[0]
         if m['madrid_date']!=day and not bound and not row.get('kickoff'):
             return
-        row.update(match=m['match_id'],teams=[m['home_team_key'],m['away_team_key']],day=m['madrid_date'],kickoff=m['kickoff_utc'],
+        row.update(match=m['match_id'],teams=[m['home_team_key'],m['away_team_key']],day=parties.madrid(m['kickoff_utc']) if m['kickoff_utc'] else m['madrid_date'],kickoff=m['kickoff_utc'],
                    scope='INDEPENDENT_OCCURRENCE',clock_source='canonical' if m['duration_minutes'] else None,
                    duration=m['duration_minutes'])
     else:
@@ -1055,7 +1053,11 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None, *, link
                     event['source'] = dict(url=url, sha256=token, directory=directory['url'],
                                            directory_sha256=refs.get(directory['url'], {}).get('sha256'),
                                            scope='FIXTURE_ONLY')
-                    mid, teams = store_event(db,event)
+                    delay=re.search(r'kick[- ]?off (?:was )?delayed by (\d+|ten) minutes',nt.flatten(paths[token].read_bytes()),re.I)
+                    if delay and event.get('clock',{}).get('actual'):
+                        event['delay_minutes']=10 if delay[1].lower()=='ten' else int(delay[1])
+                    row.update(kickoff=event['kickoff'],day=event['day'],delay_minutes=event.get('delay_minutes'))
+                    mid, teams = store_event(db,event,registry)
                     if event.get('alias_evidence'):
                         row['competition_alias'] = event['alias_evidence']
                     row.update(match=mid, teams=teams, status='BOUND', day=event['day'],kickoff=event['kickoff'])
@@ -1099,7 +1101,7 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None, *, link
             for p, label in db.execute(sql):
                 if label:
                     names[identity(label)].add(p)
-    if registry is not None:names=registry
+    if registry is not None:names=registry['names']
     for row in clubs:
         if row.get('players'):
             try:
@@ -1112,7 +1114,7 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None, *, link
     for r in db.execute('''SELECT m.*,h.display_name home,a.display_name away FROM international_matches m
         JOIN football_teams h ON m.home_team_key=h.team_key JOIN football_teams a ON m.away_team_key=a.team_key
         WHERE m.madrid_date>='2024-07-01' AND m.madrid_date<'2026-07-01' '''):
-        contexts[r['match_id']] = dict(r)
+        contexts[r['match_id']] = dict(r,madrid_date=nt.madrid(r['kickoff_utc']) if r['kickoff_utc'] else r['madrid_date'])
         if r['kickoff_utc']:
             lookup[(parties.team(r['home']), parties.team(r['away']), nt.madrid(r['kickoff_utc']))].add(r['match_id'])
     ids = defaultdict(set)

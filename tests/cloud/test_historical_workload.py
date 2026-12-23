@@ -103,11 +103,11 @@ class Workload(unittest.TestCase):
 
     def test_identity(self):
         label = 'One Name'
-        args = ({'one name':{7}}, {7}, set(), {'one name':1})
+        args = ({'onename':{7}}, {7}, set(), {'onename':1})
         self.assertEqual(bind(label,*args),7)
-        self.assertIsNone(bind(label,{'one name':{7,8}},*args[1:]))
+        self.assertIsNone(bind(label,{'onename':{7,8}},*args[1:]))
         self.assertIsNone(bind(label,args[0],set(),{7},args[-1]))
-        self.assertIsNone(bind(label,*args[:-1],{'one name':2}))
+        self.assertIsNone(bind(label,*args[:-1],{'onename':2}))
 
     def test_loan_and_transfer(self):
         rows = [[1,'2024-07-01',None,'FIRST_TEAM','x'],
@@ -248,12 +248,12 @@ class Workload(unittest.TestCase):
             self.assertFalse(closed_side(side,dict(ledger,Cards=bad),swaps))
 
     def test_dated_debut(self):
-        from ops.cloud.historical_workload.facts import career_identity
+        from ops.cloud.historical_workload.facts import career_identity,identity
         key = 'first last'
         r = dict(roster_name='First Last',lo='2024-07-05',hi='2025-01-31',team='Alpha',
                  native='4',source='x',path='career',games=[])
         def resolve(label,team,day):
-            return career_identity(label,{label:{5}},{label:1},set(),team,day,None,'Alpha','Beta',{'5':[r]})[0]
+            return career_identity(label,{identity(label):{5}},{identity(label):1},set(),team,day,None,'Alpha','Beta',{'5':[r]})[0]
         self.assertEqual(resolve(key,'Alpha','2024-09-01'),5)
         self.assertIsNone(resolve(key,'Beta','2024-09-01'))
         self.assertIsNone(resolve(key,'Alpha','2024-07-04'))
@@ -299,7 +299,7 @@ class Workload(unittest.TestCase):
         day='2025-05-05'
         when=day+'T12:00:00+00:00'
         a=[day,'N','a',90,'STARTER']
-        b=[day,'N','b',89,'STARTER']
+        b=[day,'N','b',90,'STARTER']
         context=dict(time=when,kickoff=when,sides=['A','B'],score='1-0',
                      competition='INTERNATIONAL_FRIENDLY',duration=90)
         for other,reason in [(dict(competition='114'),'SIMULTANEOUS_REVIEW'),
@@ -307,7 +307,7 @@ class Workload(unittest.TestCase):
                              (dict(competition='OFFICIAL_COMPETITION:SENIOR_FRIENDLY'),'PHYSICAL_ALIAS')]:
             info={('N','a'):context,('N','b'):dict(context,**other)}
             keep,review=separate_overlaps([a,b],{('N','b')},info,{})
-            self.assertEqual(keep,[b])
+            self.assertEqual(keep,[a])
             self.assertEqual(review[0]['reason'],reason)
 
     def test_cross_source_game_aliases(self):
@@ -318,8 +318,10 @@ class Workload(unittest.TestCase):
         info = {('C','a'):context,('C','b'):dict(context)}
         keys = {('C','b')}
         keep,review = separate_overlaps([a,b],keys,info,{})
-        self.assertEqual(keep,[b])
-        self.assertEqual(review[0]['reason'],'PHYSICAL_ALIAS')
+        self.assertEqual(keep,[])
+        self.assertEqual(review[0]['reason'],'MINUTES_CONFLICT')
+        b[3]=90
+        self.assertEqual(separate_overlaps([a,b],keys,info,{})[1][0]['reason'],'PHYSICAL_ALIAS')
         info['C','b'] = dict(context,time='2025-05-05T18:00:00+00:00')
         self.assertEqual(separate_overlaps([a,b],keys,info,{})[0],[a,b])
         self.assertEqual(separate_overlaps([a,b],keys,{},{}),([a,b],[]))
@@ -926,7 +928,7 @@ class JoinedIdentity(unittest.TestCase):
                 names,registry=begin_batch(db,frozen,careers,{},[])
                 self.assertTrue(db.in_transaction)
                 self.assertEqual(registry['created'],[str(pid)])
-                self.assertEqual(names['testplayer'],{pid})
+                self.assertEqual(names['names']['testplayer'],{pid})
                 raise RuntimeError('abort batch')
             self.assertIsNone(db.execute('SELECT player_id FROM players').fetchone())
             for expected in ([str(pid)],[]):
@@ -976,3 +978,71 @@ class JoinedIdentity(unittest.TestCase):
         self.assertIsNone(a['player'])
         self.assertEqual(b['outcome'],'ADD')
         self.assertEqual(withdraw_observations(material,removed),[])
+
+class StockProduction(unittest.TestCase):
+    def test_loan_in_conflict_is_local(self):
+        from ops.cloud.historical_workload.view import active
+        from ops.cloud.historical_dependencies import upgrade,digest
+        first=[8456,'2024-07-02','2025-01-06','LOAN_IN','a']
+        second=[9772,'2024-09-02','2025-01-05','LOAN_IN','b']
+        spells=dict(careers={},external={'1':[second]})
+        old=dict(management={'1':[first]},careers={})
+        new,_=upgrade(old,spells,digest(spells))
+        events=new['management']['1']
+        self.assertEqual(active(events,'2024-09-01')[8456],'LOAN_IN')
+        self.assertEqual(active(events,'2024-09-10')[8456],'CONFLICT')
+        self.assertEqual(active(events,'2025-01-05')[8456],'LOAN_IN')
+        self.assertEqual(upgrade(new,spells,digest(spells))[0],new)
+        self.assertEqual(old['management']['1'],[first])
+
+    def test_korean_order_uses_same_count_and_candidate(self):
+        from ops.cloud.historical_workload.identity import person
+        from ops.cloud.historical_workload.facts import bind
+        k=person('Min-jae Kim','Korea Republic')
+        self.assertEqual(k,person('KIM Min-jae','South Korea'))
+        for count,opposed,expected in [(1,set(),9),(2,set(),None),(1,{9},None)]:
+            self.assertEqual(bind('KIM Min-jae',{k:{9}},{9},opposed,{k:count},'South Korea'),expected)
+
+    def test_clocks_do_not_follow_frozen_order(self):
+        from ops.cloud.historical_workload.view import separate_overlaps
+        day='2026-06-28'
+        a,b=([day,'N',m,v,'STARTER'] for m,v in [('x',45),('y',44)])
+        info={('N',m):dict(time=day+'T00:30:00Z') for m in ['x','y']}
+        for pair in ([a,b],[b,a]):
+            kept,review=separate_overlaps(pair,{('N','x')},info,{})
+            self.assertFalse(kept)
+            self.assertEqual({r['other'][3] for r in review},{44,45})
+
+    def test_delayed_kickoff_requires_explicit_evidence(self):
+        from ops.cloud.historical_discovery import physical
+        a=dict(domain='N',level='SENIOR',score='1-2',teams=['Germany','Portugal'],
+               kickoff='2025-06-04T19:00:00Z',competition='UEFA_NATIONS_LEAGUE')
+        b=dict(a,kickoff='2025-06-04T19:10:00Z')
+        self.assertEqual(physical(a,b),'CONFLICT')
+        self.assertEqual(physical(a,dict(b,delay_minutes=10)),'ALIAS')
+        self.assertEqual(physical(a,dict(b,delay_minutes=9)),'CONFLICT')
+
+    def test_inventory_covers_known_directory_and_every_month(self):
+        from ops.cloud.historical_prepare import rank_windows
+        links=[dict(day=f'2025-{i:02}-01',teams=['A','B'],url=str(i)) for i in range(1,13)]
+        wins,_=rank_windows({},{},[dict(url='known',match_links=links)],dict(urls={r['url']:'t' for r in links}))
+        self.assertEqual(len(wins),12)
+
+    def test_frozen_projection_across_madrid_midnight(self):
+        from ops.cloud.historical_workload.engine import compare_frozen
+        from ops.cloud.historical_workload.identity import madrid
+        raw=['2025-06-30','N','match',90,'STARTER']
+        obj=dict(frozen_roster=dict(player_ids=[1]),facts=dict(
+            national_fixtures=[dict(match_id='match',madrid_date=raw[0])],
+            national_appearances=[dict(match_id='match',player_id=1,minutes=90,participation_status='STARTER')]))
+        original=dict(baseline=[raw],frozen=True,dynamic=[],included=[raw],unattributed=[],supplementary=[])
+        view={'1:a':{'1':original}}
+        compare_frozen({'1:a':obj},view)
+        day=madrid('2025-06-30T23:00:00Z')
+        self.assertEqual(day,'2025-07-01')
+        original['included']=[]
+        view['1:b']={'1':dict(original,frozen=False,baseline=[],included=[[day,*raw[1:]]])}
+        compare_frozen({'1:a':obj},view)
+        view['1:b']['1']['included'][0][3]=89
+        with self.assertRaisesRegex(ValueError,'FROZEN_VALUE'):
+            compare_frozen({'1:a':obj},view)

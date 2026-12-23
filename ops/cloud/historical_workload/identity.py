@@ -122,9 +122,14 @@ def build(db,frozen,careers,management,anchors):
             teams[team(r['display_name'])].append([r['team_key'],r['display_name'],r.get('level'),'frozen'])
     for r in db.execute('SELECT * FROM football_team_provider_ids'):
         teams['provider:'+r['provider']+':'+str(r['provider_team_id'])].append(dict(r))
-    return names,dict(players=dict(players),teams=dict(teams),created=created,conflicts=conflicts,
-                    native=[[k,n,sorted(v)] for (k,n),v in sorted(numbers.items())],
-                    management={p:digest(x) for p,x in management.items()},anchors=anchors)
+    index=dict(players=dict(players),teams=dict(teams),created=created,conflicts=conflicts,
+               native=[[k,n,sorted(v)] for (k,n),v in sorted(numbers.items())],
+               management={p:digest(x) for p,x in management.items()},anchors=anchors)
+    return dict(names=names,index=index),index
+
+
+def candidates(names,label,side):
+    return set(names.get(key(label),())) | set(names.get(person(label,side),()))
 
 
 def score_header(header):

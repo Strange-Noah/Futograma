@@ -479,3 +479,14 @@ class MaskedInput(unittest.TestCase):
         self.assertIsNone(x['reported_minutes'])
         self.assertEqual(x['metadata_json'],'{}')
         self.assertEqual(row['minutes'],90)
+
+class StockAuthority(unittest.TestCase):
+    def test_explicit_full_scope_only(self):
+        from ops.cloud import historical_local as cli
+        from types import SimpleNamespace
+        x=dict(repository=cli.DATA,branch=cli.BRANCH,count=1,validation_only=False,scope=None,
+               action='publish',worker_fd=None,batch=None,archive='reports/historical/20260101/HIST-20260101-001/locator.json.gz')
+        cli.authorize(SimpleNamespace(**x))
+        for bad in [dict(validation_only=True),dict(scope='window'),dict(archive=None),
+                    dict(worker_fd=3),dict(branch='main')]:
+            with self.assertRaises(ValueError):cli.authorize(SimpleNamespace(**(x|bad)))
