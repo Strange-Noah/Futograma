@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-23T21:38:41+08:00",
+  "updated_at": "2026-12-23T21:45:16+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261223-004",
-  "next_task": null,
+  "business_task": "HIST-20261223-005",
+  "next_task": "HIST-20261223-005",
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -218,14 +218,27 @@
       "version": 1,
       "instruction": "instructions/HIST-20261223-004.md",
       "instruction_commit": "b54ad5522b603e4b347f53d0883997a518b13622",
-      "status": "COMPLETED",
+      "status": "SUPERSEDED",
       "supersedes": "HIST-20261223-003",
       "latest_receipt": "receipts/HIST-20261223-004-v1-002.md",
       "decision": "decisions/20261223-live-validation.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "留出组独立复核见 decisions/20261223-holdout-review.md。保留首测及 COMPLETED，未整体验收，等待所有者决定。不得重领、再次联网、启动第 15 批或扩批。"
+      "next_action": "独立复核见 decisions/20261223-holdout-review.md。保留 COMPLETED 回执及首测，后续由 HIST-20261223-005 接替。禁止重领或复用联网授权。"
+    },
+    "HIST-20261223-005": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261223-005.md",
+      "instruction_commit": "0599ea7f7cf79f42100e283fca3dec6d83857c7f",
+      "status": "READY",
+      "supersedes": "HIST-20261223-004",
+      "latest_receipt": null,
+      "decision": "decisions/20261223-identity-offline.md",
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "统一身份索引、实体标准化与跨场证据复用，修正盲测和解析。仅用已有材料沿普通生产路径在隔离副本完成盲测及真实负荷增量对照验证。回读清理后暂停。外部来源请求为零，禁止正式生产、扩批、发布及 Actions。"
     }
   },
   "latest_receipt": "receipts/HIST-20261223-004-v1-002.md"
