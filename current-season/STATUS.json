@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-23T02:43:12+08:00",
+  "updated_at": "2026-12-23T17:57:27+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261223-001",
-  "next_task": "CUR-20261223-001",
+  "next_task": null,
   "tasks": {
     "CUR-20261218-001": {
       "version": 1,
@@ -259,18 +259,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261223-001.md",
       "instruction_commit": "fa46e017fa2eca4f0b63fdebc2363c5f474753e5",
-      "status": "CHECKPOINT",
+      "status": "COMPLETED",
       "supersedes": "CUR-20261222-002",
-      "latest_receipt": "receipts/CUR-20261223-001-v1-002.md",
+      "latest_receipt": "receipts/CUR-20261223-001-v1-003.md",
       "decision": "decisions/20261223-mac-formal-production.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "仅续验 12 月 23 日 08:47、09:47、10:47 北京时间无人值守 Pages 及实际延迟。核对五文件和 target.json，若后续版本先行，按指针链与 32 键确认继承。通过后补终验回执。不得重采、重晋升或手动派发。"
+      "next_action": "第 33 代公网终验通过，本轮续验结束，待决策 Chat 复核。12 月 23 日自然日更未执行，另行跟进。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261223-001-v1-002.md",
+  "latest_receipt": "receipts/CUR-20261223-001-v1-003.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
