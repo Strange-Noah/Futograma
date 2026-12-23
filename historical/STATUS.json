@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-24T00:19:39+08:00",
+  "updated_at": "2026-12-24T00:24:15+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261224-002",
   "next_task": "HIST-20261224-002",
@@ -257,15 +257,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261224-002.md",
       "instruction_commit": "1f9718a58029977bcaec54bba97d529d129f59ef",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "HIST-20261224-001",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/HIST-20261224-002-v1-001.md",
       "decision": "decisions/20261224-production.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "按脚本顺序修复并自行审查，使用存量材料完成真实生产。运行中同类故障自行修复、验版并续跑。核验完整库后更新正式历史库及交接，远端回读。禁止新增外部采集。"
+      "next_action": "沿脚本顺序修复、自审、验版，在完整历史库上生产并核验交付。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261223-005-v1-004.md"
+  "latest_receipt": "receipts/HIST-20261224-002-v1-001.md"
 }
