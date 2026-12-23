@@ -510,7 +510,13 @@ def detail_zones(detail,zones):
     names = detail.get('labels',{}).get('Venue',[])
     if len(names)!=1:
         return zones
-    scoped = {'Lower.com Field, Columbus':'America/New_York','Q2 Stadium, Austin':'America/Chicago',
+    scoped = {'Prince Moulay Abdellah Stadium, Rabat':'Africa/Casablanca',
+              'Estadi Ciutat de València, València':'Europe/Madrid',
+              'Red Bull Arena, Leipzig':'Europe/Berlin',
+              'Tüpraş Stadium, Istanbul':'Europe/Istanbul',
+              'Stadiumi Fadil Vokrri, Pristina':'Europe/Belgrade',
+              'RheinEnergieStadion, Cologne':'Europe/Berlin',
+              'Lower.com Field, Columbus':'America/New_York','Q2 Stadium, Austin':'America/Chicago',
               'Estadio Nacional Julio Martínez Prádanos, Santiago':'America/Santiago',
               'Estadio Cuauhtemoc, Puebla':'America/Mexico_City','Nature Energy Park, Odense':'Europe/Copenhagen',
               'Saitama Stadium, Saitama':'Asia/Tokyo','Saitama Stadium 2002, Saitama':'Asia/Tokyo',

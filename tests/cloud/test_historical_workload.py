@@ -830,6 +830,15 @@ class CareerAndClock(unittest.TestCase):
 
 
 class DiscoveryPaths(unittest.TestCase):
+    def test_scoped_stadium_clock(self):
+        from ops.cloud.historical_workload.collect import detail_zones
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        detail={'labels':{'Venue':['Prince Moulay Abdellah Stadium, Rabat']}}
+        zone=detail_zones(detail,{})['Rabat']
+        self.assertEqual(datetime(2026,1,1,tzinfo=ZoneInfo(zone)).utcoffset().total_seconds(),3600)
+        self.assertFalse(detail_zones({'labels':{'Venue':['Unknown, Rabat']}},{}))
+
     def test_assignment_retry_keeps_other_keys(self):
         from ops.cloud.historical_workload.engine import followups
         first=dict(national=dict(facts=[['ADD','m',1,'t','STARTER',None],['ADD','m',2,'t','STARTER',90]]))
