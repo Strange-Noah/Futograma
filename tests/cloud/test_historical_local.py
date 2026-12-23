@@ -419,3 +419,52 @@ class SingleExecutionPath(unittest.TestCase):
         self.assertEqual(load_catalog({},None,[],self.fail),[])
         with self.assertRaisesRegex(ValueError,'MATERIAL_HASH'):
             load_catalog(dict(context=dict(git='g',sha256='bad')),None,[['t','a','b']],lambda t:b'corrupt')
+
+
+class BoundedSource(unittest.TestCase):
+    def test_deny_and_ledger_reentry(self):
+        from ops.cloud.historical_gateway import Budget,allowed,LIMITS
+        url='https://www.11v11.com/teams/france/tab/matches/season/2025/'
+        windows=[[url,'2024-09-01','2024-10-01']]
+        self.assertTrue(allowed(url,windows))
+        for u in ('https://github.com/',url+'?x=1',url.replace('france','spain'),
+                  'https://www.11v11.com/matches/france-v-spain-12-october-2024-123/'):
+            self.assertFalse(allowed(u,windows))
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'ledger'
+            cap=dict(windows=windows,mode='GET')
+            b=Budget(path,cap)
+            b.state['spent']=LIMITS['bytes']
+            with self.assertRaises(RuntimeError):
+                b.debit(url)
+            b.state['spent']=0
+            b.debit(url)
+            with self.assertRaises(ValueError):
+                Budget(path,cap)
+
+    def test_dead_entry(self):
+        from ops.cloud.historical_delivery import run_delivery
+        from ops.cloud.historical_local_state import save
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/'in.json'
+            save(p,dict(workload='player-v1'))
+            with self.assertRaisesRegex(ValueError,'USE_BOUND'):
+                run_delivery(p,p,None)
+
+
+class ColdRequest(unittest.TestCase):
+    def test_policy_then_body_then_reuse(self):
+        from ops.cloud.historical_collection import HistoricalService
+        from squad_pipeline.source_interface import EvidenceStore,SourceRequest
+        seen=[]
+        def fetch(url,headers):
+            seen.append(url)
+            return 200,{},b'User-agent: *' if url.endswith('robots.txt') else b'<html>schedule</html>'
+        with tempfile.TemporaryDirectory() as d:
+            s=HistoricalService(EvidenceStore(Path(d)),'ordinary',{'www.11v11.com'},transport=fetch,sleeper=lambda n:None)
+            s.configure({},'test',float('inf'))
+            req=SourceRequest('Official','historical_report','https://www.11v11.com/teams/england/tab/matches/season/2025/','football',policy='LIVE_ALLOWED')
+            r=s.acquire(req)
+            self.assertEqual(r.outcome,'FOUND')
+            self.assertEqual(s.acquire(req,r.artifact).outcome,'FOUND')
+            self.assertEqual(len(seen),2)

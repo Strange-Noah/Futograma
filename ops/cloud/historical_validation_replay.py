@@ -77,6 +77,10 @@ def run_stage(root,scope):
         rows=e.resume(db,'partial')
         actual=sorted([[u,p,*r] for u,g in view.items() for p,x in g.items() for r in x['included']])
         require(digest(actual)==report['workload'][1],'ACTUAL_WORKLOAD')
+        fixed=e.resume(db,'fixed-priority')
+        prior=sqlite3.connect((folder/'base.sqlite').as_uri()+'?mode=ro&immutable=1',uri=True)
+        prior.row_factory=sqlite3.Row
+        history=e.resume(db,'http')
         links=[]
         for op,mid,p,t,role,mins in report['diff']['national']['facts']:
             require({'promote','verify_participation'}<=calls,'BYPASS_FACT')
@@ -85,8 +89,24 @@ def run_stage(root,scope):
                 FROM international_fact_evidence e JOIN persistent_source_evidence p USING(evidence_id)
                 WHERE e.match_id=? AND e.player_id=?""",(mid,p))]
             require(proofs and row and row['minutes']==mins and row['represented_team_key']==t,'FACT_MISSING')
-            links.append(dict(row=dict(row),proofs=proofs,keys=[z for z in actual if z[1]==p and z[3]=='N' and z[4]==mid]))
-        result=dict(input=scope['input'],trace=trace,report=report,links=links,observations=rows['observations'],
+            old=prior.execute('SELECT * FROM international_appearances WHERE match_id=? AND player_id=?',(mid,p)).fetchone()
+            observations=[x for x in rows['observations'] if x.get('match')==mid and x.get('player')==str(p)
+                          and x.get('outcome')==op and x['sha256'] in {z['body_sha256'] for z in proofs}]
+            require(observations,'SOURCE_TRACE')
+            origin=observations[0]
+            key='appearance:'+mid+':11v11:'+origin['native'].rsplit('-',1)[-1]
+            q=db.execute('SELECT r.entity_key,r.event_id,t.new_state,t.result_json FROM quality_records r '
+                         'JOIN quality_transitions t USING(event_id,entity_key) WHERE r.entity_key=?',(key,)).fetchone()
+            require(q,'QUALITY_MISSING')
+            units=[dict(unit=u,periods=g[str(p)]['periods'],top=str(p) in fixed[u]) for u,g in view.items()
+                   if str(p) in g and any(v[1]=='N' and v[2]==mid for v in g[str(p)]['included'])]
+            links.append(dict(previous=dict(old) if old else None,decision=op,quality=dict(q),units=units,
+                              origin=origin,row=dict(row),proofs=proofs,keys=[z for z in actual if z[1]==p and z[3]=='N' and z[4]==mid]))
+        prior.close()
+        from .historical_target_audit import funnel
+        audit=funnel(history,rows,links)
+        result=dict(audit=audit,requests=history['requests'],parsed=rows['parsed'],hits=rows['hits'],
+            career_hash=digest(e.resume(db,'careers')),input=scope['input'],trace=trace,report=report,links=links,observations=rows['observations'],
             fixtures=rows['fixtures'],identities=e.resume(db,'identity-links'),total=sum(z[5] or 0 for z in actual),
             members=sum(map(len,view.values())),units=len(view),queue=e.resume(db,'queue'),actions=e.resume(db,'http').get('actions',{}))
         save(folder/(batch['id']+'-verified.json'),result)

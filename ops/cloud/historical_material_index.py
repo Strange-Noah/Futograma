@@ -176,27 +176,16 @@ def materialize_window(graph,key,read_object,folder):
     return x
 
 
-def select_material(base,refs,stock,queue,prior):
-    """A request is a team-season/date predicate. Enumerate disclosed links, never infer absent results."""
-    from squad_pipeline.international_store import digest
-    seen=set()
-    for directory in prior['directories']:
-        items=[]
-        for item in directory.get('match_links',[]):
-            if not any(team==directory['url'] and lo<=item['day']<hi for team,lo,hi in prior['windows']):
-                continue
-            t=prior['bodies'].get(item['url'])
-            if not t:
-                prior['unloaded'].append(item['url'])
-                continue
-            if (item['provider'],t) in seen:
-                continue
-            seen.add((item['provider'],t))
-            if t not in stock or sha(stock[t])!=t:
-                raise ValueError('NOT_LOADED_NOT_VERIFIED')
-            refs[item['url']]=dict(sha256=t)
-            items.append(item)
-        if items:
-            base['directories'].append(dict(url=directory['url'],match_links=items))
-    return dict(tasks={},calls=0,bytes=0,waiting=len(prior['unloaded']),pages={},holds=prior.get('holds',{}),
-                unloaded=prior['unloaded'],queue_digest=digest(queue),selected=len(seen))
+def select_material(prior,url,stock):
+    """Resolve a capture by verified content or explain why it cannot be fetched."""
+    from squad_pipeline.cloud.quality import sha
+    idx=prior.get('index',{})
+    native=url.rstrip('/').split('-')[-1] if '/matches/' in url and '/teams/' not in url else None
+    token=prior.get('captures',{}).get(url) or prior.get('bodies',{}).get(url)
+    if token:
+        if token not in stock or sha(stock[token])!=token:
+            raise ValueError('CACHE_CORRUPT')
+        return dict(url=url,sha256=token,status='FOUND',action='CACHE',size=stock[token].stat().st_size)
+    if url in idx.get('urls',{}) or native in idx.get('native',[]):
+        return dict(url=url,status='INDEX_ONLY',action='NOT_LOADED',reason='KNOWN_BODY_OR_ALIAS')
+    return None

@@ -294,3 +294,20 @@ class ScopedLayerValidation(unittest.TestCase):
         self.assertEqual(select(d,[['team','2025-02-01','2025-02-02']]),{'a':'token'})
         self.assertFalse(select(d,[['other','2025-02-01','2025-02-02']]))
         self.assertFalse(select(d,[['team','2025-01-01','2025-02-01']]))
+
+
+class ChangeBoundary(unittest.TestCase):
+    def test_dependency_by_side(self):
+        from ops.cloud.historical_workload.history import dependency
+        def key(team):
+            return dependency(dict(teams=['Spain','Portugal']),'body','version',[],
+                              {'7':[dict(team=team)]},{},None)
+        self.assertEqual(key('Poland'),key('England'))
+        self.assertNotEqual(key('Poland'),key('Spain'))
+
+    def test_missing_is_not_a_cache_hit(self):
+        from ops.cloud.historical_material_index import select_material
+        self.assertIsNone(select_material({},'url',{}))
+        with self.assertRaisesRegex(ValueError,'CACHE_CORRUPT'):
+            select_material(dict(bodies={'url':'t'}),'url',{})
+        self.assertEqual(select_material(dict(index={'urls':{'url':'t'}}),'url',{})['status'],'INDEX_ONLY')

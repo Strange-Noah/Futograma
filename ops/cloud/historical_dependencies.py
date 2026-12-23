@@ -80,6 +80,9 @@ def verify_scope(root,b,path):
     check(row['signature']==digest(s) and all(s.get(k)==v for k,v in b.items()),'BINDING')
     check(s['purpose']=='WINDOW' and s['case']==read(root/'request.json')['name'] and
           s['request']==sha(root/'request.json'),'REQUEST_CHANGED')
+    from .historical_gateway import check_config
+    folder=hydrate(root,s)
+    check(check_config(read(root/'request.json'),read(folder/'input.json'),read(root/'authority.json'))==s['access'],'CAP_CHANGED')
     return s
 
 
@@ -104,6 +107,9 @@ def preflight(root,args):
           checked['controls']==r['controls'] and checked['locked'] is False,'STALE_AUTHORITY')
     scope=dict(b,purpose='WINDOW',case=args.case,request=sha(root/'request.json'),restore=r['restore'],
                authority=sha(root/'authority.json'),input=r['input'],files=r['files'])
+    from .historical_gateway import check_config
+    folder=hydrate(root,scope)
+    scope['access']=check_config(r,read(folder/'input.json'),checked)
     save(root/'scope.json',dict(scope=scope,signature=digest(scope)))
     return scope
 
@@ -166,11 +172,11 @@ def project(db):
     """Only columns read by ordinary workload views and their foreign-key closure."""
     schema=[tuple(r) for r in db.execute("select type,sql from sqlite_master where sql is not null and name not like 'sqlite_%' order by rowid")]
     data={}
-    relevant=set("""clubs players football_teams national_affiliation_events international_matches
+    relevant=set("""clubs players verified_name_aliases football_teams national_affiliation_events international_matches
       international_appearances verified_identity_links international_match_provider_ids football_team_provider_ids
       international_schema_migrations validation_roster_membership player_affiliations roster_verification_dossiers
       matches player_match_minutes squad_observations club_management_events player_eligibility""".split())
-    keep={'matches':'match_id home_id away_id kickoff local_date result',
+    keep={'verified_name_aliases':'alias_hash player_id source_name','matches':'match_id home_id away_id kickoff local_date result',
           'player_match_minutes':'club_id match_id player_id minutes participation_status played',
           'squad_observations':'club_id match_id player_id role',
           'verified_identity_links':'provider provider_player_id player_id verified_at',
@@ -225,15 +231,63 @@ def select(directory,windows):
             any(team==d['url'] and a<=item['day']<b for team,a,b in windows)}
 
 
+def upgrade(context,spells,expected):
+    """Restore full, typed profiles from the parent report, never infer missing games."""
+    from copy import deepcopy
+    check(digest(spells)==expected,'CAREER_PARENT')
+    rows=deepcopy(spells['careers'])
+    old=context.get('careers',{})
+    migrated={}
+    for pid in old.keys()|rows.keys():
+        records=rows.get(pid)
+        if records is None:
+            migrated[pid]='NOT_LOADED'
+            continue
+        valid=[]
+        for r in records:
+            fields='pid native roster_name team team_id lo hi source path games'.split()
+            if not all(k in r for k in fields) or str(r['pid'])!=pid or type(r['games'])!=list:
+                migrated[pid]='FIELD_LOSS'
+                continue
+            valid.append(r)
+        if len(records)!=len(valid):
+            rows[pid]=valid
+        else:
+            migrated[pid]='UNCHANGED' if records==old.get(pid) else 'RESTORED'
+    return dict(context,careers=rows,career_version=2,career_parent=expected),migrated
+
+
+def mask_games(careers,blocked):
+    from .historical_national import team_labels
+    from datetime import date,timedelta
+    out={}
+    for pid,spells in careers.items():
+        out[pid]=[]
+        for r in spells:
+            if 'games' not in r:
+                continue
+            def related(g):
+                day=date.fromisoformat(g['kickoff'][:10])
+                return any(abs((date.fromisoformat(item['day'])-day).days)<=1 and
+                    any(team_labels(t)&team_labels(r['team']) for t in item['teams']) for item in blocked)
+            keep=[g for g in r['games'] if not related(g)]
+            out[pid].append(dict(r,games=keep,games_state='MASKED' if len(keep)!=len(r['games']) else 'RETAINED'))
+    return out
+
+
 def build_inputs(folder,context,windows,read_body,*,permit=None):
     selected=select(context,windows)
     x={k:v for k,v in context.items() if k not in ('bodies','directories','profiles')}
-    x.update(bodies=selected,windows=windows,permit=permit,transport='ARCHIVE_ONLY',
-        directories=[dict(url=d['url'],match_links=[item for item in d['match_links'] if item['url'] in selected])
+    x.update(bodies=selected,windows=windows,permit=permit,
+        directories=[dict(d,match_links=[item for item in d['match_links'] if any(
+            team==d['url'] and a<=item['day']<b for team,a,b in windows)])
             for d in context['directories'] if any(t==d['url'] for t,a,b in windows)])
+    x.setdefault('index',{})
+    x.setdefault('stop_first',False)
     sides={t for d in x['directories'] for r in d['match_links'] for t in r['teams']}
     x['profiles']=[p for p in context.get('profiles',[]) if p.get('side') in sides]
-    for t in sorted(set(selected.values())|{p['sha256'] for p in x['profiles']}):
+    x['careers_sha']=digest(x['careers'])
+    for t in sorted(set(selected.values())|set(x.get('captures',{}).values())|{p['sha256'] for p in x['profiles']}):
         check(re.fullmatch('[a-f0-9]{64}',t),'INVALID_TOKEN')
         raw=read_body(t)
         check(hashlib.sha256(raw).hexdigest()==t,'RAW_BODY')
@@ -260,7 +314,9 @@ def load_catalog(catalog,folder,windows,read_blob,*,permit=None):
     if not windows:
         return []
     index=json.loads(body(catalog['context']))
-    check(all(select(index,[w]) for w in windows),'NO_ARCHIVED_WINDOW')
+    if index.get('career_version')!=2:
+        check('careers' in catalog,'MIGRATION_REQUIRED')
+        index,_=upgrade(index,json.loads(body(catalog['careers'])),catalog['career_parent'])
     schema=json.loads(body(catalog['schema']))
     build_inputs(folder,index,windows,source,permit=permit)
     import_project(folder/'base.sqlite',schema)

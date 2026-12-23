@@ -1266,7 +1266,7 @@ def match_links(raw,label,start,end):
         for href in re.findall(rb'(?i)href=["\x27]([^"\x27]+)',cells[1]):
             url=urljoin('https://www.11v11.com/',href.decode())
             if not re.fullmatch(r'https://www\.11v11\.com/matches/[a-z0-9-]+-\d+/',url):continue
-            result[url]=dict(day=day,teams=pair,score=flatten(cells[3]).split()[0],provider='11v11',url=url)
+            result[url]=dict(day=day,teams=pair,score=normal_score(flatten(cells[3])).split()[0],provider='11v11',url=url)
     return list(result.values())
 
 
@@ -1598,17 +1598,23 @@ def historical_detail(raw,item,zones):
         zone=official
     require(zone,'VENUE_ZONE:'+venue)
     text=flatten(raw)
-    times=re.findall(r'Kick-off:\s*(\d\d?[.]\d\d[ap]m) local',text)
+    stamp=r'(\d{1,2}[:.]\d{2}\s*(?:[ap]\.?m\.?)?)\s+local\b'
+    actual=re.findall(r'\b(?:actual kick[- ]?off|kick[- ]?off (?:was )?delayed[^.;]{0,80}?\b(?:to|until|at))\s*[:–-]?\s*'+stamp,text,re.I)
+    planned=re.findall(r'\bkick[- ]?off\s*[:–-]?\s*'+stamp,text,re.I)
+    times=actual or planned
+    if re.search(r'kick[- ]?off (?:was )?delayed',text,re.I) and not actual:
+        raise ValueError('DETAIL_CLOCK')
     require(len(times)==1 and not re.search(r'\b(?:abandoned|postponed)\b',text,re.I),'DETAIL_CLOCK')
     extra=bool(re.search(r'\bafter extra time\s*[-–]\s*\d+\s*-\s*\d+ at 90 minutes',text,re.I))
     regulation=bool(re.search(r'extra time not played',text,re.I))
     require(not (extra and regulation) and (not shootout or extra or regulation),'DETAIL_CLOCK')
     require(extra or regulation or not re.search(r'(?<!excluding )\bextra time\b|\baet\b',text,re.I),'DETAIL_CLOCK')
-    when=datetime.strptime(times[0],'%I.%M%p')
+    local=re.sub(r'[.\s]','',times[0].replace(':','.')).upper()
+    when=datetime.strptime(local,'%I%M%p' if local.endswith('M') else '%H%M')
     kick=local_kickoff(day.replace(hour=when.hour,minute=when.minute),zone)
     return dict(native=native[1],provider='11v11',teams=item['teams'],level='SENIOR',day=madrid(kick),
                 kickoff=kick,competition=competition,
-                duration=120 if extra else 90,score=item['score'],local_zone=zone,shootout=shootout)
+                duration=120 if extra else 90,score=item['score'],local_zone=zone,shootout=shootout,clock=dict(planned=planned,actual=actual,local=times[0]))
 
 
 def frozen_witness(db,candidates,keys,day):

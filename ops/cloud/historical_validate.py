@@ -36,7 +36,7 @@ def boundary(mode):
         deny()
     hosts = {'preflight':{'api.github.com'},'restore':{
         'api.github.com','release-assets.githubusercontent.com','objects.githubusercontent.com','github.com'},
-        'real-sample':{'www.fotmob.com','pub.fotmob.com','www.11v11.com','www.skysports.com'},
+        'real-sample':set(),
         'cold-check':{'api.github.com'}}.get(mode,set())
     original = OpenerDirector.open
     def restricted(opener, req, *args, **kw):

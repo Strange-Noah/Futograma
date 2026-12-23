@@ -70,3 +70,29 @@ def audit(queue, tasks, observations, *, db=None, output=None, views=None):
             action='CHECK_ALIAS' if not actual else 'REVIEW_ID' if unique and not observations_bound else
                    'CHECK_REMAINING_TARGETS' if material else 'REPARSE' if raw else 'DISCOVER_SOURCE')
     return results
+
+
+def funnel(history,rows,links):
+    """One URL per request and one source row per player observation, joined by body."""
+    from collections import Counter
+    by_body={r['sha256']:r for r in history['requests'] if r.get('sha256')}
+    by_key={(x['origin']['sha256'],x['origin']['native']):x for x in links}
+    tasks={}
+    for k,t in history['tasks'].items():
+        tasks[k]=dict(state=t['state'],routes=t['routes'],next=t.get('next'),targets=t.get('target_ids',[]),
+                      selected=bool(t['routes']))
+    loss=Counter()
+    stages=[]
+    for r in rows['observations']:
+        src=by_body.get(r.get('sha256'),{})
+        x=by_key.get((r['sha256'],r['native']))
+        reason=('COUNTED' if x and x['keys'] else 'MANAGEMENT_OR_ALIAS' if x else
+                'MATCH' if not r['match'] else 'IDENTITY' if not r.get('player') else
+                'LISTED' if r['role']=='LISTED' else 'CLOCK' if r['minutes'] is None else r['outcome'])
+        loss[reason]+=1
+        stages.append([r['sha256'],r['native'],r['team'],r['player'],r['match'],r['outcome'],reason,
+                       bool(x and any(z['top'] for z in x['units'])),src.get('demands',[])])
+    return dict(tasks=tasks,exit=sorted(history['retired']),stages=stages,loss=dict(loss),
+        unselected=history['unselected'],urls=len(history['requests']),bodies=len(by_body),
+        events=len({x['match'] for x in rows['fixtures'] if x.get('match')}),
+        people=len({x['player'] for x in rows['observations'] if x.get('player')}))

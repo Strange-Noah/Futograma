@@ -800,3 +800,30 @@ class DetailStages(unittest.TestCase):
         for label in ('UEFA Nations League Quarter-final 2nd leg','CONCACAF Gold Cup Final','FIFA World Cup Finals - Round of 32'):
             self.assertTrue(nt.group_competition(label,datetime(2025,1,1)))
         self.assertIsNone(nt.group_competition('U21 International Friendly',datetime(2025,1,1)))
+
+
+class CareerAndClock(unittest.TestCase):
+    def test_delay(self):
+        from ops.cloud.historical_national import historical_detail
+        head='<h1>France v Spain, 17 March 2025</h1>'
+        for a,b in [('Venue','Paris'),('Competition','International Friendly'),('Score','0-0')]:
+            head+='<tr><td>'+a+'</td><td>'+b+'</td></tr>'
+        item=dict(day='2025-03-17',teams=['France','Spain'],score='0-0',
+                  url='https://www.11v11.com/matches/france-v-spain-17-march-2025-11/')
+        raw=(head+' Kick-off: 9.00pm local. Kick-off delayed by ten minutes to 9.10pm local').encode()
+        self.assertIn('20:10',historical_detail(raw,item,{'Paris':'Europe/Paris'})['kickoff'])
+        with self.assertRaisesRegex(ValueError,'DETAIL_CLOCK'):
+            historical_detail(raw.split(b' to 9')[0],item,{'Paris':'Europe/Paris'})
+
+    def test_typed_profile(self):
+        from ops.cloud.historical_dependencies import digest,upgrade,mask_games
+        r=dict(pid='5',native='9',roster_name='Player Name',lo='2024-08-01',hi='2025-07-01',
+               team='A',team_id='7',path='0',source='proof',games=[dict(kickoff='2025-01-05',minutes=None,played=False)])
+        spells=dict(careers={'5':[r]})
+        c,_=upgrade({},spells,digest(spells))
+        self.assertEqual(c['careers'],spells['careers'])
+        masked=mask_games(c['careers'],[dict(day='2025-01-05',teams=['A','B'])])
+        self.assertEqual(masked['5'][0]['games_state'],'MASKED')
+        self.assertFalse(masked['5'][0]['games'])
+        with self.assertRaises(ValueError):
+            upgrade({},spells,'bad')

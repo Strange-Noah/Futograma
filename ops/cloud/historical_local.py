@@ -366,13 +366,17 @@ def execute(args,store,root,lease=None,*,scope=None,trace=None):
         if any(i['id']==args.batch for i in state['batches']):
             print('COMMITTED',args.batch)
             return
+        from .historical_gateway import Channel
+        require(args.batch==scope['access']['run_id'],'RUN_DRIFT')
+        pipe=Channel(scope['access'],folder)
         access=dep.restricted(folder)
         def transaction(prior):
-            return engine.apply(db,folder,read(folder/'input.json'),prior['database'])
+            return engine.apply(db,folder,read(folder/'input.json'),prior['database'],fetch=pipe)
         try:
             state=journal.batch(args.batch,transaction)
         finally:
             sys.setprofile(None)
+            pipe.close()
         save(folder/(args.batch+'-trace.json'),dict(trace=trace,access=sorted(access),denied=5))
     print(args.action,state['position'],state['database'])
 

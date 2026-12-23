@@ -172,7 +172,7 @@ def physical_keys(context):
     buckets=defaultdict(list)
     for (kind,mid),r in context.items():
         if kind=='N' and r.get('time') and all(r['sides']) and r['score']:
-            buckets[r['time'],tuple(r['sides']),r['score']].append(mid)
+            buckets[r['time'],tuple(r['sides']),str(r['score']).replace(' ','').replace(':','-')].append(mid)
     keys={}
     for mids in buckets.values():
         def event(mid):

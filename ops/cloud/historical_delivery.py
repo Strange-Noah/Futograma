@@ -244,6 +244,9 @@ def overlay_retained_batch(store, handoff, staging, temp):
 def stage(store, handoff, source, temp, automatic=False, observers=None, *, dependencies=None):
     directory = temp / 'restore'
     if dependencies is not None:
+        modules = {"__init__.py":"f0c0e39a26a00874d804af1cab47ae789cf87d548b44d1266e3d01ead55d5df7","collect.py":"a1b8a92f114bb0c7caf4b191193d6ffb88ee7d0f34af01a35369c2056f17312a","engine.py":"01fd2d98a3e037534bcb4406d74f7287b270df3d76286b426a584114d80bae84","facts.py":"22f25db1225e5c099bd42840140162bd946c6f03c01d06697eb322b75cdaa48e","history.py":"79b384c9f3e966a1b5e73687bc0c6a905a6f68d533c8572edbdb4d542026da83","view.py":"d6819f4950b4f2bb285473951243ba3435a52950028487bebdf933c8f8462007"}
+        if {p.name:sha(p) for p in (Path(__file__).parent/'historical_workload').glob('*.py')}!=modules:
+            raise ValueError('WORKLOAD_BINDING')
         if automatic:
             if not isinstance(dependencies,dict) or dependencies.get('purpose')!='WINDOW':
                 raise ValueError('SCOPED_CONTEXT_REQUIRED')
@@ -2020,6 +2023,8 @@ def install_retained_inputs(handoff, entry_path, request, config):
 
 def run_delivery(request_path, entry_path, base_checkout):
     handoff, request = read(entry_path), read(request_path)
+    if request.get('workload')=='player-v1':
+        raise ValueError('USE_BOUND_LOCAL_JOURNAL')
     ref = handoff['data_ref']
     repository = os.environ['GITHUB_REPOSITORY']
     parent = os.environ['GITHUB_SHA']
@@ -2198,17 +2203,7 @@ def run_delivery(request_path, entry_path, base_checkout):
     if request.get('workload') and not workload:
         raise ValueError('UNKNOWN_WORKLOAD_PIPELINE')
     extra_records = {}
-    if workload:
-        modules = {"__init__.py":"f0c0e39a26a00874d804af1cab47ae789cf87d548b44d1266e3d01ead55d5df7","collect.py":"8e4cb7e0405c087f93ff1dfd0fe5a405477d793b07a9ca2e4144fc06fcf929b8","engine.py":"f0220b7f768e221c04aef9c56e981bd1caba37b87594b8ff7b0265e10aa66c2b","facts.py":"52a0ae3a9f3c66b4847f0709416fe17a87585cd5e17921cf0aee3dd14203d33a","history.py":"97f9e7164a45acd489b2dd97228d9fa39aa571db8c2b02ea3aaa84214dc69a21","view.py":"47a2008186de49b3812491173daadc0e4af61ea4f5dc87b8261736a0b44b4475"}
-        folder = Path(__file__).parent / 'historical_workload'
-        if {p.name:sha(p) for p in folder.glob('*.py')} != modules:
-            raise ValueError('WORKLOAD_BINDING')
-        from ops.cloud.historical_workload.engine import apply as produce_workload
-        report,candidate,extra_records = produce_workload(
-            store,handoff,work,entry_path.parent,checkpoint,matrix,receipt,parent,modules)
-        reports = [report]
-        write(matrix_path,matrix)
-    elif automatic:
+    if automatic:
         from ops.cloud.historical_autonomy import apply,exercise_static
         report,candidate,matrix=apply(store,handoff,work,entry_path.parent,checkpoint,config,matrix,receipt,parent,
                  fault=request.get('interrupt_after')=='ACQUIRE_SOURCE' and not follow_head,max_jobs=request.get('max_jobs',4))

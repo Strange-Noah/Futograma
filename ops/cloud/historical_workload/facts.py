@@ -170,11 +170,11 @@ def career_identity(label,names,counts,opposite,own,day,stamp,home,away,careers)
         return None,None
     pid, = candidates
     for r in careers.get(str(pid),[]):
-        if (not r.get('roster_name') or not r['lo']<=day<=r['hi']
+        if (not r.get('roster_name') or str(r.get('pid',pid))!=str(pid) or not r.get('native') or not r.get('source') or not r.get('path') or not r['lo']<=day<=r['hi']
                 or identity(r['team'])!=identity(own) or identity(r['roster_name'])!=key):
             continue
         match = None
-        for game in r['games']:
+        for game in r.get('games',[]):
             if (identity(game['opponent'])!=identity(away if game['home'] else home)
                     or identity(own)!=identity(home if game['home'] else away)):
                 continue
@@ -459,7 +459,7 @@ def eleven(raw):
     return dict(teams={k:dict(v) for k,v in teams.items()},headings=headings[:25],tables=tables)
 
 
-def swaps_from_text(rows,indices):
+def swaps_from_text(rows,indices,duration=90):
     """Admit only explicit 'incoming for outgoing clock' records on the stated side."""
     lookup = defaultdict(list)
     for native,entries in indices.items():
@@ -472,7 +472,7 @@ def swaps_from_text(rows,indices):
             continue
         i,j = [lookup[identity(hit[k].strip())] for k in (1,2)]
         minute = int(hit[3])
-        if len(i)==len(j)==1 and i!=j and minute<=90:
+        if len(i)==len(j)==1 and i!=j and minute<=duration:
             result.append((i[0],j[0],minute))
     return result
 
@@ -528,7 +528,7 @@ def scoped_occurrence(db,row,event):
     row.update(match=info['match'],teams=info['existing_keys'],day=event['day'],scope='EXISTING_PLAYER_ONLY')
 
 
-def closed_side(indices,timeline,swaps):
+def closed_side(indices,timeline,swaps,duration=90):
     """Derive only from an explicit regulation sheet with a consistent entire substitution ledger."""
     if any(len(v)!=1 for v in indices.values()):
         return False
@@ -540,7 +540,7 @@ def closed_side(indices,timeline,swaps):
     cards = timeline.get('Cards')
     if (len(starts)!=11 or not swaps or len(swaps)!=len(timeline.get('Substitutions',[]))
             or len(incoming)!=len(swaps) or len(outgoing)!=len(swaps) or not incoming<=indices.keys()-starts
-            or not outgoing<=starts or any(not 0<n<=90 for i,j,n in swaps) or cards is None):
+            or not outgoing<=starts or any(not 0<n<=duration for i,j,n in swaps) or cards is None):
         return False
     cautions = []
     for line in cards:
@@ -568,10 +568,11 @@ def sheet_side(row,header,sections):
         hit = re.fullmatch(re.escape(a)+r'\s+for\s+'+re.escape(b)+r'\s+(\d{1,2})(?:\+\d+)?(?:[′\x27])?',text)
         if hit and int(hit[1])<=90:
             swaps.append((i,j,int(hit[1])))
-    explicit = swaps_from_text(row['timelines'].get(header,{}).get('Substitutions',[]),indices)
+    duration=row.get('duration')
+    explicit = swaps_from_text(row['timelines'].get(header,{}).get('Substitutions',[]),indices,duration or 90)
     swaps = sorted(set(swaps+explicit))
     row.setdefault('timed_changes',{})[header] = len(swaps)
-    closed = row.get('duration')==90 and closed_side(indices,row['timelines'].get(header,{}),swaps)
+    closed = duration in (90,120) and closed_side(indices,row['timelines'].get(header,{}),swaps,duration)
     row.setdefault('ledger_verified',{})[header] = closed
     for native,values in indices.items():
         name,group = values[0]
@@ -580,8 +581,8 @@ def sheet_side(row,header,sections):
         role,mins = played(xi,events,row.get('duration'))
         if closed and mins is None and role!='LISTED':
             start = 0 if xi else next(n for i,j,n in swaps if i==native)
-            if start<90:
-                mins = 90-start
+            if start<duration:
+                mins = duration-start
         players[native] = role,mins,events
     return indices,players
 
@@ -993,7 +994,7 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None, *, link
                     from .collect import detail_zones
                     local = detail_zones(row['detail'],nt.fixture_zones(item,zones,(),directory=True))
                     event = nt.historical_detail(paths[token].read_bytes(),item,local)
-                    row.update(duration=event['duration'],local_day=item['day'],zone=event.get('local_zone'),competition=event['competition'])
+                    row.update(duration=event['duration'],local_day=item['day'],zone=event.get('local_zone'),competition=event['competition'],clock=event.get('clock'))
                     event['source'] = dict(url=url, sha256=token, directory=directory['url'],
                                            directory_sha256=refs.get(directory['url'], {}).get('sha256'),
                                            scope='FIXTURE_ONLY')

@@ -252,3 +252,15 @@ def season_index(db,observations,fixtures,paths,players=None):
             if proof not in item['other_sources']:
                 item['other_sources'].append(proof)
     return dict(games=list(index.values()),conflicts=conflicts)
+
+
+def dependency(item,token,parser,links,careers,management,permit):
+    """A new sheet does not change an unrelated sheet's parse or identity."""
+    from ..historical_national import team_labels
+    sides=set().union(*(team_labels(t) for t in item['teams']))
+    relevant={p:[r for r in records if sides & team_labels(r['team'])]
+              for p,records in careers.items()}
+    relevant={p:g for p,g in relevant.items() if g}
+    anchors=[r for r in links if sides & team_labels(r['side'])]
+    players=set(relevant)|{a['player'] for a in anchors}
+    return digest([item,token,parser,anchors,relevant,{p:management.get(p) for p in sorted(players)},permit])

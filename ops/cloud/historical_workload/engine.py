@@ -487,12 +487,13 @@ def replay_checkpoint(path):
         warm,again,changed = views(db,args['matrix'],args['registrations'],prev,args['snapshots'],args['careers'],retained_management=args.get('management'))
         require(not changed and digest(cold)==digest(warm)==digest(prev) and totals==again,'REOPEN_VIEW')
         require(digest(schedule(cold,args['careers'],args['records']))==digest(resume(db,'queue')),'REOPEN_QUEUE')
+        require(digest(resume(db,'careers'))==digest(args['careers']),'REOPEN_CAREER')
         require(digest(resume(db,'parse-v4'))==args['cache'] and
                 digest(resume(db,'http'))==args['ledger'],'REOPEN_STATE')
         compare_frozen(args['snapshots'],cold)
 
 
-def apply(candidate,folder,inputs,initial):
+def apply(candidate,folder,inputs,initial,*,fetch=None):
     """Single historical workload transaction, including final views and restart check."""
     from pathlib import Path as FilePath
     from .collect import collect,acquire_histories,venue_map
@@ -504,6 +505,7 @@ def apply(candidate,folder,inputs,initial):
     frozen=inputs['snapshots']
     management=inputs['management']
     careers=inputs['careers']
+    require(digest(careers)==inputs['careers_sha'],'CAREER_DIGEST')
     prior=dict(inputs,unloaded=[])
     base=dict(directories=[],missing=[],club=[],personal={},sky=[])
     refs={}
@@ -517,6 +519,8 @@ def apply(candidate,folder,inputs,initial):
         compare_frozen(frozen,current)
         queue=schedule(current,careers)
         previous=resume(db,'http')
+        fixed={k:sorted(g,key=lambda p:(-g[p]['priority'],p))[:11] for k,g in current.items()}
+        fixed=resume(db,'fixed-priority') or fixed
         policy=recommend(previous.get('tasks',{}),queue,previous.get('lineup_trace',{}),
             previous.get('pages',{}),previous.get('actions',{}).get('tasks',{}))
         # A directory has its own evidence dependencies, independent of outstanding player obligations.
@@ -525,15 +529,48 @@ def apply(candidate,folder,inputs,initial):
             coverage=digest([careers,inputs.get('permit')]),parser=digest({p.name:sha(p) for p in [*FilePath(__file__).parent.glob('*.py'),FilePath(__file__).parents[1]/'historical_national.py',FilePath(__file__).parents[1]/'historical_discovery.py']}))
         last=resume(db,'material-dependencies')
         changed=sorted(k for k in deps if deps[k]!=last.get(k))
+        from .history import dependency
+        prior['directories']=inputs['directories']
+        base['directories']=inputs['directories']
         paths={t:folder/(t+'.response') for t in set(inputs['bodies'].values())|
-               {p['sha256'] for p in inputs['profiles']}}
-        live=[r for r in queue if policy['tasks'][':'.join(r[2])]['action'] not in
-              ('SOURCE_HOLD','MANUAL_PROOF','UNCHANGED_EXHAUSTED')]
-        history=collect(db,base,previous,refs,paths,folder,prior,live,careers,current,matrix)
-        links=acquire_histories(db,None,folder,inputs,current,prior,history,[],archive=paths)
-        cache={} if changed else resume(db,'parse-v4')
+               set(inputs.get('captures',{}).values())|{p['sha256'] for p in inputs['profiles']}}
+        live=list(queue)
+        links=acquire_histories(db,paths,folder,inputs,current,prior,previous,[],archive=paths)
+        cache=resume(db,'parse-v4')
+        material=resume(db,'sheet-records')
+        zones=venue_map()
         db.execute('BEGIN IMMEDIATE')
-        output=replay(db,base,refs,(paths,{}),{},venue_map(),cache,careers,links=links,permit=inputs.get('permit'))
+        parsed=[]
+        hits=[]
+        candidates={}
+        def consume(directory,item,record):
+            token=record['sha256']
+            key=dependency(item,token,deps['parser'],links,careers,management,inputs.get('permit'))
+            if material.get(token,{}).get('key')==key:
+                hits.append(token)
+                candidates[token]=material[token]['output']
+                return False
+            one=dict(base,directories=[dict(directory,match_links=[item])])
+            one_refs={item['url']:record,directory['url']:dict(sha256=directory.get('sha256'))}
+            out=replay(db,one,one_refs,(paths,{}),{},zones,cache,careers,links=links,permit=inputs.get('permit'))
+            parsed.append(token)
+            material[token]=dict(key=key,output=out)
+            candidates[token]=out
+            if inputs.get('stop_first') and not record.get('prior_body') and any(
+                    r['outcome'] in ('ADD','FILL') for r in out['observations']):
+                check=views(db,matrix,[],current,frozen,careers,retained_management=management)[0]
+                inc={(p,z[2]) for g in check.values() for p,x in g.items() for z in x['included'] if z[1]=='N' and z[3]}
+                return any((r['player'],r['match']) in inc and r['outcome'] in ('ADD','FILL') for r in out['observations'])
+            return False
+        history=collect(db,base,previous,refs,paths,folder,prior,live,careers,current,matrix,fetch=fetch,consume=consume)
+        output=dict(personal={})
+        if not parsed:
+            replay(db,dict(base,directories=[]),{},(paths,{}),{},zones,cache,careers,links=links,permit=inputs.get('permit'))
+        for field in ('fixtures','observations','clubs','panels'):
+            output[field]=[row for obj in candidates.values() for row in obj[field]]
+        output['personal']={k:[x for obj in candidates.values() for x in obj['personal'][k]] for k in ('games','conflicts')}
+        output['parsed']=parsed
+        output['hits']=hits
         diff=dict(national=delta(before,formal(db)),club=delta(clubs,club_formal(db)))
         view,totals,dirty=views(db,matrix,[],current,frozen,careers,retained_management=management)
         checks=compare_frozen(frozen,view)
@@ -546,21 +583,18 @@ def apply(candidate,folder,inputs,initial):
         for f in output['fixtures']:
             if f.get('match'):
                 by_event[aliases.get(f['match'],f['match'])].append([f['url'],'RETAINED',f['status'],f['sha256']])
-        history['tasks']={}
-        for weight,n,(kind,key),targets in live:
-            routes=by_event.get(aliases.get(key,key),[]) if kind in ('minutes','lineup') else []
-            if kind=='calendar':
-                routes=[r for group in by_event.values() for r in group if any(
-                    x['url']==r[0] and key in x.get('teams',[]) for x in output['fixtures'])]
-            history['tasks'][kind+':'+key]=dict(kind=kind,key=key,targets=targets,
-                routes=routes,state='NOT_LOADED_NOT_VERIFIED',weight=weight)
-        history['profile_records']={}
+        for name,task in history['tasks'].items():
+            mid=aliases.get(task['key'],task['key'])
+            for route in by_event.get(mid,[]):
+                if route[0] not in {x[0] for x in task['routes']}:
+                    task['routes'].append(route)
+        history['retired']={k:v for k,v in {**previous.get('retired',{}),**previous.get('tasks',{})}.items() if k not in history['tasks']}
         history['prior_actions']=policy['tasks']
         history['low_frequency']=[]
-        result=settle(history,after,output,dict(careers=careers,covered=set(),spells=[]),base,db,view)
+        result=settle(history,after,output,dict(careers=careers,covered={p for p,x in careers.items() if x},spells=[]),base,db,view)
         for k,val in [('http',history),('queue',after),('views',view),('parse-v4',cache),
                       ('partial',output),('material-dependencies',deps),('identity-links',links),
-                      ('physical-aliases',aliases)]:
+                      ('physical-aliases',aliases),('careers',careers),('fixed-priority',fixed),('sheet-records',material)]:
             persist(db,k,val)
         require(not db.execute('pragma foreign_key_check').fetchone(),'FOREIGN_KEY')
         db.commit()

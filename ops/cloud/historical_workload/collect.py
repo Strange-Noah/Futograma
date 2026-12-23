@@ -101,19 +101,21 @@ def exhausted(record,dependency,route=None):
             or (record.get('status')=='UNAVAILABLE' and record.get('reason') in ('HTTP_404','HTTP_410')))
 
 
-def collect(db, base, history, refs, stock, work, prior, queue, careers, previous, matrix=None):
+def collect(db, base, history, refs, stock, work, prior, queue, careers, previous, matrix=None, *, fetch=None, consume=None):
     from ops.cloud import historical_national as national
     from squad_pipeline.international_store import digest
-    if 'transport' in prior and prior['transport']=='ARCHIVE_ONLY':
-        from ops.cloud.historical_material_index import select_material
-        return select_material(base,refs,stock,queue,prior)
+    from ops.cloud.historical_material_index import select_material
+    windows=prior.get('windows')
+    if isinstance(stock,dict):
+        stock=(stock,{})
+    scope={w[0] for w in windows or []}
     saved = dict(history.get('refs',{}))
     refs.update(saved)
     service = HistoricalService(EvidenceStore(work/'workload-sources'),'historical-workload',
-                {'www.11v11.com','www.skysports.com','www.fotmob.com'},max_calls=240,max_bytes=32000000)
+                {'www.11v11.com','www.skysports.com','www.fotmob.com'},max_calls=60,max_bytes=48*1024*1024,transport=fetch)
     state = dict(prior,origin_holds={**prior.get('origin_holds',{}),**history.get('holds',{})})
     service.configure(state,sha(ROOT/'squad_pipeline/source_interface.py'),time.monotonic()+500)
-    clubs,details,review = catalogue_tasks(db,matrix,queue) if matrix else ({},{},{})
+    clubs,details,review = catalogue_tasks(db,matrix,queue) if matrix and windows is None else ({},{},{})
     teams = {k:label for k,label in db.execute("SELECT team_key,display_name FROM football_teams WHERE team_type='NATIONAL' AND level='SENIOR'")}
     matches = {str(mid):(d,canon(teams[h]),canon(teams[a])) for mid,d,h,a in db.execute(
             'SELECT match_id,madrid_date,home_team_key,away_team_key FROM international_matches')
@@ -140,8 +142,10 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
             tasks[name]['state'] = 'PROFILE_LOOKUP'
         else:
             raise ValueError('UNKNOWN_LIVE_TASK')
+    if windows is not None:
+        targets={u:s for u,s in targets.items() if u in scope}
     personal = {}
-    for key in list(by_match):
+    for key in list(by_match) if windows is None else []:
         if not re.fullmatch(r'fotmob:[1-9][0-9]*',key):
             continue
         native = key.split(':')[1]
@@ -171,7 +175,10 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
         # HTTP result separately from per-player parsing and attribution.
         route = digest(['public-url-v1',url,sorted({tasks[n]['key'] for n in links[url]})])
         old = refs.get(url,{})
-        if old.get('sha256') in stock[0]:
+        resolved=select_material(prior,url,stock[0])
+        if resolved:
+            r=resolved
+        elif old.get('sha256') in stock[0]:
             r = dict(old,url=url,action='CACHE')
         elif exhausted(old,dep,route) or (old.get('reason') in ('HTTP_404','HTTP_410') and
                                     old.get('status')=='UNAVAILABLE' and old.get('route')==route):
@@ -201,17 +208,22 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
                 ledger.append(r)
         if r.get('status')=='BUDGET_EXHAUSTED':
             deferred.add(url)
-        done[url] = r
+        if r.get('sha256'):
+            r['prior_body']=r['sha256'] in prior.get('index',{}).get('hashes',[])
+        r['demands']=sorted(links[url])
+        r['native']=url.rstrip('/').split('-')[-1] if '/teams/' not in url else None
+        refs[url]=r
+        done[url]=r
         return r
     def priority(url):
         return (-sum(tasks[n]['weight'] for n in links[url]),url)
-    directories = {d['url']:d for d in base['directories']}
+    directories = {d['url']:d for d in base['directories'] if windows is None or d['url'] in targets}
     directory_log = []
-    for url in sorted(targets,key=priority):
+    for url in sorted(targets,key=lambda u:([w[0] for w in windows].index(u) if windows else 0,priority(u))):
         if len(targets[url])!=1 or approved_url(url)!='www.11v11.com':
             continue
         label, = targets[url]
-        if url in directories and directories[url].get('match_links'):
+        if url in directories and directories[url].get('match_links') and url not in prior.get('captures',{}):
             done[url] = dict(url=url,action='CACHE',status='INDEX',sha256=directories[url].get('sha256'))
             continue
         ref = get(url)
@@ -219,6 +231,8 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
         if path and sha(path)==ref['sha256']:
             try:
                 items = national.match_links(path.read_bytes(),label,'2024-07-01','2026-07-01')
+                if windows is not None:
+                    items=[x for x in items if any(t==url and a<=x['day']<b for t,a,b in windows)]
                 directories[url] = dict(url=url,match_links=items,team=label,sha256=ref['sha256'])
                 directory_log.append([url,'LINKS',len(items)])
             except (OSError,ValueError,KeyError,TypeError,IndexError) as exc:
@@ -248,12 +262,25 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
                   UNION SELECT b.match_id,p.source_url FROM international_match_provider_ids b
                   JOIN persistent_source_evidence p USING(evidence_id) WHERE b.provider='Sky'"""):
         mid = str(mid)
-        if mid in matches and by_match[mid] and url and SKY.fullmatch(url):
+        if windows is None and mid in matches and by_match[mid] and url and SKY.fullmatch(url):
             links[url].update(by_match[mid])
             routes.add(url)
     candidates = {x['url']:x for x in base.get('club',[])}
-    for url in sorted(routes,key=priority):
+    disclosed={x['url']:(d,x) for d in directories.values() for x in d.get('match_links',[])}
+    def order(u):
+        if u not in disclosed or not windows:
+            return (0,'',priority(u))
+        d,x=disclosed[u]
+        return (next(i for i,(t,a,b) in enumerate(windows) if t==d['url'] and a<=x['day']<b),x['day'],priority(u))
+    stopped=False
+    for url in sorted(routes,key=order):
+        if stopped and url not in prior.get('bodies',{}) and url not in prior.get('captures',{}):
+            done[url]=dict(url=url,status='STOPPED',action='DEFERRED')
+            continue
         r = get(url)
+        if consume and url in disclosed and r.get('sha256'):
+            d,item=disclosed[url]
+            stopped=consume(d,item,r) or stopped
         if url in personal and r.get('sha256'):
             base.setdefault('personal',{})[url] = dict(claims=personal[url],sha256=r['sha256'])
         if url in clubs and r.get('sha256'):
@@ -265,7 +292,9 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
     for url,r in done.items():
         for name in sorted(links[url]):
             tasks[name]['routes'].append([url,r.get('action'),r.get('status'),r.get('sha256')])
-    return dict(refs=saved,calendar_batch=directory_log,holds=service.checkpoint(state,int(time.time())),ledger=ledger,
+    saved.update(refs)
+    return dict(refs=saved,requests=list(done.values()),selected=sum(bool(done[u].get('sha256')) for u in routes),
+                stopped=stopped,unselected=sorted(set(disclosed)-set(routes)),calendar_batch=directory_log,holds=service.checkpoint(state,int(time.time())),ledger=ledger,
                 calls=service.client.calls,bytes=service.bytes,waiting=len(deferred),tasks=tasks,catalogue=review,
                 profile_records=history.get('profile_records',{}),pages=history.get('pages',{}),prior_actions=history.get('actions',{}).get('tasks',{}))
 
@@ -448,7 +477,6 @@ def profiles(db,supplemental=None,history_pages=None):
                             details['anchors'].append([c,a,refs])
         except (ValueError,KeyError,TypeError,AttributeError,OSError) as exc:
             review.append([str(k),str(exc)[:80]])
-    from .history import merge
     merge(careers,history_pages or {})
     return dict(spells=spells,captures=len(records),review=review,covered=sorted(records),careers=careers,
                 snapshot_links=supplemental or {},senior_review=diagnostics,external=external)
@@ -521,13 +549,13 @@ def venue_map():
         'Europe/Zurich':['Geneva'],'Europe/Brussels':['Leuven','Genk','Anderlecht','Gent','Liège'],
         'Europe/Amsterdam':['Eindhoven','Groningen','Rotterdam'],
         'Europe/Paris':['Décines-Charpieu','Nantes','Lille'],
-        'Europe/Berlin':['Munich','Düsseldorf','Stuttgart','Mainz'],
+        'Europe/Berlin':['Munich','Dortmund','Düsseldorf','Stuttgart','Mainz'],
         'Europe/Vienna':['Linz','Salzburg'],'Europe/Budapest':['Debrecen','Zalaegerszeg'],'Europe/Istanbul':['Konya'],
         'Europe/Sarajevo':['Zenica'],'Europe/Malta':["Ta'Qali"],'Europe/Chisinau':['Chișinău'],
         'Asia/Seoul':['Goyang','Suwon'],'Asia/Baghdad':['Basra'],'Asia/Almaty':['Astana'],
         'America/New_York':['Landover','East Rutherford NJ','Charlotte NC','Tampa FL','Orlando FL','Foxborough MA','Philadelphia PA','Miami Gardens FL'],
-        'America/Chicago':['Houston TX'],'America/Sao_Paulo':['São Paulo','Brasilia'],
-        'America/Argentina/Buenos_Aires':['Buenos Aires'],'America/Caracas':['Maturín'],'Africa/Casablanca':['Berkane','Fès'],'Atlantic/Reykjavik':['Reykjavík']}
+        'America/Chicago':['St Louis','Minneapolis','Houston TX'],'America/Sao_Paulo':['São Paulo','Brasilia'],
+        'America/Argentina/Buenos_Aires':['Buenos Aires'],'America/Caracas':['Maturín'],'Africa/Casablanca':['Berkane','Fès','Tangiers','Tangier','Marrakech','Fez'],'Atlantic/Reykjavik':['Reykjavík']}
     for zone,cities in additional.items():
         if zone in available:
             values.update({city:zone for city in cities})
@@ -537,113 +565,19 @@ def venue_map():
 
 
 def acquire_histories(db,store,work,source,previous,prior,history,covered,supplemental=None,archive=None):
-    if prior.get('transport')=='ARCHIVE_ONLY':
-        from ops.cloud.historical_discovery import biographies
-        from .facts import cross_source
-        return cross_source(source['anchors'])+source.get('verified_ids',[])+biographies(dict(profiles=source['profiles'],
-            objects={p['sha256']:archive[p['sha256']].read_bytes() for p in source['profiles']}))
-    """Resolve unknown dates from stored native IDs and signed profile captures."""
-    from ops.cloud.historical_membership import registered_profiles
-    from ops.cloud.historical_batch import write
-    days = defaultdict(set)
-    priority = Counter()
-    visited = set(covered)
-    for row in history.get('profile_records',{}).values():
-        if row['status'] not in ('RETRY','FOUND') and row.get('dependency')==history['tasks'].get('management:'+str(row['task']['player']),{}).get('dependency',''):
-            visited.add(str(row['task']['player']))
-    natives = defaultdict(set)
-    for native,pid in db.execute("SELECT provider_player_id,player_id FROM verified_identity_links WHERE provider='FotMob'"):
-        if re.fullmatch(r'[1-9]\d*',str(native)):
-            natives[str(pid)].add(str(native))
-    for p,r in (supplemental or {}).items():
-        natives[p].add(r['native'])
-    for task in history['tasks'].values():
-        if task['kind'] not in ('management','history'):
-            continue
-        k = task['key']
-        if k in visited or len(natives[k])!=1:
-            continue
-        for req in task['targets']:
-            if req[0]=='unmapped' and any(x['evidence']==req[5] and x['day']==req[4][0][0]
-                    for x in history.get('low_frequency',[])):
-                continue
-            for a,b in req[4]:
-                days[k].add(a)
-            priority[k] += task['weight']
-    tasks = {k:[dict(date=d) for d in sorted(days[k])] for k in sorted(days,key=lambda k:(-priority[k],k))}
-    counters = dict(requested=len(tasks),calls=0,found=0,remaining=0)
-    from .history import demands,walk
-    pages=history.setdefault('pages',{})
-    pending=demands(history['tasks'],pages,natives)
-    if not tasks and not pending:
-        return counters
-    prior_roots={path.parent.parent for path in (archive or {}).values()
-                 if path.parent.name=='bodies' and path.parent.parent.name=='career-captures'}
-    service = HistoricalService(EvidenceStore(work/'career-captures',archives=prior_roots),'historical-senior',
-                                {'www.fotmob.com','pub.fotmob.com'},max_calls=115,max_bytes=32000000)
-    state = dict(prior,origin_holds=history.get('holds',{}))
-    service.configure(state,sha(ROOT/'squad_pipeline/source_interface.py'),time.monotonic()+300)
-    service.profile_limit = 114
-    service.profile_bytes = service.max_bytes
-    counters['pagination']=len(pending)
-    for target in pending:
-        if service.client.calls>=service.profile_limit or service.bytes>=service.profile_bytes:
-            break
-        old=pages.get(target['player'])
-        if old and old.get('pages') and old['pages'][-1].get('cursor') and 'pub.fotmob.com' in service.holds:
-            continue
-        report=walk(service,target,work/'career-index',prior=old)
-        pages[target['player']]=report
-        if report['errors'] and report['errors'][-1].startswith('BUDGET_EXHAUSTED') and not service.holds:
-            break
-    folder = work/'career-material'
-    folder.mkdir(exist_ok=True)
-    try:
-        records = registered_profiles(db,tasks,source.get('directory_archives',{}),store,folder,service)
-    except (ValueError,OSError,KeyError,TypeError) as exc:
-        counters['reason'] = str(exc)[:100]
-        records = {}
-    history['profile_deferred'] = sorted(tasks.keys()-records.keys())
-    import base64,gzip
-    for p in tasks:
-        if p not in (supplemental or {}) or p in records or service.client.calls>=service.profile_limit:
-            continue
-        link = supplemental[p]
-        native = link['native']
-        days = [x['date'] for x in tasks[p]]
-        url = 'https://www.fotmob.com/players/'+native
-        task = dict(player=int(p),native=native,provider='FotMob',snapshot=link)
-        req = SourceRequest('FotMob','player_history',url,'Verified historical roster identity',
-            expected_ids={'player':native},context=dict(start=min(days),cutoff=max(days),include_club=True),
-            policy='LIVE_ALLOWED')
-        try:
-            got = service.acquire(req)
-            if got.outcome=='BUDGET_EXHAUSTED':
-                break
-            if got.outcome=='FOUND':
-                artifact = got.artifact
-                meta = artifact.metadata
-                raw = service.store.read(artifact)
-                records[p] = dict(task=task,status='FOUND',url=meta.get('returned_resource_url') or url,
-                    observed=meta['response_timestamp'],sha256=artifact.content_sha256,origin='FROZEN_PROFILE',
-                    body=base64.b64encode(gzip.compress(raw,mtime=0)).decode())
-            else:
-                retry = got.outcome in ('TEMPORARILY_FAILED','RATE_LIMITED')
-                records[p] = dict(task=task,status='RETRY' if retry else 'EXHAUSTED',reason=got.outcome)
-        except (ValueError,OSError,TypeError,KeyError) as exc:
-            records[p] = dict(task=task,status='RETRY',reason=str(exc)[:80])
-    found = {k:r for k,r in records.items() if r.get('status')=='FOUND'}
-    if found:
-        write(work/'senior-directory.json',found)
-    for k,r in records.items():
-        r['dependency'] = history['tasks'].get('management:'+str(k),history['tasks'].get('history:'+str(k),{})).get('dependency')
-    history['profile_records'] = {**history.get('profile_records',{}),
-        **{k:{f:v for f,v in r.items() if f!='body'} for k,r in records.items()}}
-    history['holds'].update(service.checkpoint(state,int(time.time())))
-    history['calls'] += service.client.calls
-    history['bytes'] += service.bytes
-    counters.update(calls=service.client.calls,found=len(found),remaining=len(tasks.keys()-records.keys()))
-    return counters
+    """Use the same profile evidence for retained and newly retrieved observations."""
+    from ops.cloud.historical_discovery import biographies
+    from .facts import cross_source
+    from squad_pipeline.international_store import digest
+    records=history.setdefault('profile_records',{})
+    for pid,spans in source['careers'].items():
+        if spans:
+            records[pid]=dict(records.get(pid,{}),status='FOUND',sha256=spans[0]['source'],
+                              dependencies=digest(spans),paths=[x['path'] for x in spans])
+    links=cross_source(source['anchors'])+source.get('verified_ids',[])
+    inputs={p['sha256']:archive[p['sha256']].read_bytes() for p in source['profiles']}
+    return links+biographies(dict(profiles=source['profiles'],objects=inputs))
+
 
 def national_rows(raw,native,pid,record,pages=()):
     from .history import join
