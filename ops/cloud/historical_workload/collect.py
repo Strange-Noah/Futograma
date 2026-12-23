@@ -38,7 +38,7 @@ def catalogue_tasks(db,matrix,queue):
     return {req.target_url:(req,items,urls[req.target_url]) for req,items in cat.gap_routes(diffs)},details,review
 
 
-def personal_targets(views,careers):
+def personal_targets(views,careers,*,retained=()):
     """Use explicit player history games to request a team sheet, even with no calendar entry."""
     from ops.cloud.historical_national import madrid
     from .view import plus
@@ -54,10 +54,13 @@ def personal_targets(views,careers):
                         day = madrid(game['kickoff'])
                     except (ValueError,TypeError,KeyError):
                         continue
-                    if not (spell['lo']<=day<=spell['hi'] and any(a<=day<b and kind in ('FIRST_TEAM','UNKNOWN')
-                            for a,b,kind,*_ in x['periods'])):
-                        continue
-                    if any(r[0]==day and r[1]=='N' and r[3] is not None for r in x['included']+x['unattributed']+x['supplementary']):
+                    if not spell['lo']<=day<=spell['hi']:continue
+                    if retained:
+                        # A known row for the reporting player does not close the other players.
+                        if game.get('provider_match_id') not in retained:continue
+                    elif (not any(a<=day<b and kind in ('FIRST_TEAM','UNKNOWN') for a,b,kind,*_ in x['periods'])
+                          or any(r[0]==day and r[1]=='N' and r[3] is not None
+                                 for r in x['included']+x['unattributed']+x['supplementary'])):
                         continue
                     ids = [spell['team_id'],game.get('opponent_id')]
                     names = [spell['team'],game['opponent']]
@@ -155,6 +158,11 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
         claims = [r[6] for r in target['targets']]
         personal[url] = claims
         links[url].add('lineup:'+key)
+    retained={u.rsplit('/',1)[-1] for u in prior.get('captures',{}) if 'fotmob.com/match/' in u}
+    if retained:
+        for key,reqs in personal_targets(previous,careers,retained=retained).items():
+            url='https://www.fotmob.com/match/'+key.split(':')[1]
+            personal[url]=list({digest(r[6]):r[6] for r in reqs}.values())
     for url,(_,_,key) in clubs.items():
         links[url].update(by_match[key])
         if url in details:
@@ -513,7 +521,11 @@ def detail_zones(detail,zones):
     names = detail.get('labels',{}).get('Venue',[])
     if len(names)!=1:
         return zones
-    scoped = {'Allegiant Stadium, Las Vegas':'America/Los_Angeles',
+    scoped = {'Geodis Park, Nashville':'America/Chicago','PayPal Park, San Jose':'America/Los_Angeles',
+              'City Ground':'Europe/London','Independence Park, Kingston':'America/Jamaica',
+              'Toyota Stadium, Aichi':'Asia/Tokyo','Yongin Mireu Stadium, Yongin':'Asia/Seoul',
+              'Olympic City Stadium, Tashkent':'Asia/Tashkent','Al Bayt Stadium, Al Khor':'Asia/Qatar',
+              'Allegiant Stadium, Las Vegas':'America/Los_Angeles',
               'MetLife Stadium, East Rutherford NJ':'America/New_York',
               'Prince Moulay Abdellah Stadium, Rabat':'Africa/Casablanca',
               'Estadi Ciutat de València, València':'Europe/Madrid',

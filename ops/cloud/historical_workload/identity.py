@@ -12,7 +12,10 @@ def key(value):
     return ''.join(c for c in s if c.isalnum())
 
 
-GROUPS=({'southkorea','korearepublic','republicofkorea'},{'czechrepublic','czechia'},
+GROUPS=({'southkorea','korearepublic','republicofkorea','korearep'},
+        {'czechrepublic','czechia','czechrep'},{'burkina','burkinafaso'},
+        {'bosherz','bosniaandherzegovina','bosniaherzegovina'},{'southafrica','safrica'},
+        {'congodr','drcongo','democraticrepublicofthecongo'},
         {'turkey','turkiye'},{'ivorycoast','cotedivoire'},{'usa','unitedstates','unitedstatesofamerica'})
 
 

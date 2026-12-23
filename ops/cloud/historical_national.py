@@ -168,6 +168,15 @@ def group_competition(cup, day):
                 'FIFA World Cup':'OFFICIAL_COMPETITION:FIFA_WORLD_CUP'}[stage[1]]
     if re.fullmatch(r'FIFA World Cup Play-off (?:semi-final|final) Path [A-D]',cup):
         return WCQ_UEFA
+    for pattern,code in (
+        (r'Kirin Challenge Cup','KIRIN_CHALLENGE_CUP'),
+        (r'CAFA Nations Cup Final','CAFA_NATIONS_CUP'),
+        (r'EAFF East Asian Cup Final round','EAFF_EAST_ASIAN_CUP'),
+        (r'Al Ain International Cup (?:Semi-final|Final|3rd place play-off)','AL_AIN_INTERNATIONAL_CUP'),
+        (r'(?:CONCACAF|UEFA) Nations League 3rd place play-off',cup.split(' ')[0]+'_NATIONS_LEAGUE'),
+        (r'FIFA Arab Cup (?:Quarter-final|Semi-final|Final)','FIFA_ARAB_CUP')):
+        if re.fullmatch(pattern,cup):
+            return 'OFFICIAL_COMPETITION:'+code
     if cup == 'International Friendly':
         return 'INTERNATIONAL_FRIENDLY'
     if re.fullmatch(r'FIFA World Cup Europe group [A-L]', cup) and european_group_day(day):

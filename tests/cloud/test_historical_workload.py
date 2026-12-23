@@ -370,6 +370,7 @@ class Workload(unittest.TestCase):
         self.assertEqual(len(two[3]),2)
         person['included'] = [['2024-09-02','N','n',64,'STARTER']]
         self.assertFalse(personal_targets(views,{'7':[spell]}))
+        self.assertEqual(list(personal_targets(views,{'7':[spell]},retained={'9'})),['fotmob:9'])
         person['included'][0][3] = None
         self.assertTrue(personal_targets(views,{'7':[spell]}))
         person['periods'][0][2] = 'EXCLUDED'
@@ -1057,3 +1058,20 @@ class StockProduction(unittest.TestCase):
         self.assertEqual(rows,[recent,older])
         with self.assertRaisesRegex(ValueError,'CURRENT_MANAGEMENT_CHANGED'):
             merge_management(rows,[[1,'2026-09-01',None,'FIRST_TEAM','present']])
+
+    def test_zero_penalties_require_explicit_score(self):
+        from ops.cloud.historical_workload.facts import shootout_matches
+        heads=[(0,3,'Portugal'),(0,None,'Slovenia')]
+        self.assertTrue(shootout_matches(heads,[None,'0-0','3','0','Portugal']))
+        self.assertFalse(shootout_matches(heads,[None,'0-0','3','1','Portugal']))
+        self.assertFalse(shootout_matches(heads,[None,'0-0','3','0','Slovenia']))
+
+    def test_senior_competition_and_source_spelling(self):
+        from ops.cloud.historical_national import group_competition
+        from ops.cloud.historical_workload.identity import team
+        from datetime import datetime
+        self.assertEqual(team('Korea Rep'),team('Korea Republic'))
+        self.assertNotEqual(team('Korea DPR'),team('Korea Rep'))
+        self.assertEqual(group_competition('Kirin Challenge Cup',datetime(2025,11,14)),
+                         'OFFICIAL_COMPETITION:KIRIN_CHALLENGE_CUP')
+        self.assertIsNone(group_competition('Kirin Challenge Cup U19',datetime(2025,11,14)))

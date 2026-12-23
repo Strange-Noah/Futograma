@@ -612,6 +612,17 @@ def sheet_side(row,header,sections):
     return indices,players
 
 
+def shootout_matches(heads,shoot):
+    # Zero is taken only from the explicit result line. A missing nonzero
+    # shootout value cannot be inferred from a heading.
+    if len(heads)!=2 or not shoot or not int(shoot[2])>int(shoot[3]):return False
+    winners=[i for i,h in enumerate(heads) if parties.team(h[2])==parties.team(shoot[4])]
+    if len(winners)!=1:return False
+    winner=winners[0]
+    loser=heads[1-winner][1]
+    return heads[winner][1]==int(shoot[2]) and (loser==int(shoot[3]) or loser is None and shoot[3]=='0')
+
+
 def appearances(db, row, data, names, affiliation, records, careers=None, links=(), permit=None):
     item = row['item']
     row['headings'] = data['headings']
@@ -624,8 +635,7 @@ def appearances(db, row, data, names, affiliation, records, careers=None, links=
         shoot=re.fullmatch(r'(\d+-\d+) :: penalties (\d+)-(\d+) to (.+)',nt.normal_score(score))
         ok=bool(len(heads)==2 and shoot and [parties.team(x[2]) for x in heads]==list(map(parties.team,item['teams']))
                 and '-'.join(str(x[0]) for x in heads)==shoot[1]==nt.normal_score(item['score'])
-                and sorted([x[1] for x in heads if x[1] is not None],reverse=True)==[int(shoot[2]),int(shoot[3])]
-                and parties.team(heads[int(heads[1][1]>heads[0][1])][2])==parties.team(shoot[4]))
+                and shootout_matches(heads,shoot))
         row['shootout']=dict(headers=heads,checked=ok)
     for header,sections in data['teams'].items():
         side = [i for i,t in enumerate(item['teams']) if parties.team(t)==parties.team(header) and (not penalty or ok)]
@@ -781,7 +791,7 @@ def identify_issue(candidates,opposed):
     return 'DATED_EVIDENCE_REQUIRED'
 
 
-def match_context(panel,claims):
+def match_context(panel,claims,*,bound=False):
     from squad_pipeline.international_discovery import level
     g,h = panel['general'],panel['header']
     status = h['status']
@@ -795,7 +805,7 @@ def match_context(panel,claims):
     kick = datetime.fromisoformat(g['matchTimeUTCDate'])
     require(kick.tzinfo and kick==datetime.fromisoformat(status['utcTime']),'KICKOFF')
     day = nt.madrid(kick.isoformat())
-    require('2024-07-01'<=day<'2026-07-01' and claims,'WINDOW')
+    require('2024-07-01'<=day<'2026-07-01' and (claims or bound),'WINDOW')
     for c in claims:
         require(panel['native']==c['native'] and c['ids']==ids,'ORDERED_TEAMS')
         require(all(nt.team_labels(x)&nt.team_labels(y) for x,y in zip(teams,c['teams'])),'TEAM_LABEL_CONFLICT')
@@ -806,7 +816,7 @@ def match_context(panel,claims):
     duration = (120 if period.get('secondExtraHalfEnded') or code=='AET' else
                 90 if code=='FT' and period.get('secondHalfEnded') and not period.get('firstExtraHalfStarted') else None)
     return dict(ids=ids,teams=teams,day=day,kickoff=kick.isoformat(),duration=duration,
-                score='-'.join(str(t['score']) for t in h['teams']),competition=claims[0]['competition'])
+                score='-'.join(str(t['score']) for t in h['teams']),competition=claims[0]['competition'] if claims else str(g.get('leagueId')))
 
 
 def reported_role(row,history,duration):
@@ -829,8 +839,12 @@ def personal_fixture(db,ctx,native,proof):
                        "AND provider_match_id=?",(native,)).fetchone()
     sides = []
     for tid,label in zip(ctx['ids'],ctx['teams']):
-        bound = db.execute("SELECT team_key FROM football_team_provider_ids WHERE provider='FotMob' AND provider_team_id=?",
-                           (tid,)).fetchone()
+        bindings={r[0] for r in db.execute("SELECT team_key FROM football_team_provider_ids "
+                  "WHERE provider='FotMob' AND provider_team_id=? AND evidence_id IS NOT NULL "
+                  "AND (valid_from IS NULL OR valid_from<=?) AND (end_exclusive IS NULL OR end_exclusive>?)",
+                  (tid,ctx['day'],ctx['day']))}
+        require(len(bindings)<=1,'TEAM_PROVIDER_CONFLICT')
+        bound=tuple(bindings)
         central = resolve_entity(db,'TEAM','FotMob',provider_id=tid)
         require(not bound or not central or bound[0]==central,'TEAM_REGISTRY_CONFLICT')
         fixed = bound[0] if bound else central
@@ -870,7 +884,9 @@ def personal_fixture(db,ctx,native,proof):
 
 def personal_sheet(db,panel,source,record,observations):
     claims = source['claims']
-    ctx = match_context(panel,claims)
+    bound=not claims and db.execute("SELECT 1 FROM international_match_provider_ids "
+             "WHERE provider='FotMob' AND provider_match_id=?",(panel['native'],)).fetchone() is not None
+    ctx = match_context(panel,claims,bound=bound)
     g = panel['general']
     proof = dict(provider='FotMob',url=record['url'],sha256=record['sha256'],location='general+header',
                  provider_match_id=panel['native'],career=claims,gender=g.get('gender'),

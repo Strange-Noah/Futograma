@@ -593,7 +593,7 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
                 hits.append(token)
                 candidates[token]=material[token]['output']
                 return False
-            one=dict(base,directories=[dict(directory,match_links=[item])])
+            one=dict(base,directories=[dict(directory,match_links=[item])],personal={},club=[])
             one_refs={item['url']:record,directory['url']:dict(sha256=directory.get('sha256'))}
             out=replay(db,one,one_refs,(paths,{}),{},zones,cache,careers,links=links,permit=inputs.get('permit'),registry=registry,panel_scope=set())
             parsed.append(token)
@@ -630,10 +630,9 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         for url,ref in seen_reports.items():
             t=ref['sha256']
             panel=dict(base,directories=[],personal={},club=[item for item in base['club'] if item['url']==url])
-            if t in panels:
-                native=url.rsplit('/',1)[-1]
-                claims=[r[6] for _,_,(kind,k),req in live if kind=='lineup' and k=='fotmob:'+native for r in req]
-                if claims:panel['personal'][url]=dict(sha256=t,claims=claims)
+            if t in panels and not panel['club']:
+                claims=base['personal'].get(url,{}).get('claims',[])
+                panel['personal'][url]=dict(sha256=t,claims=claims)
             out=replay(db,panel,{url:ref},(paths,{}),{},zones,cache,careers,
                        links=links,permit=inputs.get('permit'),registry=registry,panel_scope={t})
             material[t]=dict(key=digest([t,deps['parser'],deps['identity'],deps['coverage'],deps['management']]),output=out)
