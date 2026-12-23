@@ -559,12 +559,17 @@ def apply(candidate,folder,inputs,initial,*,fetch=None):
         old_links=resume(db,'identity-links') or []
         # Carry independent reports across disjoint windows. An explicit withdrawal
         # invalidates the affected number and prevents reuse of its cached proof.
-        removed=set(inputs.get('withdrawn',[]))
+        removed=set(resume(db,'withdrawn-proofs'))|set(inputs.get('withdrawn',[]))
+        links=[a for a in links if not set(a.get('proof') or ())&removed]
         prior_bridges=[a for a in old_links if a.get('method')=='DUAL_REPORT'
                        and not set(a.get('proof',[]))&removed]
         links=party.relink(links+prior_bridges)
         cache=resume(db,'parse-v4')
         material=resume(db,'sheet-records')
+        reopened=party.withdraw_observations(material,removed)
+        persist(db,'withdrawn-proofs',sorted(removed))
+        if reopened:
+            persist(db,'withdrawal-journal',list(resume(db,'withdrawal-journal'))+reopened)
         zones=venue_map()
         parsed=[]
         hits=[]
@@ -630,7 +635,7 @@ def apply(candidate,folder,inputs,initial,*,fetch=None):
         # Only input anchors with independently checked raw provider rows can create
         # a bridge. A derived decision cannot itself produce another anchor.
         pending=resume(db,'unresolved-sheets') or {}
-        for t in pending:
+        for t in sorted(set(pending)|{z[0] for z in reopened}):
             if t not in candidates and t in material and t not in removed:candidates[t]=material[t]['output']
         observations=[r for result in candidates.values() for r in result['observations']]
         fixtures=[r for result in candidates.values() for r in result['fixtures']]
@@ -644,7 +649,7 @@ def apply(candidate,folder,inputs,initial,*,fetch=None):
         persist(db,'unresolved-sheets',unresolved)
         identities['anchors']=links
         persist(db,'party-index',identities)
-        output=dict(personal={},resolved=changed_rows,rounds=1+bool(changed_rows),withdrawn=sorted(removed),
+        output=dict(personal={},reopened=reopened,resolved=changed_rows,rounds=1+bool(changed_rows),withdrawn=sorted(removed),
                     bridge_count=len(fresh),report_reads=sorted(seen_reports))
         for field in ('fixtures','observations','clubs','panels'):
             output[field]=[row for obj in candidates.values() for row in obj[field]]
@@ -688,6 +693,11 @@ def apply(candidate,folder,inputs,initial,*,fetch=None):
     def keyed(v):
         return sorted([[u,p,*r] for u,g in v.items() for p,x in g.items() for r in x['included']])
     windows=[]
+    affected={(r['player_id'],r['day']) for r in pending}
+    for _,_,player,day,_,_ in reopened:
+        if player and (str(player),day) not in affected:
+            pending.append(dict(player_id=str(player),day=day))
+            affected.add((str(player),day))
     for r in pending:
         p=r['player_id']
         def entries(v):

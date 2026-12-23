@@ -107,7 +107,7 @@ def run_stage(root,scope):
         prior.close()
         from .historical_target_audit import funnel
         audit=funnel(history,rows,links)
-        result=dict(identification=e.resume(db,'party-index'),reviews={k:rows.get(k) for k in ('resolved','rounds','withdrawn','bridge_count','report_reads','panels')},audit=audit,requests=history['requests'],parsed=rows['parsed'],hits=rows['hits'],
+        result=dict(identification=e.resume(db,'party-index'),reviews={k:rows.get(k) for k in ('resolved','rounds','withdrawn','bridge_count','report_reads','panels','reopened')},audit=audit,requests=history['requests'],parsed=rows['parsed'],hits=rows['hits'],
             career_hash=digest(e.resume(db,'careers')),input=scope['input'],trace=trace,report=report,links=links,observations=rows['observations'],
             fixtures=rows['fixtures'],identities=e.resume(db,'identity-links'),total=sum(z[5] or 0 for z in actual),
             members=sum(map(len,view.values())),units=len(view),queue=e.resume(db,'queue'),actions=e.resume(db,'http').get('actions',{}))

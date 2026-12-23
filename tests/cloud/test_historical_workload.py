@@ -936,3 +936,19 @@ class JoinedIdentity(unittest.TestCase):
         self.assertEqual(exits(players,['Sam Lee 75 Y','Sam Lee 84 Y','Sam Lee 84 R'],90),{'c':84})
         self.assertIsNone(exits(players,['Sam Lee 75 Y','Sam Lee 84 Y','Sam Lee 85 R'],90))
         self.assertIsNone(exits(players,['Allan 70 R'],90))
+
+    def test_anchor_change_reopens_only_dependent_rows(self):
+        from ops.cloud.historical_workload.identity import invalidated,withdraw_observations
+        removed={'vanished'}
+        anchor=dict(method='DUAL_REPORT',proof=['form','vanished','provider'])
+        good=dict(method='DUAL_REPORT',proof=['form','independent','provider'])
+        self.assertFalse(invalidated([anchor,good],removed))
+        self.assertFalse(invalidated([],removed))
+        a=dict(player='-20',day='2025-04-02',match='a',source='11v11',anchors=[anchor],outcome='ADD')
+        b=dict(a,anchors=[good])
+        material={'token':{'output':{'observations':[a,b]}}}
+        self.assertEqual(len(withdraw_observations(material,removed)),1)
+        self.assertEqual(a['outcome'],'DATED_EVIDENCE_REQUIRED')
+        self.assertIsNone(a['player'])
+        self.assertEqual(b['outcome'],'ADD')
+        self.assertEqual(withdraw_observations(material,removed),[])

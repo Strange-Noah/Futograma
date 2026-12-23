@@ -169,3 +169,22 @@ def discover(db,observations,anchors,paths,existing,aliases):
                                match=o['match'],physical=aliases.get(o['match'],o['match']),method='DUAL_REPORT',
                                proof=[o['sha256'],token,'FotMob'],locator=o['location'],role=o['role'],path=people[0]['path']))
     return relink(result)
+
+
+def invalidated(anchors,removed):
+    """Keep a row live if it has another independent proof."""
+    return bool(anchors and removed and all(
+        isinstance(a,dict) and a.get('method')=='DUAL_REPORT'
+        and set(a.get('proof') or ()) & removed for a in anchors))
+
+
+def withdraw_observations(material,removed):
+    """Retain the source observation and reopen only broken dependencies."""
+    reopened=[]
+    if not removed:return reopened
+    for token,cached in material.items():
+        for o in cached['output']['observations']:
+            if o.get('source')!='11v11' or not invalidated(o.get('anchors'),removed):continue
+            reopened.append([token,o['match'],o.get('player'),o['day'],o['outcome'],o['anchors']])
+            o.update(outcome='DATED_EVIDENCE_REQUIRED',player=None,anchors=[],identity_anchor=None)
+    return reopened

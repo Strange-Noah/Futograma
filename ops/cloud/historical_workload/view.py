@@ -287,7 +287,16 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
     for r in db.execute('SELECT o.*,m.local_date AS day FROM squad_observations o JOIN matches m USING(match_id)'):
         x = dict(r)
         seen[r['club_id'],x.get('player_id')].append([r['day'],r['match_id'],x.get('observation_id') or digest(x)])
+    from .engine import resume
+    from .identity import invalidated
+    withdrawn=set(resume(db,'withdrawn-proofs')) if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='historical_workload_state'").fetchone() else set()
     for r in db.execute('SELECT a.*,m.madrid_date AS day FROM international_appearances a JOIN international_matches m USING(match_id)'):
+        if withdrawn and 'metadata_json' in r.keys():
+            meta=json.loads(r['metadata_json'] or '{}')
+            if isinstance(meta,dict) and meta.get('policy')=='workload-v1':
+                if invalidated(meta['source'].get('identity_proof'),withdrawn):
+                    continue
         national[r['player_id']].append([r['day'],'N',r['match_id'],r['minutes'],r['participation_status']])
         teams[r['player_id']].append([r['represented_team_key'],r['day'],plus(r['day'],1),r['match_id']])
     for r in rows(db,'national_affiliation_events'):
