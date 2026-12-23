@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-23T19:40:34+08:00",
+  "updated_at": "2026-12-23T19:52:53+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261223-003",
-  "next_task": "HIST-20261223-003",
+  "business_task": "HIST-20261223-004",
+  "next_task": "HIST-20261223-004",
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -205,14 +205,27 @@
       "version": 1,
       "instruction": "instructions/HIST-20261223-003.md",
       "instruction_commit": "d3418a15ad610428219a3038e9f985a527527c08",
-      "status": "CHECKPOINT",
+      "status": "SUPERSEDED",
       "supersedes": "HIST-20261223-002",
       "latest_receipt": "receipts/HIST-20261223-003-v1-002.md",
       "decision": "decisions/20261223-single-production-path.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "独立复核见 decisions/20261223-single-path-review.md。保留 CHECKPOINT。认可归档副本真实写表与有界恢复，未通过联网与归档同路径验收。等待所有者决策，不重领、不生产、不扩批。"
+      "next_action": "复核见 decisions/20261223-single-path-review.md。未完成事项由 HIST-20261223-004 接替，不重复领取。"
+    },
+    "HIST-20261223-004": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261223-004.md",
+      "instruction_commit": "b54ad5522b603e4b347f53d0883997a518b13622",
+      "status": "READY",
+      "supersedes": "HIST-20261223-003",
+      "latest_receipt": null,
+      "decision": "decisions/20261223-live-validation.md",
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "六项修复后，沿普通生产路径在本机隔离副本直接完成一次有界真实联网验证，核对未缓存来源至实际负荷入库。回读清理后暂停。禁止正式生产、扩批、发布及 Actions。"
     }
   },
   "latest_receipt": "receipts/HIST-20261223-003-v1-002.md"
