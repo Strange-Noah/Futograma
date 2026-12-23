@@ -490,3 +490,16 @@ class StockAuthority(unittest.TestCase):
         for bad in [dict(validation_only=True),dict(scope='window'),dict(archive=None),
                     dict(worker_fd=3),dict(branch='main')]:
             with self.assertRaises(ValueError):cli.authorize(SimpleNamespace(**(x|bad)))
+
+    def test_projected_facts_cannot_replace_accepted_sql(self):
+        from ops.cloud.historical_stock import restore_frozen
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        with TemporaryDirectory() as tmp:
+            cache=Path(tmp).resolve()
+            token='1'*64
+            (cache/token).write_bytes(b'projection')
+            h=dict(accepted_snapshots={'unit':dict(sha256=token)},
+                   latest_delivery=dict(snapshot_check={'unit':dict(database=token)}))
+            with self.assertRaisesRegex(ValueError,'FROZEN_ORIGINAL'):
+                restore_frozen(dict(snapshots={'unit':{}}),h,cache)

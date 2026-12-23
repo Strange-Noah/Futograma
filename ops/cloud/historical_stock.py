@@ -13,6 +13,30 @@ from .historical_dependencies import check, build_inputs, upgrade
 from .historical_local_state import safe
 from .historical_workload import engine
 from .historical_transfer import fetch
+from .historical_static import project as accepted_facts
+from .historical_workload.facts import rows
+
+
+def restore_frozen(context,h,cache):
+    """The catalog is a locator. Only the original accepted SQL facts are authoritative."""
+    for key,meta in h['accepted_snapshots'].items():
+        snapshot=context['snapshots'][key]
+        expected=h['latest_delivery']['snapshot_check'][key]
+        path=safe(cache,cache/meta['sha256'])
+        check(sha(path)==meta['sha256']==expected['database'],'FROZEN_ORIGINAL')
+        players=snapshot['frozen_roster']['player_ids']
+        snapshot['facts']=accepted_facts(path,snapshot['unit'],players)
+        check(snapshot['facts_sha256']==expected['facts'] and
+              engine.verify_snapshot(snapshot,key,meta['sha256'])==expected['freeze'],'FROZEN_FACTS')
+        with closing(sqlite3.connect(path.as_uri()+'?mode=ro&immutable=1',uri=True)) as db:
+            db.row_factory=sqlite3.Row
+            snapshot['events']=[r for r in rows(db,'club_management_events')
+                if r['player_id'] in players and r['club_id']==snapshot['unit']['club_id']]
+            snapshot['profiles']=[r for r in rows(db,'verified_identity_links')
+                if r['provider']=='FotMob' and r['player_id'] in players]
+        check(len(snapshot['events'])==expected['events'] and
+              len(snapshot['profiles'])==expected['profile_links'],'FROZEN_DEPENDENCIES')
+
 
 
 def recover(store,root,parent,h,manifest,folder,candidate,archive,matrix):
@@ -63,6 +87,8 @@ def recover(store,root,parent,h,manifest,folder,candidate,archive,matrix):
     needed={t for u,t in urls.items() if any(s in u for s in
             ('11v11.com/','skysports.com/','fotmob.com/match/','fotmob.com/players/'))}
     needed.update(r['sha256'] for r in context['profiles'])
+    originals={x['sha256'] for x in h['accepted_snapshots'].values()}
+    needed.update(originals)
     present=set()
     by_layer=defaultdict(dict)
     for t in sorted(needed):
@@ -96,12 +122,18 @@ def recover(store,root,parent,h,manifest,folder,candidate,archive,matrix):
                 if member.name not in members:continue
                 t=members.pop(member.name)
                 check(member.isfile() and member.size==stored[t]['size'],'MEMBER')
-                b=package.extractfile(member).read()
-                check(hashlib.sha256(b).hexdigest()==t,'RAW_MEMBER')
-                safe(cache,cache/t).write_bytes(b)
+                from shutil import copyfileobj
+                dest=safe(cache,cache/t)
+                tmp=safe(cache,cache/(t+'.part'))
+                with package.extractfile(member) as src,tmp.open('wb') as out:
+                    copyfileobj(src,out,1024*1024)
+                check(sha(tmp)==t,'RAW_MEMBER')
+                tmp.replace(dest)
                 present.add(t)
         check(not members,'LAYER_MISSING')
         if len(parts)>1:blob.unlink()
+    check(originals<=present,'ORIGINALS_MISSING')
+    restore_frozen(context,h,cache)
     for u,t in urls.items():
         if '11v11.com/teams/' not in u or t not in present:continue
         from . import historical_national as national

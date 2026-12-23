@@ -113,7 +113,19 @@ class Transport(delivery.HistoricalStore):
         if method=='PATCH' and '/git/refs/' in path:
             require(path==self.base+'/git/refs/heads/'+BRANCH and data.get('force') is False,
                     'HISTORICAL_CAS_ONLY')
-        return super().api(method,path,data,allow404)
+        if method=='POST' and path==self.base+'/git/commits':
+            data=dict(data,message=data['message']+' [skip actions]')
+        # Retry immutable reads only. Never replay a publish or a ref update.
+        from http.client import IncompleteRead
+        import time
+        for attempt in range(4):
+            try:
+                return super().api(method,path,data,allow404)
+            except (TimeoutError,URLError,ConnectionError,IncompleteRead,RuntimeError) as exc:
+                if method!='GET' or attempt==3 or (isinstance(exc,RuntimeError)
+                        and not re.match(r'GITHUB_HTTP_(429|5[0-9]{2}) ',str(exc))):
+                    raise
+                time.sleep(2**attempt)
 
     def upload(self, release_id, path):
         # A timeout is ambiguous. Inspect the remote draft before any subsequent attempt.
