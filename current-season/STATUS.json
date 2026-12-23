@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-23T17:57:27+08:00",
+  "updated_at": "2026-12-23T18:02:42+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261223-001",
   "next_task": null,
@@ -259,7 +259,7 @@
       "version": 1,
       "instruction": "instructions/CUR-20261223-001.md",
       "instruction_commit": "fa46e017fa2eca4f0b63fdebc2363c5f474753e5",
-      "status": "COMPLETED",
+      "status": "ACCEPTED",
       "supersedes": "CUR-20261222-002",
       "latest_receipt": "receipts/CUR-20261223-001-v1-003.md",
       "decision": "decisions/20261223-mac-formal-production.md",
@@ -267,7 +267,8 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "第 33 代公网终验通过，本轮续验结束，待决策 Chat 复核。12 月 23 日自然日更未执行，另行跟进。"
+      "next_action": "第 33 代本机正式交付、远端恢复保护、公网与清理已验收。12 月 23 日自然日更未执行，单列跟进，不重做已交付窗口。",
+      "acceptance": "decisions/20261223-mac-formal-acceptance.md"
     }
   },
   "latest_receipt": "receipts/CUR-20261223-001-v1-003.md",
