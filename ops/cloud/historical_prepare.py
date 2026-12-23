@@ -9,7 +9,32 @@ from .historical_workload.collect import directory_label
 from .historical_workload.engine import schedule
 
 
+from .historical_holdout import prepare as prepare_holdout
+
+
+def archive_plan(views,careers,directories,index):
+    """Discover both sides, across the full dated range of retained material."""
+    from .historical_workload.identity import team
+    from .historical_workload.view import plus
+    wanted=defaultdict(list)
+    for weight,n,(kind,k),rows in schedule(views,careers):
+        if kind=='calendar' and k.startswith('career:'):
+            wanted[team(k[7:])].extend((a,b,weight) for row in rows for a,b in row[4])
+    windows={}
+    for d in directories:
+        for r in d.get('match_links',[]):
+            day=r['day']
+            if not '2024-07-01'<=day<'2026-07-01':continue
+            score=max([w for s in r['teams'] for a,b,w in wanted[team(s)] if a<=day<b] or [0])
+            if r['url'] in index['urls'] or score:
+                windows[d['url'],day,plus(day,1)]=score
+    return sorted(windows,key=lambda w:(-windows[w],w))
+
+
 def rank_windows(views,careers,directories,index):
+    if index.get('inventory'):
+        wins=archive_plan(views,careers,directories,index)
+        return wins,[(w,[]) for w in wins]
     # Only aggregate demand and dated coverage are used, never target matches.
     known={d['url'] for d in directories}|set(index['urls'])
     scores=defaultdict(dict)

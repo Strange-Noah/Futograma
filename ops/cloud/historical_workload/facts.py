@@ -24,13 +24,17 @@ def require(ok, err):
         raise ValueError(err)
 
 
+from . import identity as parties
+
+
 def identity(label):
-    return ' '.join(label.casefold().split())
+    return parties.key(label)
 
 
 def bind(label, names, side, opposed, counts):
     # A debut can be anchored by an independent affiliation, not a prior appearance.
     key = identity(label)
+    key=key if key in names else label.casefold()
     options = set(names.get(key, ()))
     if len(label.split()) < 2 or counts[key] != 1:
         return None
@@ -165,18 +169,19 @@ def played(xi, events, duration):
 def career_identity(label,names,counts,opposite,own,day,stamp,home,away,careers):
     """Separate provider-native career verification from a single-token match label."""
     key = identity(label)
-    candidates = names.get(key,set())
+    key=key if key in names else label.casefold()
+    candidates = set(names.get(key,set())) | set(names.get(parties.person(label,own),set()))
     if len(candidates)!=1 or counts[key]!=1 or candidates & opposite:
         return None,None
     pid, = candidates
     for r in careers.get(str(pid),[]):
         if (not r.get('roster_name') or str(r.get('pid',pid))!=str(pid) or not r.get('native') or not r.get('source') or not r.get('path') or not r['lo']<=day<=r['hi']
-                or identity(r['team'])!=identity(own) or identity(r['roster_name'])!=key):
+                or parties.team(r['team'])!=parties.team(own) or parties.person(r['roster_name'],own)!=parties.person(label,own)):
             continue
         match = None
         for game in r.get('games',[]):
-            if (identity(game['opponent'])!=identity(away if game['home'] else home)
-                    or identity(own)!=identity(home if game['home'] else away)):
+            if (parties.team(game['opponent'])!=parties.team(away if game['home'] else home)
+                    or parties.team(own)!=parties.team(home if game['home'] else away)):
                 continue
             if stamp and datetime.fromisoformat(stamp.replace('Z','+00:00'))==datetime.fromisoformat(game['kickoff'].replace('Z','+00:00')):
                 match = game
@@ -213,7 +218,7 @@ def side_clocks(people,duration):
 
 def sky_rows(db, parsed, m, url, token, names, affiliation, record, careers=None):
     labels = [m['home'], m['away']]
-    require(list(map(canon, parsed['teams'])) == list(map(canon, labels)), 'WRONG_TEAMS')
+    require(list(map(parties.team, parsed['teams'])) == list(map(parties.team, labels)), 'WRONG_TEAMS')
     require(datetime.fromisoformat(parsed['start'].replace('Z', '+00:00')) ==
             datetime.fromisoformat(m['kickoff_utc'].replace('Z', '+00:00')), 'MOVED')
     if m['score'] and parsed['score'].strip('-'):
@@ -221,7 +226,7 @@ def sky_rows(db, parsed, m, url, token, names, affiliation, record, careers=None
     counts = Counter(identity(p[1]) for p in parsed['people'])
     clocks = side_clocks(parsed['people'],m['duration_minutes']) if parsed['status'] in ('4','8') else {}
     for side, label, xi, events in parsed['people']:
-        which = [i for i, s in enumerate(labels) if canon(s) == canon(side)]
+        which = [i for i, s in enumerate(labels) if parties.team(s) == parties.team(side)]
         team = [m['home_team_key'], m['away_team_key']]
         pid = None
         bridge = None
@@ -248,7 +253,7 @@ def sky_rows(db, parsed, m, url, token, names, affiliation, record, careers=None
                                                          role, minutes, proof))
                 except (ValueError, KeyError, TypeError, sqlite3.IntegrityError) as exc:
                     outcome = 'REVIEW:'+str(exc)[:100]
-        record.append(dict(source="Sky",match=m['match_id'], player=str(pid) if pid is not None else None,
+        record.append(dict(source="Sky",native='sky-name:'+str(own)+':'+canon(label).replace(' ',''),day=m['madrid_date'],match=m['match_id'], player=str(pid) if pid is not None else None,
                            candidates=sorted(map(str, names.get(identity(label), ()))),
                            team=own, side=side, name=label, role=role, minutes=minutes,
                            events=events, sha256=token, outcome=outcome, career=bridge))
@@ -426,7 +431,7 @@ def eleven(raw):
         headings.append(name)
         if name not in ('Starting lineup','Substitutions','Cards','On the bench'):
             if name not in ('Goals','Comments','Penalties','Penalty shoot-out'):
-                label = re.sub(r'^\d+\s+','',name)
+                label = parties.score_header(name)[2]
             continue
         def anchors(chunk):
             out = []
@@ -519,7 +524,7 @@ def scoped_occurrence(db,row,event):
                     JOIN football_teams a ON m.away_team_key=a.team_key
                     WHERE m.match_id=? AND h.level='SENIOR' AND a.level='SENIOR' ''',(info['match'],)).fetchone()
     if (not m or m['duration_minutes']!=event['duration'] or m['madrid_date']!=event['day']
-            or [identity(m[k]) for k in ('home','away')]!=list(map(identity,event['teams']))):
+            or [parties.team(m[k]) for k in ('home','away')]!=list(map(parties.team,event['teams']))):
         return
     other = db.execute('SELECT match_id FROM international_match_provider_ids WHERE provider=? AND provider_match_id=?',
                        (event['provider'],event['native'])).fetchone()
@@ -528,29 +533,43 @@ def scoped_occurrence(db,row,event):
     row.update(match=info['match'],teams=info['existing_keys'],day=event['day'],scope='EXISTING_PLAYER_ONLY')
 
 
+def exits(indices,cards,duration):
+    by_name=defaultdict(list)
+    for native,items in indices.items():
+        if len(items)==1:
+            by_name[identity(items[0][0])].append(native)
+    sent={}
+    cautions=Counter()
+    for line in cards or []:
+        if not line.strip():continue
+        m=re.fullmatch(r'(.+?)\s+(\d{1,3})(?:\+\d+)?\s+(Y|R|YR|2Y|Y/R)',line.strip())
+        if not m or int(m[2])>duration or len(by_name[identity(m[1])])!=1:
+            return None
+        native=by_name[identity(m[1])][0]
+        if native in sent:return None
+        if m[3]=='Y':
+            cautions[native]+=1
+            if cautions[native]<2:continue
+        sent[native]=int(m[2])
+    return sent if cards is not None else None
+
+
 def closed_side(indices,timeline,swaps,duration=90):
-    """Derive only from an explicit regulation sheet with a consistent entire substitution ledger."""
-    if any(len(v)!=1 for v in indices.values()):
+    """Each dismissal closes only that player's interval."""
+    if any(len(v)!=1 for v in indices.values()) or len({identity(v[0][0]) for v in indices.values()})!=len(indices):
         return False
-    if len({identity(v[0][0]) for v in indices.values()})!=len(indices):
-        return False
-    starts = {native for native,v in indices.items() if v[0][1]=='Starting lineup'}
-    incoming = {i for i,j,m in swaps}
-    outgoing = {j for i,j,m in swaps}
-    cards = timeline.get('Cards')
-    if (len(starts)!=11 or not swaps or len(swaps)!=len(timeline.get('Substitutions',[]))
-            or len(incoming)!=len(swaps) or len(outgoing)!=len(swaps) or not incoming<=indices.keys()-starts
-            or not outgoing<=starts or any(not 0<n<=duration for i,j,n in swaps) or cards is None):
-        return False
-    cautions = []
-    for line in cards:
-        if not line.strip():
-            continue
-        card = re.fullmatch(r'(.+?)\s+\d+(?:\+\d+)?\s+Y',line.strip())
-        if not card:
-            return False
-        cautions.append(identity(card[1]))
-    return len(cautions)==len(set(cautions))
+    started={n for n,v in indices.items() if v[0][1]=='Starting lineup'}
+    ledger=timeline.get('Substitutions',[])
+    sent=exits(indices,timeline.get('Cards'),duration)
+    if len(started)!=11 or not swaps or len(swaps)!=len(ledger) or sent is None:return False
+    active=set(started)
+    used=set(started)
+    for a,b,t in sorted(swaps,key=lambda x:x[2]):
+        if not 0<t<=duration or a not in indices or a in used or b not in active or b in sent:return False
+        active.remove(b)
+        used.add(a)
+        active.add(a)
+    return all(k in active and t>next((v for a,b,v in swaps if a==k),0) for k,t in sent.items())
 
 
 def sheet_side(row,header,sections):
@@ -578,8 +597,10 @@ def sheet_side(row,header,sections):
         name,group = values[0]
         xi = group=='Starting lineup'
         events = [['sub-off' if j==native else 'sub-on',dict(base=n)] for i,j,n in swaps if native in (i,j)]
+        sent=exits(indices,row['timelines'].get(header,{}).get('Cards'),duration or 90)
+        if sent and native in sent:events.append(['red',dict(base=sent[native])])
         role,mins = played(xi,events,row.get('duration'))
-        if closed and mins is None and role!='LISTED':
+        if closed and mins is None and role!='LISTED' and not any(k in ('red','sub-off') for k,_ in events):
             start = 0 if xi else next(n for i,j,n in swaps if i==native)
             if start<duration:
                 mins = duration-start
@@ -592,8 +613,18 @@ def appearances(db, row, data, names, affiliation, records, careers=None, links=
     row['headings'] = data['headings']
     row['timelines'] = data.get('tables',{})
     row['sections'] = {k:{s:len(rows) for s,rows in v.items()} for k,v in data['teams'].items()}
+    heads=[parties.score_header(h) for h in data['headings'] if re.match(r'^\d+\s',h)]
+    penalty=any(x[1] is not None for x in heads)
+    if penalty:
+        score=(row.get('detail',{}).get('labels',{}).get('Score') or [''])[0]
+        shoot=re.fullmatch(r'(\d+-\d+) :: penalties (\d+)-(\d+) to (.+)',nt.normal_score(score))
+        ok=bool(len(heads)==2 and shoot and [parties.team(x[2]) for x in heads]==list(map(parties.team,item['teams']))
+                and '-'.join(str(x[0]) for x in heads)==shoot[1]==nt.normal_score(item['score'])
+                and sorted([x[1] for x in heads if x[1] is not None],reverse=True)==[int(shoot[2]),int(shoot[3])]
+                and parties.team(heads[int(heads[1][1]>heads[0][1])][2])==parties.team(shoot[4]))
+        row['shootout']=dict(headers=heads,checked=ok)
     for header,sections in data['teams'].items():
-        side = [i for i,t in enumerate(item['teams']) if canon(t)==canon(header)]
+        side = [i for i,t in enumerate(item['teams']) if parties.team(t)==parties.team(header) and (not penalty or ok)]
         indices,players = sheet_side(row,header,sections)
         closed = row['ledger_verified'][header]
         counts = Counter(identity(name) for values in indices.values() for name,_ in values)
@@ -611,10 +642,12 @@ def appearances(db, row, data, names, affiliation, records, careers=None, links=
             own,opponent = row['teams'][side[0]],row['teams'][1-side[0]]
             stable = {r[0] for r in db.execute("SELECT player_id FROM verified_identity_links "
                 "WHERE provider='11v11' AND provider_player_id=?",(native.split('-')[-1],))}
-            options = names.get(identity(name),set())
-            result.update(location='players/'+native,closed_side=closed)
+            options = set(names.get(identity(name),set())) | set(names.get(parties.person(name,header),set()))
+            result['candidates']=sorted(map(str,options))
+            result.update(location='players/'+native,closed_side=closed,unambiguous=counts[identity(name)]==1)
             anchors=[a for a in links if a['source']=='11v11' and a['number']==native.rsplit('-',1)[-1]
-                     and canon(a['side'])==canon(header) and a.get('match')!=row['match']
+                     and parties.team(a['side'])==parties.team(header) and a.get('match')!=row['match']
+                     and a.get('physical') not in (row['match'],row.get('physical',row['match']))
                      and a.get('lo','')<=row['day']<a.get('hi','9999-12-31')]
             if anchors:
                 if any(a.get('revoked') for a in anchors) or counts[identity(name)]!=1:
@@ -700,7 +733,7 @@ def recover_detail(db,row):
     for r in db.execute("""SELECT m.*,h.display_name home,a.display_name away FROM international_matches m
         JOIN football_teams h ON h.team_key=m.home_team_key JOIN football_teams a ON a.team_key=m.away_team_key
         WHERE m.madrid_date IN (?,date(?,'+1 day')) AND h.level='SENIOR' AND a.level='SENIOR' """,(day,day)):
-        if (list(map(identity,item['teams']))==[identity(r['home']),identity(r['away'])]
+        if (list(map(parties.team,item['teams']))==[parties.team(r['home']),parties.team(r['away'])]
                 and nt.normal_score(r['score'] or '')==normalized):
             options.append(r)
     bound = {x[0] for x in db.execute("SELECT match_id FROM international_match_provider_ids "
@@ -943,7 +976,7 @@ def reconcile_numbers(db, observations, fixtures, permit=None):
             x.update(outcome='REVIEW:'+str(exc)[:100])
 
 
-def replay(db, baseline, refs, index, hints, zones, cache, careers=None, *, links=(), permit=None):
+def replay(db, baseline, refs, index, hints, zones, cache, careers=None, *, links=(), permit=None, registry=None, panel_scope=None):
     paths, by_token = index
     routes = defaultdict(set)
     for token, urls in by_token.items():
@@ -1039,6 +1072,7 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None, *, link
             for p, label in db.execute(sql):
                 if label:
                     names[identity(label)].add(p)
+    if registry is not None:names=registry
     for row in clubs:
         if row.get('players'):
             try:
@@ -1053,7 +1087,7 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None, *, link
         WHERE m.madrid_date>='2024-07-01' AND m.madrid_date<'2026-07-01' '''):
         contexts[r['match_id']] = dict(r)
         if r['kickoff_utc']:
-            lookup[(canon(r['home']), canon(r['away']), nt.madrid(r['kickoff_utc']))].add(r['match_id'])
+            lookup[(parties.team(r['home']), parties.team(r['away']), nt.madrid(r['kickoff_utc']))].add(r['match_id'])
     ids = defaultdict(set)
     for mid, native, url, token in db.execute('''SELECT b.match_id,b.provider_match_id,p.source_url,p.body_sha256
         FROM international_match_provider_ids b LEFT JOIN persistent_source_evidence p USING(evidence_id)
@@ -1061,7 +1095,7 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None, *, link
         ids[str(native)].add(mid)
         if url and SKY.fullmatch(url):
             ids[SKY.fullmatch(url)[1]].add(mid)
-            if token in paths:
+            if token in paths and (panel_scope is None or token in panel_scope):
                 routes[url].add(token)
     for url, tokens in sorted(routes.items()):
         match = SKY.fullmatch(url)
@@ -1072,7 +1106,7 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None, *, link
             panels.append(row)
             try:
                 panel = parse('Sky:sheet', token, unpack_sky)
-                opts = lookup[(*map(canon, panel['teams']), nt.madrid(panel['start']))]
+                opts = lookup[(*map(parties.team, panel['teams']), nt.madrid(panel['start']))]
                 require(len(opts) == 1, 'MATCH_NOT_UNIQUE')
                 mid, = opts
                 require(not row['bound'] or row['bound'] == [mid], 'PROVIDER_CONFLICT')
@@ -1169,3 +1203,40 @@ def cross_source(rows):
                 match=r['match'],method='CROSS_SOURCE',proof=[r['sha256'],q['sha256'],q['source']],
                 locator='players/'+r['native'],role=r['role']))
     return out
+
+
+def reconsider(db,records,fixtures,links,aliases,permit):
+    """Apply a new independent number to pending evidence, never infer new anchors here."""
+    lookup=defaultdict(list)
+    for a in links:
+        if a['source']=='11v11':
+            lookup[a['number'],parties.team(a['side'])].append(a)
+    resolved=[]
+    by_token={r['sha256']:r for r in fixtures}
+    for o in records:
+        if o.get('source')!='11v11' or o['outcome']!='DATED_EVIDENCE_REQUIRED' or not o.get('match'):
+            continue
+        number=o['native'].rsplit('-',1)[-1]
+        candidates=lookup.get((number,parties.team(o['side'])),[])
+        mid=aliases.get(o['match'],o['match'])
+        proof=[a for a in candidates if a.get('method')=='DUAL_REPORT' and a.get('physical')!=mid
+               and a['match']!=o['match'] and o['sha256'] not in a['proof'] and a['locator']==o['location']]
+        if not proof or any(a.get('revoked') for a in candidates):continue
+        people={a['player'] for a in candidates}
+        if len(people)!=1 or people!=set(o['candidates']):continue
+        p,=people
+        row=by_token[o['sha256']]
+        if row.get('scope')=='EXISTING_PLAYER_ONLY' or permit is not None and p not in permit:continue
+        if o['role']=='LISTED' or not o['minutes'] or not o.get('unambiguous'):continue
+        opposed=next(t for t in row['teams'] if t!=o['team'])
+        if int(p) in dated_side(db,o['day'],o['match'])[opposed]:continue
+        evidence=dict(provider='11v11',url=row['url'],sha256=o['sha256'],location=o['location'],
+                      identity_proof=proof,label=o['name'],events=o['events'],provider_match_id=row['native'],
+                      player_key='11v11:'+number,closed_side=o['closed_side'])
+        try:
+            action=atomic(db,lambda:promote(db,o['match'],int(p),o['team'],o['day'],o['role'],o['minutes'],evidence))
+            o.update(outcome=action,player=p,identity_anchor=o['native'],anchors=proof)
+            resolved.append([o['sha256'],number,p,action])
+        except (ValueError,KeyError,TypeError,sqlite3.IntegrityError) as exc:
+            o['outcome']='REVIEW:'+str(exc)[:100]
+    return resolved

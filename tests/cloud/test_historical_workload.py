@@ -65,7 +65,7 @@ class Workload(unittest.TestCase):
         a=dict(source='11v11',native='first-last-15',player='7',candidates=['7'],match='g',
                team='first',name='First Last',outcome='EXISTING',role='STARTER',minutes=60,sha256='a')
         b=dict(a,source='Sky',sha256='b')
-        key=('first-last-15','first last','first','7')
+        key=('first-last-15','firstlast','first','7')
         with closing(sqlite3.connect(':memory:')) as db:
             db.executescript("""
                 CREATE TABLE international_fact_evidence(match_id,player_id INTEGER,evidence_id);
@@ -242,7 +242,9 @@ class Workload(unittest.TestCase):
         self.assertTrue(closed_side(side,ledger,swaps))
         self.assertFalse(closed_side(side,ledger,[]))
         self.assertFalse(closed_side(side,ledger,[(12,13,65)]))
-        for bad in (['8 72 R'],['8 33 Y','8 72 Y'],['unreadable']):
+        for cards in (['8 72 R'],['8 33 Y','8 72 Y']):
+            self.assertTrue(closed_side(side,dict(ledger,Cards=cards),swaps))
+        for bad in (['unknown 72 R'],['8 72 Y','8 91 Y'],['unreadable']):
             self.assertFalse(closed_side(side,dict(ledger,Cards=bad),swaps))
 
     def test_dated_debut(self):
@@ -871,3 +873,18 @@ class DiscoveryPaths(unittest.TestCase):
         self.assertEqual(len(out['requests']),1)
         self.assertEqual(len(out['requests'][0]['demands']),2)
         db.close()
+
+
+class JoinedIdentity(unittest.TestCase):
+    def test_alias(self):
+        from ops.cloud.historical_workload.identity import team,person,key,madrid
+        self.assertEqual(team('Türkiye'),team('Turkey'))
+        self.assertEqual(person('Kim Min-Jae','South Korea'),person('Min Jae Kim','Korea Republic'))
+        self.assertNotEqual(team('Turkey U21'),team('Turkey'))
+        self.assertEqual(key('Çalhanoğlu'),key('Çalhanoglu'))
+        self.assertIsNone(bind('Josè Doe',{'josedoe':{1,2}},{1},set(),{'josedoe':1}))
+        self.assertEqual(madrid('2026-06-17T23:00:00Z'),'2026-06-18')
+
+    def test_shootout(self):
+        from ops.cloud.historical_workload.identity import score_header
+        self.assertEqual(score_header('0 (4) Morocco'),(0,4,'Morocco'))

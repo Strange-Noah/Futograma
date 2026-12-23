@@ -85,12 +85,12 @@ def funnel(history,rows,links):
     stages=[]
     for r in rows['observations']:
         src=by_body.get(r.get('sha256'),{})
-        x=by_key.get((r['sha256'],r['native']))
+        x=by_key.get((r['sha256'],r.get('native')))
         reason=('COUNTED' if x and x['keys'] else 'MANAGEMENT_OR_ALIAS' if x else
                 'MATCH' if not r['match'] else 'IDENTITY' if not r.get('player') else
                 'LISTED' if r['role']=='LISTED' else 'CLOCK' if r['minutes'] is None else r['outcome'])
         loss[reason]+=1
-        stages.append([r['sha256'],r['native'],r['team'],r['player'],r['match'],r['outcome'],reason,
+        stages.append([r['sha256'],r.get('native'),r['team'],r['player'],r['match'],r['outcome'],reason,
                        bool(x and any(z['top'] for z in x['units'])),src.get('demands',[])])
     return dict(tasks=tasks,exit=sorted(history['retired']),stages=stages,loss=dict(loss),
         unselected=history['unselected'],urls=len(history['requests']),bodies=len(by_body),

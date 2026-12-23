@@ -284,8 +284,9 @@ def build_inputs(folder,context,windows,read_body,*,permit=None):
             for d in context['directories'] if any(t==d['url'] for t,a,b in windows)])
     x.setdefault('index',{})
     x.setdefault('stop_first',False)
+    from .historical_national import team_labels
     sides={t for d in x['directories'] for r in d['match_links'] for t in r['teams']}
-    x['profiles']=[p for p in context.get('profiles',[]) if p.get('side') in sides]
+    x['profiles']=[p for p in context.get('profiles',[]) if any(team_labels(p.get('side')) & team_labels(s) for s in sides)]
     x['careers_sha']=digest(x['careers'])
     for t in sorted(set(selected.values())|set(x.get('captures',{}).values())|{p['sha256'] for p in x['profiles']}):
         check(re.fullmatch('[a-f0-9]{64}',t),'INVALID_TOKEN')

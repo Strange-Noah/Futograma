@@ -105,6 +105,7 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
     from ops.cloud import historical_national as national
     from squad_pipeline.international_store import digest
     from ops.cloud.historical_material_index import select_material
+    from .identity import team as party_team
     windows=prior.get('windows')
     if isinstance(stock,dict):
         stock=(stock,{})
@@ -134,7 +135,7 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
                 for req in requests:
                     year = int(req[0].split(':')[1][:4])+1
                     directory_name = directory_label(label)
-                    calendar[canon(directory_name),year].add(name)
+                    calendar[party_team(directory_name),year].add(name)
                     for url in national.routes(directory_name,year):
                         targets[url].add(directory_name.casefold())
                         links[url].add(name)
@@ -229,7 +230,7 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
                   UNION SELECT b.match_id,p.source_url FROM international_match_provider_ids b
                   JOIN persistent_source_evidence p USING(evidence_id) WHERE b.provider='Sky'"""):
         mid = str(mid)
-        if windows is None and mid in matches and by_match[mid] and url and SKY.fullmatch(url):
+        if (windows is None or url in prior.get('supplemental',{})) and mid in matches and by_match[mid] and url and SKY.fullmatch(url):
             links[url].update(by_match[mid])
             routes.add(url)
     candidates = {x['url']:x for x in base.get('club',[])}
@@ -264,7 +265,7 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
             mids = paired[day,a,b]
             if len(mids)==1:
                 links[url].update(by_match[next(iter(mids))])
-            for n in calendar[a,year]|calendar[b,year]:
+            for n in calendar[party_team(item['teams'][0]),year]|calendar[party_team(item['teams'][1]),year]:
                 if any(len(req)<5 or any(lo<=day<hi for lo,hi in req[4]) for req in tasks[n]['targets']):
                     links[url].add(n)
             if links[url]:

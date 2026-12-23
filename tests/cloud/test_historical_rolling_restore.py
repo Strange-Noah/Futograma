@@ -311,3 +311,11 @@ class ChangeBoundary(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'CACHE_CORRUPT'):
             select_material(dict(bodies={'url':'t'}),'url',{})
         self.assertEqual(select_material(dict(index={'urls':{'url':'t'}}),'url',{})['status'],'INDEX_ONLY')
+
+
+class IdentityRestart(unittest.TestCase):
+    def test_unique_anchor(self):
+        from ops.cloud.historical_workload.identity import relink
+        a=dict(number='2',player='-9007199254740993')
+        self.assertEqual(relink([a,a]),[a])
+        self.assertEqual(len(relink([a,dict(a,revoked=True)])),2)

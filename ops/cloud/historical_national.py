@@ -237,6 +237,7 @@ def check_fixture_columns(row,keys,f,compatible):
 def competition_agrees(existing,f):
     incoming=f['competition']
     if existing==incoming:return True
+    if f.get('level')=='SENIOR' and competition_class(existing,f.get('day'))==competition_class(incoming,f.get('day')):return True
     if f['provider']!='11v11' or f.get('level')!='SENIOR':return False
     if incoming=='OFFICIAL_COMPETITION:AFCON':
         return existing=='OFFICIAL_COMPETITION:CAF_AFCON' and '2025-12-21'<=f.get('day','')<='2025-12-31'
@@ -252,12 +253,7 @@ def competition_agrees(existing,f):
     return bool(re.fullmatch(r'(?:OFFICIAL_COMPETITION:)?(?:FIFA_)?WORLD_CUP_QUALIF(?:YING|IERS)(?::[A-Z_]+)?',existing or ''))
 
 
-TEAM_LABEL_GROUPS=({'southkorea','korearepublic'},{'czechrepublic','czechia'},{'turkey','turkiye'})
-
-
-def team_labels(label):
-    key=normalized(label)
-    return next((group for group in TEAM_LABEL_GROUPS if key in group),{key})
+from .historical_workload.identity import GROUPS as TEAM_LABEL_GROUPS,labels as team_labels,competition as competition_class,key as party_key
 
 
 def ordered_occurrence(db,f):
@@ -271,7 +267,7 @@ def ordered_occurrence(db,f):
         JOIN football_teams a ON a.team_key=m.away_team_key
         WHERE m.madrid_date=? AND h.level='SENIOR' AND a.level='SENIOR'
         AND h.team_type='NATIONAL' AND a.team_type='NATIONAL'""",(f['day'],)):
-        if any(normalized(row[k]) not in names for k,names in zip(('home_name','away_name'),labels)):continue
+        if any(party_key(row[k]) not in names for k,names in zip(('home_name','away_name'),labels)):continue
         keys=[row['home_team_key'],row['away_team_key']]
         check_fixture_columns(row,keys,f,competition_agrees(row['competition_key'],f))
         require(keys[0]!=keys[1],'TEAM_IDENTITY_CONFLICT')
@@ -287,7 +283,7 @@ def fixture(db,f):
     for label in ([] if keys else f['teams']):
         aliases=team_labels(label)
         found=[k for k,name in db.execute("SELECT team_key,display_name FROM football_teams WHERE team_type='NATIONAL' AND level=?",
-                                     (f['level'],)) if normalized(name) in aliases]
+                                     (f['level'],)) if party_key(name) in aliases]
         if len(found)>1:
             # Resolve this occurrence only. Never merge team keys. Prefer an
             # independently evidenced provider mapping valid on this date.

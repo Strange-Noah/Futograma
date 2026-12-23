@@ -468,3 +468,14 @@ class ColdRequest(unittest.TestCase):
             self.assertEqual(r.outcome,'FOUND')
             self.assertEqual(s.acquire(req,r.artifact).outcome,'FOUND')
             self.assertEqual(len(seen),2)
+
+
+class MaskedInput(unittest.TestCase):
+    def test_clock_keeps_identity(self):
+        from ops.cloud.historical_holdout import clock
+        row=dict(player_id=-9007199254740993,minutes=90,reported_minutes=90,metadata_json='secret')
+        x=clock(row)
+        self.assertEqual(row['player_id'],x['player_id'])
+        self.assertIsNone(x['reported_minutes'])
+        self.assertEqual(x['metadata_json'],'{}')
+        self.assertEqual(row['minutes'],90)

@@ -547,6 +547,15 @@ def apply(candidate,folder,inputs,initial,*,fetch=None):
                set(inputs.get('captures',{}).values())|{p['sha256'] for p in inputs['profiles']}}
         live=list(queue)
         links=acquire_histories(db,paths,folder,inputs,current,prior,previous,[],archive=paths)
+        from . import identity as party,facts as facts_api
+        registry,identities=party.build(db,frozen,careers,management,links)
+        old_links=resume(db,'identity-links') or []
+        # Carry independent reports across disjoint windows. An explicit withdrawal
+        # invalidates the affected number and prevents reuse of its cached proof.
+        removed=set(inputs.get('withdrawn',[]))
+        prior_bridges=[a for a in old_links if a.get('method')=='DUAL_REPORT'
+                       and not set(a.get('proof',[]))&removed]
+        links=party.relink(links+prior_bridges)
         cache=resume(db,'parse-v4')
         material=resume(db,'sheet-records')
         zones=venue_map()
@@ -556,14 +565,14 @@ def apply(candidate,folder,inputs,initial,*,fetch=None):
         candidates={}
         def consume(directory,item,record):
             token=record['sha256']
-            key=dependency(item,token,deps['parser'],links,careers,management,inputs.get('permit'))
+            key=dependency(item,token,deps['parser'],[x for x in links if x.get('method')!='DUAL_REPORT'],careers,management,inputs.get('permit'))
             if material.get(token,{}).get('key')==key:
                 hits.append(token)
                 candidates[token]=material[token]['output']
                 return False
             one=dict(base,directories=[dict(directory,match_links=[item])])
             one_refs={item['url']:record,directory['url']:dict(sha256=directory.get('sha256'))}
-            out=replay(db,one,one_refs,(paths,{}),{},zones,cache,careers,links=links,permit=inputs.get('permit'))
+            out=replay(db,one,one_refs,(paths,{}),{},zones,cache,careers,links=links,permit=inputs.get('permit'),registry=registry,panel_scope=set())
             parsed.append(token)
             material[token]=dict(key=key,output=out)
             candidates[token]=out
@@ -574,9 +583,63 @@ def apply(candidate,folder,inputs,initial,*,fetch=None):
                 return any((r['player'],r['match']) in inc and r['outcome'] in ('ADD','FILL') for r in out['observations'])
             return False
         history=collect(db,base,previous,refs,paths,folder,prior,live,careers,current,matrix,fetch=fetch,consume=consume)
-        output=dict(personal={})
-        if not parsed:
-            replay(db,dict(base,directories=[]),{},(paths,{}),{},zones,cache,careers,links=links,permit=inputs.get('permit'))
+        supplements=inputs.get('supplemental',{})
+        panels={}
+        seen_reports={}
+        for url,t in sorted(supplements.items()):
+            if t not in paths or t in removed:continue
+            requests=[name for name,task in history['tasks'].items()
+                      if task['kind']=='lineup' and str(task['key']) in (url,'fotmob:'+url.rsplit('/',1)[-1])]
+            entry=dict(url=url,sha256=t,status='FOUND',action='CACHE',demands=requests)
+            if not any(r['url']==url for r in history['requests']):history['requests'].append(entry)
+            if 'fotmob.com/match/' in url:
+                name='fields-v5:provider:'+deps['parser']+':'+t
+                if name not in cache:
+                    try:cache[name]=facts_api.club_detail(paths[t].read_bytes(),url.rsplit('/',1)[-1])
+                    except (ValueError,KeyError,TypeError,IndexError,AttributeError) as ex:
+                        cache[name]=dict(error=str(ex)[:80])
+                if 'players' in cache[name]:panels[t]=cache[name]
+                else:entry.update(status='REVIEW',reason=cache[name]['error'])
+            prior_key=digest([t,deps['parser'],deps['identity'],deps['coverage'],deps['management']])
+            if material.get(t,{}).get('key')==prior_key:
+                candidates[t]=material[t]['output']
+                continue
+            seen_reports[url]=dict(sha256=t)
+        # Route each supplementary original once, outside the individual sheet loop.
+        for url,ref in seen_reports.items():
+            t=ref['sha256']
+            panel=dict(base,directories=[],personal={},club=[])
+            if t in panels:
+                native=url.rsplit('/',1)[-1]
+                claims=[r[6] for _,_,(kind,k),req in live if kind=='lineup' and k=='fotmob:'+native for r in req]
+                if claims:panel['personal'][url]=dict(sha256=t,claims=claims)
+            out=replay(db,panel,{url:ref},(paths,{}),{},zones,cache,careers,
+                       links=links,permit=inputs.get('permit'),registry=registry,panel_scope={t})
+            material[t]=dict(key=digest([t,deps['parser'],deps['identity'],deps['coverage'],deps['management']]),output=out)
+            candidates[t]=out
+        if not parsed and not seen_reports:
+            replay(db,dict(base,directories=[],personal={},club=[]),{},(paths,{}),{},zones,cache,careers,
+                   links=links,permit=inputs.get('permit'),registry=registry,panel_scope=set())
+        aliases=physical_keys(occurrence_context(db,frozen)[0])
+        # Only input anchors with independently checked raw provider rows can create
+        # a bridge. A derived decision cannot itself produce another anchor.
+        pending=resume(db,'unresolved-sheets') or {}
+        for t in pending:
+            if t not in candidates and t in material and t not in removed:candidates[t]=material[t]['output']
+        observations=[r for result in candidates.values() for r in result['observations']]
+        fixtures=[r for result in candidates.values() for r in result['fixtures']]
+        fresh=party.discover(db,observations,inputs['anchors'],paths,panels,aliases)
+        links=party.relink(links+[a for a in fresh if not set(a['proof'])&removed])
+        changed_rows=facts_api.reconsider(db,observations,fixtures,links,aliases,inputs.get('permit'))
+        # No conclusions are used as input to discover(). A second check must be stable.
+        if changed_rows:
+            require(not facts_api.reconsider(db,observations,fixtures,links,aliases,inputs.get('permit')),'NOT_STABLE')
+        unresolved={r['sha256']:True for r in observations if r['outcome']=='DATED_EVIDENCE_REQUIRED'}
+        persist(db,'unresolved-sheets',unresolved)
+        identities['anchors']=links
+        persist(db,'party-index',identities)
+        output=dict(personal={},resolved=changed_rows,rounds=1+bool(changed_rows),withdrawn=sorted(removed),
+                    bridge_count=len(fresh),report_reads=sorted(seen_reports))
         for field in ('fixtures','observations','clubs','panels'):
             output[field]=[row for obj in candidates.values() for row in obj[field]]
         output['personal']={k:[x for obj in candidates.values() for x in obj['personal'][k]] for k in ('games','conflicts')}

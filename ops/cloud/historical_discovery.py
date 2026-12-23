@@ -7,6 +7,10 @@ from squad_pipeline.international_store import digest
 
 def physical(a,b):
     """Order is significant, including at neutral venues. Time alone never joins games."""
+    from .historical_workload.identity import team
+    if a.get('domain')==b.get('domain')=='N':
+        if any(a.get(k) and b.get(k) and a[k]!=b[k] for k in ('venue','duration')):return 'CONFLICT'
+        a,b=(dict(x,teams=list(map(team,x['teams']))) if x.get('teams') else x for x in (a,b))
     if any(a.get(k)!=b.get(k) for k in ('level','domain')):
         return 'DISTINCT'
     if a.get('teams') and b.get('teams') and set(a['teams'])!=set(b['teams']):
@@ -28,7 +32,8 @@ def physical(a,b):
     except ValueError:
         return 'INSUFFICIENT'
     def competition(x):
-        key=x['competition']
+        from .historical_workload.identity import competition as category
+        key=category(x['competition'],x['kickoff'])
         if key in ('FIFA_WORLD_CUP_QUALIFYING:FIFA World Cup South America qualifying',
                    'OFFICIAL_COMPETITION:FIFA_WCQ_CONMEBOL'):
             return 'CONMEBOL_WCQ'

@@ -190,7 +190,8 @@ def separate_overlaps(facts,frozen,info,roles,club=None):
     """Do not count simultaneous appearances twice. Preserve both claims for audit."""
     groups = defaultdict(list)
     for x in facts:
-        groups[x[0],x[1]].append(x)
+        stamp=info.get((x[1],x[2]),{}).get('time') if x[1]=='N' else None
+        groups[stamp or x[0],x[1]].append(x)
     keep,review = [],[]
     for (_,kind),items in groups.items():
         if len(items)==1:
@@ -299,7 +300,7 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
             end = r['end_exclusive'] if r['effective_from'] and str(r.get('verification_status')).startswith('VERIFIED') else None
             teams[r['player_id']].append([r['team_key'],start,end[:10] if end else plus(start,1),r['evidence_id']])
     if careers:
-        from squad_pipeline.live_parse import canon
+        from .identity import team as canon
         labels = defaultdict(list)
         for team,label in db.execute("SELECT team_key,display_name FROM football_teams WHERE level='SENIOR'"):
             labels[canon(label)].append(team)

@@ -94,7 +94,9 @@ def run_stage(root,scope):
                           and x.get('outcome')==op and x['sha256'] in {z['body_sha256'] for z in proofs}]
             require(observations,'SOURCE_TRACE')
             origin=observations[0]
-            key='appearance:'+mid+':11v11:'+origin['native'].rsplit('-',1)[-1]
+            native=origin['native']
+            if origin['source']=='11v11':native='11v11:'+native.rsplit('-',1)[-1]
+            key='appearance:'+mid+':'+native
             q=db.execute('SELECT r.entity_key,r.event_id,t.new_state,t.result_json FROM quality_records r '
                          'JOIN quality_transitions t USING(event_id,entity_key) WHERE r.entity_key=?',(key,)).fetchone()
             require(q,'QUALITY_MISSING')
@@ -105,7 +107,7 @@ def run_stage(root,scope):
         prior.close()
         from .historical_target_audit import funnel
         audit=funnel(history,rows,links)
-        result=dict(audit=audit,requests=history['requests'],parsed=rows['parsed'],hits=rows['hits'],
+        result=dict(identification=e.resume(db,'party-index'),reviews={k:rows.get(k) for k in ('resolved','rounds','withdrawn','bridge_count','report_reads','panels')},audit=audit,requests=history['requests'],parsed=rows['parsed'],hits=rows['hits'],
             career_hash=digest(e.resume(db,'careers')),input=scope['input'],trace=trace,report=report,links=links,observations=rows['observations'],
             fixtures=rows['fixtures'],identities=e.resume(db,'identity-links'),total=sum(z[5] or 0 for z in actual),
             members=sum(map(len,view.values())),units=len(view),queue=e.resume(db,'queue'),actions=e.resume(db,'http').get('actions',{}))
