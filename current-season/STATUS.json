@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-23T19:18:58+08:00",
+  "updated_at": "2026-12-23T20:01:17+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261223-002",
   "next_task": "CUR-20261223-002",
@@ -276,16 +276,16 @@
       "instruction_commit": "1ccb826878a662d86c160c95617954a3ccab0052",
       "status": "CHECKPOINT",
       "supersedes": null,
-      "latest_receipt": "receipts/CUR-20261223-002-v1-002.md",
+      "latest_receipt": "receipts/CUR-20261223-002-v1-003.md",
       "decision": "decisions/20261223-temporary-daily-and-coverage.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "继续同控制版 supplement 独立补证、验收实际负荷，核查临时调度和后续 Pages。"
+      "next_action": "等待首个真实自然日更与独立 Pages，按实际水位分别验收。请决策端核审候选 a38319d0 的业务变更，未获批准前保持正式双固定。到期核验卸载与清理。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261223-002-v1-002.md",
+  "latest_receipt": "receipts/CUR-20261223-002-v1-003.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
