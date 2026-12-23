@@ -115,7 +115,7 @@ def guard(s):
     global PUB
     PUB=s.branch('main',False)
     check(ROOT==E and code(E)==[A,T] and not git(E,'status','--porcelain'),'engine')
-    check(not git(C,'status','--porcelain') and code(C)==read(W/'state/pin-operator.json'),'control')
+    check(not git(C,'status','--porcelain') and code(C)==read(W/'state/pin-release.json'),'control')
     check(sys.version_info[:2]==(3,14) and not sys.flags.optimize,'python')
     guardpath(W)
     v=parallel(lambda fn:fn(),[lambda:authorize(s),lambda:queues(s,True),lambda:queues(s,False),
@@ -320,8 +320,21 @@ def stage(ctx,p,src):
         db.row_factory=sqlite3.Row
         db.execute('PRAGMA foreign_keys=ON')
         i=batch(db,ctx,scope.mode,[p['plan']],lambda:collect(db,ctx,p,scope))
-        check(verify_chain(db,ctx)[0]==1,'chain')
+        check(verify_chain(db,ctx)[0] in (1,2),'chain')
         phase=i['result']['phase'];records=i['result']['captures']
+        import importlib.util
+        spec=importlib.util.spec_from_file_location('mac_identity_review',C/'ops/cloud/mac_identity_review.py')
+        screening=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(screening)
+        with closing(readonly(src)) as parent:
+            prior=facts(parent)
+        def review():
+            item=screening.screen(db,prior,scope,phase)
+            return dict(review=item,phase=phase)
+        decision=batch(db,ctx,'identity_review',[key(i),key(prior)],review)
+        phase=decision['result']['phase']
+        write(F/'identity-review.json',decision['result']['review'])
+        check(verify_chain(db,ctx)[0]==2,'review chain')
         write(F/'records.json',records)
         db.execute('INSERT OR IGNORE INTO mac_recovery_assets VALUES(?,?,?)',(ctx.run,TAG,ctx.run+'.zip'))
         db.commit()
@@ -342,7 +355,7 @@ def stage(ctx,p,src):
         changed=fingerprints(parent)['business']!=fingerprints(db)['business']
     rec=dict(engine=ENGINE,run=ctx.run,app=A,parent=ctx.parent,phases=[phase],delta=net,pending=pending,conflicts=conflicts,
              collection='PARTIAL' if phase['budget_exhausted'] or any(k.startswith('failed:') for k in phase['network']) else 'COMPLETE',
-             coverage_complete=all(x['complete'] for x in phase['coverage']),chain=key(i),origin='mac-formal')
+             coverage_complete=all(x['complete'] for x in phase['coverage']),chain=key(decision),origin='mac-formal')
     result=dict(club_recovery=rec,audits=audit,club_exit=0 if rec['coverage_complete'] else 2)
     if not (F/'daily-outcome.json').exists():save(path,F,result,ctx)
     write(F/'result.json',result)
@@ -350,7 +363,7 @@ def stage(ctx,p,src):
     target=UP/'candidate.sqlite'
     if not target.exists():snapshot(path,target)
     with closing(readonly(target)) as db:
-        check(verify_chain(db,ctx)[0]==1 and db.execute('pragma integrity_check').fetchone()[0]=='ok','freeze')
+        check(verify_chain(db,ctx)[0]==2 and db.execute('pragma integrity_check').fetchone()[0]=='ok','freeze')
     report=dict(recovery_or_retry_actions={},snapshot_publication={'published':False},business_changed=changed)
     supplement(report,src,target,result,origin='mac-formal')
     report['preservation']=validate_monotonic(src,target)
@@ -526,9 +539,17 @@ def run(s,cmd):
             h,par,st=authority.read()
             check(par==ptr and (h,st['generation'],st['owner'])==token and approve(binding),'lost')
         held()
+        if (F/'executor.json').exists() and not (F/'predecessor.json').exists():
+            write(F/'predecessor.json',read(F/'executor.json'))
         write(F/'executor.json',dict(initial=p['control_code'],current=code(C),time=now().isoformat()))
         print('claimed',token[0],flush=True)
         ctx=RunContext('mac-formal',ledger,A,T,BASE,p['pointer_commit'],p['version'],p['parent'],p['plan'],win,p['run'],1,F,now,Client,Cache(F,[]))
+        if not (F/'identity-review.json').exists() and (F/'verified.json').exists():
+            check(not (F/'publishing.json').exists() and not (F/'evidence.json').exists(),'publication started')
+            # Immutable original stage and an audit of the screened candidate.
+            for name in ('audit.json','audit-records.json','daily-outcome.json','result.json','verified.json'):
+                if (F/name).exists():(F/name).rename(F/('unscreened-'+name))
+            if (UP/'candidate.sqlite').exists():(UP/'candidate.sqlite').rename(F/'unscreened.sqlite')
         if cmd=='release-failed':
             check(not (F/'publishing.json').exists() and (F/'failed.json').exists(),'uncertain publication')
             held()
@@ -546,6 +567,7 @@ def run(s,cmd):
             rec=read(F/'verified.json')
             check(rec['business_changed'] and not rec['recovery_or_retry_actions']['club_recovery']['delta']['disappeared'],'no recovery benefit')
         check(guard(s)[5:]==[REPORT,SITE],'delivery changed');held()
+        check((F/'identity-review.json').exists(),'screening required')
         if daily:
             evidence=read(folder/'evidence.json')
             check(s.get('releases/assets/'+str(evidence['id']))['digest']==evidence['digest'],'missing daily source')
