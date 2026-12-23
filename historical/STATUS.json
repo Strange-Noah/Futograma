@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-23T23:46:58+08:00",
+  "updated_at": "2026-12-23T23:57:13+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261223-005",
   "next_task": null,
@@ -238,7 +238,7 @@
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "暂停，待决策侧独立复核。未经新正式指令不扩大采集、不恢复规模化生产。"
+      "next_action": "独立复核见 decisions/20261223-offline-review.md。认可隔离负荷增量和跨场样例，身份、管理冲突、物理日期及自动计划仍有缺口。保留 COMPLETED，暂不整体验收。等待所有者决定，不重领、联网或扩批。"
     }
   },
   "latest_receipt": "receipts/HIST-20261223-005-v1-004.md"
