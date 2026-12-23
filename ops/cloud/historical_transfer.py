@@ -24,7 +24,11 @@ def fetch(store, item, parent, *, opener=None, pause=time.sleep, checkpoint_byte
     name = str(ident)
     path, temp, meta = (safe(root,cache/(name+s)) for s in ('','.part','.json'))
     if meta.exists() and read(meta)!=binding:
-        raise ValueError('ASSET_BINDING_CHANGED')
+        # Never carry an unverified partial prefix across parent manifests.
+        if (not path.is_file() or temp.exists() or dict(read(meta),parent=parent)!=binding or
+            path.stat().st_size!=size or sha(path)!=item['sha256']):
+            raise ValueError('ASSET_BINDING_CHANGED')
+        save(meta,binding)
     if not meta.exists():
         if path.exists() or temp.exists():
             raise ValueError('UNBOUND_PREFIX')

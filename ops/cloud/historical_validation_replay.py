@@ -62,6 +62,7 @@ def run_stage(root,scope):
     import sqlite3
     folder=hydrate(root,scope)
     state=read(folder/'progress.json')
+    require(state['batches'],'NO_COMMITTED_TRANSACTION')
     batch=state['batches'][-1]
     trace=read(folder/(batch['id']+'-trace.json'))
     report=read(folder/batch['result'])['report']

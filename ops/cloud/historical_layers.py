@@ -16,6 +16,8 @@ def retained_files(files, streamed, written):
 
 def bundle(root, candidate, parent, assets, writer, streamed=None, *, inherit=False, selection=None):
     if selection is not None:
+        if selection.get('mode','SELECTED')!='SELECTED':
+            raise ValueError('INVALID_INHERITANCE_SCOPE')
         if 'dependencies' in selection and plan(parent,selection['objects'])['dependencies']!=selection['dependencies']:
             raise ValueError('SELECTION_PARENT_CHANGED')
         if selection.get('omitted_status')!='NOT_LOADED_NOT_VERIFIED':
@@ -244,6 +246,9 @@ def restore_selected(store, root, manifest, assets, required):
     from .verify_historical_handoff import relative_path
     from .historical_local_state import safe
     root.mkdir(parents=True,exist_ok=True)
+    if required is None:
+        raise ValueError('EXPLICIT_SELECTION_REQUIRED')
+    required=set(required)
     request=plan(manifest,required)
     todo=[]
     for item in manifest['files']:

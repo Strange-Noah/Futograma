@@ -130,6 +130,8 @@ def materialize(store,root,scope):
 def restricted(folder):
     """Isolated Python process, no network, subprocess or SQLite outside its working set."""
     import sys
+    import zoneinfo
+    libraries=[Path(sys.base_prefix).resolve(),*(Path(p).resolve() for p in zoneinfo.TZPATH)]
     access=set()
     def guard(event,args):
         if event.startswith(('socket.','os.fork','os.exec','os.spawn','os.system','subprocess.','ctypes.dlopen',
@@ -144,8 +146,8 @@ def restricted(folder):
                 access.add((event,p.name))
                 return
             if (p==ROOT.parent/'authority.json' or p.is_relative_to(ROOT) or
-                p.is_relative_to(Path(sys.base_prefix)) or '/zoneinfo/' in str(p) or 'zoneinfo'==p.name):
-                if event=='open' and args[1] and args[1]!='r':
+                any(p.is_relative_to(lib) for lib in libraries)):
+                if event=='sqlite3.connect' or (event=='open' and (args[2] & (os.O_WRONLY|os.O_RDWR|os.O_CREAT|os.O_TRUNC))):
                     raise PermissionError('READ_ONLY')
                 return
             raise PermissionError('OUT_OF_WINDOW')
