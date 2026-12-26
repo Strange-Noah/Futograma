@@ -34,24 +34,25 @@ def demand(group, pid):
     return 'LISTED'
 
 
-def reconcile(facts, aliases, pid, sheets, conflicts, precision):
+def reconcile(facts, aliases, pid, sheets, conflicts, precision, *, club_aliases=None):
     """Keep every clock witness. Never infer a zero from an incomplete report."""
+    def physical(kind,mid):
+        return (aliases if kind=='N' else club_aliases or {}).get(mid,mid)
     groups=defaultdict(list)
     for row in facts:
         day,domain,mid,minutes,role=row
-        groups[domain,aliases.get(mid,mid) if domain=='N' else mid].append(row)
+        groups[domain,physical(domain,mid)].append(row)
     raw=defaultdict(list)
     for a,b in conflicts:
-        if a[1]=='N':
-            raw[aliases.get(a[2],a[2])].append(b)
+        raw[a[1],physical(a[1],a[2])].append(b)
     result=[]; decisions=[]
     for (domain,mid),rows in groups.items():
-        if domain!='N':
+        if domain!='N' and len(rows)==1 and not raw[domain,mid]:
             result.extend(rows)
             continue
-        proof=sheets.get(mid,{}).get(str(pid),[])
-        clocks=[dict(status=r[4],minutes=r[3],provider=precision.get((r[2],pid,r[3]),'RETAINED_ACCEPTED'),
-                     match=r[2],retained=True) for r in rows+raw[mid]]
+        proof=sheets.get(mid,{}).get(str(pid),[]) if domain=='N' else []
+        clocks=[dict(status=r[4],minutes=r[3],provider=precision.get((r[2],pid,r[3]) if domain=='N' else ('C',r[2],pid,r[3]),'RETAINED_ACCEPTED'),
+                     match=r[2],retained=True) for r in rows+raw[domain,mid]]
         for x in proof:
             if x['role'] not in PLAYED|NOT_PLAYED|{'PLAYED_ROLE_UNKNOWN','DID_NOT_PLAY'} or x['outcome'].startswith('REVIEW'):
                 continue
@@ -75,7 +76,7 @@ def reconcile(facts, aliases, pid, sheets, conflicts, precision):
         choice['observations']=clocks
         if 'selected_source' in choice:
             choice['selected_source']=clocks[evidence.index(choice['selected_source'])]
-        decisions.append(dict(match=mid,**choice))
+        decisions.append(dict(match=mid,domain=domain,**choice))
         if roles & (PLAYED|{'PLAYED_ROLE_UNKNOWN'}) and roles & (NOT_PLAYED|{'DID_NOT_PLAY'}):
             decisions[-1].pop('selected_source',None)
             decisions[-1].update(minutes=None,accepted=False,reason='APPEARANCE_STATUS_CONTRADICTION')

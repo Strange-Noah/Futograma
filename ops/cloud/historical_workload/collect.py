@@ -7,19 +7,17 @@ from ops.cloud.historical_reviewed_sources import approved_url
 from ops.cloud.historical_squad_material import SKY, sky_request
 from squad_pipeline.cloud.quality import sha
 from squad_pipeline.core import ROOT
-from squad_pipeline.live_parse import canon
 from squad_pipeline.source_interface import EvidenceStore, SourceRequest
 
 
 def catalogue_tasks(db,matrix,queue):
     from ops.cloud import historical_catalogue as cat
+    if not matrix or not (ROOT/'.cloud').is_dir():return {},{},{}
     sources = cat.index([ROOT/'.cloud'])
     details = cat.retained_details(ROOT/'.cloud')
     active = {str(k) for _,_,(kind,k),_ in queue if kind in ('minutes','lineup')}
     diffs,urls,review = {},{},{}
     for row in matrix['units']:
-        if row['data_accepted']:
-            continue
         unit = str(row['club_id'])+':'+row['unit']
         try:
             d = cat.compare(db,row,sources)
@@ -27,7 +25,6 @@ def catalogue_tasks(db,matrix,queue):
             for item in d['missing_from_candidate']:
                 mid = 'catalogue:'+str(item['fixture']['provider_match_id'])
                 urls[item['fixture']['url']] = mid
-                queue.append([1,1,['lineup',mid],[[unit,None,99,1,item['fixture']['kickoff'][:10],item['source']['sha256']]]])
             for item in d['bound']:
                 if str(item['match']) in active:
                     urls[item['fixture']['url']] = str(item['match'])
@@ -104,7 +101,7 @@ def exhausted(record,dependency,route=None):
             or (record.get('status')=='UNAVAILABLE' and record.get('reason') in ('HTTP_404','HTTP_410')))
 
 
-def collect(db, base, history, refs, stock, work, prior, queue, careers, previous, matrix=None, *, fetch=None, consume=None, evidence=None, aliases=None, registry=None):
+def collect(db, base, history, refs, stock, work, prior, queue, careers, previous, *, catalogue=None, fetch=None, consume=None, evidence=None, aliases=None, registry=None):
     from ops.cloud import historical_national as national
     from squad_pipeline.international_store import digest
     from ops.cloud.historical_material_index import select_material
@@ -120,9 +117,9 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
                 {'www.11v11.com','www.skysports.com','www.fotmob.com'},max_calls=60,max_bytes=48*1024*1024,transport=fetch)
     state = dict(prior,origin_holds={**prior.get('origin_holds',{}),**history.get('holds',{})})
     service.configure(state,sha(ROOT/'squad_pipeline/source_interface.py'),time.monotonic()+500)
-    clubs,details,review = catalogue_tasks(db,matrix,queue) if matrix and (ROOT/'.cloud').is_dir() else ({},{},{})
+    clubs,details,review = catalogue or ({},{},{})
     teams = {k:label for k,label in db.execute("SELECT team_key,display_name FROM football_teams WHERE team_type='NATIONAL' AND level='SENIOR'")}
-    matches = {str(mid):(d,canon(teams[h]),canon(teams[a])) for mid,d,h,a in db.execute(
+    matches = {str(mid):(d,party_team(teams[h]),party_team(teams[a])) for mid,d,h,a in db.execute(
             'SELECT match_id,madrid_date,home_team_key,away_team_key FROM international_matches')
             if h in teams and a in teams}
     tasks,by_match,calendar = {},defaultdict(set),defaultdict(set)
@@ -177,6 +174,7 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
                         links[url].add(name)
             if links[url]:
                 personal[url]=list({digest(r[6]):r[6] for r in reqs}.values())
+    clubs={url:item for url,item in clubs.items() if by_match.get(item[2])}
     for url,(_,_,key) in clubs.items():
         links[url].update(by_match[key])
         if url in details:
@@ -248,14 +246,14 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
     directory_log = []
     paired = defaultdict(set)
     for mid,value in matches.items():
-        paired[value].add(mid)
+        paired[value].add(aliases.get(mid,mid))
     routes = set(clubs)|set(personal)
     for mid,url in db.execute("""SELECT match_id,url FROM international_acquisition_queue WHERE provider='Sky'
                   UNION SELECT b.match_id,p.source_url FROM international_match_provider_ids b
                   JOIN persistent_source_evidence p USING(evidence_id) WHERE b.provider='Sky'"""):
         mid = str(mid)
-        if mid in matches and by_match[mid] and url and SKY.fullmatch(url):
-            links[url].update(by_match[mid])
+        if mid in matches and by_match[aliases.get(mid,mid)] and url and SKY.fullmatch(url):
+            links[url].update(by_match[aliases.get(mid,mid)])
             routes.add(url)
     routes.update(u for u,owners in links.items() if owners and SKY.fullmatch(u))
     candidates = {x['url']:x for x in base.get('club',[])}
@@ -284,7 +282,7 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
             url = item['url']
             if item.get('provider')!='11v11' or approved_url(url)!='www.11v11.com':
                 continue
-            a,b = map(canon,item['teams'])
+            a,b = map(party_team,item['teams'])
             day = item['day']
             year = int(day[:4])+int(day[5:7]>='07')
             mids = paired[day,a,b]
@@ -309,7 +307,7 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
             return
         label, = targets[url]
         if url in directories and directories[url].get('match_links') and url not in prior.get('captures',{}):
-            done[url] = dict(url=url,action='CACHE',status='INDEX',sha256=directories[url].get('sha256'))
+            done[url] = dict(url=url,action='CACHE',status='INDEX',sha256=directories[url].get('sha256'),demands=sorted(links[url]))
             return
         ref = get(url)
         path = stock[0].get(ref.get('sha256'))

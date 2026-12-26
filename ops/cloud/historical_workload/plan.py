@@ -44,7 +44,11 @@ def schedule(views, careers=None, records=(),reviews=None):
                     if merged and merged[-1][1]>=a:
                         merged[-1][1]=max(b,merged[-1][1])
                     else:merged.append([a,b])
-                tasks[task].append([key,p,rank,x['priority'],merged,x.get('dependency')])
+                # A changed match clock does not invalidate a calendar for the same
+                # team, player and date range. Source and parser versions are bound
+                # independently in dispatch.
+                dependency=digest([task,key,p,merged]) if task[0]=='calendar' else x.get('dependency')
+                tasks[task].append([key,p,rank,x['priority'],merged,dependency])
     # An independently retained game can establish participation outside a
     # roster interval. Its assignment remains separate, and it never triggers a
     # remote profile request for an unmapped interval.
@@ -171,3 +175,17 @@ def dispatch(queue, prior, inventory, rules, offline):
             live.append(item)
         inventory[name]=stamp
     return live,retained,decisions
+
+
+def batch_plan(db,matrix,views,careers,records,reviews=None):
+    from .collect import catalogue_tasks
+    queue=schedule(views,careers,records,reviews)
+    catalogue=catalogue_tasks(db,matrix,queue)
+    for url,(_,items,mid) in sorted(catalogue[0].items()):
+        if not mid.startswith('catalogue:'):continue
+        targets=[]
+        for item in items:
+            day=item['fixture']['kickoff'][:10]
+            targets.append([item['unit'],None,99,1,[[day,plus(day,1)]],item['source']['sha256']])
+        queue.append([len(targets),len(targets),['lineup',mid],targets])
+    return queue,catalogue

@@ -286,6 +286,7 @@ def resume(db,name):
     return {}
 
 
+from . import plan
 from .plan import schedule,recommend
 
 
@@ -400,7 +401,7 @@ def replay_checkpoint(path):
         cold,totals,_ = views(db,args['matrix'],args['registrations'],{},args['snapshots'],args['careers'],retained_management=args.get('management'))
         warm,again,changed = views(db,args['matrix'],args['registrations'],prev,args['snapshots'],args['careers'],retained_management=args.get('management'))
         require(not changed and digest(cold)==digest(warm)==digest(prev) and totals==again,'REOPEN_VIEW')
-        require(digest(schedule(cold,args['careers'],args['records']))==digest(resume(db,'queue')),'REOPEN_QUEUE')
+        require(digest(plan.batch_plan(db,args['matrix'],cold,args['careers'],args['records'])[0])==digest(resume(db,'queue')),'REOPEN_QUEUE')
         require(digest(resume(db,'careers'))==digest(args['careers']),'REOPEN_CAREER')
         require(digest(resume(db,'parse-v4'))==args['cache'] and
                 digest(resume(db,'http'))==args['ledger'],'REOPEN_STATE')
@@ -425,7 +426,7 @@ def begin_batch(db,frozen,careers,management,links):
 
 def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
     """Single historical workload transaction, including final views and restart check."""
-    from . import cycle,plan
+    from . import cycle
     from .view import rolling
     from ..historical_local_state import save
     from squad_pipeline.international_store import migrate
@@ -448,12 +449,12 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         compare_frozen(frozen,current)
         retained=resume(db,'assignment-facts')
         outstanding=destinations(db,current,retained,current,dated=dated)['records'] if retained else []
-        queue=schedule(current,careers,outstanding)
+        queue,catalogue=plan.batch_plan(db,matrix,current,careers,outstanding)
         previous=resume(db,'http')
         fixed={k:sorted(g,key=lambda p:(-g[p]['priority'],p))[:11] for k,g in current.items()}
         fixed=resume(db,'fixed-priority') or fixed
         history,output,changed,identities,cache_digest,base=cycle.run(
-            db,folder,inputs,current,queue,previous,careers,fetch)
+            db,folder,inputs,current,queue,previous,careers,fetch,catalogue)
         reopened=output['reopened']
         diff=dict(national=delta(before,formal(db)),club=delta(clubs,club_formal(db)))
         view,totals,dirty=views(db,matrix,inputs.get('spells',[]),current,frozen,careers,retained_management=management)
@@ -464,7 +465,7 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         outstanding=destinations(db,view,tracked,current,dated=dated)['records']
         persist(db,'assignment-facts',tracked)
         low=[]
-        after=schedule(view,careers,outstanding,reviews=low)
+        after,_=plan.batch_plan(db,matrix,view,careers,outstanding,reviews=low)
         aliases=output['physical_ids']
         history['low_frequency']=low
         result=settle(history,after,output,dated,base,db,view)

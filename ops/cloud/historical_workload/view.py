@@ -151,7 +151,7 @@ def occurrence_context(db,frozen):
         # An older date-only frozen listing must not erase a verified kickoff.
         if kind=='N' and not stamp and info.get((kind,mid),{}).get('time'):
             return
-        info[kind,mid] = dict(time=stamp,sides=sides,score=score,competition=r.get('competition_key'),
+        info[kind,mid] = dict(time=stamp,sides=sides,score=score,competition=r.get('competition_key' if kind=='N' else 'competition_id'),
                               day=day,kickoff=r.get('kickoff_utc'),duration=r.get('duration_minutes'))
     def observe(kind,r):
         roles[kind,r['match_id'],str(r.get('club_id',''))][str(r['player_id'])] = r.get('participation_status')
@@ -193,11 +193,39 @@ def physical_keys(context):
     return keys
 
 
-def separate_overlaps(facts,frozen,info,roles,club=None):
+def club_keys(context,squads):
+    """A missing opponent ID requires independent agreement on the playing XI.
+
+    An ordered club ID, competition, kickoff and result must all agree. Never
+    chain a weak third match through the first two.
+    """
+    from itertools import combinations
+    from squad_pipeline.minute_policy import PLAYED
+    groups=defaultdict(list)
+    for (kind,mid),r in context.items():
+        if kind!='C' or not all(r.get(k) for k in ('time','competition','score')):
+            continue
+        for pos,cid in enumerate(r['sides']):
+            if cid:groups[r['time'],r['competition'],r['score'],pos,cid].append(mid)
+    candidates=defaultdict(set)
+    for (*_,cid),mids in groups.items():
+        for a,b in combinations(sorted(mids),2):
+            sa,sb=[context['C',m]['sides'] for m in (a,b)]
+            if any(x and y and x!=y for x,y in zip(sa,sb)):continue
+            ra,rb=[squads.get(('C',m,cid),{}) for m in (a,b)]
+            if not (all(sa) and sa==sb) and sum(
+                    r in PLAYED and rb.get(pid)==r for pid,r in ra.items())<9:continue
+            candidates[a].add(b)
+            candidates[b].add(a)
+    return {b:a for b,partners in candidates.items() if len(partners)==1
+            for a in partners if len(candidates[a])==1 and a<b}
+
+
+def separate_overlaps(facts,frozen,info,roles,club=None,*,club_aliases=None):
     """Do not count simultaneous appearances twice. Preserve both claims for audit."""
     groups = defaultdict(list)
     for x in facts:
-        stamp=info.get((x[1],x[2]),{}).get('time') if x[1]=='N' else None
+        stamp=info.get((x[1],x[2]),{}).get('time')
         groups[stamp or x[0],x[1]].append(x)
     keep,review = [],[]
     for (_,kind),items in groups.items():
@@ -224,6 +252,8 @@ def separate_overlaps(facts,frozen,info,roles,club=None):
                 if not same and not (kind=='C' and overlap>=9):
                     continue
                 exact = same and sides and score
+                if kind=='C' and club_aliases is not None:
+                    exact=club_aliases.get(x[2],x[2])==club_aliases.get(y[2],y[2])
                 if exact and kind=='N':
                     # A time collision may prevent double counting without
                     # establishing equivalence of the two source fixtures.
@@ -312,6 +342,9 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
                 if x[1]=='N':snapshot_rows[int(unit.split(':')[0]),p].append(dated(x))
     for r in db.execute('SELECT p.*,m.local_date AS day FROM player_match_minutes p JOIN matches m USING(match_id)'):
         x = dict(r)
+        if x.get('reported_minutes') is not None or x.get('derived_minutes') is not None:
+            precision['C',r['match_id'],r['player_id'],r['minutes']]=(
+                'RETAINED_ACCEPTED' if x.get('reported_minutes') is not None else 'DERIVED_CLOCK')
         club[r['club_id'],r['player_id']].append([r['day'],'C',r['match_id'],r['minutes'],
                 x.get('participation_status') or x.get('role') or x.get('status') or ('STARTER' if x.get('starter') else None)])
     for r in db.execute('SELECT o.*,m.local_date AS day FROM squad_observations o JOIN matches m USING(match_id)'):
@@ -358,6 +391,7 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
         for team in (h,a):
             fixtures[team].append([context['N',mid]['day'] or d,mid,team])
     aliases=physical_keys(context)
+    club_aliases=club_keys(context,squads)
     for t,items in fixtures.items():
         grouped={}
         for day,mid,team in items:
@@ -387,9 +421,7 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
             k = (cid,p)
             signed=[x for x in original[p] if x[1]=='C']+[x for x in snapshot_rows[k] if lo<=x[0]<hi]
             facts,added,conflicts = combine(signed,[x for x in club[k]+list(map(dated,national[p])) if x[0] and lo<=x[0]<hi])
-            unresolved={(a[1],a[2]) for a,b in conflicts if a[1]=='C' and a[3]!=b[3] and None not in (a[3],b[3])}
-            facts=[[*x[:3],None,x[4]] if (x[1],x[2]) in unresolved else x for x in facts]
-            facts,decisions=reconcile(facts,aliases,p,sheets,conflicts,precision)
+            facts,decisions=reconcile(facts,aliases,p,sheets,conflicts,precision,club_aliases=club_aliases)
             known = {aliases.get(x[2],x[2]) for x in facts if x[1]=='N'}
             refs = [x for x in teams[p] if overlaps(x[1],x[2])]
             possible = sorted([x for t in sorted({x[0] for x in refs}) for x in fixtures[t]
@@ -407,7 +439,7 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
             obs = [x for x in seen[k] if x[0] and lo<=x[0]<hi]
             if not obs:
                 obs = [[x[0],x[2]] for x in facts if x[1]=='C']
-            unique,overlaps_review = separate_overlaps(facts,{(r[1],r[2]) for r in original[p]},context,squads,cid)
+            unique,overlaps_review = separate_overlaps(facts,{(r[1],r[2]) for r in original[p]},context,squads,cid,club_aliases=club_aliases)
             args = [cid,p,lo,hi,events[p],elig[k]+extras[p],obs,unique,possible,refs+leads[k]]
             name = names.get(p) or labels.get(p)
             dep = digest(['dated-v5',stages,decisions,overlaps_review,obj.get('facts_sha256'),obj.get('frozen_roster',{}).get('freeze_sha256'),

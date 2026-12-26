@@ -72,3 +72,33 @@ class ProductionCycle(unittest.TestCase):
         rows,a=adjudicate.reconcile([x],{},7,sheet,[],{})
         self.assertEqual(rows[0][3:],[None,'STARTER'])
         self.assertFalse(a[0]['accepted'])
+
+    def test_club_clock_requires_independent_fixture_support(self):
+        from ops.cloud.historical_workload.view import club_keys,separate_overlaps
+        ctx={('C',m):dict(time='2025-05-04T19:00:00Z',competition=8,score='2-0',sides=['1','']) for m in ('a','b')}
+        roles={('C',m,'1'):{str(i):'STARTER' for i in range(11)} for m in ('a','b')}
+        self.assertFalse(club_keys(ctx,{}))
+        aliases=club_keys(ctx,roles)
+        self.assertEqual(aliases,{'b':'a'})
+        facts=[['2025-05-04','C',m,n,'STARTER'] for m,n in [('a',78),('b',79)]]
+        for v,expected in [(79,78),(85,None)]:
+            facts[1][3]=v
+            rows,decisions=adjudicate.reconcile(facts,{},7,{},[],{},club_aliases=aliases)
+            kept,review=separate_overlaps(rows,set(),ctx,roles,1,club_aliases=aliases)
+            self.assertEqual(kept,[['2025-05-04','C','a',expected,'STARTER']])
+            self.assertEqual(review[0]['reason'],'PHYSICAL_ALIAS')
+            self.assertEqual(len(decisions[0]['observations']),2)
+        ctx['C','b']['competition']=9
+        self.assertFalse(club_keys(ctx,roles))
+
+    def test_catalogue_demand_is_in_dispatch_and_reopen(self):
+        item=dict(fixture=dict(kickoff='2025-04-01T18:00:00Z'),unit='1:2024/25-H2',source=dict(sha256='x'))
+        cat=({'url':(None,[item],'catalogue:7')},{},{})
+        with patch('ops.cloud.historical_workload.collect.catalogue_tasks',return_value=cat):
+            q,_=plan.batch_plan(None,{}, {},{},[])
+        self.assertEqual(q[0][2],['lineup','catalogue:7'])
+        self.assertEqual(q[0][3][0][4],[['2025-04-01','2025-04-02']])
+        stamps={}
+        self.assertEqual(plan.dispatch(q,{},stamps,{},True)[0],q)
+        prior={'tasks':{k:dict(processed=v) for k,v in stamps.items()}}
+        self.assertFalse(plan.dispatch(q,prior,{}, {},True)[0])

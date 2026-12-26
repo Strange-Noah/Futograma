@@ -26,7 +26,7 @@ def sheet_rows(material,removed,keys):
                 yield from entry['output'].get(key,[])
 
 
-def run(db,folder,inputs,current,queue,previous,careers,fetch):
+def run(db,folder,inputs,current,queue,previous,careers,fetch,catalogue):
     from .engine import begin_batch,persist,resume
     removed=set(resume(db,'withdrawn-proofs'))|set(inputs.get('withdrawn',[]))
     deps=versions(inputs,removed)
@@ -77,11 +77,11 @@ def run(db,folder,inputs,current,queue,previous,careers,fetch):
         return any((r['player'],r['match']) in inc and r['outcome'] in ('ADD','FILL') for r in out['observations'])
 
     evidence=sheet_rows(material,removed,('fixtures','panels','clubs'))
-    history=collect(db,base,previous,refs,paths,folder,inputs,live,careers,current,inputs['matrix'],
+    history=collect(db,base,previous,refs,paths,folder,inputs,live,careers,current,catalogue=catalogue,
                     fetch=fetch,consume=consume if inputs.get('stop_first') else None,
                     evidence=evidence,aliases=aliases,registry=registry)
     # A retained reference is not permission to consume it. Only scheduled responses enter.
-    records={r['url']:r for r in history['requests'] if r.get('demands') and r.get('sha256') in paths
+    records={r['url']:r for r in history['requests'] if r.get('demands') and r.get('status')!='INDEX' and r.get('sha256') in paths
              and r['sha256'] not in removed and r['sha256'] not in selected}
     seen=set()
     chosen={}
