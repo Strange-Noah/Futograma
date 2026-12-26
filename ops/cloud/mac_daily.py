@@ -132,7 +132,7 @@ def authorize(s):
     if ID!=base:
         extra=j['tasks'][ID]
         check(ID in t['next_action'] and extra['status'] in ('RUNNING','CHECKPOINT') and extra['version']==1 and extra['instruction_commit']==AUTH and extra['supersedes'] is None,'supplement authority')
-        for k,path in [('instruction','instructions/'+ID+'.md'),('decision','decisions/20261226-coverage-production.md')]:
+        for k,path in [('instruction','instructions/'+ID+'.md'),('decision','decisions/20261226-workload-priorities.md')]:
             check(extra[k]==path and s.file('current-season/'+path,h,False)==s.file('current-season/'+path,AUTH,False),'supplement approval')
     return h
 

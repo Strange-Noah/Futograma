@@ -15,7 +15,7 @@ def comparable(path):
         return key(events,rows,other)
 
 def run(s):
-    m.activate();m.ID='CUR-20261226-003';m.AUTH='e78a0a6d89ceae807706cded7f2c13c979fb3052';m.TAG='cur-recovery-'+m.ID[4:]
+    m.activate();m.ID='CUR-20261226-004';m.AUTH='f394f303b2898eca86c641b20e4722e6e8f50be3';m.TAG='cur-recovery-'+m.ID[4:]
     inv=read(W/'inputs/inventory.json');confirm=read(W/'inputs/confirm.json')
     validated=read(W/'checks/compat.json');test=validated['check']
     control=W.parent/'cur-20261226-002/operator'
@@ -45,7 +45,7 @@ def run(s):
     check(json.loads(s.file('data/manifest.json',gates[6]))['version']['sqlite_sha256']==parent,'site parent')
     src=m.cache_parent(s,old)
     seed=m.continuation(s,ptr,state,src,None)
-    check(sha(seed)==read(W/'inputs/archive.json')['recovery'],'original recovery')
+    check(sha(seed)==parent,'original recovery')
     check(m.fingerprint(seed)['business']==m.fingerprint(src)['business'],'business')
     if (F/'plan.json').exists():p=read(F/'plan.json')
     else:
