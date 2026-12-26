@@ -70,6 +70,8 @@ def apply_reports(flow,profiles):
     from .duplicate import overlaps
     flow.disputed=set()
     overlaps(flow,profiles,native,games,reasons)
+    from .peer import review
+    review(flow,profiles,native,games,reasons)
     from .bounded import development_day
     for domain,mid,c,p,field in open_rows:
         if (mid,c,p) in flow.disputed:continue

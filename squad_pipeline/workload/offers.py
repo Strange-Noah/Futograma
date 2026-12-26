@@ -18,7 +18,7 @@ ROOTS={
     'barcelona':('www.fcbarcelona.com',('/en/sitemap/articles/detailed.xml','/en/sitemap/articles/index.xml','/en/sitemap/players.xml','/en/football/barca-b/players')),
     'parissaintgermain':('www.psg.fr',('/sitemap.xml',)),
 }
-VERSION='ordinary/3'
+VERSION='ordinary/4'
 CATALOGS=('/sitemap-news-detail-en.xml','/sitemap-general.xml',
           '/sitemap-news-archive-overview-en.xml','/sitemap-news-archive-overview-it.xml')
 
@@ -73,6 +73,9 @@ class Feedback:
     def __init__(self,db,scope,live):
         self.db,self.scope,self.live=db,scope,live
         self.index=inventory(db)
+        # Search response addresses only. Fetch and bind the original bytes as usual.
+        client=getattr(live,'client',None)
+        self.retained=set(self.index).union(getattr(client,'by_url',{}),getattr(client,'previous',{}),getattr(client,'index',{}))
         self.found={}
         # Previously verified public response addresses, not prior adjudications.
         for (raw,) in db.execute("SELECT DISTINCT source_json FROM player_affiliations WHERE verification_status='VERIFIED' AND relationship_type='ACADEMY'"):
@@ -97,7 +100,7 @@ class Feedback:
         if url.startswith('https://www.skysports.com/football/') and '/teams/' in url and rec.get('acquired_at') and instant(rec['acquired_at'])<=self.scope.until:
             self.bodies[url]=(rec,body)
             return
-        if urlsplit(url).netloc not in {x[0] for x in ROOTS.values()}:return
+        if urlsplit(url).netloc not in {x[0] for x in ROOTS.values()} | {'datencenter.dfb.de','www.uefa.com'}:return
         if rec.get('acquired_at') and instant(rec['acquired_at'])<=self.scope.until:
             self.bodies[url]=(rec,body)
             from .sources import article
@@ -156,12 +159,47 @@ class Feedback:
                             if words:first_names[norm(words[0])].add(uid)
                             if len(words)>2:by_name[norm(words[0]+words[-1])].add(uid)
                             if len(words)>1 and len(norm(words[-1]))>=5:by_name[norm(words[-1])].add(uid)
+            national=defaultdict(set)
+            for uid in service:
+                for k in json.loads(needs[uid]['affected']):
+                    domain,mid,side,p=json.loads(k)
+                    if domain=='NATIONAL' and p in self.names:
+                        words=self.names[p].split()
+                        national[norm(self.names[p])].add(uid)
+                        if len(words)>1:national[norm(words[0]),norm(words[-1])].add(uid)
+            if national:
+                for u in sorted(self.retained | self.found.keys()):
+                    if slug=='bayern' and re.fullmatch(r'https://datencenter[.]dfb[.]de/en/data-center/people/[0-9]+/player',u):
+                        yield u,'association_history','response_index',set().union(*national.values())
+                        continue
+                    if (slug=='inter' and safe(u,'www.premierleague.com') and '/en/news/' in u and 'released-lists' in u):
+                        yield u,'release_register','response_index',set().union(*national.values())
+                        continue
+                    prefixes={'inter':('https://www.inter.it/en/news/','https://www.mancity.com/news/mens/'),
+                              'parissaintgermain':('https://www.psg.fr/joueurs/',),
+                              'bayern':('https://www.bundesliga.com/en/player/','https://www.bundesliga.com/en/bundesliga/news/')}
+                    if not u.startswith(prefixes.get(slug,())) or not safe(u,urlsplit(u).netloc):continue
+                    token=norm(urlsplit(u).path.split('/')[-1])
+                    for name,keys in national.items():
+                        if isinstance(name,tuple):
+                            if not (token.startswith(name[0]) and token.endswith(name[1])):continue
+                        elif len(name)<5 or name not in token:continue
+                        yield u,'service_record','response_index',keys
             season=int(self.scope.start[:4])
             number=self.db.execute("""select count(*) from matches where (home_id=? or away_id=?)
                 and match_state='COMPLETED' and competition_id in
                 (select distinct competition_id from matches where lower(json_extract(metadata_json,'$.competition')) in ('bundesliga','german bundesliga'))
                 and local_date between ? and ?""",(c,c,self.scope.start,self.scope.end)).fetchone()[0]
             if slug=='arsenal':
+                for uid in sorted(ids):
+                    if needs[uid]['field']!='identity_review':continue
+                    for k in json.loads(needs[uid]['affected']):
+                        domain,mid,side,p=json.loads(k)
+                        if domain!='CLUB' or side!=c or p not in self.names:continue
+                        for u in sorted(self.retained | self.found.keys()):
+                            if (re.fullmatch(r'https://www[.]uefa[.]com/uefachampionsleague/clubs/players/[0-9]+--[a-z0-9-]+/',u)
+                                    and norm(u.split('--')[-1])==norm(self.names[p])):
+                                yield u,'official_identity','response_index',{uid}
                 for uid in service:
                     for k in json.loads(needs[uid]['affected']):
                         domain,mid,side,p=json.loads(k)

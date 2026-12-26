@@ -186,6 +186,21 @@ def duty(flow,p,c,mid,profile):
         join football_teams g on g.team_key=a.represented_team_key where match_id=? and player_id=?
         and match_state='FINISHED' and f.level='SENIOR' and g.level='SENIOR'""",(mid,p)).fetchone() or (None,)*4
     require(day,'fixture')
+    hist=data['careerHistory']['careerItems']['senior']['teamEntries']
+    spells=[x for x in hist if x['teamId']==c]
+    if (club['canonical_slug'] in ('inter','parissaintgermain')
+            and any(x['startDate'][:10]>day for x in spells)
+            and not any(x['startDate'][:10]<=day<(x.get('endDate') or '9999')[:10] for x in spells)):
+        from .transition import outside
+        if outside(flow,p,c,mid,day,profile):return
+    previous=(date.fromisoformat(day)-timedelta(days=1)).isoformat()
+    if (club['canonical_slug']=='bayern' and any(x['startDate'][:10]==day for x in spells)
+            and any((x.get('transferType') or {}).get('localizationKey')=='on_loan'
+                    and (x.get('endDate') or '')[:10]==previous for x in spells)):
+        from .transition import association_day
+        evidence=association_day(flow,c,p,day,side,profile)
+        evidence[0].update(match=mid,side=side,opponent=opp)
+        return accept(db,flow.scope,p,c,day,mid,evidence,'FIRST_TEAM')
     move,active=movement(data,club,day)
     evidence=proof_for_day(club,profile,day,flow.bodies) if active else None
     status='CLUB_MANAGED_DEVELOPMENT'

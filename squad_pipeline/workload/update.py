@@ -363,6 +363,10 @@ def run(scope, db, evidence, clock, *, atomic=False, live=None, attempt=None, st
                         continue
                     if domain=='CLUB' and not fact(db,domain,mid,team,pid):
                         from .duplicate import retired
+                        from .peer import confirmed
+                        if confirmed(db,team,mid,pid,items):
+                            checks['confirmed_peer']+=1
+                            continue
                         if retired(db,team,mid,pid):
                             checks['retired_duplicate']+=1
                             continue

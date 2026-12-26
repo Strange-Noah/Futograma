@@ -12,13 +12,16 @@ from datetime import date, timedelta
 
 from ..cloud.quality import sha
 from ..core import ROOT
-from ..live_sources import Client, HOSTS
+from ..live_sources import Client, HOSTS as PUBLIC_HOSTS
 from ..source_redirects import fetch_fixture_discovery
 from ..international_discovery import payload
 from .discovery import directories, players, team
 from .gaps import claim_due, attempted, scan
 from .membership import priority, roster
 from . import one, dump, key, instant, MADRID
+
+
+HOSTS=PUBLIC_HOSTS | {"datencenter.dfb.de","www.uefa.com"}
 
 
 def download(store, tag, name, work, checksum=None):
