@@ -107,6 +107,20 @@ def apply_reports(flow,profiles):
     open_rows=[json.loads(x) for x, in db.execute("select subject from wl_gap where state='OPEN' and kind='field'")]
     games={g['match_id']:g for g in db.execute("select * from matches where match_state='COMPLETED'")}
     names=flow.names
+    from .bounded import development_day
+    for domain,mid,c,p,field in open_rows:
+        if domain!='CLUB' or field!='management' or p not in profiles or mid not in games:continue
+        if c not in flow.clubs or flow.clubs[c]['canonical_slug']!='bayern':continue
+        card=flow.cards.get(src.norm(names[p]))
+        if not card or native[p]!={str(profiles[p][0]['id'])}:continue
+        for story in flow.stories.values():
+            if src.norm(names[p]) not in src.norm(story[1].split('|')[0]):continue
+            try:
+                with repository.group(db):
+                    development_day(db,scope,flow.clubs[c],p,games[mid],profiles[p],card,story,flow.live.routes)
+                reasons['service_day']+=1
+                break
+            except (ValueError,KeyError,TypeError,IndexError,AttributeError) as exc:reasons[str(exc)[:45]]+=1
     roster=membership.roster(db,scope.start,(date.fromisoformat(scope.end)+timedelta(days=1)).isoformat())
     docs=[]
     for u,(r,raw) in flow.bodies.items():
@@ -127,8 +141,10 @@ def apply_reports(flow,profiles):
         if not u.startswith('https://www.bundesliga.com/en/bundesliga/'):continue
         is_game=u.endswith('/liveticker')
         if not is_game and '/news/' not in u:continue
-        if u in flow.processed:continue
-        flow.processed.add(u)
+        signature=key(u,r['sha256'],sorted((m,str(p)) for domain,m,c,p,field in open_rows
+            if domain=='CLUB' and field=='participation' and flow.clubs.get(c,{}).get('canonical_slug')=='bayern'))
+        if signature in flow.processed:continue
+        flow.processed.add(signature)
         try:
             text=src.article(raw)
             at,teams=src.ticker(raw,u) if is_game else (None,None)

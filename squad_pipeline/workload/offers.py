@@ -64,7 +64,10 @@ class Feedback:
         self.found={}
         self.trace=[]
         self.bodies={}
+        self.history=set()
         self.processed=set()
+        self.cards={}
+        self.stories={}
         self.names=dict(db.execute("select player_id,display_name from players"))
         from ..core import ROOT
         self.clubs={c['club_id']:c for c in json.loads((ROOT/'ops/cloud/clubs.json').read_text()) if c['enabled']}
@@ -74,6 +77,14 @@ class Feedback:
         if urlsplit(url).netloc not in {x[0] for x in ROOTS.values()}:return
         if rec.get('acquired_at') and instant(rec['acquired_at'])<=self.scope.until:
             self.bodies[url]=(rec,body)
+            from .sources import article
+            if url.startswith('https://www.bundesliga.com/') and set(re.findall(r'<link rel="canonical" href="([^"]+)"',body))=={url}:
+                if '/en/player/' in url:
+                    text=article(body)
+                    self.cards[norm(text.split('|')[0])]=(rec,text)
+                if '/en/bundesliga/news/' in url:
+                    days=set(re.findall(r'"datePublished":"(\d{4}-\d\d-\d\d)',body))
+                    if len(days)==1:self.stories[url]=(rec,article(body),days.pop())
             for u in links(url,body):
                 self.found[u]=rec['sha256']
 
@@ -123,17 +134,23 @@ class Feedback:
                         yield u,'player_index',origin,by_name[norm(path.split('/')[-1])]
                     if path.startswith('/en/bundesliga/news/') and re.search('injur|comeback|sidelin|ruled-out',path) and slug in path:
                         yield u,'absence',origin,ids
+                    if path.startswith('/en/bundesliga/news/') and slug in path:
+                        matched=set().union(*(v for name,v in by_name.items() if name and name in norm(path))) & service
+                        if matched:yield u,'development',origin,matched
                 elif re.search(r'^/(en/news|news/mens|content|it/notizie)/',path):
+                    if not re.search('contract|debut|academy|first-team|youth|squad|transfer|recrue|rejoint|contrat|international-duty|world-?cup|mondiali|call-?up',path):continue
+                    if '/category/' in path or 'club-world-cup' in path:continue
+                    if host!='www.inter.it' and not re.search('contract|academy|transfer|rejoint|contrat|debut',path):continue
                     selected=set().union(*(v for name,v in by_name.items() if name and name in norm(path)))
-                    if selected:yield u,'club_report',origin,selected
-                    if service and re.search('world-?cup|mondiali|international|call-?up|national-team',path):
+                    if selected & service:yield u,'club_report',origin,selected & service
+                    if host=='www.inter.it' and service and re.search('world-?cup|mondiali|call-?up',path):
                         yield u,'duty',origin,service
         # Only after exhausting current directories. These are raw inventory
         # candidates and must pass the same content checks as newly found URLs.
-        if not any(u not in self.live.seen and u not in self.live.routes.network for u in self.found if 'sitemap-' in u and 'inter.it' in u and u.endswith(('en.xml','general.xml'))):
+        if any(u.endswith('/sitemap.xml') and urlsplit(u).netloc=='www.inter.it' for u in self.live.seen) and not any(u not in self.live.seen and u not in self.live.routes.network for u in self.found if 'sitemap-' in u and 'inter.it' in u and u.endswith(('en.xml','general.xml'))):
             for u in self.index:
                 if safe(u,'www.inter.it') and re.search(r'/(en/news|it/notizie)/[^/]*(world-?cup|mondiali|international|call-?up)',u):
-                    ids={i for i,n in needs.items() if n['field']=='management'}
+                    ids={i for c in targets if self.clubs[c]['canonical_slug']=='inter' for i in targets[c] if needs[i]['field']=='management' and any(json.loads(k)[0]=='NATIONAL' for k in json.loads(needs[i]['affected']))}
                     if ids:yield u,'duty','retained_index',ids
 
     def next(self):
@@ -143,7 +160,7 @@ class Feedback:
         jobs=plan(needs,self.discover(needs))
         pending=[]
         for url,j in jobs:
-            if url in live.seen or url in live.routes.network:continue
+            if url in live.seen or url in live.routes.network or url in self.history:continue
             active=[]
             for parser,ids in j['bindings'].items():
                 dep=key(VERSION,sorted(needs[i]['dependency'] for i in ids),sorted(j['origins']))
@@ -155,6 +172,7 @@ class Feedback:
             if live.client.calls>=live.client.budget:break
             pair=live.route(url,'official_'+active[0][0])
             if url not in live.seen:continue
+            self.history.add(url)
             digest=pair[0]['sha256'] if pair else None
             self.trace.append([url,sorted(j['origins']),j['impact'],digest])
             for parser,dep in active:

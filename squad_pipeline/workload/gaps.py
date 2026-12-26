@@ -9,6 +9,7 @@ from .scope import opportunities, PLAYED, ABSENT
 from .membership import managed
 
 DDL="""
+CREATE TABLE IF NOT EXISTS wl_path_retry(id TEXT,url TEXT,dependency TEXT,retry TEXT,PRIMARY KEY(id,url));
 CREATE TABLE IF NOT EXISTS wl_attempt(url TEXT,capability TEXT,dependency TEXT,stamp TEXT,outcome TEXT,digest TEXT,retry TEXT,PRIMARY KEY(url,capability,dependency));
 CREATE TABLE IF NOT EXISTS wl_need(id TEXT PRIMARY KEY,field TEXT,subject TEXT,dependency TEXT,affected TEXT,impact INTEGER,reason TEXT,first_seen TEXT);
 CREATE TABLE IF NOT EXISTS wl_observed(url TEXT,digest TEXT,parser TEXT,dependency TEXT,detail TEXT,PRIMARY KEY(url,digest,parser,dependency));
@@ -251,6 +252,7 @@ def claim_due(db,scope,*,index_only=False):
     mids=set()
     matches_candidate=None
     tasks=db.execute("SELECT * FROM wl_gap WHERE state='OPEN' AND kind='field'").fetchall() if index_only else due(db,scope)
+    cooling={(uid,url,dep) for uid,url,dep,retry in db.execute("select * from wl_path_retry") if instant(retry)>scope.until}
     for r in tasks:
         sub=json.loads(r["subject"])
         typ=r["kind"]
@@ -296,6 +298,7 @@ def claim_due(db,scope,*,index_only=False):
                     urls.add(profile)
         urls.update(u for u, in db.execute("SELECT url FROM wl_gap_source WHERE id=?",(r["id"],)))
         for url in sorted(urls-blocked-{None}):
+            if (r['id'],url,r['dependency']) in cooling:continue
             parsed=urlsplit(url)
             if (pid and parsed.hostname=="www.fotmob.com" and parsed.path.startswith("/players/")
                 and native_ids[pid]!={parsed.path.split("/")[2]}):
@@ -323,10 +326,14 @@ def claim_due(db,scope,*,index_only=False):
     return mids,{url:queue[url][2] for url in dict.fromkeys(sequence)}
 
 
-def attempted(db,scope,tasks):
+def attempted(db,scope,tasks,url=None):
     for uid,dep,first in tasks:
         age=(scope.until-instant(first)).total_seconds()/3600
         hours=168 if age>=168 else 72 if age>=72 else 24
+        if url is not None:
+            db.execute("INSERT OR REPLACE INTO wl_path_retry VALUES(?,?,?,?)",
+                (uid,url,dep,(scope.until+timedelta(hours=hours)).isoformat()))
+            continue
         db.execute("""INSERT INTO wl_retry VALUES(?,?,?,1,?) ON CONFLICT(id) DO UPDATE SET
             last_try=excluded.last_try,next_try=excluded.next_try,attempts=wl_retry.attempts+1,
             dependency=excluded.dependency WHERE wl_retry.last_try<>excluded.last_try""",

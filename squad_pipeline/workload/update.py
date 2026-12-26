@@ -181,7 +181,7 @@ def run(scope, db, evidence, clock, *, atomic=False, live=None, attempt=None, st
         inputs(items)
         routes=Routes(db)
         if flow:live.routes=routes
-        if not initial and not observations and not revisiting:
+        if not initial and not observations and not revisiting and not pending_sky and not any('/players/' in meta['url'] for meta,_ in items):
             return
         # A verified directory can arrive after the corresponding team sheet.
         for rec,raw in pending_sky:
@@ -427,6 +427,13 @@ def run(scope, db, evidence, clock, *, atomic=False, live=None, attempt=None, st
     reconcile(db)
     gaps.reconcile(db,scope,previous)
     gaps.claim_due(db,scope,index_only=True)
+    if flow:
+        for row in list(db.execute('select id,field,subject,dependency from wl_need')):
+            uid,field,subject,dep=row
+            reason=('budget' if live.client.calls>=live.client.budget else
+                    'identity_conflict' if field=='identity_review' else
+                    'term_or_corroboration' if field=='management' else 'unproved_'+field)
+            db.execute("update wl_need set reason=? where id=?",(reason,uid))
     matrix=coverage(db,scope)
     after=snapshot(db)
     diff=difference(before,after)

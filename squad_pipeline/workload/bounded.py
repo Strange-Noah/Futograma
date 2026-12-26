@@ -83,3 +83,77 @@ def service(db,run,profiles,pending):
             require(membership.classify(db,p,start)[0]=='resolved','ambiguous service')
             events.append(dict(event=event,club=c,pid=p,start=start,stop=stop))
     return events
+
+
+def development_day(db,scope,club,pid,game,profile,card,story,routes):
+    """Corroborate senior service on a specific day without promoting a youth cohort."""
+    from datetime import date,datetime,timedelta
+    import re
+    from . import instant,key
+    from .sources import norm,article
+    from .resolve import score
+    data,source=profile
+    native=str(data['id'])
+    c,day,mid=club['club_id'],game['local_date'],game['match_id']
+    name=data['name']
+    require(source['url'].split('/')[4]==native and not data.get('isCoach'),'native')
+    observed=min(source['acquired'][:10],card[0]['acquired_at'][:10],story[0]['acquired_at'][:10])
+    require(scope.start<=day<=observed<=scope.end and game['match_state']=='COMPLETED','day')
+    require(membership.classify(db,pid,day)[0]=='insufficient','prior')
+    require(not db.execute("""select 1 from club_management_events where player_id=? and verification_status='VERIFIED'
+        and coalesce(effective_from,observed_on)<=? and (end_exclusive is null or end_exclusive>?)""",(pid,day,day)).fetchone(),'term')
+    require(not db.execute("select 1 from wl_gap where state='OPEN' and id=?",
+        (key('identity_review',[mid,c,pid]),)).fetchone(),'identity_hold')
+    start=scope.start[:4]
+    text=card[1]
+    first,team,kind=text.split(' | ')[:3]
+    require(norm(first)==norm(name) and norm(team)==norm('FC '+club['name']) and kind=='Player Profile','card')
+    born=date.fromisoformat(data['birthDate']['utcTime'][:10])
+    info=re.search(r'Shirt number (\d+) [^|]{1,55}Stats season '+start+'/'+str(int(start)+1)+r'.{0,130}?Nationality [^|]{1,45}?(\d\d\.\d\d\.\d{4})',text)
+    require(info and info[2]==born.strftime('%d.%m.%Y'),'card_dob')
+    shirt=info[1]
+    require(not data.get('transfers'),'movement_review')
+    current=[t for t in data['careerHistory']['careerItems']['senior']['teamEntries']
+        if t['startDate'][:10]<=day<(t.get('endDate') or '9999')[:10]]
+    require(any(t.get('teamId')==c for t in current) and all(t.get('teamGender')=='male' and
+        t.get('hasUncertainData') is False and str(t.get('participantId'))==native and
+        (t['teamId']==c or norm(t['team']) in {norm(club['name']+s) for s in (' II',' U19',' U21',' U23')})
+        for t in current),'service_overlap')
+    report,body,published=story
+    require(scope.start<=published<=observed and norm(name) in norm(body.split('|')[0]) and
+            norm(club['sky_slug']) in norm(body.split('|')[0]),'subject')
+    contract=re.search(r'\b(?:signing a professional contract|signed a contract extension)[^.]{0,110}?until (?:\d+ )?(\w+) (\d{4})',body,re.I)
+    require(contract and int(contract[2])>int(day[:4]) and re.search(r'first[- ]team',body,re.I),'development')
+    first_day=published
+    # A retrospective can identify an earlier exact renewal date.
+    dated=re.search(r'\b(January|February|March|April|May|June|July|August|September|October|November|December)\b'
+                    r'[^0-9]{0,85}signed a contract extension on the (\w+) of the month',body)
+    if dated:
+        words='first second third fourth fifth sixth seventh eighth ninth tenth'.split()
+        if dated[2] in words:
+            first_day=date(int(published[:4]),datetime.strptime(dated[1],'%B').month,words.index(dated[2])+1).isoformat()
+            require(first_day<=published,'publication')
+    require(first_day<=day,'undated_contract')
+    side=int(game['away_id']==c)
+    require(c in (game['home_id'],game['away_id']) and score(game['result']),'side')
+    claims=[]
+    for uid,payload in db.execute("""select b.claim,f.payload from wl_binding b join wl_claim f on f.id=b.claim
+        where b.mid=? and b.domain='CLUB' and b.source='FotMob'
+        and not exists(select 1 from wl_superseded where old=b.claim)""",(mid,)):
+        f=json.loads(payload)
+        if f.get('personal') or not f.get('final') or not routes.admissible(dict(f,claim=uid)):continue
+        if instant(f['kickoff'])!=instant(game['kickoff']) or score(f['score'])!=score(game['result']):continue
+        if str(f['comp'])!=str(game['competition_id']) or str(f['ids'][side])!=str(c):continue
+        actors=[(i,r) for i,rows in enumerate(f['sides']) for r in rows if str(r.get('native'))==native]
+        if not actors:continue
+        require(len(actors)==1 and actors[0][0]==side and str(actors[0][1]['shirt'])==shirt
+            and norm(actors[0][1]['name'])==norm(name),'actor')
+        claims.append(uid)
+    require(claims,'match_link')
+    stop=(date.fromisoformat(day)+timedelta(days=1)).isoformat()
+    proof=[dict(source=card[0],locator=info.span(),birth=born.isoformat(),shirt=shirt),
+           dict(source=report,locator=contract.span(),published=published,confirmed_by=first_day),
+           dict(profile=source,senior=current,native=native,match=mid,sheets=sorted(claims))]
+    managed_roster.add_event(db,c,pid,'CLUB_MANAGED_DEVELOPMENT',day,max(observed,published),proof,
+        'Senior league card, professional development terms and dated senior service',end_exclusive=stop,precision='MATCH_DAY')
+    require(membership.classify(db,pid,day)[0]=='resolved','ambiguous')

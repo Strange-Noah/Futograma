@@ -131,6 +131,9 @@ class Evidence:
     def request(self,url,kind):
         if url in self.seen:
             return
+        if self.client.calls>=self.client.budget:
+            self.health["deferred:"+kind]+=1
+            return
         self.seen.add(url)
         try:
             if self.client.calls>=self.client.budget:
@@ -165,7 +168,7 @@ class Evidence:
                 break
             if url in self.seen or url in self.routes.network:continue
             pair=self.route(url,"due_detail")
-            if url in self.seen:attempted(self.db,self.scope,tasks)
+            if url in self.seen:attempted(self.db,self.scope,tasks,url)
             if pair:
                 self.served[url]=([x[0] for x in tasks],pair[0]["sha256"])
                 yield pair
@@ -237,7 +240,7 @@ class Evidence:
             if url in self.seen:
                 continue
             pair=self.route(url,"due_detail")
-            if url in self.seen:attempted(db,scope,tasks)
+            if url in self.seen:attempted(db,scope,tasks,url)
             take-=1
             if pair:
                 yield pair
