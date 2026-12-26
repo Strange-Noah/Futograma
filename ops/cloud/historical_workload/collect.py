@@ -64,6 +64,8 @@ def personal_targets(views,careers,*,retained=()):
 def directory_label(label):
     """11v11 senior directory spelling only. Team IDs still need independent binding."""
     from ops.cloud.historical_national import team_labels
+    from .identity import team
+    if team(label)==team('USA'):return 'USA'
     group = team_labels(label)
     for name in ('Turkey','Korea Republic','Burkina Faso','Czech Republic','Venezuela'):
         if group == team_labels(name):
@@ -164,7 +166,8 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
                     if name in tasks and any(a<=r[6]['day']<b for x in tasks[name]['targets'] for a,b in x[4]):
                         links[url].add(name)
             if links[url]:
-                personal[url]=list({digest(r[6]):r[6] for r in reqs}.values())
+                combined=personal.get(url,[])+[r[6] for r in reqs]
+                personal[url]=list({digest(c):c for c in combined}.values())
     clubs={url:item for url,item in clubs.items() if by_match.get(item[2])}
     for url,(_,_,key) in clubs.items():
         links[url].update(by_match[key])

@@ -219,7 +219,13 @@ def repair(db,inp,views,ledger):
         for name in ('assignment-facts','history-observations','sheet-records','typed-bindings'):
             prior=resume(db,name)
             if prior:persist(db,name,redirect(prior))
-        observations=[redirect(x) for z in records.values() for x in z['output']['observations']]
+        removed=set(inp.get('withdrawn',()))
+        observations=[redirect(x) for t,z in records.items() if t not in removed
+                      for x in z['output']['observations']]
+        # The ordinary cycle also includes typed history. Keep it on the very
+        # first projection so that a disputed clock cannot reopen as credit.
+        observations.extend(x for x in resume(db,'history-observations') or []
+                            if x.get('sha256') not in removed)
         persist(db,'sheet-index',index(observations,resume(db,'physical-aliases')))
     persist(db,'event-registry',registry)
     return registry

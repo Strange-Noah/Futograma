@@ -131,6 +131,9 @@ def discover(db, inputs, views, careers):
                 if label in labels:
                     for lo,hi in periods:
                         if a<hi and (not b or lo<b):ranges[labels[label]].append([max(a,lo),min(b or hi,hi)])
+            if not meta['accepted']:
+                from .discovery import national_questions
+                national_questions(inputs.get('calendar_index',{}).get('national',{}),ranges,x,u,rank,result)
             days=set()
             for side,spans in ranges.items():
                 spans=windows(spans)
@@ -189,7 +192,7 @@ def calendars(db,inputs,fields,removed):
                 w=unit_window(dict(club_id=int(c),unit=period))
                 if w['start']<=day<w['end_exclusive']:
                     leads[f['url']].append(dict(unit=unit,fixture=f,source=dict(url=req['url'],sha256=token,edition=key[1])))
-    read_directories(db,inputs,fields,removed,leads,decisions)
+    official=read_directories(db,inputs,fields,removed,leads,decisions)
     for m,n,cid,opp,k,comp in db.execute('''SELECT m.match_id,s.provider_match_id,m.home_id,m.away_id,m.kickoff,m.competition_id
             FROM matches m JOIN canonical_fixture_sources s USING(match_id)
             WHERE s.domain='CLUB' AND s.provider='FotMob' '''):
@@ -203,7 +206,9 @@ def calendars(db,inputs,fields,removed):
                 unit=str(row['club_id'])+':'+row['unit']
                 f=dict(home=dict(id=cid),away=dict(id=opp),kickoff=k,competition_key=str(comp),provider_match_id=str(n),url=url)
                 leads[url].append(dict(unit=unit,fixture=f,source=dict(url=url,sha256=digest([m,n]),match=m)))
-    return dict(leads=dict(leads),decisions=decisions,missing=[list(k) for k in jobs if not any(
+    from .discovery import national_index, official_gaps
+    return dict(leads=dict(leads),decisions=decisions,national=national_index(db,inputs,fields,removed),
+                official_gaps=official_gaps(official,leads),missing=[list(k) for k in jobs if not any(
         (d['competition'],d['season'])==k for d in decisions.values())])
 
 
@@ -298,9 +303,10 @@ def directory_fields(raw,label):
 def read_directories(db,inputs,fields,removed,leads,decisions):
     from ..historical_official import official_rows
     from ..historical_catalogue import season_scope
+    official=[]
     for url,r in inputs.get('directory_sources',{}).items():
         t=r['sha256']
-        if t in removed or r['route']!='directory':continue
+        if t in removed or r['route'] not in ('directory','caps') or r.get('parent') in removed:continue
         try:
             links=fields.read('directory',t,directory_fields,r['subject'])['links']
             inputs['directories'].append(dict(team=r['subject'],url=url,sha256=t,match_links=links))
@@ -318,6 +324,9 @@ def read_directories(db,inputs,fields,removed,leads,decisions):
             if kind=='official':
                 rows=official_rows(e,fields.paths[token],int(cid),season)
                 e.update(status='OFFICIAL',count=len(rows),fixtures=rows)
+                for fixture in rows:
+                    if w['start']<=madrid(fixture['time'])<w['end_exclusive']:
+                        official.append((u,dict(url=url,sha256=token,id=fixture.get('id')),fixture))
                 continue
             matches=fields.read('team-calendar',token,team_fields,cid)['matches']
             e.update(status='PARTIAL',count=len(matches))
@@ -329,9 +338,10 @@ def read_directories(db,inputs,fields,removed,leads,decisions):
                     leads[f['url']].append(dict(unit=u,fixture=f,source=dict(url=url,sha256=token,edition=season)))
         except (ValueError,TypeError,KeyError,IndexError,AttributeError) as ex:
             e.update(status='UNAVAILABLE',reason=str(ex)[:70])
+    return official
 
 
-def inspect_side(observations,players):
+def inspect_side(observations,players,*,verified_roster=False):
     """A minute row on either side is not a certificate of roster completeness."""
     starters={p for p,k in observations if k=='starters' and p}
     bench={p for p,k in observations if k=='bench' and p}
@@ -348,6 +358,10 @@ def inspect_side(observations,players):
         elif p in bench and role not in ('SUBSTITUTE_USED','UNUSED_SUBSTITUTE'):holes.append(['use',p])
         elif role in ('STARTER','SUBSTITUTE_USED') and value is None:holes.append(['minutes',p])
         if role in ('STARTER','SUBSTITUTE_USED') and p not in starters|bench:holes.append(['unlisted',p])
+    # A short XI is a reason to inspect coverage, never a decision about a
+    # player's participation. A verified exceptional roster may be shorter.
+    if not holes and not verified_roster and len(starters)!=11:
+        holes.append(['partial',None])
     return holes
 
 

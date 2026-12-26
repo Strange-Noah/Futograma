@@ -2,6 +2,14 @@
 from collections import defaultdict
 
 
+def report_refs(match, material, parsed):
+    """Only bound report observations or typed fixture/panel bodies qualify."""
+    if not match:return []
+    return sorted(set(parsed.get(match,())) |
+        {r['sha256'] for r in material if r.get('sha256') and
+         r.get('source') in ('11v11','Sky','FotMob')})
+
+
 def audit(queue, tasks, observations, *, db=None, output=None, views=None):
     from .historical_workload.facts import evidence_index,bound_person
     if db is not None:
@@ -15,6 +23,11 @@ def audit(queue, tasks, observations, *, db=None, output=None, views=None):
                 links[mid].add(name)
     for row in observations:
         seen[physical_ids.get(row.get('match'),row.get('match'))].append(row)
+    parsed_reports=defaultdict(set)
+    for kind in ('fixtures','panels','clubs'):
+        for row in (output or {}).get(kind,()):
+            if row.get('match') and row.get('sha256'):
+                parsed_reports[physical_ids.get(row['match'],row['match'])].add(row['sha256'])
     results = {}
     for _, _, (kind, key), targets in queue:
         if kind != 'lineup':
@@ -57,8 +70,7 @@ def audit(queue, tasks, observations, *, db=None, output=None, views=None):
             'FROM international_appearances WHERE match_id=? ORDER BY player_id',(actual,))
             if str(x[0]) in ids and (not sides[actual,str(x[0])] or x[1] in sides[actual,str(x[0])])]
         observed={x['player'] for x in unique.values() if x['observed'] and x['status']=='FACT_BOUND'}
-        raw=sorted({r['sha256'] for r in material if r.get('sha256')}|
-                   {r[3] for r in prior.get('routes',()) if r[3]})
+        raw=report_refs(actual,material,parsed_reports)
         observations_bound=sorted({x['player'] for x in unique.values() if x['observed'] and x['status'] not in
                            ('DATE_OR_SIDE_CONFLICT','MISSING_MATCH_PROOF','OPPOSING_SIDE')})
         results[key].update(target_observations=observations_bound,primary=any(x[2]<11 for x in targets),old=prior.get('state'),
@@ -68,7 +80,7 @@ def audit(queue, tasks, observations, *, db=None, output=None, views=None):
             parsed_rows=bool(material),identity=list(unique.values()),verified_targets=sorted(observed),
             facts=facts,loads=sorted(pid for pid in ids if (actual,pid) in loads),
             action='CHECK_ALIAS' if not actual else 'REVIEW_ID' if unique and not observations_bound else
-                   'CHECK_REMAINING_TARGETS' if material else 'REPARSE' if raw else 'DISCOVER_SOURCE')
+                   'CHECK_REMAINING_TARGETS' if material and raw else 'REPARSE' if raw else 'DISCOVER_SOURCE')
     return results
 
 

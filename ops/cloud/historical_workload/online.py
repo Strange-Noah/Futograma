@@ -20,6 +20,8 @@ MATCH=re.compile(r'https://www\.fotmob\.com/match/([1-9]\d*)')
 
 def resource(url):
     from .demand import directory_type
+    if re.fullmatch(r'https://www\.11v11\.com/players/[a-z0-9]+(?:-[a-z0-9]+)*-[1-9]\d*/',url):
+        return 'caps'
     directory=directory_type(url)
     if directory:return directory
     for name,pattern in [('report',MATCH),('profile',PROFILE),('sky',SKY),('eleven',DETAIL)]:
@@ -36,7 +38,7 @@ def key(url):
     kind=resource(url)
     if kind=='cursor':
         return 'cursor:'+urlsplit(url).path.split('/')[-2]+':'+dict(parse_qsl(urlsplit(url).query))['before']
-    if kind=='eleven':return kind+':'+url.rstrip('/').rsplit('-',1)[-1]
+    if kind in ('eleven','caps'):return kind+':'+url.rstrip('/').rsplit('-',1)[-1]
     if kind=='competition':return kind+':'+url.split('/')[4]+':'+url.split('=')[-1]
     if kind=='team':return kind+':'+url.split('/')[4]
     if kind=='directory':return kind+':'+url.split('/')[4]+':'+url.split('/')[-2]
@@ -91,6 +93,7 @@ def choose(items,limit,requests=60,seconds=500):
     while len(selected)<limit and min(requests,seconds)>0:
         best=None
         for item in items:
+            if item.get('explore') and sum(bool(z.get('explore')) for z in selected)>=2:continue
             if item['key'] in picked or item['state'] not in ('OPEN','RETRY','DEPENDENCY','NEW_VERSION'):continue
             host=urlsplit(item['url']).netloc
             calls,delay=item['cost']
@@ -101,7 +104,12 @@ def choose(items,limit,requests=60,seconds=500):
             if value<=0 or value/calls<0.5:continue
             score=value/max(calls/requests,delay/seconds)
             first=sum(item['targets'][p]['primary'] for p in remaining)
-            rank=(-round(score,2),-first,item['key'])
+            # When the previous probe exposed actionable reports, convert them
+            # before spending most of the next batch on another directory wave.
+            discovery={'directory','team','competition','official','caps'}
+            already=sum(r['route'] in discovery for r in selected)
+            defer=item['route'] in discovery and already>=limit//3
+            rank=(defer,-round(score,2),-first,item['key'])
             if best is None or rank<best[0]:best=(rank,item,host,calls,delay,remaining,value)
         if not best:break
         rank,item,host,calls,delay,targets,value=best
@@ -168,7 +176,7 @@ def overlay(folder,inp,state):
             tmp.write_bytes(raw);tmp.replace(path)
         if sha(path)!=t:raise ValueError('RESPONSE_CHANGED')
         dst=bodies if resource(url)=='eleven' else captures
-        if resource(url) in ('team','official','directory','competition'):
+        if resource(url) in ('team','official','directory','competition','caps'):
             links[url]=dict(r)
         if resource(url)=='competition':
             calendars[t]=dict(content_sha256=t,request=dict(url=url,
@@ -273,6 +281,34 @@ def union(db,inp,views):
     return result
 
 
+def exploration_cooldown(ledger):
+    """Cool only repeated low-yield probes for the same target and route.
+    A verified change in its evidence, or downstream credit, reopens the question.
+    """
+    attempts=ledger.get('attempts',{})
+    owners={x['sha256']:x for x in attempts.values() if x.get('sha256')}
+    winners=set()
+    for key in ledger.get('credited',{}):
+        for t in ledger.get('origin',{}).get(key,{}).get('sources',[]):
+            src=owners.get(t,{})
+            winners.update([src.get('url'),src.get('directory')])
+    cold=defaultdict(set)
+    for item in attempts.values():
+        if not item.get('explore') or item.get('status')!='CAPTURED' or item['url'] in winners:continue
+        for k in item.get('marginal',()):
+            version=item.get('target_versions',{}).get(k)
+            if version:cold[item['route'],k,version].add(item['url'])
+    return {k for k,urls in cold.items() if len(urls)>=2}
+
+
+def discovered_yield(stats):
+    # Shrink towards a neutral prior. Track indirect credit outside the minute book.
+    calls=stats.get('calls',0)
+    if not calls:return 1.0
+    earned=stats.get('minutes',0)+stats.get('downstream',0)
+    return max(.25,min(2.,(earned+80)/(10*calls+80)))
+
+
 def route_yield(ledger,owners):
     for stats in ledger.get('yields',{}).values():
         stats.update(minutes=0,downstream=0)
@@ -281,8 +317,11 @@ def route_yield(ledger,owners):
         if not source:continue
         route=source['route']
         if route in ledger.get('yields',{}):ledger['yields'][route]['minutes']+=value[5]
-        if source.get('directory') and 'directory' in ledger.get('yields',{}):
-            ledger['yields']['directory']['downstream']+=value[5]
+        parent=source.get('directory')
+        if parent:
+            group=resource(parent)
+            if group in ledger.get('yields',{}):
+                ledger['yields'][group]['downstream']+=value[5]
 
 
 def account(ledger,before,after,receipt,views=None):
@@ -312,12 +351,12 @@ def account(ledger,before,after,receipt,views=None):
         stat=ledger.setdefault('yields',{}).setdefault(r['route'],dict(calls=0,minutes=0,seconds=0))
         count,sec=ledger['attempts'][r['key']]['cost']
         stat['calls']+=count;stat['seconds']+=sec
-        earned=sum(row[5] for k,row in fresh.items() if k not in restored and origin[k]['sources'][:1]==[r.get('sha256')])
-        stat['minutes']+=earned
+        earned={k for k in fresh if k not in restored and r.get('sha256') in origin[k]['sources']}
         for k in r['marginal']:
             loc=digest([r['route'],k,r['dependency']])
             prior_stat=ledger.setdefault('outcomes',{}).setdefault(loc,dict(dry=0))
-            prior_stat['dry']=0 if k in fresh or earned else prior_stat['dry']+1
+            hit=k in earned or any(r.get('people',{}).get(k)==fresh[z][1] for z in earned)
+            prior_stat['dry']=0 if hit else prior_stat['dry']+1
     # Reconcile yield even when a prior capture pays off in a later offline transaction.
     owners={r['sha256']:r for r in ledger.get('attempts',{}).values() if r.get('status')=='CAPTURED'}
     # A migrated book can predate isolation of the statistics dictionaries.

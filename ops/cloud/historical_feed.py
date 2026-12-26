@@ -64,6 +64,26 @@ def disclosed(folder,item):
     require(page.get('previous')==url and isinstance(page.get('matches'),list),'DISCLOSURE')
 
 
+def check_caps(folder,item):
+    from html.parser import HTMLParser
+    from urllib.parse import urlsplit
+    token=item.get('parent','')
+    require(online.resource(item['url'])=='caps' and item['route']=='caps'
+            and re.fullmatch('[0-9a-f]{64}',token) and item.get('player'),'CAPS_SCOPE')
+    path=safe(folder,folder/(token+'.response'))
+    require(sha(path)==token,'PARENT_CHANGED')
+    class Links(HTMLParser):
+        found=False
+        def handle_starttag(self,tag,attrs):
+            href=dict(attrs).get('href')
+            if tag!='a' or not href:return
+            path=urlsplit(item['url']).path
+            if href.rstrip('/') in (item['url'].rstrip('/'),path.rstrip('/')):self.found=True
+    links=Links()
+    links.feed(path.read_text(encoding='utf-8',errors='replace'))
+    require(links.found,'CAPS_DISCLOSURE')
+
+
 def valid_destination(item):
     url=item['url'];kind=online.resource(url);subject=item.get('subject')
     if kind=='team':return item['route']==kind and url==online.FM+'teams/'+str(subject)+'/fixtures'
@@ -116,6 +136,7 @@ def collect(folder,items,cap,previous):
         host=urlsplit(url).netloc
         if host in blocked:continue
         if kind=='cursor':disclosed(folder,item)
+        if kind=='caps':check_caps(folder,item)
         if kind in ('competition','team','profile','directory','official'):
             require(valid_destination(item),'DESTINATION')
         require(online.key(url)==item['key'] and item['number']==len(previous.get('history',{}).get(item['key'],[]))+1,'ATTEMPT')

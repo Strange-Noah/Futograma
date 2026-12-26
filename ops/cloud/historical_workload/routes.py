@@ -204,20 +204,33 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
     existing.update(online.key(z['url']) for z in inp['directories'] if z.get('match_links') or z.get('sha256'))
     existing.update(online.key(z['url'])for z in inp['calendar_index']['decisions'].values())
     materials={};reverse=defaultdict(set)
+    indexed={(team(x['team']),x['url'].rstrip('/').split('/')[-1]) for x in inp['directories']
+             if x.get('team') and '/tab/matches/' in x['url'] and (x.get('match_links') or x.get('sha256'))}
     def add(url,route,question,k,estimate,chance,primary,dependency,**detail):
         key=online.key(url)
         if not key or k in known:return
         reverse[question].add(key)
-        if key in existing:
+        # A new question alone never authorizes a re-fetch.
+        version=inp.get('source_versions',{}).get(key,key)
+        prior=ledger.get('history',{}).get(key,[])
+        if route=='directory' and (team(detail['subject']),str(detail['year'])) in indexed and version==key:
             held['stock']+=1
             return
-        if route=='sky' and any(x.get('code')==404 and x['url']==url for x in ledger.get('history',{}).get(key,[])):return
+        if key in existing and (not prior or version==key or prior[-1]['version']==version):
+            held['stock']+=1
+            return
+        if route=='sky' and version==key and any(x.get('code')==404 and x['url']==url for x in ledger.get('history',{}).get(key,[])):return
         if route=='profile':detail['native']=url.split('/')[-1]
-        version=detail.pop('version',key)
+        explore=detail.pop('explore',False)
+        person=detail.pop('beneficiary',None)
         item=materials.setdefault(key,dict(key=key,url=url,route=route,version=version,
                          questions=set(),targets={},dependencies=set(),**detail))
+        item['explore']=item.get('explore',True) and explore
+        if detail.get('directory'):item['directory']=detail['directory']
+        if person:item.setdefault('people',{})[k]=person
         item['questions'].add(question)
         item['dependencies'].add(digest(dependency))
+        if explore:item.setdefault('target_proofs',{}).setdefault(k,set()).add(digest(dependency))
         value=dict(minutes=estimate,probability=chance,primary=bool(primary))
         old=item['targets'].get(k)
         if not old or estimate*chance>old['minutes']*old['probability']:item['targets'][k]=value
@@ -225,8 +238,15 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
     for group in spans:
         for r in group:
             u,p=r['unit'],r['player']
-            if u not in active or len(ids[p])!=1 or len(mapped[r['key']])>1:continue
+            if u not in active or len(mapped[r['key']])>1:continue
             name='management:'+p+':'+u+':'+','.join(r['interval'])
+            # Retain the specific assignment gap even if no profile is reachable.
+            r['required']='DATED_REGISTRATION_OR_LOAN'
+            if len(ids[p])!=1:
+                r['reason']='IDENTITY_REQUIRED'
+                continue
+            if online.FM+'players/'+next(iter(ids[p])) in inventory:
+                r['reason']='DATED_CLUB_EVIDENCE_REQUIRED'
             add(online.FM+'players/'+next(iter(ids[p])),'profile',name,r['key'],r['minutes'],.48,
                 p in priority[u],r['dependency'],player=p)
     by_day=defaultdict(list);by_native={}
@@ -244,6 +264,11 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
                 amount=800 if field in ('sheet','starters') else 100 if field=='bench' else 55
                 add(url,'club','lineup:'+mid+':'+cid+':'+field,target,amount,.8 if amount==800 else .35,
                     str(p) in priority[u],r['source'],subject=cid)
+    for gap in inp['calendar_index'].get('official_gaps',[]):
+        u=gap['unit'];cid=u.split(':')[0]
+        if u in active:
+            add(online.FM+'teams/'+cid+'/fixtures','team','calendar:'+u+':official',
+                'scope:'+u+':team',300,.15,False,gap,subject=cid)
     for u,url,cid,edition in demand.directories(db,inp):
         kind=online.resource(url)
         if not kind:continue
@@ -256,18 +281,16 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
     from .engine import resume
     from .physical import nearby
     from ..historical_discovery import clock_relation
-    # A missing sheet can be discovered via the opponent even after the
-    # player's own calendar has closed. Do not revisit covered sides.
-    sheets=set()
-    if db.execute("SELECT 1 FROM sqlite_master WHERE name='historical_workload_state'").fetchone():
-        for t,packet in resume(db,'sheet-records').items():
-            if t in inp.get('withdrawn',[]):continue
-            for row in packet['output']['observations']:
-                if row.get('role')=='STARTER' and row.get('match'):
-                    sheets.add(physical['N'].get(row['match'],row['match']))
-    senior={m:(labels[a],labels[b]) for m,a,b in db.execute(
+    from .coverage import side_index, needs_sheet
+    packets=resume(db,'sheet-records') if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='historical_workload_state'").fetchone() else {}
+    sheets=side_index(packets,physical['N'],set(inp.get('withdrawn',())))
+    team_keys={m:(a,b) for m,a,b in db.execute(
         'SELECT match_id,home_team_key,away_team_key FROM international_matches')
         if a in labels and b in labels}
+    senior={m:(labels[a],labels[b]) for m,(a,b) in team_keys.items()}
+    from .coverage import player_links
+    caps=player_links(sheets,inp.get('_fields'))
     disclosed=defaultdict(list)
     for directory in inp['directories']:
         for link in directory.get('match_links',[]):
@@ -311,7 +334,16 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
             k=online.person_key(context,p,'N',physical['N'].get(match,match))
             if k in known or mapped[k]:continue
             rep=physical['N'].get(match,match)
-            if kind=='lineup' and rep in senior and rep not in sheets and not claim:
+            need=needs_sheet(sheets,rep,team_keys.get(rep,()),p,x,day,kind)
+            if not need:continue
+            if rep in senior:
+                for side in team_keys[rep]:
+                    candidate=caps.get((p,side))
+                    if not candidate:continue
+                    url,token,label=candidate
+                    add(url,'caps',name+':'+p,k,50,.08,primary,[dep,p,side,token],
+                        parent=token,player=p,subject=label,explore=True)
+            if rep in senior and not claim:
                 fixture=context['N',rep]
                 pair=tuple(map(team,senior[rep]))
                 links=[(link,src) for link,src in disclosed[pair]
@@ -326,12 +358,13 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
                 elif len({link['url'] for link,src in links})==1:
                     link,src=links[0]
                     if online.resource(link['url'])=='eleven':
-                        add(link['url'],'eleven',name+':'+p,k,50,.2,primary,[dep,rep,day],directory=src)
+                        add(link['url'],'eleven',name+':'+p,k,50,.2,primary,[dep,rep,day],directory=src,beneficiary=p)
             for url in edges['edges'].get(name,{}):
                 route=online.resource(url)
                 if route not in ('report','sky','eleven'):continue
                 if route=='report' and m.startswith('fotmob:') and url!=native_url(m[7:]):continue
-                add(url,route,name+':'+p,k,65,.6 if kind=='minutes' or claim else .18,primary,[dep,day,match])
+                add(url,route,name+':'+p,k,65,.6 if kind=='minutes' or claim else .18,primary,[dep,day,match],
+                    directory=claim[0]['url'] if claim and claim[0].get('kind')=='calendar' else None,beneficiary=p)
     for directory in inp['directories']:
         for link in directory.get('match_links',[]):
             day=link['day'];url=link['url'];sides=tuple(map(team,link['teams']))
@@ -346,5 +379,7 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
                     if not any(a<=day<b and c=='FIRST_TEAM' for a,b,c,*_ in views[u][p]['periods']):continue
                     k=online.person_key(context,p,'N',m)
                     if k in known or mapped[k]:continue
-                    add(url,'eleven',name+':'+p+':'+m,k,50,.19,primary,[side,m,day,dep],directory=directory['url'])
-    return materials,dict(held),dict(spans=spans,held=low,reverse={k:sorted(v)for k,v in reverse.items()})
+                    add(url,'eleven',name+':'+p+':'+m,k,50,.19,primary,[side,m,day,dep],directory=directory['url'],beneficiary=p)
+    from .discovery import peer_offers
+    peer_offers(db,calendar,views,senior,context,add)
+    return materials,dict(held),dict(spans=spans,held=low,official=inp['calendar_index'].get('official_gaps',[]),reverse={k:sorted(v)for k,v in reverse.items()})

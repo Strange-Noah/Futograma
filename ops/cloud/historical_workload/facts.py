@@ -886,6 +886,12 @@ def match_context(panel,claims,*,bound=False):
     require('2024-07-01'<=day<'2026-07-01' and (claims or bound),'WINDOW')
     for c in claims:
         require(panel['native']==c['native'] and c['ids']==ids,'ORDERED_TEAMS')
+        if c.get('kind')=='calendar':
+            require(all(g.get(s+'TeamIsNationalTeam') is True for s in ('home','away'))
+                    and tiers[0]=='SENIOR' and g.get('gender')=='male','NATIONAL_SCOPE')
+            if c.get('score'):
+                require(re.sub(r'\s+','',c['score']).replace(':','-')==
+                        '-'.join(str(t['score']) for t in h['teams']),'CALENDAR_SCORE')
         from .identity import national_label
         require(all(national_label(x,t)==national_label(y,t) for x,y,t in zip(teams,c['teams'],tiers)),'TEAM_LABEL_CONFLICT')
         require(clock_relation(kick,c['kickoff'])=='COMPATIBLE','MOVED')
@@ -1035,7 +1041,7 @@ def personal_sheet(db,panel,source,record,observations,registry=None,permit=None
         if permit is not None and str(pid) not in permit:
             entry['outcome']='OUTSIDE_SCOPE'
             continue
-        personal = [c for c in claims if c['provider_player']==native]
+        personal = [c for c in claims if c.get('provider_player')==native]
         if any(c['represented']!=str(row['club']) or c['pid']!=str(pid) for c in personal):
             entry['outcome'] = 'IDENTITY_CONFLICT'
             continue
