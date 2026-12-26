@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-26T21:58:52+08:00",
+  "updated_at": "2026-12-26T22:23:58+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261226-002",
   "next_task": null,
@@ -283,14 +283,14 @@
       "version": 1,
       "instruction": "instructions/HIST-20261226-002.md",
       "instruction_commit": "f262bcbfa37311ea690c2d50620a5f486f89355d",
-      "status": "COMPLETED",
+      "status": "ACCEPTED",
       "supersedes": "HIST-20261226-001",
       "latest_receipt": "receipts/HIST-20261226-002-v1-002.md",
       "decision": "decisions/20261226-production-logic.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "暂停，等待历史决策 Chat 独立验收，未授权后续生产。"
+      "next_action": "本轮离线交付已验收，见 decisions/20261226-production-logic-review.md。保留第 143 代。无联网、晋升或后续执行授权。"
     }
   },
   "latest_receipt": "receipts/HIST-20261226-002-v1-002.md"
