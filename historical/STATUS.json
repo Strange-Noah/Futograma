@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T05:12:08+08:00",
+  "updated_at": "2026-12-27T05:15:03+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261227-005",
   "next_task": "HIST-20261227-005",
@@ -361,15 +361,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261227-005.md",
       "instruction_commit": "18565b000c7d13281c18acd68f2f74a2d7f460c1",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "HIST-20261227-004",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/HIST-20261227-005-v1-001.md",
       "decision": "decisions/20261227-cross-task-continuity.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "由 004 执行者接续第 27 步，修复跨任务兼容并验证连续交接。验版登记、普通入口离线计划提交与重开通过后，直接按三任务共享的两批总预算实采，交付后待验。"
+      "next_action": "完成跨任务修复、验版及连续恢复与离线计划核验后，按普通入口小批实采。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261227-004-v1-002.md"
+  "latest_receipt": "receipts/HIST-20261227-005-v1-001.md"
 }
