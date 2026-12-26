@@ -48,3 +48,41 @@ class RecoveryTest(unittest.TestCase):
     def test_no_future(self):
         self.assertEqual(d.admit_next({'completed':{}},'future',datetime.now(timezone.utc)),'DENIED')
         self.assertNotIn("glob('*/publishing.json')",(ROOT/'ops/cloud/mac_schedule.py').read_text())
+
+
+class WindowHandoff(unittest.TestCase):
+    def test_extra_does_not_advance_daily_watermark(self):
+        clubs = [3, 4]
+        day = d.planned_window(d.FIRST, clubs)
+        row = dict(owner=dict(window=day,run='mac-'+d.TERM['task'].split('-')[1]+'-1-'+'a'*32))
+        state = dict(completed={day:row,d.supplement_key(clubs):dict(owner={})})
+        self.assertIsNone(d.last_daily(state,clubs,d.FIRST-d.timedelta(seconds=1)))
+        self.assertEqual(d.last_daily(state,clubs,d.FIRST+d.timedelta(hours=2)),row)
+        row['owner']['window']='unrelated'
+        with self.assertRaisesRegex(ValueError,'unknown predecessor'):
+            d.last_daily(state,clubs,d.FIRST)
+
+    def test_missing_child_proof_precedes_claim(self):
+        state=dict(completed={},owner=None)
+        parent=dict(current=dict(version='b',database=dict(sha256='x'),code_commit=d.A))
+        with patch.object(d,'sha',return_value='x'),patch.object(d.Ledger,'claim') as claim:
+            with self.assertRaisesRegex(ValueError,'missing intervening'):
+                d.continuation(None,parent,state,None,dict(version='a'),[1])
+            claim.assert_not_called()
+
+    def test_acquire_refuses_before_claim(self):
+        head='a'*40
+        now=d.FIRST
+        state=dict(completed={},owner=None)
+        with patch.object(d,'now',return_value=now),patch.object(d,'PREFIX','mac-123-',create=True), \
+                patch.object(d,'cache_parent',return_value='local'),patch.object(d,'BASE',head,create=True), \
+                patch.object(d,'continuation',side_effect=ValueError('proof rejected')),patch.object(d.Ledger,'claim') as claim:
+            with self.assertRaisesRegex(ValueError,'proof rejected'):
+                d.acquire(None,None,head,{},state,[1],d.planned_window(now,[1]),None)
+            claim.assert_not_called()
+
+    def test_changed_parent_invalidates_supplement(self):
+        p=dict(current=dict(code_commit=d.PREVIOUS,database=dict(sha256=d.PARENT)))
+        self.assertTrue(d.eligible_supplement(p))
+        p['current']['database']['sha256']='0'*64
+        self.assertFalse(d.eligible_supplement(p))

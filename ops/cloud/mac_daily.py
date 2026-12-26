@@ -974,21 +974,126 @@ def archive_for(s,owner):
 def binding(p):
     return {k:p[k] for k in ('origin','controller','parent','version','app','tree','window','plan','run','attempt')}
 
-def continuation(s,ptr,state,src,prior):
-    if prior is None:return original_seed(s,ptr,state,src)
-    owner=prior['owner']
-    check(prior['version']==ptr['current']['version'],'prior version')
-    if prior['proof']==sha(src):return src
-    f=W/'state'/owner['window']
-    check(archive_for(s,owner),'missing progress archive')
-    v=read(f/'verified.json')
-    check(proof(v,read(f/'evidence.json'))==prior['proof'] and not v['business_changed'],'prior proof')
-    out=restore_delta(src,f/'readback.zip',W/'cache'/v['candidate'])
-    check(sha(out)==v['candidate'] and fingerprint(out)['business']==fingerprint(src)['business'],'progress drift')
-    (f/'readback.zip').unlink(missing_ok=True)
-    return out
+def last_daily(state,clubs,at):
+    # Only settled clock windows, never the nearest arbitrary ledger row.
+    latest=None
+    tick=FIRST
+    while tick<=at and tick<END:
+        win=planned_window(tick,clubs)
+        done=state['completed'].get(win)
+        if done:
+            owner=done['owner']
+            check(owner['window']==win and owner['run'].startswith('mac-'+TERM['task'].split('-')[1]+'-'),'unknown predecessor')
+            latest=done
+        tick+=timedelta(days=1)
+    return latest
 
-def make_plan(s,head,ptr,clubs,win,run):
+def settled(s,done,clubs,extra=False):
+    """Read an immutable settlement and its recovery artifact, without changing the active tag."""
+    owner=done['owner']
+    task=EXTRA if extra else TERM['task']
+    name=owner['run']
+    prefix='supplement-006-' if extra else 'mac-'+task.split('-')[1]+'-'
+    check(re.fullmatch(re.escape(prefix)+r'\d+-[a-f0-9]{32}',name) and owner['origin']=='mac-formal','run identity')
+    pair=[owner['app'],owner['tree']]
+    old=[PREVIOUS,'4107241793b92ed616e3fc56e735834f794fd5dd']
+    check(pair==[A,T] or (not extra and pair==old),'untrusted application')
+    ref=s.branch(REPORTS)
+    row=json.loads(s.file(ROOTPATH+'settlements/'+name+'.json',ref))
+    check(row['run_id']==name and row['state']=='SETTLED' and row['window']==owner['window']
+          and row['version']==done['version'] and row['proof']==done['proof'],'bad settlement')
+    anchor=row['control_head']
+    ledger=json.loads(s.file('workload/windows.json',anchor))
+    check(not ledger['owner'] and ledger['completed'][owner['window']]==done and
+          ledger['generation']==row['claim'][1],'settlement history')
+    check(s.get('git/commits/'+anchor)['parents'][0]['sha']==row['claim'][0] and
+          s.get('git/commits/'+row['claim'][0])['parents'][0]['sha']==owner['controller'],'settlement ancestry')
+    after=json.loads(s.file('current.json',anchor))
+    rel=s.get('releases/tags/cur-recovery-'+task[4:])
+    asset,=[a for a in rel['assets'] if a['name']==name+'.zip']
+    ev={k:asset[k] for k in ['id','name','size','digest']}
+    check(ev==row['evidence'] and re.fullmatch('sha256:[0-9a-f]{64}',ev['digest']),'artifact receipt')
+    archive=W/'cache'/(ev['digest'][7:]+'.progress.zip')
+    download(s,ev,archive)
+    with zipfile.ZipFile(archive) as z:
+        plan,claim,parent,report,seed,boundary=[json.loads(z.read(k+'.json')) for k in
+            ('plan','claim','parent','verified','seed','boundary')]
+    expected='60960c4d46b97e9e07fb68e6a871e540af11a708' if extra else TERM['authority']
+    check(plan['task']==task and plan['instruction']==expected and plan['clubs']==clubs and
+          plan['plan']==key({k:v for k,v in plan.items() if k!='plan'}) and binding(plan)==owner and
+          claim==row['claim'] and claim[2]==owner,'prior binding')
+    control=['893bb3b7863c3b15cbe105edd226965ecf65bf4b','9e0d6ca6ed8907e9e1ae2be991fb0ad3366c3a96'] if pair==old else code(C)
+    check(plan['control_code']==control,'prior control')
+    check(json.loads(s.file('current.json',owner['controller']))==parent and
+          parent['current']['database']['sha256']==owner['parent']==boundary['parent'] and
+          parent['current']['version']==owner['version'] and report['candidate']==boundary['after'] and
+          report['business_changed']==row['promoted'] and proof(report,ev)==done['proof'],'prior proof')
+    if extra:
+        check(owner['window']==supplement_key(clubs) and plan['intake']==INPUT and plan['reviewed']==REVIEWED and
+              eligible_supplement(parent) and row['promoted'],'unverified supplement')
+    else:
+        check(planned_window(datetime.fromisoformat(plan['cutoff']),clubs)==owner['window'],'predecessor clock')
+    cur=after['current']
+    check(cur['version']==done['version'],'settled version')
+    if row['promoted']:
+        check(after['generation']==parent['generation']+1 and after['previous']==parent['current'] and
+              cur['parent_head']==claim[0] and cur['code_commit']==owner['app'] and
+              cur['database']['sha256']==done['proof'],'broken parent chain')
+    else:check(parent==after,'unchanged parent')
+    return SimpleNamespace(parent=parent,after=after,report=report,seed=seed,plan=plan,claim=claim,archive=archive,
+                           link=dict(window=owner['window'],proof=done['proof'],settlement=anchor,plan=owner['plan'],archive=ev['digest']))
+
+def continuation(s,ptr,state,src,prior,clubs):
+    # Resolve the cursor before claiming. A saved no-change database is distinct from the published snapshot.
+    now_db=ptr['current']
+    check(sha(src)==now_db['database']['sha256'],'parent bytes')
+    link=dict(parent=sha(src),version=now_db['version'])
+    special=state['completed'].get(supplement_key(clubs))
+    crossed=prior is not None and prior['version']!=now_db['version']
+    if crossed or (not prior and now_db['code_commit']==A and now_db['code_commit']!=PREVIOUS):
+        check(special is not None,'missing intervening settlement')
+        bridge=settled(s,special,clubs,True)
+        check(bridge.after==ptr and now_db['database']['sha256']==special['proof'],'wrong child')
+        link['bridge']=bridge.link
+        base=bridge.parent
+        root=cache_parent(s,base)
+    else:
+        bridge=None
+        base=ptr
+        root=src
+    if prior is None:
+        seed=original_seed(s,base,state,root)
+    else:
+        check(prior['version']==base['current']['version'],'prior version')
+        step=settled(s,prior,clubs)
+        check(step.after==base,'previous pointer')
+        link['daily']=step.link
+        if step.report['business_changed']:
+            check(prior['proof']==sha(root),'daily child')
+            seed=root
+        else:
+            seed=restore_delta(root,step.archive,W/'cache'/step.report['candidate'])
+            check(sha(seed)==step.report['candidate'] and fingerprint(seed)['business']==fingerprint(root)['business'],'progress drift')
+        with closing(readonly(seed)) as db:
+            chain=old_chain(db)
+            check(chain and json.loads(chain[-1][-1])['binding']['plan']==step.plan['plan'],'prior execution')
+    fp=fingerprint(seed)
+    inherited=dict(parent=sha(root),version=base['current']['version'],seed=sha(seed),recovery=fp['recovery'])
+    if prior:inherited['daily']=step.link
+    if bridge:
+        check(bridge.plan.get('continuation')==inherited and bridge.seed==dict(sha256=sha(seed),**fp),'unproven inheritance')
+        check(not prior or step.claim[1]<bridge.claim[1],'settlement order')
+        with closing(readonly(seed)) as db,zipfile.ZipFile(bridge.archive) as z:
+            check(json.loads(z.read('parent-chain.json'))==old_chain(db),'previous batch')
+        with closing(readonly(src)) as db:
+            chain=old_chain(db)
+            check(chain and json.loads(chain[-1][-1])['binding']['plan']==bridge.plan['plan'],'child execution')
+        seed=src
+        fp=fingerprint(seed)
+    link.update(seed=sha(seed),recovery=fp['recovery'])
+    return seed,link
+
+def make_plan(s,head,ptr,clubs,win,run,link):
     at=datetime.fromtimestamp(int(run.split('-')[2])/1000000,timezone.utc)
     data=s.get('commits?path=current.json&sha='+head+'&per_page=1')[0]['sha']
     day=roster_day(at);local=at.astimezone(TZ)
@@ -999,6 +1104,7 @@ def make_plan(s,head,ptr,clubs,win,run):
         check(win==supplement_key(clubs) and win!=planned_window(at,clubs),'supplement key')
         p.update(intake=INPUT,reviewed=REVIEWED)
     else:check(planned_window(at,clubs)==win,'claim clock')
+    p['continuation']=link
     p['plan']=key(p)
     return p
 
@@ -1011,7 +1117,11 @@ def acquire(s,authority,head,ptr,state,clubs,win,prior):
         check(s.get('git/commits/'+head)['parents'][0]['sha']==BASE,'claim parent')
     else:BASE=head
     run=owner['run'] if owner else PREFIX+str(int(now().timestamp()*1000000))+'-'+uuid.uuid4().hex
-    p=make_plan(s,BASE,ptr,clubs,win,run)
+    at=datetime.fromtimestamp(int(run.split('-')[2])/1000000,timezone.utc)
+    check(prior==last_daily(state,clubs,at),'predecessor drift')
+    src=cache_parent(s,ptr)
+    seed,link=continuation(s,ptr,state,src,prior,clubs)
+    p=make_plan(s,BASE,ptr,clubs,win,run,link)
     b=binding(p)
     def approve(x):return x==b and writer_time() and code(C)==p['control_code'] and eligible_parent(ptr)
     ledger=Ledger(authority,approve)
@@ -1021,12 +1131,17 @@ def acquire(s,authority,head,ptr,state,clubs,win,prior):
     else:
         check((supplement_key(clubs) if ID==EXTRA else planned_window(now(),clubs))==win,'window changed')
         authorize(s)
+        check(authority.read()==(head,ptr,state) and eligible_parent(ptr) and writer_time()
+              and code(E)==[A,T] and code(C)==p['control_code'] and sha(seed)==link['seed'],'preclaim drift')
+        check((supplement_key(clubs) if ID==EXTRA else planned_window(now(),clubs))==win,'changed clock')
+        if ID==EXTRA:
+            check(planned_window(now(),clubs)==planned_window(at,clubs) and
+                  last_daily(state,clubs,now())==prior,'new daily predecessor')
         token=ledger.claim(head,ptr,b)
     def held():
         h,par,st=authority.read()
         check((h,st['generation'],st['owner'])==token and par==ptr and approve(b),'lost fence')
     held()
-    src=cache_parent(s,ptr)
     saved=archive_for(s,b)
     target=UP/'candidate.sqlite'
     if not saved:
@@ -1035,8 +1150,8 @@ def acquire(s,authority,head,ptr,state,clubs,win,prior):
             if path.exists():check(read(path)==v,'stale checkpoint')
             else:write(path,v)
         if not (F/'delivery-parent.json').exists():write(F/'delivery-parent.json',s.branch('site'))
-        seed=continuation(s,ptr,state,src,prior)
-        write(F/'seed.json',dict(sha256=sha(seed),business=fingerprint(seed)['business']))
+        check(sha(seed)==link['seed'] and sha(src)==link['parent'],'changed seed')
+        write(F/'seed.json',dict(sha256=sha(seed),**fingerprint(seed)))
         write(F/'executor.json',dict(initial=code(C),current=code(C),time=now().isoformat()))
         ctx=RunContext('mac-formal',ledger,A,T,BASE,p['pointer_commit'],p['version'],p['parent'],p['plan'],win,run,1,F,now,Client,Cache(F,[]))
         if not (F/'verified.json').exists():
@@ -1146,9 +1261,7 @@ def run(s):
         done=state.get('completed',{}).get(w)
         if not done:continue
         run=done['owner']['run']
-        if not run.startswith(PREFIX):
-            prior=None
-            continue
+        check(run.startswith(PREFIX),'unknown predecessor')
         prior=done
         k=ROOTPATH+'runs/'+run+'.json'
         if k not in known:
@@ -1193,7 +1306,11 @@ def writer_time():
 def eligible_parent(ptr):
     cur=ptr['current']
     if ID!=EXTRA:return cur['code_commit']==A
-    return ptr['generation']==39 and cur['code_commit']==PREVIOUS and cur['database']['sha256']==PARENT
+    return eligible_supplement(ptr)
+
+def eligible_supplement(ptr):
+    cur=ptr['current']
+    return cur['code_commit']==PREVIOUS and cur['database']['sha256']==PARENT
 
 def supplement_key(clubs):
     return key(EXTRA,clubs,PARENT,INPUT)
@@ -1264,7 +1381,8 @@ def run_supplement(s):
             rows=json.loads(z.read('records.json'))
             check(max(datetime.fromisoformat(r['response_timestamp']) for r in rows)<=now(),'future evidence')
         check(json.loads(s.file('data/manifest.json',guards[6]))['version']['sqlite_sha256']==PARENT,'transport drift')
-        head,ptr,state=acquire(s,authority,head,ptr,state,clubs,win,None)
+        prior=last_daily(state,clubs,now())
+        head,ptr,state=acquire(s,authority,head,ptr,state,clubs,win,prior)
         done=state['completed'][win]
         check(not state['owner'] and done['owner']['parent']==PARENT,'settlement')
     return finish_window(s,head,ptr,done)
