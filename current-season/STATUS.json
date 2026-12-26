@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-27T05:07:30+08:00",
+  "updated_at": "2026-12-27T05:20:06+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -312,7 +312,7 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "原生产工程 Agent 立即接续 tasks.CUR-20261227-002。先修复六队普通路径能力限制并通过反例，再按 P0、P1、P2 连续执行隔离补缺和独立验算。禁止更新，不得干扰原日更。CUR-20261226-003 仅续验既有公网。保留本任务原安装、调度绑定与期限。12 月 27 日 08:17 后核验真实首窗采集、结算、回执、站点传输及独立公网，12 月 30 日零点后核销退出。"
+      "next_action": "原生产工程 Agent 立即接续 tasks.CUR-20261227-003，按精确批准受控上线，保留本任务日更绑定及原日历。若保护期前无法完成则保留旧组合。等待 12 月 27 日 08:17 自然日更，按本任务单独核验真实首窗采集、结算、回执与站点传输，CUR-20261226-003 续验公网。12 月 30 日零点后核销退出。"
     },
     "CUR-20261226-003": {
       "version": 1,
@@ -391,7 +391,7 @@
       "version": 1,
       "instruction": "instructions/CUR-20261227-002.md",
       "instruction_commit": "436a1071fc62293143c0138f191d443d2a62948e",
-      "status": "BLOCKED",
+      "status": "SUPERSEDED",
       "supersedes": "CUR-20261227-001",
       "latest_receipt": "receipts/CUR-20261227-002-v1-004.md",
       "decision": "decisions/20261227-six-club-coverage.md",
@@ -399,7 +399,22 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "仅待所有者明确授权本轮私仓完整验收材料归档。获准后续做增量归档、远端恢复复验和交付回执，不重复取件、不更新上线。保留现有自然日更、独立公网及监测入口。"
+      "next_action": "保留隔离交付、阻塞回执及本机唯一材料。上线按 CUR-20261227-003 限定范围接续，未获额外审计整包归档授权，不重开本任务。",
+      "superseded_by": "CUR-20261227-003"
+    },
+    "CUR-20261227-003": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261227-003.md",
+      "instruction_commit": "12aaf405ce7d210745e1206b71d3d45c3dbe51f6",
+      "status": "READY",
+      "supersedes": "CUR-20261227-002",
+      "latest_receipt": null,
+      "decision": "decisions/20261227-approved-cutover.md",
+      "authority": [
+        "CURRENT",
+        "INSTALL-2"
+      ],
+      "next_action": "领取后核受测输入、恢复能力和精确版本。仅按批准快进及必要 CI、双固定、专项接入和切换，守住日更保护期。禁止手动代跑，等待原 08:17 自然更新。"
     }
   },
   "latest_receipt": "receipts/CUR-20261227-002-v1-004.md",
