@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-26T20:25:07+08:00",
+  "updated_at": "2026-12-26T21:25:34+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -312,7 +312,7 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "原生产工程 Agent 立即接续 tasks.CUR-20261226-004 人工增量，核对总体要求及该编号的指令、批准与回执。tasks.CUR-20261226-003 仅按原编号续验独立自然公网，避免重复生产。保留本任务调度绑定。已注册，勿重装。北京时间 12 月 27 日零点后核实两个旧标签卸载和新标签存续。08:17 后按实际首窗核验采集、结算、回执、网站传输与独立公网，12 月 30 日零点后核销退出。"
+      "next_action": "原生产工程 Agent 立即接续 tasks.CUR-20261226-005 普通路径开发与隔离验证，先核对总体要求及该编号的指令、决策伪代码和回执。tasks.CUR-20261226-004 保持待决，不重做或上传待批批次。tasks.CUR-20261226-003 仅按原编号续验独立自然公网，避免重复生产。保留本任务调度绑定。已注册，勿重装。北京时间 12 月 27 日零点后核实两个旧标签卸载和新标签存续。08:17 后按实际首窗核验采集、结算、回执、网站传输与独立公网，12 月 30 日零点后核销退出。"
     },
     "CUR-20261226-003": {
       "version": 1,
@@ -341,6 +341,20 @@
         "INSTALL-2"
       ],
       "next_action": "待私仓 Release 明确授权及普通候选独立审批。先核父版、结算键、site 与写锁，已办不重跑；有前移先重算。保留 002 计划与 003 独立公网续验。"
+    },
+    "CUR-20261226-005": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261226-005.md",
+      "instruction_commit": "e2b03cb3d0465b9f50431fe36a63abce404e8cc2",
+      "status": "READY",
+      "supersedes": null,
+      "latest_receipt": null,
+      "decision": "decisions/20261226-ordinary-evidence-loop.md",
+      "authority": [
+        "CURRENT",
+        "INSTALL-2"
+      ],
+      "next_action": "从 002 入口按 005 领取。依照决策伪代码实现普通日更的取证、重判与审计反馈，沿真实普通入口隔离验证，独立验算并固定交付版本。004 待批事项与本次开发分开。"
     }
   },
   "latest_receipt": "receipts/CUR-20261226-004-v1-003.md",
