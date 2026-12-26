@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-26T21:25:34+08:00",
+  "updated_at": "2026-12-26T21:30:37+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -346,18 +346,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261226-005.md",
       "instruction_commit": "e2b03cb3d0465b9f50431fe36a63abce404e8cc2",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": null,
-      "latest_receipt": null,
+      "latest_receipt": "receipts/CUR-20261226-005-v1-001.md",
       "decision": "decisions/20261226-ordinary-evidence-loop.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "从 002 入口按 005 领取。依照决策伪代码实现普通日更的取证、重判与审计反馈，沿真实普通入口隔离验证，独立验算并固定交付版本。004 待批事项与本次开发分开。"
+      "next_action": "沿真实普通路径实现增量取证、按球队重算与反馈，固定版本后隔离验算。保留 002、003、004 各自状态。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261226-004-v1-003.md",
+  "latest_receipt": "receipts/CUR-20261226-005-v1-001.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
