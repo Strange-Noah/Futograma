@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-27T04:38:45+08:00",
+  "updated_at": "2026-12-27T05:07:30+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -391,18 +391,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261227-002.md",
       "instruction_commit": "436a1071fc62293143c0138f191d443d2a62948e",
-      "status": "CHECKPOINT",
+      "status": "BLOCKED",
       "supersedes": "CUR-20261227-001",
-      "latest_receipt": "receipts/CUR-20261227-002-v1-003.md",
+      "latest_receipt": "receipts/CUR-20261227-002-v1-004.md",
       "decision": "decisions/20261227-six-club-coverage.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "继续完成剩余 P1、P2、同输入验证、控制器双序模拟及可恢复交接。禁止更新上线，保留原自然日更、独立公网和监测入口。"
+      "next_action": "仅待所有者明确授权本轮私仓完整验收材料归档。获准后续做增量归档、远端恢复复验和交付回执，不重复取件、不更新上线。保留现有自然日更、独立公网及监测入口。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261227-002-v1-003.md",
+  "latest_receipt": "receipts/CUR-20261227-002-v1-004.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
