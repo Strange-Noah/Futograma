@@ -11,7 +11,7 @@ TZ=ZoneInfo('Asia/Shanghai')
 def call(*args,**kw):return sp.run(args,**kw)
 def verify():
     if sys.version_info[:2]!=(3,14) or C.resolve()!=C or W.stat().st_mode&0o077 or W.stat().st_uid!=os.getuid():raise ValueError('runtime')
-    for root,pair in [(C,json.loads((W/'state/pin-release.json').read_bytes())),(W/'app',['2c4a30c1c5d26ac7c1ae3d15af2fffc6ed829c0d','4107241793b92ed616e3fc56e735834f794fd5dd'])]:
+    for root,pair in [(C,json.loads((W/'state/pin-fix26.json').read_bytes())),(W/'app',['2c4a30c1c5d26ac7c1ae3d15af2fffc6ed829c0d','4107241793b92ed616e3fc56e735834f794fd5dd'])]:
         def g(*args):return sp.check_output(['git','-C',root,*args],text=True).strip()
         if g('status','--porcelain') or g('rev-parse','HEAD','HEAD^{tree}').splitlines()!=pair:raise ValueError('checkout')
 def make(name,cmd,calendar):
@@ -60,12 +60,12 @@ def scheduled():
             r=call(sys.executable,'-IBu',str(C/'ops/cloud/mac_daily.py'),'run-due',stdout=f,stderr=f)
             print('exit',r.returncode,file=f,flush=True)
             if r.returncode==0:break
-            if any((W/'state').glob('*/publishing.json')) and any(not p.with_name('receipt.json').exists() for p in (W/'state').glob('*/publishing.json')):break
+            if r.returncode!=75:break
         if r.returncode:raise SystemExit(r.returncode)
     if clock.day==26 and (clock.hour,clock.minute)>=(8,17):remove('')
 if __name__=='__main__':
     os.umask(0o077)
-    if sys.argv[1]=='install':install()
+    if sys.argv[1]=='install':raise PermissionError('No new schedule under replay authority')
     elif sys.argv[1]=='scheduled':scheduled()
     elif sys.argv[1]=='expire' and dt.datetime.now(TZ).date()>=dt.date(2026,12,27):
         remove('');remove('.expiry')
