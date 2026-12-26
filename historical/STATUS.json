@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T04:31:12+08:00",
+  "updated_at": "2026-12-27T04:33:44+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261227-003",
-  "next_task": "HIST-20261227-003",
+  "next_task": null,
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -335,14 +335,14 @@
       "version": 1,
       "instruction": "instructions/HIST-20261227-003.md",
       "instruction_commit": "d7ca9817fa6e3eee9e6ad6300a875cd35e6070b8",
-      "status": "RUNNING",
+      "status": "SUPERSEDED",
       "supersedes": "HIST-20261227-002",
       "latest_receipt": "receipts/HIST-20261227-003-v1-001.md",
       "decision": "decisions/20261227-discovery-pilot.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "完成同版测试和隔离恢复，只有通过完整父链及离线重建核验后才执行联网验证。"
+      "next_action": "所有者已令原 Agent 停止。见 decisions/20261227-continuation-chain.md。只做安全停机、保存检查点、释放自有锁及脱敏交接，保持本终态，禁止领取 HIST-20261227-004。"
     }
   },
   "latest_receipt": "receipts/HIST-20261227-003-v1-001.md"
