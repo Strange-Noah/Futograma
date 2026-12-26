@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-27T03:52:16+08:00",
+  "updated_at": "2026-12-27T04:08:59+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -391,18 +391,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261227-002.md",
       "instruction_commit": "436a1071fc62293143c0138f191d443d2a62948e",
-      "status": "RUNNING",
+      "status": "CHECKPOINT",
       "supersedes": "CUR-20261227-001",
-      "latest_receipt": "receipts/CUR-20261227-002-v1-001.md",
+      "latest_receipt": "receipts/CUR-20261227-002-v1-002.md",
       "decision": "decisions/20261227-six-club-coverage.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "先核实普通入口并修复，反例通过再依次执行 P0、P1、P2。仅隔离候选，原日更、独立公网及监测分工不变，禁止更新。"
+      "next_action": "继续 P0 定向取证，随后 P1、P2。发现同一原件的旧解析可能覆盖新角色，按总体要求第 2、4 条修复并做顺序对照。禁止更新。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261227-002-v1-001.md",
+  "latest_receipt": "receipts/CUR-20261227-002-v1-002.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
