@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-26T11:37:46+08:00",
+  "updated_at": "2026-12-26T11:46:06+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-001",
   "next_task": "CUR-20261226-001",
@@ -289,18 +289,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261226-001.md",
       "instruction_commit": "40018503762838263193e3c01d7dc9cd1f76e805",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "CUR-20261223-002",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/CUR-20261226-001-v1-001.md",
       "decision": "decisions/20261226-delivery-replay.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "先修同源传输、独立结算回执和可恢复重试及清理。24 日补回执，25、26 日逐日人工重放、实际补录与最新网站交付，验明普通生产能否继续。"
+      "next_action": "修复同源交付、独立结算凭据与按窗恢复，原时点隔离重放后补录并核验。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261223-002-v1-003.md",
+  "latest_receipt": "receipts/CUR-20261226-001-v1-001.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
