@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from ..live_parse import Tree, canon, uk_datetime, sky_competition
 from ..six_player_extract import take, text, players, clock
-from ..competition_identity import COMP
+from ..competition_identity import COMP, italian_supercup
 from ..international_discovery import payload, level
 from ..multi_source_dataset import norm
 
@@ -209,7 +209,10 @@ def fot(raw, url):
     national = [g.get(k+"TeamIsNationalTeam") for k in ("home","away")]
     return dict(provider="FotMob",native=native,ids=ids,names=[t["name"] for t in teams],
                 revision=g.get("revisionId"),replaces_revision=g.get("correctsRevisionId"),
-                comp=competition(g.get("parentLeagueId") or g.get("leagueId"),g.get("leagueName")), label=g.get("leagueName"),
+                comp=(222 if italian_supercup(g.get("leagueId"),g.get("leagueName"),country=g.get("countryCode"),
+                      parent=g.get("parentLeagueId")) and national==[False,False] else
+                      competition(g.get("parentLeagueId") or g.get("leagueId"),g.get("leagueName"))),
+                country=g.get("countryCode"),label=g.get("leagueName"),
                 score=status.get("scoreStr"),final=bool(g.get("finished") and status.get("finished")),
                 duration={"FT":90,"AET":120}.get(code),kickoff=g["matchTimeUTCDate"],
                 national=national==[True,True],sides=sides)
@@ -245,12 +248,15 @@ def personal(d, m):
     score = [m.get("homeScore"),m.get("awayScore")]
     if not all(type(s) is int and s>=0 for s in score):
         return
-    return dict(provider="FotMob",native=str(m["id"]),ids=ids,names=names,comp=competition(m["leagueId"],m.get("leagueName")),
+    return dict(provider="FotMob",native=str(m["id"]),ids=ids,names=names,comp=(
+                222 if not nt and italian_supercup(m["leagueId"],m.get("leagueName"),country=m.get("countryCode"),personal=True)
+                else competition(m["leagueId"],m.get("leagueName"))),country=m.get("countryCode"),
                 label=m["leagueName"],score="-".join(map(str,score)),final=True,duration=None,
                 kickoff=m["matchDate"]["utcTime"],national=nt,sides=sides,personal=True)
 
 
 def competition(native,label):
+    if str(native)=="222":return None
     # Native keys are provider-scoped. Italian and French cup keys overlap.
     verified = {("141","Coppa Italia"):COMP["Coppa Italia"],
                 ("134","Coupe de France"):COMP["Coupe de France"],

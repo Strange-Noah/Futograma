@@ -174,6 +174,29 @@ class Registry:
         if known and registered and known!=registered:
             raise ValueError("fixture_binding")
         prior=known or registered
+        if comp=="222":
+            from ..competition_identity import italian_supercup
+            personal=bool(f.get("personal"))
+            if national or (provider=="Sky" and f.get("label")!="Italian Super Cup"):
+                raise ValueError("competition")
+            if provider=="FotMob":
+                if not italian_supercup(comp,f.get("label"),country=f.get("country"),personal=personal):
+                    raise ValueError("competition_context")
+                if personal:
+                    if not prior or not score(f.get("score")) or len(ids)!=2:
+                        raise ValueError("personal_fixture_unbound")
+                    supported=False
+                    for body, in db.execute("""SELECT c.payload FROM wl_binding b JOIN wl_claim c ON b.claim=c.id
+                            WHERE b.domain='CLUB' AND b.mid=? AND b.source=? AND b.native=?""",(prior,provider,native)):
+                        ref=json.loads(body)
+                        if (not ref.get("personal") and ref.get("final") and ref.get("ids")==ids
+                            and str(ref.get("comp"))==comp and ref.get("country")=="ITA"
+                            and instant(ref["kickoff"])==kick and score(ref.get("score"))==score(f["score"])):
+                            supported=True
+                            break
+                    if not supported:raise ValueError("personal_fixture_unbound")
+            elif provider!="Sky" or personal:
+                raise ValueError("competition_context")
         if national:
             if not scope.start<=day<=scope.end:
                 return
