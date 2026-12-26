@@ -1,7 +1,7 @@
 """Bounded manual intake. Never claims a clock window or changes ordinary high water."""
 import sys,os,fcntl,json
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parent))
+sys.path.append(str(Path(__file__).resolve().parent))
 import mac_daily as m
 from mac_daily import W,read,write,check,sha,key,now,closing,readonly
 from coverage_intake import intake
