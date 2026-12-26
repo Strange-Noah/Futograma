@@ -38,6 +38,11 @@ def safe(url,host):
         and re.fullmatch(r'/[a-zA-Z0-9_./-]+',u.path) and '..' not in u.path and '/api/' not in u.path)
 
 
+def profile_id(url):
+    match=re.fullmatch(r'https://www[.]fotmob[.]com/players/([0-9]+)(?:/[a-zA-Z0-9-]+)?/?',url)
+    if match:return int(match[1])
+
+
 def inventory(db):
     # No inference from a decision or its locator. Search all retained response
     # addresses separately from links obtained through current catalogues.
@@ -76,6 +81,7 @@ class Feedback:
         # Search response addresses only. Fetch and bind the original bytes as usual.
         client=getattr(live,'client',None)
         self.retained=set(self.index).union(getattr(client,'by_url',{}),getattr(client,'previous',{}),getattr(client,'index',{}))
+        self.seen_profiles=set()
         self.found={}
         # Previously verified public response addresses, not prior adjudications.
         for (raw,) in db.execute("SELECT DISTINCT source_json FROM player_affiliations WHERE verification_status='VERIFIED' AND relationship_type='ACADEMY'"):
@@ -97,6 +103,8 @@ class Feedback:
 
     def observe(self,rec,body):
         url=rec['url']
+        pid=profile_id(url)
+        if pid:self.seen_profiles.add(pid)
         if url.startswith('https://www.skysports.com/football/') and '/teams/' in url and rec.get('acquired_at') and instant(rec['acquired_at'])<=self.scope.until:
             self.bodies[url]=(rec,body)
             return
@@ -196,7 +204,12 @@ class Feedback:
                     for k in json.loads(needs[uid]['affected']):
                         domain,mid,side,p=json.loads(k)
                         if domain!='CLUB' or side!=c or p not in self.names:continue
+                        # A held positive native key is not necessarily in today's roster.
+                        # Revisit the exact retained profile even during the fixture retry interval.
                         for u in sorted(self.retained | self.found.keys()):
+                            if (p not in self.seen_profiles and profile_id(u)==p and u in self.index
+                                    and u not in self.live.routes.held):
+                                yield u,'identity_profile','response_index',{uid}
                             if (re.fullmatch(r'https://www[.]uefa[.]com/uefachampionsleague/clubs/players/[0-9]+--[a-z0-9-]+/',u)
                                     and norm(u.split('--')[-1])==norm(self.names[p])):
                                 yield u,'official_identity','response_index',{uid}

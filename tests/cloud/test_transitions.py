@@ -61,3 +61,12 @@ class Transitions(unittest.TestCase):
         self.assertTrue(role(row,'STARTER',90,'12'))
         self.assertFalse(role(row,'STARTER',80,'12'))
         self.assertFalse(role(dict(row,events=[('red',90)]),'STARTER',90,'12'))
+
+    def test_retained_native_profile(self):
+        from squad_pipeline.workload.offers import profile_id
+        root='https://www.fotmob.com/players/73'
+        self.assertEqual(profile_id(root+'/example-player'),73)
+        self.assertEqual(profile_id(root),73)
+        for suffix in ('?player=42','/../99','@invalid.test','#other'):
+            self.assertIsNone(profile_id(root+suffix))
+        self.assertIsNone(profile_id(root.replace('www.fotmob.com','other.test')))
