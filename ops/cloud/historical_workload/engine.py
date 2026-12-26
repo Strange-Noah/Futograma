@@ -536,7 +536,7 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
     delivery=inputs['delivery']
     files=dict(delta=diff,destinations=routing,acquisition=history,queue=after,
                fixtures=output['fixtures'],panels=output['panels'],dirty=dirty,
-               evidence=dict(identities=identities,reopened=reopened,withdrawn=sorted(removed)),
+               evidence=dict(identities=identities,reopened=reopened,withdrawn=output['withdrawn']),
                changes=delta_rows,stock=dict(windows=inputs['windows'],bodies=inputs['bodies'],
                    captures=inputs['captures'],missing=inputs['missing_material']))
     files.update({u.replace(':','-').replace('/','_'):g for u,g in view.items()})

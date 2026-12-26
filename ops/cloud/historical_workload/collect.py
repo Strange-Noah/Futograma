@@ -528,6 +528,7 @@ def profiles(db,supplemental=None,history_pages=None):
                             details['anchors'].append([c,a,refs])
         except (ValueError,KeyError,TypeError,AttributeError,OSError) as exc:
             review.append([str(k),str(exc)[:80]])
+    from .history import merge
     merge(careers,history_pages or {})
     return dict(spells=spells,captures=len(records),review=review,covered=sorted(records),careers=careers,
                 snapshot_links=supplemental or {},senior_review=diagnostics,external=external)

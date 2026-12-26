@@ -64,9 +64,20 @@ def reconcile(facts, aliases, pid, sheets, conflicts, precision):
         if len({r['minutes'] for r in clocks if r['minutes'] is not None})<=1 and len(roles)<=1:
             result.extend(rows)
             continue
-        choice=select(clocks)
+        # A profile proves playing time but cannot identify a starter. For the
+        # shared numerical policy use only a role independently established by
+        # the match. Return the source assertion verbatim in the audit trail.
+        evidence=clocks
+        if len(roles & PLAYED)==1:
+            role,=roles & PLAYED
+            evidence=[dict(r,status=role) if r['status']=='PLAYED_ROLE_UNKNOWN' else r for r in clocks]
+        choice=select(evidence)
+        choice['observations']=clocks
+        if 'selected_source' in choice:
+            choice['selected_source']=clocks[evidence.index(choice['selected_source'])]
         decisions.append(dict(match=mid,**choice))
         if roles & (PLAYED|{'PLAYED_ROLE_UNKNOWN'}) and roles & (NOT_PLAYED|{'DID_NOT_PLAY'}):
+            decisions[-1].pop('selected_source',None)
             decisions[-1].update(minutes=None,accepted=False,reason='APPEARANCE_STATUS_CONTRADICTION')
             # Retain both assertions for review. Neither is a verified clock.
             continue

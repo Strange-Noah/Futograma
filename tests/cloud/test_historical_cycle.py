@@ -59,3 +59,16 @@ class ProductionCycle(unittest.TestCase):
         self.assertEqual(q[0][2],['history','9'])
         self.assertEqual(q[0][3][0][0],'unmapped')
         self.assertEqual(q[0][3][0][4],[['2025-04-02','2025-04-03']])
+
+    def test_reported_history_clock_has_no_invented_role(self):
+        x=['2025-01-01','N','m',78,'STARTER']
+        proof=dict(role='PLAYED_ROLE_UNKNOWN',minutes=80,match='m',source='FotMobHistory',
+                   events=None,sha256='evidence',outcome='RECONCILED')
+        sheet={'m':{'7':[proof]}}
+        rows,a=adjudicate.reconcile([x],{},7,sheet,[],{('m',7,78):'DERIVED_CLOCK'})
+        self.assertEqual(rows[0][3:],[80,'STARTER'])
+        self.assertEqual(a[0]['selected_source']['status'],'PLAYED_ROLE_UNKNOWN')
+        proof['minutes']=90
+        rows,a=adjudicate.reconcile([x],{},7,sheet,[],{})
+        self.assertEqual(rows[0][3:],[None,'STARTER'])
+        self.assertFalse(a[0]['accepted'])
