@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-27T01:23:57+08:00",
+  "updated_at": "2026-12-27T01:24:31+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -361,18 +361,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261226-006.md",
       "instruction_commit": "60960c4d46b97e9e07fb68e6a871e540af11a708",
-      "status": "RUNNING",
+      "status": "WAITING_DECISION",
       "supersedes": "CUR-20261226-004",
-      "latest_receipt": "receipts/CUR-20261226-006-v1-003.md",
+      "latest_receipt": "receipts/CUR-20261226-006-v1-004.md",
       "decision": "decisions/20261226-six-club-completion.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "从 002 号回执恢复，执行全链重放、独立逐键验算和版本固定。"
+      "next_action": "待所有者精确批准上述两版。经 002 入口复核 006、授权及最新父版，若仍匹配，按规程快进并核实同版主线 CI，再双固定、独立补录、正式恢复核验、晋升、site 与自然公网验收。若父版推进，先重算并核继承，不复用旧专项写锁。保留 002 和 003。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261226-002-v1-004.md",
+  "latest_receipt": "receipts/CUR-20261226-006-v1-004.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
