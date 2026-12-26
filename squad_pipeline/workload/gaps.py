@@ -186,6 +186,9 @@ def claim_due(db,scope):
     if "players" in tables:
         for pid, in db.execute("SELECT player_id FROM players WHERE identity_status='SOURCE_NATIVE_ONLY'"):
             native_ids[pid].add(str(pid))
+    from .resolve import reference_ids
+    for native,pid in reference_ids(db).items():
+        native_ids[pid].add(native)
     queue={}
     mids=set()
     matches_candidate=None

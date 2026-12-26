@@ -239,6 +239,8 @@ class Evidence:
         members=roster(db,scope.start,(end+timedelta(days=1)).isoformat())
         ranks=priority(db,(end-timedelta(days=27)).isoformat(),scope.end)
         candidates={}
+        from .resolve import reference_ids
+        refs=reference_ids(db)
         for (cid,pid),spans in members.items():
             if not spans and not one(db,"SELECT 1 FROM club_management_events WHERE club_id=? AND player_id=? AND coalesce(effective_from,observed_on)>=?",(cid,pid,(date.fromisoformat(scope.start)-timedelta(days=28)).isoformat())):
                 continue
@@ -248,6 +250,7 @@ class Evidence:
                 WHERE player_id=? AND identity_status='SOURCE_NATIVE_ONLY'
                 UNION SELECT substr(provider_key,8) FROM validation_player_aliases
                 WHERE player_id=? AND provider_key LIKE 'fotmob:%'""",(pid,pid,pid)))
+            ids=sorted({(str(row[0]),) for row in ids}|{(n,) for n,p in refs.items() if p==pid})
             if len(ids)!=1:
                 self.health["profile_unbound"]+=1
                 continue
