@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-26T19:18:02+08:00",
+  "updated_at": "2026-12-26T19:36:29+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -312,7 +312,7 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "原生产工程 Agent 从本入口立即接续 tasks.CUR-20261226-003 人工补缺增量，按该编号核验指令、批准与回执，保留本任务调度绑定。已注册，勿重装。北京时间 12 月 27 日零点后核实两个旧标签卸载和新标签存续。08:17 后按实际首窗核验采集、结算、回执、网站传输与独立公网，12 月 30 日零点后核销退出。"
+      "next_action": "原生产工程 Agent 立即接续 tasks.CUR-20261226-004 人工增量，核对总体要求及该编号的指令、批准与回执。tasks.CUR-20261226-003 仅按原编号续验独立自然公网，避免重复生产。保留本任务调度绑定。已注册，勿重装。北京时间 12 月 27 日零点后核实两个旧标签卸载和新标签存续。08:17 后按实际首窗核验采集、结算、回执、网站传输与独立公网，12 月 30 日零点后核销退出。"
     },
     "CUR-20261226-003": {
       "version": 1,
@@ -327,6 +327,20 @@
         "INSTALL-2"
       ],
       "next_action": "仅续验独立自然 Pages 的五文件与 target.json。若后继先行按父版链与本次新增键、管理区间核验继承。通过后补终验。保留 002 在途自然生产，不重做 003，不手动派发。"
+    },
+    "CUR-20261226-004": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261226-004.md",
+      "instruction_commit": "f394f303b2898eca86c641b20e4722e6e8f50be3",
+      "status": "READY",
+      "supersedes": null,
+      "latest_receipt": null,
+      "decision": "decisions/20261226-workload-priorities.md",
+      "authority": [
+        "CURRENT",
+        "INSTALL-2"
+      ],
+      "next_action": "从 002 入口按本编号领取。先按总体要求核对实际路径，依序恢复真实未归属负荷、修复错场与整场隔离、分开核算完整性。用真实输入重验并在已授权范围内直接补录，按本编号回执并反馈跨轮偏差。"
     }
   },
   "latest_receipt": "receipts/CUR-20261226-003-v1-002.md",
