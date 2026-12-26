@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T01:16:43+08:00",
+  "updated_at": "2026-12-27T01:59:26+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261227-001",
-  "next_task": "HIST-20261227-001",
+  "next_task": null,
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -309,15 +309,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261227-001.md",
       "instruction_commit": "cc3bbd70d8eee306dcdb2f718c18c63715f1f8fe",
-      "status": "RUNNING",
+      "status": "COMPLETED",
       "supersedes": "HIST-20261226-003",
-      "latest_receipt": "receipts/HIST-20261227-001-v1-001.md",
+      "latest_receipt": "receipts/HIST-20261227-001-v1-002.md",
       "decision": "decisions/20261227-integrated-acquisition.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "恢复并逐键固定 003，完成三项改造与独立验算，同版本登记后沿普通入口续采。"
+      "next_action": "暂停，等待历史决策 Chat 独立验收。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261227-001-v1-001.md"
+  "latest_receipt": "receipts/HIST-20261227-001-v1-002.md"
 }
