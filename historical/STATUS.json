@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T04:33:44+08:00",
+  "updated_at": "2026-12-27T04:35:16+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261227-003",
-  "next_task": null,
+  "business_task": "HIST-20261227-004",
+  "next_task": "HIST-20261227-004",
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -343,6 +343,19 @@
         "HISTORICAL_HANDOFF"
       ],
       "next_action": "所有者已令原 Agent 停止。见 decisions/20261227-continuation-chain.md。只做安全停机、保存检查点、释放自有锁及脱敏交接，保持本终态，禁止领取 HIST-20261227-004。"
+    },
+    "HIST-20261227-004": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261227-004.md",
+      "instruction_commit": "e8854a15789c0fe60f25421ccd7aecdd37f8383e",
+      "status": "READY",
+      "supersedes": "HIST-20261227-003",
+      "latest_receipt": null,
+      "decision": "decisions/20261227-continuation-chain.md",
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "仅新历史建设 Agent 先只读核实 003 已停、交接及独占条件。确认后领取。普通入口证实父链阻断才可限项修复验版，按两任务共享原预算续采。"
     }
   },
   "latest_receipt": "receipts/HIST-20261227-003-v1-001.md"
