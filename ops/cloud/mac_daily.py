@@ -14,7 +14,7 @@ AUTH='40018503762838263193e3c01d7dc9cd1f76e805'
 OLD_AUTH='1ccb826878a662d86c160c95617954a3ccab0052'
 TAG='cur-recovery-20261223-002'
 R=W/'reconcile26'
-A='20fdc35b5bc4c30bbc1b3ceb702ce5a15ad43769'
+A='1c5118fe59aee90a7b1c76f3fa838c5e995a4b75'
 T='014ff70ddcc85fcc1559007021c2fa398e9f55d2'
 REPO='Strange-Noah/Futograma'
 D=REPO+'-data'
@@ -993,7 +993,7 @@ def settled(s,done,clubs,extra=False):
     owner=done['owner']
     task=EXTRA if extra else TERM['task']
     name=owner['run']
-    prefix='supplement-20261227-003-' if extra else 'mac-'+task.split('-')[1]+'-'
+    prefix='supplement-20261227003-' if extra else 'mac-'+task.split('-')[1]+'-'
     check(re.fullmatch(re.escape(prefix)+r'\d+-[a-f0-9]{32}',name) and owner['origin']=='mac-formal','run identity')
     pair=[owner['app'],owner['tree']]
     old=[PREVIOUS,'4107241793b92ed616e3fc56e735834f794fd5dd']
@@ -1363,7 +1363,7 @@ def run_supplement(s):
     ID=EXTRA
     AUTH='12aaf405ce7d210745e1206b71d3d45c3dbe51f6'
     TAG='cur-recovery-'+ID[4:]
-    PREFIX='supplement-20261227-003-'
+    PREFIX='supplement-20261227003-'
     BASE=s.branch('main')
     check(now()<END,'expired supplement')
     check(s.api('GET',s.base)['private'] is True,'private data only')

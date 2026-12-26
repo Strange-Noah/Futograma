@@ -14,7 +14,7 @@ TZ=ZoneInfo('Asia/Shanghai')
 def call(*args,**kw):return sp.run(args,**kw)
 def verify():
     if sys.version_info[:2]!=(3,14) or C.resolve()!=C or W.stat().st_mode&0o077 or W.stat().st_uid!=os.getuid():raise ValueError('runtime')
-    for root,pair in [(C,json.loads((W/'state/pin-control.json').read_bytes())),(W/'app',['0fe0e36e370f4324eb5d8d3e0e045098a90d1f83','7de7690a4ff42ab25d43c316cda6f61f95edd570'])]:
+    for root,pair in [(C,json.loads((W/'state/pin-control.json').read_bytes())),(W/'app',['1c5118fe59aee90a7b1c76f3fa838c5e995a4b75','014ff70ddcc85fcc1559007021c2fa398e9f55d2'])]:
         def g(*args):return sp.check_output(['git','-C',root,*args],text=True).strip()
         if g('status','--porcelain') or g('rev-parse','HEAD','HEAD^{tree}').splitlines()!=pair:raise ValueError('checkout')
 def make(name,cmd,calendar):
