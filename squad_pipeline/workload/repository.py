@@ -105,6 +105,8 @@ def apply(db, domain, mid, team, pid, state, n, mode, claims, day, stamp):
     proof = dump(dict(parser=ENGINE,claims=claims,source=mode))
     version = old["revision"]+1 if old else 1
     report,derive = (None,n) if mode=="interval" else (n,None)
+    if old and old['minutes']==n:
+        report,derive=old['reported_minutes'],old['derived_minutes']
     if domain=="CLUB":
         db.execute("""INSERT INTO player_match_minutes VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
           ON CONFLICT(club_id,match_id,player_id) DO UPDATE SET minutes=excluded.minutes,
@@ -122,8 +124,9 @@ def apply(db, domain, mid, team, pid, state, n, mode, claims, day, stamp):
            "VERIFIED_IDENTITY",mode,version,proof))
         for claim in claims:
             r=db.execute("SELECT r.* FROM wl_response r JOIN wl_claim c ON c.response=r.id WHERE c.id=?",(claim,)).fetchone()
+            provider='Sky' if r['url'].startswith('https://www.skysports.com/') else 'FotMob'
             db.execute("INSERT OR IGNORE INTO persistent_source_evidence VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                       (claim,"FotMob",r["url"],r["acquired"],r["digest"],r["asset"],claim,
+                       (claim,provider,r["url"],r["acquired"],r["digest"],r["asset"],claim,
                         mode,"VERIFIED",1,proof))
             db.execute("INSERT OR IGNORE INTO international_fact_evidence VALUES(?,?,?,?,?,?,?)",
                        (mid,pid,claim,"appearance",proof,1,ENGINE))

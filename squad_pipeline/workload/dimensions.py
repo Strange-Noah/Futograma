@@ -25,7 +25,7 @@ def sheet(side,duration):
     return tuple(sorted(sent))
 
 class Audit:
-    def __init__(self,db):
+    def __init__(self,db,scope=None):
         self.sides=defaultdict(dict)
         self.lengths=defaultdict(set)
         self.review=defaultdict(set)
@@ -50,6 +50,13 @@ class Audit:
             if f.get('duration'):self.lengths[mid].add(f['duration'])
             for c,i in self.sides[mid].items():
                 if len(f.get('sides',[]))>i:self.sheets[mid,c].append(f['sides'][i])
+
+        from .settled_sheet import accepted
+        self.settled={}
+        for mid,c,h,duration,side in accepted(db,scope):
+            self.lengths[mid].add(duration)
+            self.sheets[mid,c].append(side)
+            self.settled[mid,c]=h
 
     def compare(self,c,games,rows,exceptions,regulars):
         from .gaps import proved

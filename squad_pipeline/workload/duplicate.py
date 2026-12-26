@@ -87,6 +87,11 @@ def retired(db,c,m,p):
     keep=proof['survivor']
     require(keep!=p and not pair(db,m,c,p) and proof['native'] in json.loads(old['evidence_json'])['claims'],'duplicate')
     sibling=db.execute("select participation_status,minutes,evidence_json from player_match_minutes where match_id=? and club_id=? and player_id=?",(m,c,keep)).fetchone()
+    if proof.get('kind')=='dated_register':
+        require(sibling and list(sibling[:2])==[old['participation_status'],old['minutes']] and
+                json.loads(sibling[2])['evidence'][0]['source']['sha256']==proof['legacy_digest'],'registered_survivor')
+        require(db.execute("select 1 from wl_binding where mid=? and claim=? and source='FotMob'",(m,proof['native'])).fetchone(),'binding')
+        return old
     require(sibling and sibling[0]==old['participation_status']=='STARTER' and sibling[1]==old['minutes'] and
             json.loads(sibling[2])['evidence'][0]['source']['url']==proof['legacy'],'survivor')
     require(db.execute("select 1 from wl_binding where mid=? and claim=? and source='FotMob'",(m,proof['native'])).fetchone(),'binding')
@@ -103,6 +108,16 @@ def revisions(db):
 
 def overlaps(flow,profiles,natives,games,reasons):
     db=flow.db
+    from .peer import registered_peer
+    for m,c,p in list(db.execute('''select match_id,club_id,player_id from player_match_minutes
+          where participation_status in ('STARTER','SUBSTITUTE_USED','UNUSED_SUBSTITUTE','APPEARED')''')):
+        if p not in profiles or m not in games or c not in flow.clubs or natives[p]!={str(profiles[p][0]['id'])}:continue
+        if not getattr(flow,'homonyms',None):flow.homonyms=Counter(norm(x) for x in flow.names.values())
+        if flow.homonyms[norm(flow.names[p])]!=2:continue
+        try:
+            with repository.group(db):
+                if registered_peer(flow,games[m],c,p,profiles[p]):reasons['duplicate_revision']+=1
+        except (TypeError,KeyError,ValueError,IndexError,AttributeError) as exc:reasons['register:'+str(exc)[:35]]+=1
     for m,c, in list(db.execute("""select match_id,club_id from player_match_minutes where participation_status='STARTER'
             group by match_id,club_id having count(*)>11""")):
         if m not in games or c not in flow.clubs or not flow.scope.start<=games[m]['local_date']<=flow.scope.end:continue

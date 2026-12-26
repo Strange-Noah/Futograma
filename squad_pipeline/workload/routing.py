@@ -102,7 +102,7 @@ class Routes:
 
     def admissible(self,f):
         url=f['source']['url']
-        return url not in self.held and (url not in self.legacy or f['claim'] in self.allowed)
+        return url not in self.held and url not in self.wrong and (url not in self.legacy or f['claim'] in self.allowed)
 
     def protected(self,f,row):
         return norm(row['name']) in self.people.get(f['source']['url'],())

@@ -212,6 +212,9 @@ def fingerprints(db):
         rows("matches","match_id,kickoff,match_state,result"),rows("players","player_id,display_name"))
     outside=rows("wl_external_service","pid,team,start,stop")
     if outside:business=key(business,outside)
+    if 'wl_observed' in tables:
+        days=sorted((dep,uid) for dep,uid in db.execute("select dependency,detail from wl_observed where parser='prior_club/1'"))
+        if days:business=key(business,days)
     recovery=key(rows("wl_gap","id,state,dependency,first_seen,attempts"),rows("wl_retry","*"),
                  rows("wl_scan","kind,subject,stamp,proof,verified"),rows("wl_binding","*"),rows("wl_progress","*"))
     if "wl_need" in tables:

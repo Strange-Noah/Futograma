@@ -76,7 +76,7 @@ def apply_reports(flow,profiles):
     for domain,mid,c,p,field in open_rows:
         if (mid,c,p) in flow.disputed:continue
         if domain!='CLUB' or field!='management' or p not in profiles or mid not in games:continue
-        if c not in flow.clubs or flow.clubs[c]['canonical_slug']!='bayern':continue
+        if c not in flow.clubs:continue
         card=flow.cards.get(src.norm(names[p]))
         if not card or native[p]!={str(profiles[p][0]['id'])}:continue
         for story in flow.stories.values():
@@ -89,12 +89,28 @@ def apply_reports(flow,profiles):
             except (ValueError,KeyError,TypeError,IndexError,AttributeError) as exc:reasons[str(exc)[:45]]+=1
     roster=membership.roster(db,scope.start,(date.fromisoformat(scope.end)+timedelta(days=1)).isoformat())
     from .service_day import duty,club_day
+    from .field_review import service,apply_absence
     from .offers import ROOTS
     for domain,mid,c,p,field in open_rows:
         if field!='management' or p not in names or (mid,c,p) in flow.disputed:continue
         if domain=='CLUB':
             if c not in flow.clubs or mid not in games or flow.clubs[c]['canonical_slug'] not in ROOTS:continue
+            from . import predecessor
+            try:
+                if predecessor.observe(flow,games[mid],c,p,native[p],profiles.get(p)):
+                    reasons['external_day']+=1
+                    continue
+            except (KeyError,ValueError,TypeError,IndexError):
+                reasons['unproved_transition']+=1
             if membership.classify(db,p,games[mid]['local_date'])[0]!='insufficient':continue
+            try:
+                with repository.group(db):
+                    from .service_day import announcement
+                    if announcement(flow,games[mid],c,p) or service(flow,games[mid],c,p,native[p],profiles.get(p)):
+                        reasons['service_day']+=1
+                        continue
+            except (ValueError,KeyError,TypeError,IndexError,AttributeError) as exc:
+                reasons['spell:'+str(exc)[:38]]+=1
             try:
                 with repository.group(db):club_day(flow,games[mid],c,p,native[p],profiles.get(p))
                 reasons['service_day']+=1
@@ -109,8 +125,11 @@ def apply_reports(flow,profiles):
                     reasons['service_day']+=1
                     break
                 except (TypeError,KeyError,ValueError,IndexError) as e:reasons[str(e)[:45]]+=1
+    apply_absence(flow,open_rows,games,native,roster,reasons)
+    from .representative import final_rows
+    final_rows(flow,games,open_rows,native,reasons)
     for u,(r,raw) in flow.bodies.items():
-        if not u.startswith('https://www.bundesliga.com/en/bundesliga/'):continue
+        if not u.startswith(('https://www.bundesliga.com/en/bundesliga/','https://www.bundesliga.com/de/bundesliga/spieltag/')):continue
         is_game=u.endswith('/liveticker')
         if not is_game and '/news/' not in u:continue
         try:
@@ -121,10 +140,11 @@ def apply_reports(flow,profiles):
             continue
         for domain,mid,c,p,field in open_rows:
             if domain!='CLUB' or field!='participation' or mid not in games or not p:continue
-            if flow.clubs.get(c,{}).get('canonical_slug')!='bayern' or len(native[p])!=1:continue
+            if len(native[p])!=1 or not membership.managed(roster.get((c,p),[]),games[mid]['local_date']):continue
             g=games[mid]
             day=g['local_date']
             if not scope.start<=day<=min(scope.end,r['acquired_at'][:10]) or not membership.managed(roster.get((c,p),[]),day):continue
+            if not at and flow.clubs.get(c,{}).get('canonical_slug')!='bayern':continue
             if at and (abs((instant(g['kickoff'])-at).total_seconds())>90 or
                     json.loads(g['metadata_json'])['competition'].lower() not in ('bundesliga','german bundesliga')):continue
             signature=key(VERSION,u,r['sha256'],c,mid,p,day,roster.get((c,p)),sorted(native[p]),

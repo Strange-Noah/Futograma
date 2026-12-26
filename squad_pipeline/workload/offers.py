@@ -18,7 +18,7 @@ ROOTS={
     'barcelona':('www.fcbarcelona.com',('/en/sitemap/articles/detailed.xml','/en/sitemap/articles/index.xml','/en/sitemap/players.xml','/en/football/barca-b/players')),
     'parissaintgermain':('www.psg.fr',('/sitemap.xml',)),
 }
-VERSION='ordinary/4'
+VERSION='ordinary/6'
 CATALOGS=('/sitemap-news-detail-en.xml','/sitemap-general.xml',
           '/sitemap-news-archive-overview-en.xml','/sitemap-news-archive-overview-it.xml')
 
@@ -84,17 +84,27 @@ class Feedback:
         self.seen_profiles=set()
         self.found={}
         # Previously verified public response addresses, not prior adjudications.
-        for (raw,) in db.execute("SELECT DISTINCT source_json FROM player_affiliations WHERE verification_status='VERIFIED' AND relationship_type='ACADEMY'"):
+        for (raw,) in db.execute("SELECT DISTINCT source_json FROM player_affiliations WHERE verification_status='VERIFIED' AND relationship_type in ('ACADEMY','TRANSFERRED_OUT')"):
             for item in json.loads(raw or '[]'):
                 if not isinstance(item,dict):continue
                 u=item.get('url') or ''
-                if safe(u,urlsplit(u).netloc) and item.get('sha256'):
+                if safe(u,urlsplit(u).netloc) and (item.get('sha256') or item.get('evidence_channel')=='FRESH_WEB_TOOL_OFFICIAL_NOT_LOCAL_HTTP'):
                     self.found[u]='registration_index'
         self.trace=[]
         self.bodies={}
         self.history=set()
         self.reasons=defaultdict(set)
         self.processed=set()
+        self.evaluated=set()
+        self.raw_seen=set()
+        self.ledger=[]
+        self.indices={}
+        self.rechecked=set()
+        self.cursors=set()
+        self.dirty=set()
+        self.exhausted=set()
+        self.international=defaultdict(dict)
+        self.intl_processed=set()
         self.cards={}
         self.stories={}
         self.names=dict(db.execute("select player_id,display_name from players"))
@@ -104,11 +114,19 @@ class Feedback:
     def observe(self,rec,body):
         url=rec['url']
         pid=profile_id(url)
+        if not rec.get('acquired_at') or instant(rec['acquired_at'])>self.scope.until:return
+        if url in self.live.routes.held or url in self.live.routes.wrong:return
         if pid:self.seen_profiles.add(pid)
+        self.raw_seen.add((url,rec['sha256']))
+        if url in self.indices and (self.indices[url]['acquired_at'],self.indices[url]['sha256'])>(rec['acquired_at'],rec['sha256']):return
+        self.indices[url]=rec
+        if url.startswith('https://www.skysports.com/') and 'scores-fixtures/' in url:
+            from .representative import observe
+            observe(self,rec,body)
         if url.startswith('https://www.skysports.com/football/') and '/teams/' in url and rec.get('acquired_at') and instant(rec['acquired_at'])<=self.scope.until:
             self.bodies[url]=(rec,body)
             return
-        if urlsplit(url).netloc not in {x[0] for x in ROOTS.values()} | {'datencenter.dfb.de','www.uefa.com'}:return
+        if urlsplit(url).netloc not in {x[0] for x in ROOTS.values()} | {'datencenter.dfb.de','www.uefa.com','fcbayern.com','www.laliga.com'}:return
         if rec.get('acquired_at') and instant(rec['acquired_at'])<=self.scope.until:
             self.bodies[url]=(rec,body)
             from .sources import article
@@ -120,9 +138,13 @@ class Feedback:
                     days=set(re.findall(r'"datePublished":"(\d{4}-\d\d-\d\d)',body))
                     if len(days)==1:self.stories[url]=(rec,article(body),days.pop())
             for u in links(url,body):
-                self.found[u]=rec['sha256']
+                self.found.setdefault(u,rec['sha256'])
 
     def discover(self,needs):
+        from .representative import offered
+        yield from offered(self,needs)
+        from .field_review import actor_profiles
+        yield from actor_profiles(self,needs)
         targets=defaultdict(set)
         membership=defaultdict(set)
         for p,c in self.db.execute("select distinct player_id,club_id from club_management_events where verification_status='VERIFIED'"):
@@ -140,13 +162,14 @@ class Feedback:
             host,paths=ROOTS[slug]
             for path in paths:
                 yield 'https://'+host+path,'catalog','directory',ids
+            from .paths import related
+            yield from related(self,club,needs,ids)
             if slug=='manchestercity':
                 yield 'https://www.premierleague.com/sitemap_index.xml','catalog','directory',ids
             by_name=defaultdict(set)
             first_names=defaultdict(set)
             opponents=defaultdict(set)
             for uid in ids:
-                if needs[uid]['field']!='management':continue
                 for k in json.loads(needs[uid]['affected']):
                     dom,mid,side,p=json.loads(k)
                     if dom!='CLUB' or side!=c:continue
@@ -161,7 +184,7 @@ class Feedback:
                 if n['field'] in ('management','participation','identity_review'):
                     for k,(dep,rank) in json.loads(n['affected']).items():
                         p=json.loads(k)[3]
-                        if p in self.names and (rank<=1 or n['impact']):
+                        if p in self.names :
                             words=self.names[p].split()
                             by_name[norm(self.names[p])].add(uid)
                             if words:first_names[norm(words[0])].add(uid)
@@ -177,10 +200,10 @@ class Feedback:
                         if len(words)>1:national[norm(words[0]),norm(words[-1])].add(uid)
             if national:
                 for u in sorted(self.retained | self.found.keys()):
-                    if slug=='bayern' and re.fullmatch(r'https://datencenter[.]dfb[.]de/en/data-center/people/[0-9]+/player',u):
+                    if re.fullmatch(r'https://datencenter[.]dfb[.]de/en/data-center/people/[0-9]+/player',u):
                         yield u,'association_history','response_index',set().union(*national.values())
                         continue
-                    if (slug=='inter' and safe(u,'www.premierleague.com') and '/en/news/' in u and 'released-lists' in u):
+                    if (safe(u,'www.premierleague.com') and '/en/news/' in u and 'released-lists' in u):
                         yield u,'release_register','response_index',set().union(*national.values())
                         continue
                     prefixes={'inter':('https://www.inter.it/en/news/','https://www.mancity.com/news/mens/'),
@@ -198,22 +221,24 @@ class Feedback:
                 and match_state='COMPLETED' and competition_id in
                 (select distinct competition_id from matches where lower(json_extract(metadata_json,'$.competition')) in ('bundesliga','german bundesliga'))
                 and local_date between ? and ?""",(c,c,self.scope.start,self.scope.end)).fetchone()[0]
-            if slug=='arsenal':
+            if ids:
+                profile_links=sorted(u for u in self.retained|self.found.keys()
+                                     if u.startswith(('https://www.fotmob.com/players/', 'https://www.uefa.com/uefachampionsleague/clubs/players/')))
                 for uid in sorted(ids):
-                    if needs[uid]['field']!='identity_review':continue
+                    if needs[uid]['field'] not in ('identity_review','actor','management'):continue
                     for k in json.loads(needs[uid]['affected']):
                         domain,mid,side,p=json.loads(k)
                         if domain!='CLUB' or side!=c or p not in self.names:continue
                         # A held positive native key is not necessarily in today's roster.
                         # Revisit the exact retained profile even during the fixture retry interval.
-                        for u in sorted(self.retained | self.found.keys()):
+                        for u in profile_links:
                             if (p not in self.seen_profiles and profile_id(u)==p and u in self.index
                                     and u not in self.live.routes.held):
                                 yield u,'identity_profile','response_index',{uid}
                             if (re.fullmatch(r'https://www[.]uefa[.]com/uefachampionsleague/clubs/players/[0-9]+--[a-z0-9-]+/',u)
                                     and norm(u.split('--')[-1])==norm(self.names[p])):
                                 yield u,'official_identity','response_index',{uid}
-                for uid in service:
+                for uid in ids:
                     for k in json.loads(needs[uid]['affected']):
                         domain,mid,side,p=json.loads(k)
                         if domain!='CLUB' or side!=c:continue
@@ -275,37 +300,5 @@ class Feedback:
                     if ids:yield u,'duty','retained_index',ids
 
     def next(self):
-        db,scope,live=self.db,self.scope,self.live
-        live.routes=Routes(db)
-        needs={r['id']:r for r in db.execute('select * from wl_need')}
-        jobs=plan(needs,self.discover(needs))
-        pending=[]
-        for url,j in jobs:
-            if url in live.seen or url in live.routes.network or url in self.history:continue
-            active=[]
-            for parser,ids in j['bindings'].items():
-                dep=key(VERSION,sorted(needs[i]['dependency'] for i in ids),sorted(j['origins']))
-                row=db.execute("select retry from wl_attempt where url=? and capability=? and dependency=?",(url,parser,dep)).fetchone()
-                if not row or instant(row[0])<=scope.until:active.append((parser,dep))
-            if active:pending.append((url,j,active))
-        out=[]
-        for url,j,active in pending:
-            if live.client.calls>=live.client.budget:break
-            pair=live.route(url,'official_'+active[0][0])
-            if url not in live.seen:continue
-            self.history.add(url)
-            digest=pair[0]['sha256'] if pair else None
-            self.trace.append([url,sorted(j['origins']),j['impact'],digest])
-            for parser,ids in j['bindings'].items():
-                for uid in ids:
-                    self.reasons[uid].add(parser+(':received' if digest else ':archive_or_source_unavailable'))
-            for parser,dep in active:
-                db.execute("INSERT OR REPLACE INTO wl_attempt VALUES(?,?,?,?,?,?,?)",
-                    (url,parser,dep,scope.stamp,'received' if pair else 'unavailable',digest,
-                     (scope.until+timedelta(hours=24)).isoformat()))
-            if pair:out.append(pair)
-        # Include new fixtures, changed bindings and alternative details discovered
-        # during the previous batch. Never mark unissued requests as attempted.
-        for pair in live.targeted():
-            out.append(pair)
-        return out
+        from .paths import advance
+        return advance(self)

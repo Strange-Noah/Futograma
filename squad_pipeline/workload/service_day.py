@@ -225,3 +225,44 @@ def duty(flow,p,c,mid,profile):
     require(evidence,'duty_scope')
     evidence[0].update(match=mid,side=side,opponent=opp)
     accept(db,flow.scope,p,c,day,mid,evidence,status)
+
+def announcement(flow,g,c,p):
+    """Corroborate dated separation against an existing verified exit.
+    The bulletin is a known-by bound, never a contract start date.
+    """
+    import re
+    from datetime import datetime
+    from .sources import article
+    from .. import managed_roster
+    db=flow.db;day=g['local_date']
+    if flow.clubs[c]['canonical_slug']!='barcelona':return
+    if not db.execute("select 1 from player_match_minutes where player_id=? and match_id=? and club_id=? and participation_status='NOT_IN_MATCHDAY_SQUAD' and minutes=0",(p,g['match_id'],c)).fetchone():return
+    name=flow.names[p]
+    if len(name.split())<2 or sum(norm(x)==norm(name) for x in flow.names.values())!=1:return
+    for aid,stop,items in db.execute("""select affiliation_id,verified_as_of,source_json from player_affiliations
+         where club_id=? and player_id=? and relationship_type='TRANSFERRED_OUT' and verification_status='VERIFIED'
+         and verified_as_of between ? and ?""",(c,p,day,flow.scope.end)):
+        for original in json.loads(items):
+            u=original.get('url','')
+            if not re.fullmatch(r'https://www[.]fcbarcelona[.]com/en/news/[0-9]+/agreement-with-[a-z0-9-]+-for-the-transfer-of-[a-z0-9-]+(?:/amp)?',u):continue
+            if u not in flow.bodies or u in flow.live.routes.network:continue
+            r,b=flow.bodies[u]
+            if not stop<=r['acquired_at'][:10]<=flow.scope.end:continue
+            if set(re.findall(r'<link[^>]+rel="canonical"[^>]+href="([^"]+)"',b))!={u.removesuffix('/amp')}:continue
+            text=article(b)
+            found=re.findall(r'First Team Published date (\d{2} [A-Z][a-z]{2} \d{2}) ',text)
+            if len(found)!=1:continue
+            stamp=datetime.strptime(found[0],'%d %b %y').date().isoformat()
+            if not flow.scope.start<=stamp<day:continue
+            intro=text.split('Barça and the transfer market')[0]
+            if not re.search('FC Barcelona have reached an agreement for the transfer of '+re.escape(name)+r'[.]',intro):continue
+            if not ('his time with the Club' in intro and 'future sale' in intro):continue
+            if re.search('pending|subject to|conditional|on loan|effective from|next season|if approved',intro,re.I):continue
+            if db.execute("""select 1 from player_match_minutes a join matches using(match_id)
+                     where club_id=? and player_id=? and local_date>? and participation_status!='NOT_IN_MATCHDAY_SQUAD'""",(c,p,stamp)).fetchone():continue
+            if db.execute("""select 1 from club_management_events where club_id=? and player_id=? and verification_status='VERIFIED'
+                   and status!='TRANSFERRED_OUT' and coalesce(end_exclusive,'9999')>?""",(c,p,stamp)).fetchone():continue
+            proof=dict(source=r,existing=aid,known_by=stamp,locator=found[0])
+            managed_roster.add_event(db,c,p,'TRANSFERRED_OUT',stamp,r['acquired_at'][:10],[proof],
+                                    'Confirmed exit, club announcement and existing transfer evidence',precision='ANNOUNCED_BY')
+            return True

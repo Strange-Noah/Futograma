@@ -1,5 +1,6 @@
 """Extract claims, never decide whether a sheet or a database is complete."""
 import html
+from functools import lru_cache
 import json
 import re
 from collections import Counter
@@ -66,14 +67,15 @@ def minute(value,*,halftime=False):
         return c["base"]
 
 
-def sky(raw, url, catalog):
+def sky(raw, url, catalog, representative=False):
     tree = Tree(raw).root
     h = tree.one("sdc-site-match-header")
     label = h.one("sdc-site-match-header__detail-fixture").txt()
     names = [x.txt() for x in h.all("sdc-site-match-header__team-name-block-target")]
     score = [x.txt() for x in h.all("sdc-site-match-header__team-score-block")]
-    final = h.attrs.get("data-status") == "4"
-    duration = 90 if final and "Extra Time" not in label else None
+    extra = representative and h.attrs.get("data-status") == "8"
+    final = h.attrs.get("data-status") == "4" or extra
+    duration = 120 if extra else 90 if final and "Extra Time" not in label else None
     when = uk_datetime(h.one("sdc-site-match-header__detail-time").txt())
     competition = sky_competition(label)
     sides = [[], []]
@@ -107,7 +109,7 @@ def sky(raw, url, catalog):
                         r["events"].append((kind, minute(e.one("sdc-site-team-lineup__event_time").txt())))
                 rows.append(r)
         times(rows, duration)
-    return dict(provider="Sky", native=url.rsplit("/",1)[-1], names=names,
+    return dict(provider="Sky", native=url.rsplit("/",1)[-1], names=names, **(dict(fixture_label=label) if representative else {}),
                 ids=[t["id"] for t in catalog.get(url, [])], comp=COMP.get(competition), label=competition,
                 kickoff=when, score="-".join(score), final=final, duration=duration, sides=sides)
 
@@ -230,6 +232,8 @@ def personal(d, m):
     n = m.get("minutesPlayed")
     state = "APPEARED" if played is True else UNUSED if played is False and bench is True and n==0 else None
     flags={m[k] for k in ("started","isStarter","inStartingLineup") if type(m.get(k)) is bool}
+    if m.get('subbedIn') is True:
+        flags.add(False)
     if played is True and len(flags)==1:
         state=START if flags.pop() else SUB
     if played is True and len(flags)>1:
@@ -348,6 +352,7 @@ def dated_events(profile, observed):
             yield row.get("registrationId"),team,when,"FIRST_TEAM","EXPLICIT_SIGNING_DAY",row
 
 
+@lru_cache(maxsize=96)
 def article(raw):
     return re.sub(r'\s+',' ',html.unescape(re.sub('<[^<>]+>',' ',
         re.sub(r'(?is)<(script|style).*?</\1>',' ',raw)))).strip()
@@ -356,7 +361,7 @@ def article(raw):
 def ticker(raw,url):
     """Use the document's canonical event, not the requested URL as identity."""
     from . import instant
-    if not re.fullmatch(r'https://www\.bundesliga\.com/en/bundesliga/matchday/\d{4}-\d{4}/\d+/[^/]+/liveticker',url):
+    if not re.fullmatch(r'https://www\.bundesliga\.com/(?:en/bundesliga/matchday|de/bundesliga/spieltag)/\d{4}-\d{4}/\d+/[^/]+/liveticker',url):
         raise ValueError('event_url')
     if set(re.findall(r'<link rel="canonical" href="([^"]+)"',raw))!={url}:
         raise ValueError('wrong_target')
@@ -367,7 +372,9 @@ def ticker(raw,url):
     at=instant(unique(r'"startDate":"([^"]+)"'))
     teams=[unique('"'+side+r'Team":\{"@type":"SportsTeam","name":"([^"]+)"') for side in ('home','away')]
     heading=article(raw).split(' | ')[:3]
-    if heading!=[' - '.join(teams),'Matchday '+url.split('/')[-3],'Bundesliga']:
+    label=('Spieltag '+url.split('/')[-3] if '/de/' in url else 'Matchday '+url.split('/')[-3])
+    if '/de/' in url:heading=article(raw).removeprefix('Liveticker | ').split(' | ')[:3]
+    if heading!=[' - '.join(teams),label,'Bundesliga']:
         raise ValueError('event_title')
     return at,teams
 
@@ -384,10 +391,11 @@ def explicit_absence(text,name,unique_surname):
     clause=(r"(?:is |was |remains |will be )?(?:sidelined|suspended|out for (?:the |today)|"
             r"not fit enough to (?:play|feature)|misses out today due to|unavailable for (?:this|the|today)|"
             r"ruled out of (?:today|this|the match)|will be out until further notice)")
+    clause+=r"|(?:fallt (?:heute |weiterhin |verletzt )?aus|fehlt (?:heute|verletzt|gesperrt|krankheitsbedingt)|ist (?:verletzt|gesperrt)|steht (?:heute )?nicht zur verfugung)"
     for sentence in re.finditer(r'[^.!?©]+',text):
         s=fold(sentence[0])
         for m in re.finditer(r'\b'+subject+r'\b(?: \(pictured\))? (?:'+clause+r"|who [^.!?]{1,115}will be unable to feature versus)\b",s.replace(', who ',' who ')):
-            if not re.search(r'\b(if|could|may|potentially|possibly|whether|not|might|previously|last week)\b',s[max(0,m.start()-32):m.start()]):
+            if not re.search(r'\b(vielleicht|nicht|fraglich|konnte|if|could|may|potentially|possibly|whether|not|might|previously|last week)\b',s[max(0,m.start()-32):m.start()]):
                 return [sentence.start()+m.start(),sentence.start()+m.end()]
 
 

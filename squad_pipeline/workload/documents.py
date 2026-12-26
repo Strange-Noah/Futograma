@@ -1,5 +1,6 @@
 """Provider-specific extraction. These functions never grant management."""
 import re
+from functools import lru_cache
 from datetime import date,datetime,timedelta
 from urllib.parse import urlsplit
 from .sources import article,norm
@@ -10,6 +11,7 @@ def publication(raw):
     if len(days)==1:return date.fromisoformat(days.pop()).isoformat()
 
 
+@lru_cache(maxsize=512)
 def academy(raw,club,name,day):
     """The youth annex and the 25-player senior list are different scopes."""
     season=int(day[:4])-(int(day[5:7])<7)

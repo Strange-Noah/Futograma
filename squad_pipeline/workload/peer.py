@@ -128,7 +128,9 @@ def review(flow,profiles,natives,games,reasons):
         if c not in flow.clubs or m not in games or p not in profiles or natives[p]!={str(profiles[p][0]['id'])}:continue
         if not flow.scope.start<=games[m]['local_date']<=flow.scope.end:continue
         try:
-            with repository.group(flow.db):confirm(flow,games[m],c,p,profiles[p],hold)
+            with repository.group(flow.db):
+                if not registered_peer(flow,games[m],c,p,profiles[p],hold):
+                    confirm(flow,games[m],c,p,profiles[p],hold)
             reasons['duplicate_revision']+=1
         except (TypeError,KeyError,ValueError,IndexError,AttributeError) as exc:reasons['peer:'+str(exc)[:38]]+=1
 
@@ -142,10 +144,98 @@ def confirmed(db,c,m,p,items):
     require(uid==key(before,after) and json.loads(before)['id']==key('identity_review',[m,c,p]),'peer_integrity')
     keep=pair(db,m,c,data['survivor'])
     require(keep and keep['minutes']==data['minutes'] and keep['participation_status']==data['status'],'peer_change')
+    if data.get('kind')=='dated_register':
+        for team,f,r,_ in items:
+            require(team==c and norm(r['name'])==norm(data['name']) and r['state'] in (None,data['status'],'APPEARED')
+                    and r['reported'] in (None,data['minutes']) and (not r['events'] or r['events']==data['events'])
+                    and (f['provider']!='FotMob' or str(r['native'])==str(data['provider'])),'registered_peer_conflict')
+        return True
     for team,f,r,_ in items:
         require(team==c and norm(r['name'])==norm(data['name']) and
                 (f['provider']!='FotMob' or str(r['native'])==str(data['provider'])) and
                 (r.get('reported') in (None,data['minutes'])) and not r['issues'] and not r['events'],'peer_conflict')
         if f.get('personal'):require(r['reported']==data['minutes'],'peer_minutes')
         else:require(role(r,data['status'],data['minutes'],data['shirt']),'peer_role')
+    return True
+
+def registered_peer(flow,g,c,p,profile,hold=None):
+    """Match-scoped equivalent for any club with a dated, verified roster.
+
+    A roster uniquely pointing to an existing local identity, a dated matching
+    profile with DOB and a settled match actor must all agree. A second
+    local ID is never created or merged by this path.
+    """
+    from .field_review import admitted,active_spell
+    from .duplicate import RETIRED,retired
+    data,src=profile;db=flow.db;m=g['match_id'];day=g['local_date']
+    if not (flow.scope.start<=day<=src['acquired_at'][:10]<=flow.scope.end):return
+    if src['url'] in flow.live.routes.network or not g['match_state']=='COMPLETED':return
+    if not active_spell(data,c,day,flow.clubs[c]):return
+    name=data['name']
+    if norm(name)!=norm(flow.names[p]) or len(name.split())<2:return
+    if not data.get('birthDate'):return
+    birth=data['birthDate']['utcTime'][:10]
+    refs=[]
+    for local,reg,official,dob,raw in db.execute("""select b.player_id,o.snapshot_id,o.source_name,o.date_of_birth,o.provenance
+        from verified_baseline_membership b join periods t using(period_id)
+        join official_snapshots s using(snapshot_id,club_id,period_id) join official_membership o using(snapshot_id)
+        where club_id=? and t.start_date<=? and t.end_exclusive>? and cast(o.fotmob_player_id as text)=?
+        and s.acquisition_status='ACQUIRED' and s.parse_status='VERIFIED'""",(c,day,day,str(data['id']))):
+        info=json.loads(raw)
+        if not isinstance(info,dict) or info.get('identity_status')!='CONFIRMED_MANUAL':continue
+        if info.get('player_id')!=local or info.get('club_id')!=c or not (info.get('source') or {}).get('sha256'):continue
+        if norm(official)==norm(flow.names[local])==norm(name) and dob==birth:refs.append((local,reg))
+    if len(refs)!=1:return
+    local,reg=refs[0]
+    if local==p or {q for q,n in flow.names.items() if norm(n)==norm(name)}!={local,p}:return
+    if membership.classify(db,local,day)[1].get(str(c),[''])[0]!='managed':return
+    keep=pair(db,m,c,local);extra=pair(db,m,c,p)
+    if not keep or (extra is None)!=(hold is not None):return
+    if db.execute("select 1 from wl_gap where state='OPEN' and id=?",(key('identity_review',[m,c,local]),)).fetchone():return
+    st,n=keep['participation_status'],keep['minutes']
+    if n is None:return
+    if extra and (extra['participation_status']!=st or extra['minutes']!=n):return
+    proofs=json.loads(keep['evidence_json']).get('evidence',[])
+    if len(proofs)!=1:return
+    a=proofs[0];o=a.get('source') or {}
+    if a.get('player_id')!=local or a.get('status')!=st or not o.get('sha256') or o.get('url') in flow.live.routes.network:return
+    if not o.get('acquired_at') or instant(o['acquired_at'])>flow.scope.until:return
+    if not db.execute('select 1 from validation_player_aliases where provider_key=? and player_id=?',(a.get('provider_key'),local)).fetchone():return
+    side=int(g['away_id']==c)
+    claims={}
+    for uid,f in admitted(db,m,flow.live.routes,flow.scope):
+        if f['provider']!='FotMob' or str(f['ids'][side])!=str(c) or f['source']['sha256']==o['sha256']:continue
+        if not score(g['result']) or score(f['score'])!=score(g['result']) or instant(f['kickoff'])!=instant(g['kickoff']):continue
+        if str(f['comp'])!=str(g['competition_id']):continue
+        rows=[r for r in f['sides'][side] if norm(r['name'])==norm(name) or str(r['native'])==str(data['id'])]
+        if not rows:continue
+        if len(rows)!=1:return
+        r=rows[0]
+        if flow.live.routes.protected(f,r) or r['issues'] or str(r['native'])!=str(data['id']) or norm(r['name'])!=norm(name):return
+        if r['state']!=st or r.get('reported')!=n or not r['shirt'] or str(r['shirt'])!=str(a.get('shirt')):return
+        if sum(z['shirt']==r['shirt'] for z in f['sides'][side])!=1:return
+        claims[uid]=r
+    if not claims:return
+    uid=min(claims)
+    if extra:
+        anchors=sorted(set(claims)&set(json.loads(extra['evidence_json']).get('claims',[])))
+        if not anchors:return
+        uid=anchors[0]
+    proof=dict(kind='dated_register',survivor=local,profile=src,registration=reg,legacy=o.get('url'),
+               legacy_digest=o['sha256'],native=uid,events=claims[uid]['events'],shirt=str(a['shirt']),
+               name=name,status=st,minutes=n,provider=data['id'])
+    before=dump(dict(extra or hold))
+    if extra:
+        after=dump(dict(status=RETIRED,revision=extra['revision']+1,evidence=proof))
+        reason=RETIRED
+    else:
+        if hold['id']!=key('identity_review',[m,c,p]):return
+        after=dump(dict(status='CLOSED',evidence=proof))
+        reason=REASON
+    db.execute('insert into validation_fact_revisions values(?,?,?,?,?,?,?,?)',(key(before,after),c,m,p,day,reason,before,after))
+    if extra:
+        db.execute('delete from player_match_minutes where club_id=? and match_id=? and player_id=?',(c,m,p))
+        require(retired(db,c,m,p)==json.loads(before),'retirement')
+    else:
+        db.execute("update wl_gap set state='CLOSED',last_seen=? where id=?",(flow.scope.stamp,hold['id']))
     return True

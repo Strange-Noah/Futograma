@@ -93,6 +93,10 @@ class Registry:
                     self.ids[provider,native].add(int(native))
                     self.names[name].add(int(native))
                     return int(native)
+        if provider!='FotMob':
+            from .field_review import bridge
+            pid=bridge(self,team,mid,day,row,peers)
+            if pid is not None:return pid
         if not name or not isinstance(team,int):
             raise ValueError("stable_id_needed")
         # A same-match alias has no authority over future fixtures.
@@ -262,6 +266,16 @@ class Registry:
             day=match_day(f["kickoff"],next(c for c in teams if c))
             if not scope.start<=day<=scope.end:
                 return
+            # The provider's generic Super Cup label is not globally unique.
+            # Permit this alias only against an existing exact DFL fixture.
+            if provider=='FotMob' and comp=='8924' and f.get('label')=='Super Cup':
+                linked=[g for g in self.by_time[kick] if g['competition_id']=='DFL_SUPERCUP'
+                     and g['match_state']=='COMPLETED' and score(g['result']) and score(g['result'])==score(f['score'])
+                     and any(teams) and all((teams[i] is not None and teams[i]==g[k+'_id']) or
+                         (not teams[i] and norm(json.loads(g['metadata_json']).get(k+'_team') or '')==norm(f['names'][i]))
+                         for i,k in enumerate(('home','away')))]
+                if len(linked)!=1:raise ValueError('competition_context')
+                comp='DFL_SUPERCUP'
             if comp not in set(map(str,COMP.values())) | {"FIFA_INTERCONTINENTAL_CUP"} and not prior:
                 raise ValueError("competition")
             here=[r for r in self.by_time[kick] if set(teams).intersection(

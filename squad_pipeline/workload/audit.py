@@ -76,7 +76,7 @@ def coverage(db, scope):
     from .gaps import national_status, calendar, proved
     from .membership import classify
     from .dimensions import Audit
-    dimensions=Audit(db)
+    dimensions=Audit(db,scope)
     national={}
     for period,first,end,cid,pool,games,rows,ranks,bridge,exceptions,delta in opportunities(db,scope):
             last=(date.fromisoformat(end)-timedelta(days=1)).isoformat()

@@ -67,6 +67,9 @@ def project(db,obj,as_of):
                         continue
                     state=status_at(terms,events.get((cid,int(pid)),[]),d)
                     if r["match_type"]=="CLUB":
+                        if state=='pending':
+                            from .predecessor import status
+                            state=status(db,cid,r['match_id'],pid,d,state)
                         if not index.get((str(r["match_id"]),str(cid)),{}).get("finished"):
                             state="pending"
                     else:

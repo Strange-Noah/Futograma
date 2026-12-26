@@ -65,6 +65,8 @@ def run(scope, db, evidence, clock, *, atomic=False, live=None, attempt=None, st
     prior=one(db,"SELECT result FROM wl_phase WHERE parent=? AND run=? AND phase=?",token)
     if prior:
         return json.loads(prior)
+    if one(db,"SELECT 1 FROM sqlite_master WHERE name='club_management_events'"):
+        db.execute("CREATE INDEX IF NOT EXISTS wl_membership_day ON club_management_events(player_id,club_id)")
     until=scope.end
     from .routing import Routes
     routes=Routes(db)
@@ -120,6 +122,12 @@ def run(scope, db, evidence, clock, *, atomic=False, live=None, attempt=None, st
             if digest!=meta["sha256"]:
                 raise RuntimeError("SOURCE_DIGEST")
             acquired=meta.get("response_timestamp") or meta.get("acquired_at") or meta.get("observed_at")
+            if acquired and instant(acquired)>scope.until:
+                checks['future']+=1
+                continue
+            if url in routes.held or url in routes.wrong:
+                checks['withheld']+=1
+                continue
             rid=key(url,digest,acquired)
             if rid in touched:
                 continue
@@ -143,7 +151,8 @@ def run(scope, db, evidence, clock, *, atomic=False, live=None, attempt=None, st
                         except (ValueError,TypeError,KeyError):
                             continue
                 elif host=="www.skysports.com" and "/teams/" in url:
-                    pending_sky.append((rec,raw))
+                    if not flow or not any(url in sheets for sheets in flow.international.values()):
+                        pending_sky.append((rec,raw))
                 elif host=="torlytics.de" and "/spiel/" in url:
                     retain(rec,src.tor(raw,url),"lineup-col")
                 elif host=="www.psg.fr" and "/matches/" in url:
@@ -187,6 +196,9 @@ def run(scope, db, evidence, clock, *, atomic=False, live=None, attempt=None, st
         inputs(items)
         routes=Routes(db)
         if flow:live.routes=routes
+        if flow and flow.dirty:
+            revisiting.update(flow.dirty)
+            flow.dirty.clear()
         if not initial and not observations and not revisiting and not pending_sky and not any('/players/' in meta['url'] for meta,_ in items):
             return
         # A verified directory can arrive after the corresponding team sheet.
@@ -209,7 +221,8 @@ def run(scope, db, evidence, clock, *, atomic=False, live=None, attempt=None, st
             if cid in prior_ids:
                 continue
             old=json.loads(raw)
-            if m in related or (old["provider"],old["native"]) in touched_sources:
+            if (m in related or (old["provider"],old["native"]) in touched_sources) and (
+                    not old.get('source',{}).get('acquired_at') or instant(old['source']['acquired_at'])<=scope.until):
                 observations.append(dict(old,claim=cid))
                 prior_ids.add(cid)
         stop=(scope.until.astimezone(MADRID).date()+timedelta(days=1)).isoformat()
@@ -222,6 +235,10 @@ def run(scope, db, evidence, clock, *, atomic=False, live=None, attempt=None, st
                 team=str(primary.get("teamId") or primary.get("id"))
                 name=d.get("name") or ""
                 listed=squad.get((native,team))
+                if flow and not listed and name and rec['url'] not in routes.network:
+                    from .field_review import match_anchor
+                    listed=match_anchor(db,scope,routes,native,team,name)
+                    if listed:checks['anchored_actor']+=1
                 if (name and listed and src.norm(listed[0])==src.norm(name)
                         and d.get("isCoach") is not True and not reg.names[src.norm(name)]
                         and not one(db,"SELECT 1 FROM players WHERE player_id=?",(int(native),))):
@@ -431,13 +448,23 @@ def run(scope, db, evidence, clock, *, atomic=False, live=None, attempt=None, st
         if not flow:break
         from .reports import apply_reports
         stats=apply_reports(flow,verified_profiles)
-        if stats['absence'] or stats['service_day'] or stats['duplicate_revision']:
-            changes.update({k:stats[k] for k in ('absence','service_day','duplicate_revision')})
+        from .paths import fingerprint
+        passes=set()
+        while (changed:=fingerprint(stats)):
+            signature=key(changed,[tuple(r) for r in db.execute('select id,dependency from wl_need order by id')])
+            if signature in passes:break
+            passes.add(signature)
+            changes.update(changed)
             refresh_affected()
+            follow=apply_reports(flow,verified_profiles)
+            if not fingerprint(follow):break
+            rounds.append(dict(received=len(touched)-start_count,outcomes=dict(stats),needs=one(db,"select count(*) from wl_need")))
+            start_count=len(touched)
+            stats=follow
         rounds.append(dict(received=len(touched)-start_count,outcomes=dict(stats),
                            needs=one(db,"select count(*) from wl_need")))
         batch_items=flow.next()
-        if not batch_items:break
+        if not batch_items and not flow.dirty:break
     from .audit import reconcile, coverage
     reconcile(db)
     gaps.reconcile(db,scope,previous)
@@ -465,7 +492,7 @@ def run(scope, db, evidence, clock, *, atomic=False, live=None, attempt=None, st
                 coverage=matrix,observed=len(touched),profiles=len(profiles),sources=dict(checks),
                 failures=dict(failures),changes=dict(changes),delta=diff)
     if flow:
-        result.update(rounds=rounds,official_requests=flow.trace)
+        result.update(rounds=rounds,official_requests=flow.trace,field_evaluations=flow.ledger)
     if live is not None:
         result.update(checkpoint=stage.tag if stage else None,national_calendar=live.national,directory=live.directory,
                       attempt=attempt,network=dict(live.health),calls=live.client.calls,
@@ -482,7 +509,13 @@ def select_actor_versions(db,items):
     rows=[]
     for versions in by_source.values():
         # No timestamp-only replacement. A source must identify the corrected snapshot.
-        revisions={f["source"]["sha256"]:(f,r) for f,r in versions}
+        # Parser upgrades can refine a single immutable history row. Retain every
+        # distinct field instead of choosing whichever version ran last.
+        variants=defaultdict(dict)
+        for f,r in versions:
+            h=f["source"]["sha256"]
+            variants[h][dump(r)]=(f,r)
+        revisions={h:group[min(group)] for h,group in variants.items()}
         removed=set()
         for f,r in versions:
             if f.get("revision") and f.get("replaces_revision") and f["revision"]!=f["replaces_revision"]:
@@ -497,5 +530,9 @@ def select_actor_versions(db,items):
                 db.execute("INSERT OR IGNORE INTO wl_superseded VALUES(?,?,?)",
                            (old[0]["claim"],f["claim"],dump(f["source"])))
                 removed.add(old[0]["claim"])
-        rows.extend(dict(r,provider=f["provider"]) for f,r in revisions.values() if f["claim"] not in removed)
+        for h,group in variants.items():
+            if revisions[h][0]['claim'] in removed:continue
+            for _,(f,r) in sorted(group.items()):
+                if f['claim'] not in removed:
+                    rows.append(dict(r,provider=f['provider']))
     return rows

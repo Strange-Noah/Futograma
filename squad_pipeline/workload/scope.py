@@ -92,6 +92,9 @@ def opportunities(db,scope):
                 if m not in dates:
                     continue
                 kind=status_at(pool.get(p,[]),events[cid,p],dates[m]) if m in games else "pending"
+                if kind=='pending' and m in games:
+                    from .predecessor import status
+                    kind=status(db,cid,m,p,dates[m],kind)
                 if n is None:
                     bridge["unknown"]+=1
                 else:

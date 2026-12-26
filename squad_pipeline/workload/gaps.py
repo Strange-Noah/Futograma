@@ -74,7 +74,7 @@ def derive(sides,national):
 
 def expected(db,scope):
     from .dimensions import Audit
-    audit=Audit(db)
+    audit=Audit(db,scope)
     sides=[]
     for _,_,_,c,pool,games,rows,ranks,_,exceptions,_ in opportunities(db,scope):
         dims=audit.compare(c,games,rows,exceptions,{})
@@ -159,6 +159,9 @@ def reconcile(db,scope,before):
             events=list(db.execute("SELECT * FROM club_management_events WHERE club_id=? AND player_id=? AND verification_status='VERIFIED'",(team,pid)))
             if day:
                 rel=status_at(intervals(events,day,"9999-12-31"),events,day)
+                if rel=="pending":
+                    from .predecessor import status
+                    rel=status(db,team,mid,pid,day,rel)
                 resolved=rel=="outside" or field=="management" and rel=="managed"
         if resolved:
             db.execute("UPDATE wl_gap SET state='CLOSED',last_seen=? WHERE id=?",(scope.stamp,gid))

@@ -171,14 +171,52 @@ class Evidence:
                attempts=wl_gap.attempts+1,reason=excluded.reason""",
                (key("fetch",url),"fetch",dump(url),str(error)[:90],key(kind),stamp,stamp,kind))
 
+    def retained_versions(self,url):
+        """Read permitted originals only, without spending a network attempt."""
+        if url in self.routes.network or url in self.routes.held:return
+        import zipfile
+        client=self.client
+        seen=set()
+        for attr in ('previous','by_url','index'):
+            row=getattr(client,attr,{}).get(url)
+            if not isinstance(row,dict) or row.get('url')!=url:continue
+            if row.get('transport_mode')=='TEST_TRANSPORT' or row.get('http_status')!=200 or row.get('status')!='SUCCESS':continue
+            stamp=row.get('response_timestamp') or row.get('acquired_at')
+            h=row.get('sha256')
+            if not stamp or not h or h in seen or instant(stamp)>self.scope.until:continue
+            if attr=='by_url' and hasattr(client,'path'):
+                with zipfile.ZipFile(client.path) as z:b=z.read('objects/'+h)
+            elif attr=='index' and hasattr(client,'archive'):
+                b=client.archive.read('objects/'+h)
+            elif attr=='previous' and getattr(client,'root',None) and row.get('path'):
+                path=(client.root/row['path']).resolve()
+                if not path.is_relative_to(client.root) or not path.is_file():continue
+                b=path.read_bytes()
+            else:continue
+            if len(b)>6000000 or hashlib.sha256(b).hexdigest()!=h:raise RuntimeError('local_digest')
+            seen.add(h)
+            self.health['retained:'+attr]+=1
+            yield dict(row,asset=self.tag),b
+        for h,stamp,asset in self.db.execute("""select digest,acquired,asset from wl_response
+                where url=? order by acquired desc""",(url,)):
+            if not stamp or h in seen or instant(stamp)>self.scope.until:continue
+            blob=one(self.db,'select payload_gzip from cloud_evidence_blobs where payload_sha256=?',(h,)) if one(
+                self.db,"select 1 from sqlite_master where name='cloud_evidence_blobs'") else None
+            if not blob:continue
+            b=gzip.decompress(blob)
+            if hashlib.sha256(b).hexdigest()!=h:raise RuntimeError('retained_digest')
+            seen.add(h)
+            yield dict(url=url,sha256=h,acquired_at=stamp,asset=asset),b
+
     def targeted(self):
         _,queue=claim_due(self.db,self.scope)
         for url,tasks in queue.items():
             if self.client.calls>=self.client.budget:
                 break
             if url in self.seen or url in self.routes.network:continue
+            before=self.client.calls
             pair=self.route(url,"due_detail")
-            if url in self.seen:attempted(self.db,self.scope,tasks,url)
+            if url in self.seen and self.client.calls>before:attempted(self.db,self.scope,tasks,url)
             if pair:
                 self.served[url]=([x[0] for x in tasks],pair[0]["sha256"])
                 yield pair
@@ -208,6 +246,9 @@ class Evidence:
                 current=(current-timedelta(days=1)).replace(day=1)
                 urls.append(("Sky",urls[0][1]+"/"+current.isoformat()))
             for provider,url in urls:
+                if (provider!='FotMob' and self.client.calls>=self.client.budget//2):
+                    self.health['deferred:catalog']+=1
+                    continue
                 pair=self.route(url,"catalog_"+str(cid))
                 if not pair:
                     continue
@@ -234,6 +275,7 @@ class Evidence:
                             detail.setdefault(m["url"],1)
                 except (KeyError,ValueError,TypeError,AttributeError,IndexError):
                     self.health["catalog_unverified"]+=1
+            if self.client.calls>=self.client.budget*0.6:continue
             pair=self.route("https://www.fotmob.com/teams/"+str(cid)+"/squad","squad")
             if pair:
                 yield pair
@@ -249,8 +291,9 @@ class Evidence:
                 break
             if url in self.seen:
                 continue
+            before=self.client.calls
             pair=self.route(url,"due_detail")
-            if url in self.seen:attempted(db,scope,tasks,url)
+            if url in self.seen and self.client.calls>before:attempted(db,scope,tasks,url)
             take-=1
             if pair:
                 yield pair
@@ -289,6 +332,7 @@ class Evidence:
             candidates.setdefault("https://www.fotmob.com/players/"+native,("",0,0,None))
         team_urls={"https://www.fotmob.com/teams/"+str(t)+"/fixtures" for t, in db.execute("SELECT DISTINCT team FROM wl_national WHERE stop>?",(scope.start,))}
         for url in profile_order(candidates):
+            if self.client.calls>=self.client.budget*0.84:break
             pid=candidates[url][-1]
             if scope.mode=="backfill" and url in self.done:
                 self.health["profiles_reused"]+=1
@@ -308,6 +352,7 @@ class Evidence:
             except (ValueError,KeyError,TypeError,AttributeError):
                 self.health["profile_incomplete"]+=1
         for url in sorted(team_urls):
+            if self.client.calls>=self.client.budget*0.9:break
             pair=self.route(url,"national_calendar")
             if pair:
                 yield pair
