@@ -1581,20 +1581,27 @@ def normal_score(text):
     return re.sub(r'(?<=\d)\s*[:–—-]\s*(?=\d)','-',str(text).strip())
 
 
-def historical_detail(raw,item,zones):
-    item=dict(item,score=normal_score(item['score']))
-    """Bind an archived directory child without deriving any player status from absence."""
-    native=re.fullmatch(r'https://www\.11v11\.com/matches/[a-z0-9-]+-(\d+)/',item['url'])
-    heads=re.findall(rb'(?is)<h1\b[^>]*>(.*?)</h1>',raw)
-    day=datetime.fromisoformat(item['day'])
-    expected=' v '.join(item['teams'])+day.strftime(', %d %B %Y')
-    require(native and len(heads)==1 and flatten(heads[0])==expected,'DETAIL_ORDER_OR_DATE')
-    rows={}
+def detail_fields(raw):
+    """Extract source fields once. Date, competition and duration are decided later."""
+    from collections import defaultdict
+    labels=defaultdict(list)
     for tr in re.findall(rb'(?is)<tr\b[^>]*>(.*?)</tr>',raw):
         cols=[flatten(x) for x in re.findall(rb'(?is)<t[dh]\b[^>]*>(.*?)</t[dh]>',tr)]
         if len(cols)>=2 and cols[0] in ('Venue','Score','Competition'):
-            require(cols[0] not in rows,'DETAIL_DUPLICATE')
-            rows[cols[0]]=' '.join(cols[1:])
+            labels[cols[0]].append(' '.join(cols[1:]))
+    return dict(headings=[flatten(x) for x in re.findall(rb'(?is)<h1\b[^>]*>(.*?)</h1>',raw)],
+                labels=dict(labels),text=flatten(raw))
+
+
+def historical_detail(raw,item,zones):
+    fields=detail_fields(raw) if isinstance(raw,bytes) else raw
+    item=dict(item,score=normal_score(item['score']))
+    native=re.fullmatch(r'https://www\.11v11\.com/matches/[a-z0-9-]+-(\d+)/',item['url'])
+    day=datetime.fromisoformat(item['day'])
+    expected=' v '.join(item['teams'])+day.strftime(', %d %B %Y')
+    require(native and fields['headings']==[expected],'DETAIL_ORDER_OR_DATE')
+    require(all(len(v)==1 for v in fields['labels'].values()),'DETAIL_DUPLICATE')
+    rows={k:v[0] for k,v in fields['labels'].items()}
     cup=rows.get('Competition','').rstrip(' -')
     if (cup == 'UEFA Nations League Play-off 1st leg' or
         (cup=='UEFA Nations League Play-off 2nd leg' and item['day']=='2025-03-23') or re.fullmatch(
@@ -1632,7 +1639,7 @@ def historical_detail(raw,item,zones):
         require(venue not in zones or zone==official,'VENUE_ZONE_CONFLICT:'+venue)
         zone=official
     require(zone,'VENUE_ZONE:'+venue)
-    text=flatten(raw)
+    text=fields['text']
     stamp=r'(\d{1,2}[:.]\d{2}\s*(?:[ap]\.?m\.?)?)\s+local\b'
     actual=re.findall(r'\b(?:actual kick[- ]?off|kick[- ]?off (?:was )?delayed[^.;]{0,80}?\b(?:to|until|at))\s*[:–-]?\s*'+stamp,text,re.I)
     planned=re.findall(r'\bkick[- ]?off\s*[:–-]?\s*'+stamp,text,re.I)

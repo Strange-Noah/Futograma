@@ -93,6 +93,10 @@ def build(db,frozen,careers,management,anchors):
         for r in obj['facts']['players']:
             p=str(r['player_id'])
             players[p].append(['frozen',r['display_name'],unit,digest(r)])
+    for obj in frozen.values():
+        for r in obj.get('profiles',[]):
+            numbers[r['provider'],str(r['provider_player_id'])].add(str(r['player_id']))
+    verified={k:frozenset(v) for k,v in numbers.items()}
     for p,rows in careers.items():
         for spell in rows:
             if str(spell.get('pid'))!=p or not spell.get('native') or not spell.get('source') or not spell.get('path'):
@@ -128,7 +132,7 @@ def build(db,frozen,careers,management,anchors):
     index=dict(players=dict(players),teams=dict(teams),created=created,conflicts=conflicts,
                native=[[k,n,sorted(v)] for (k,n),v in sorted(numbers.items())],
                management={p:digest(x) for p,x in management.items()},anchors=anchors)
-    return dict(names=names,index=index),index
+    return dict(names=names,index=index,verified=verified),index
 
 
 def candidates(names,label,side):

@@ -28,7 +28,7 @@ def join(games):
     return result
 
 
-def walk(service, target, folder, *, online=True, prior=None):
+def walk(service, target, folder, *, online=True, prior=None, archive=None):
     """A capture index is committed after each response. Replay revalidates every link."""
     native,club,pid=target['native'],int(target['club']),target['player']
     folder.mkdir(parents=True,exist_ok=True)
@@ -55,7 +55,16 @@ def walk(service, target, folder, *, online=True, prior=None):
         req=SourceRequest('FotMob','player_history',url,'Historical date gap',
                           expected_ids={'player':native},context={'club_id':club},policy='CACHE_FIRST')
         cached=state['captures'].get(url)
-        if cached:
+        token=archive and archive[0].get(url)
+        if token and token in archive[1]:
+            from squad_pipeline.cloud.quality import sha
+            path=archive[1][token]
+            if sha(path)!=token:raise ValueError('PROFILE_DIGEST')
+            raw=path.read_bytes()
+            metadata=(cached or {}).get('metadata',{})
+            art=RawSourceArtifact(req,token,path.name,metadata)
+            state['captures'][url]=dict(content_sha256=token,locator=path.name,metadata=metadata)
+        elif cached:
             art=RawSourceArtifact(req,cached['content_sha256'],cached['locator'],cached['metadata'])
             try:
                 raw=service.store.read(art)
@@ -138,7 +147,7 @@ def walk(service, target, folder, *, online=True, prior=None):
     if body:
         from .collect import national_rows
         seed=state['captures']['https://www.fotmob.com/players/'+native]
-        record=dict(observed=seed['metadata']['response_timestamp'],sha256=seed['content_sha256'],
+        record=dict(observed=seed['metadata'].get('response_timestamp'),sha256=seed['content_sha256'],
                     url='https://www.fotmob.com/players/'+native)
         try:
             report['careers']=national_rows(body,native,pid,record,payloads)
@@ -188,14 +197,12 @@ def merge(careers, reports):
     return careers
 
 
-def season_index(db,observations,fixtures,paths,players=None):
+def season_index(db,observations,fixtures,paths,players=None,*,fields=None):
     """Rebuild independent personal timelines from already verified season directories.
 
     Recheck the raw anchor and ordered sides. The existing row supplies the
     physical key, never a new clock, so provider overlap cannot inflate load.
     """
-    from .facts import eleven
-    from squad_pipeline.cloud.quality import sha
     from urllib.parse import unquote
     sheets={(f.get('match'),f.get('sha256')):f for f in fixtures if f.get('status')=='BOUND' or f.get('scope')=='INDEPENDENT_OCCURRENCE'}
     index={}; decoded={}; conflicts=[]
@@ -215,17 +222,17 @@ def season_index(db,observations,fixtures,paths,players=None):
         if not match or list(match)!=[day,*sides] or day!=r.get('day') or r['team'] not in sides:
             continue
         if token not in decoded:
-            path=paths[token]
-            if sha(path)!=token:
-                raise ValueError('SEASON_DIGEST')
-            decoded[token]=eleven(path.read_bytes())['teams']
+            if fields is None:
+                from .adapters import Fields
+                fields=Fields(paths,{})
+            decoded[token]=fields.sheet(token)['teams']
         table=decoded[token]
         column='Starting lineup' if r['role']=='STARTER' else 'On the bench'
         matches=[(side,i) for side,cols in table.items() for i,(_,anchors) in enumerate(cols.get(column,[]))
             for name,native in anchors if unquote(native)==unquote(r['native'])]
-        if len(matches)!=1 or matches[0][0]!=r.get('side') or list(table)!=panel['item']['teams']:
+        if len(matches)!=1 or matches[0][0]!=r.get('side') or set(table)!=set(panel['item']['teams']):
             continue
-        if sides[list(table).index(r['side'])]!=r['team']:
+        if sides[panel['item']['teams'].index(r['side'])]!=r['team']:
             continue
         fact=db.execute('SELECT represented_team_key,participation_status,minutes FROM international_appearances '
                         'WHERE match_id=? AND player_id=?',(mid,pid)).fetchone()
@@ -264,3 +271,87 @@ def dependency(item,token,parser,links,careers,management,permit):
     anchors=[r for r in links if sides & team_labels(r['side'])]
     players=set(relevant)|{a['player'] for a in anchors}
     return digest([item,token,parser,anchors,relevant,{p:management.get(p) for p in sorted(players)},permit])
+
+
+def verified_games(db, queue, careers, registry, aliases, permit, removed):
+    """Join typed, retained player reports to completed senior fixtures, never by date alone."""
+    import re
+    import sqlite3
+    from . import facts
+    from .identity import team, madrid
+    wanted=defaultdict(set)
+    for _,_,(kind,key),targets in queue:
+        for unit,p,rank,score,intervals,*_ in targets:
+            if p and isinstance(intervals,list):
+                wanted[p].update(map(tuple,intervals))
+    matches=defaultdict(list)
+    labels={k:team(t) for k,t in db.execute("SELECT team_key,display_name FROM football_teams WHERE level='SENIOR' AND team_type='NATIONAL'")}
+    for m in db.execute("SELECT * FROM international_matches WHERE kickoff_utc IS NOT NULL AND match_state IN ('FINISHED','COMPLETED')"):
+        sides=[m[k+'_team_key'] for k in ('home','away')]
+        if all(k in labels for k in sides) and m['score']:
+            matches[datetime.fromisoformat(m['kickoff_utc']),*(labels[k] for k in sides)].append(m)
+    records={}
+    for p in sorted(wanted):
+        for spell in careers.get(p,[]):
+            number=spell['native']
+            if str(spell.get('pid'))!=p or not number or registry['verified'].get(('FotMob',number))!={p}:continue
+            for game in spell.get('games',[]):
+                token=game.get('page_sha256') or spell['source']
+                path=game.get('path')
+                if token in removed or not path or game.get('conflicts'):continue
+                if not re.fullmatch('[0-9a-f]{64}',token or ''):continue
+                url=game.get('url') or ''
+                if not game.get('page_sha256') and not re.fullmatch(
+                        r'https://www\.fotmob\.com/players/'+re.escape(number)+r'(?:/[A-Za-z0-9-]+)?/?',url):
+                    continue
+                if not isinstance(game.get('home'),bool) or type(game.get('played'))!=bool:continue
+                try:
+                    day=madrid(game['kickoff'])
+                    kick=datetime.fromisoformat(game['kickoff'])
+                except (KeyError,TypeError,ValueError):
+                    continue
+                if not (spell['lo']<=day<=spell['hi'] and any(a<=day<b for a,b in wanted[p])):continue
+                sides=[team(spell['team']),team(game['opponent'])]
+                ids=[str(spell['team_id']),str(game['opponent_id'])]
+                mid=str(game['provider_match_id'])
+                if not all(n.isdigit() and int(n)>0 for n in [mid,*ids]) or ids[0]==ids[1]:continue
+                if not game['home']:sides.reverse();ids.reverse()
+                options=matches[kick,*sides]
+                if len(options)!=1:continue
+                m,=options
+                key=m['match_id']
+                previous={a for a, in db.execute("SELECT match_id FROM international_match_provider_ids WHERE provider='FotMob' AND provider_match_id=?",(mid,))}
+                if any(aliases.get(x,x)!=aliases.get(key,key) for x in previous):continue
+                if str(m['competition_key']).isdigit() and str(m['competition_key'])!=str(game['competition']):continue
+                pair=[m['home_team_key'],m['away_team_key']]
+                if any(any(labels.get(t)!=sides[i] for t, in db.execute(
+                       """SELECT team_key FROM football_team_provider_ids WHERE provider='FotMob' AND provider_team_id=?
+                       AND evidence_id IS NOT NULL AND (valid_from IS NULL OR valid_from<=?)
+                       AND (end_exclusive IS NULL OR end_exclusive>?)""",(tid,day,day))) for i,tid in enumerate(ids)):
+                    continue
+                own,other=pair if game['home'] else pair[::-1]
+                if int(p) in facts.dated_side(db,day,key)[other]:continue
+                value=game.get('minutes')
+                if value is not None and (type(value)!=int or not 0<=value<=(m['duration_minutes'] or 120)):continue
+                if not game['played'] and value!=0:continue
+                role='PLAYED_ROLE_UNKNOWN' if game['played'] else 'DID_NOT_PLAY'
+                claim=dict(match=key,source_match=mid,team=own,player=p,day=day,native=number,
+                           name=spell.get('roster_name'),side=spell['team'],role=role,minutes=value,
+                           source='FotMobHistory',location=path,sha256=token,url=url,outcome='OBSERVED')
+                records[key,p,token,path]=claim
+    for row in records.values():
+        if row['role']=='DID_NOT_PLAY':continue
+        pid,mid=row['player'],row['match']
+        if permit is not None and pid not in permit:
+            row['outcome']='OUTSIDE_SCOPE'
+            continue
+        old=db.execute('SELECT participation_status FROM international_appearances WHERE match_id=? AND player_id=?',
+                       (mid,pid)).fetchone()
+        role=old[0] if old and old[0] in ('STARTER','SUBSTITUTE_USED') else row['role']
+        proof=dict(row,provider='FotMob',reported=True,played=True,player_key=row['native'],
+                   provider_match_id=row['source_match'],scope='RETAINED_PLAYER_HISTORY')
+        try:
+            row['outcome']=facts.atomic(db,lambda:facts.promote(db,mid,int(pid),row['team'],row['day'],role,row['minutes'],proof))
+        except (ValueError,TypeError,KeyError,sqlite3.IntegrityError) as exc:
+            row['outcome']='REVIEW:'+str(exc)[:100]
+    return records

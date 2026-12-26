@@ -29,9 +29,9 @@ class Workload(unittest.TestCase):
                 db.executescript('''
                     CREATE TABLE international_appearances(match_id,player_id,represented_team_key,
                         participation_status,minutes,reported_minutes,derived_minutes,minutes_precision,
-                        revision,metadata_json,PRIMARY KEY(match_id,player_id));
+                        revision,metadata_json,verification_status,PRIMARY KEY(match_id,player_id));
                     CREATE TABLE international_fact_evidence(mid,pid,eid,kind,body,revision,status);
-                    INSERT INTO international_appearances VALUES('m',1,'t','STARTER',NULL,NULL,NULL,NULL,1,'{}');
+                    INSERT INTO international_appearances VALUES('m',1,'t','STARTER',NULL,NULL,NULL,NULL,1,'{}','VERIFIED_PARTICIPATION');
                 ''')
                 proof=dict(provider=provider,reported=reported,label='Full Name')
                 with patch('squad_pipeline.quality_pipeline.verify_participation',return_value={'decision':'ACCEPT'}), \

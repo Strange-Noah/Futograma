@@ -104,7 +104,7 @@ def exhausted(record,dependency,route=None):
             or (record.get('status')=='UNAVAILABLE' and record.get('reason') in ('HTTP_404','HTTP_410')))
 
 
-def collect(db, base, history, refs, stock, work, prior, queue, careers, previous, matrix=None, *, fetch=None, consume=None):
+def collect(db, base, history, refs, stock, work, prior, queue, careers, previous, matrix=None, *, fetch=None, consume=None, evidence=None, aliases=None, registry=None):
     from ops.cloud import historical_national as national
     from squad_pipeline.international_store import digest
     from ops.cloud.historical_material_index import select_material
@@ -112,6 +112,7 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
     windows=prior.get('windows')
     if isinstance(stock,dict):
         stock=(stock,{})
+    aliases=aliases or {}
     scope={w[0] for w in windows or []}
     saved = dict(history.get('refs',{}))
     refs.update(saved)
@@ -131,7 +132,7 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
         tasks[name] = dict(kind=kind,key=key,targets=requests,dependency=digest(['live-v3',kind,key,requests]),
                            routes=[],state='NO_SOURCE',weight=total+n)
         if kind in ('minutes','lineup'):
-            by_match[str(key)].add(name)
+            by_match[aliases.get(str(key),str(key))].add(name)
         elif kind=='calendar':
             label = teams.get(key) or (key[7:] if key.startswith('career:') else None)
             if label:
@@ -146,6 +147,12 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
             tasks[name]['state'] = 'PROFILE_LOOKUP'
         else:
             raise ValueError('UNKNOWN_LIVE_TASK')
+    # A retained fixture is a direct route for all demands about the same game.
+    # A player page is shared across clubs and intervals, never a negative lineup.
+    for row in evidence or ():
+        mid=row.get('match')
+        if mid and row.get('url') and row.get('sha256') in stock[0]:
+            links[row['url']].update(by_match.get(aliases.get(mid,mid),()))
     if windows is not None:
         targets={u:s for u,s in targets.items() if u in scope}
     personal = {}
@@ -154,7 +161,8 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
             continue
         native = key.split(':')[1]
         url = 'https://www.fotmob.com/match/'+native
-        target = tasks['lineup:'+key]
+        target = tasks.get('lineup:'+key)
+        if not target:continue
         claims = [r[6] for r in target['targets']]
         personal[url] = claims
         links[url].add('lineup:'+key)
@@ -162,7 +170,13 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
     if retained:
         for key,reqs in personal_targets(previous,careers,retained=retained).items():
             url='https://www.fotmob.com/match/'+key.split(':')[1]
-            personal[url]=list({digest(r[6]):r[6] for r in reqs}.values())
+            for r in reqs:
+                for label in ('history:','management:'):
+                    name=label+r[1]
+                    if name in tasks and any(a<=r[6]['day']<b for x in tasks[name]['targets'] for a,b in x[4]):
+                        links[url].add(name)
+            if links[url]:
+                personal[url]=list({digest(r[6]):r[6] for r in reqs}.values())
     for url,(_,_,key) in clubs.items():
         links[url].update(by_match[key])
         if url in details:
@@ -243,7 +257,7 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
         if mid in matches and by_match[mid] and url and SKY.fullmatch(url):
             links[url].update(by_match[mid])
             routes.add(url)
-    routes.update(u for u in prior.get('captures',{}) if SKY.fullmatch(u) or '/match/' in u)
+    routes.update(u for u,owners in links.items() if owners and SKY.fullmatch(u))
     candidates = {x['url']:x for x in base.get('club',[])}
     stopped=False
     disclosed={}
@@ -275,11 +289,12 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
             year = int(day[:4])+int(day[5:7]>='07')
             mids = paired[day,a,b]
             if len(mids)==1:
-                links[url].update(by_match[next(iter(mids))])
+                mid=next(iter(mids))
+                links[url].update(by_match[aliases.get(mid,mid)])
             for n in calendar[party_team(item['teams'][0]),year]|calendar[party_team(item['teams'][1]),year]:
                 if any(len(req)<5 or any(lo<=day<hi for lo,hi in req[4]) for req in tasks[n]['targets']):
                     links[url].add(n)
-            if links[url] or url in prior.get('bodies',{}) or url in prior.get('captures',{}):
+            if links[url] and (windows is None or any(t==directory['url'] and a<=day<b for t,a,b in windows)):
                 routes.add(url)
                 disclosed[url]=(directory,item)
 
@@ -324,6 +339,8 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
     for url in sorted(routes,key=order):
         visit(url)
     base['club'] = list(candidates.values())
+    if registry is not None:
+        profile_work(service,work,prior,history,tasks,registry,careers,stock[0],done,links)
     for url,r in done.items():
         for name in sorted(links[url]):
             tasks[name]['routes'].append([url,r.get('action'),r.get('status'),r.get('sha256')])
@@ -610,18 +627,51 @@ def venue_map():
     return values
 
 
-def acquire_histories(db,store,work,source,previous,prior,history,covered,supplemental=None,archive=None):
-    """Use the same profile evidence for retained and newly retrieved observations."""
+def profile_work(service,work,prior,history,tasks,registry,careers,paths,done,links):
+    from .history import demands,walk,merge
+    from squad_pipeline.international_store import digest
+    pages=history.setdefault('pages',{})
+    records=history.setdefault('profile_records',{})
+    active={k:v for k,v in tasks.items() if v['kind'] in ('management','history')}
+    natives=defaultdict(set)
+    for provider,native,people in registry['index']['native']:
+        if provider=='FotMob' and len(people)==1 and native.isdigit():
+            natives[people[0]].add(native)
+    for name,task in active.items():
+        pid=task['key']
+        spans=careers.get(pid,[])
+        for span in spans:
+            task['routes'].append(['career/'+pid,'INDEX','FOUND',span['source']])
+        for club,person,a,b,source,role in prior.get('spells',[]):
+            if str(person)==pid and any(a<hi and lo<b for r in task['targets'] for lo,hi in r[4]):
+                task['routes'].append(['management/'+str(club),'INDEX',role,source])
+        if spans:
+            records[pid]=dict(status='FOUND',sha256=spans[0]['source'],dependencies=digest(spans),
+                              paths=[x['path'] for x in spans])
+    for target in demands(active,pages,natives):
+        pid=target['player']
+        url='https://www.fotmob.com/players/'+target['native']
+        names=[name for name,t in active.items() if t['key']==pid]
+        links[url].update(names)
+        previous=pages.get(pid,{})
+        token=prior.get('captures',{}).get(url)
+        if prior.get('offline') and token not in paths and not previous.get('captures'):
+            done[url]=dict(url=url,status='NOT_LOADED',action='MISS',demands=names)
+            continue
+        report=walk(service,target,work/'player-history',online=not prior.get('offline'),
+                    prior=previous or None,archive=(prior.get('captures',{}),paths))
+        pages[pid]=report
+        if report.get('careers'):
+            merge(careers,{pid:report})
+        done[url]=dict(url=url,status=report['state'],action='CACHE' if token else 'REQUEST',
+                       sha256=token or report.get('captures',{}).get(url,{}).get('content_sha256'),demands=names)
+
+
+def profile_links(source, paths):
     from ops.cloud.historical_discovery import biographies
     from .facts import cross_source
-    from squad_pipeline.international_store import digest
-    records=history.setdefault('profile_records',{})
-    for pid,spans in source['careers'].items():
-        if spans:
-            records[pid]=dict(records.get(pid,{}),status='FOUND',sha256=spans[0]['source'],
-                              dependencies=digest(spans),paths=[x['path'] for x in spans])
     links=cross_source(source['anchors'])+source.get('verified_ids',[])
-    inputs={p['sha256']:archive[p['sha256']].read_bytes() for p in source['profiles']}
+    inputs={p['sha256']:paths[p['sha256']].read_bytes() for p in source['profiles']}
     return links+biographies(dict(profiles=source['profiles'],objects=inputs))
 
 

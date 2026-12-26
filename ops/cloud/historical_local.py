@@ -366,6 +366,14 @@ def disaster_restore(args,store,root):
     return read(setup)
 
 
+def run_batch(journal,folder,inputs,token,pipe,*,delivery=False):
+    """All ordinary and scoped transactions share this one call to the business engine."""
+    def transaction(prior):
+        return engine.apply(folder/'candidate.sqlite',folder,inputs,prior['database'],
+                            fetch=pipe,delivery_run=token if delivery else None)
+    return journal.batch(token,transaction,matrix=inputs['matrix'] if delivery else None)
+
+
 def execute(args,store,root,lease=None,*,scope=None,trace=None):
     require(scope and args.action in ('restore','batch') and not lease.closed,'LOCAL_DESTINATION')
     folder=prepare(store,root,args,scope['tree'],scope=scope)
@@ -386,10 +394,8 @@ def execute(args,store,root,lease=None,*,scope=None,trace=None):
         require(args.batch==scope['access']['run_id'],'RUN_DRIFT')
         pipe=Channel(scope['access'],folder)
         access=dep.restricted(folder)
-        def transaction(prior):
-            return engine.apply(db,folder,read(folder/'input.json'),prior['database'],fetch=pipe)
         try:
-            state=journal.batch(args.batch,transaction)
+            state=run_batch(journal,folder,read(folder/'input.json'),args.batch,pipe)
         finally:
             sys.setprofile(None)
             pipe.close()
@@ -595,8 +601,7 @@ def offline_worker(args,root,binding):
         dep.restricted(folder)
         pipe=Channel(cap,folder)
         try:
-            state=journal.batch(args.batch,lambda prev:engine.apply(db,folder,inp,prev['database'],
-                fetch=pipe,delivery_run=args.batch),matrix=inp['matrix'])
+            state=run_batch(journal,folder,inp,args.batch,pipe,delivery=True)
         finally:pipe.close()
         print('FULL_BATCH',state['position'],state['database'],state['batches'][-1]['delta'])
 

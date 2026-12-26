@@ -1,0 +1,75 @@
+"""Decide participation independently of the numerical clock and assignment."""
+from collections import defaultdict
+from squad_pipeline.minute_policy import PLAYED, NOT_PLAYED, select
+
+
+def index(observations, aliases):
+    """Preserve sheet coverage separately from positive and negative facts."""
+    sheets = defaultdict(lambda: defaultdict(list))
+    for row in observations:
+        if not row.get('match') or not row.get('team') or not row.get('sha256'):
+            continue
+        mid = aliases.get(row['match'],row['match'])
+        group = sheets[mid]
+        if row['sha256'] not in group['sources']:
+            group['sources'].append(row['sha256'])
+        if not row.get('player') or row['outcome'] in ('OUTSIDE_SCOPE','OCCURRENCE_REVIEW'):
+            continue
+        group[str(row['player'])].append({k:row.get(k) for k in
+            ('match','source','team','role','minutes','events','sha256','outcome')})
+    return {mid:dict(group) for mid,group in sheets.items()}
+
+
+def demand(group, pid):
+    if not group:
+        return 'POSSIBLE'
+    claims = group.get(str(pid),[])
+    if not claims:
+        return 'NOT_SEEN'
+    if all(x['role'] in ('DID_NOT_PLAY','LISTED') for x in claims) and any(
+            x['role']=='DID_NOT_PLAY' for x in claims):
+        return 'NOT_PLAYED'
+    if any(x['role'] in PLAYED|{'PLAYED_ROLE_UNKNOWN'} for x in claims):
+        return 'APPEARANCE_REVIEW'
+    return 'LISTED'
+
+
+def reconcile(facts, aliases, pid, sheets, conflicts, precision):
+    """Keep every clock witness. Never infer a zero from an incomplete report."""
+    groups=defaultdict(list)
+    for row in facts:
+        day,domain,mid,minutes,role=row
+        groups[domain,aliases.get(mid,mid) if domain=='N' else mid].append(row)
+    raw=defaultdict(list)
+    for a,b in conflicts:
+        if a[1]=='N':
+            raw[aliases.get(a[2],a[2])].append(b)
+    result=[]; decisions=[]
+    for (domain,mid),rows in groups.items():
+        if domain!='N':
+            result.extend(rows)
+            continue
+        proof=sheets.get(mid,{}).get(str(pid),[])
+        clocks=[dict(status=r[4],minutes=r[3],provider=precision.get((r[2],pid,r[3]),'RETAINED_ACCEPTED'),
+                     match=r[2],retained=True) for r in rows+raw[mid]]
+        for x in proof:
+            if x['role'] not in PLAYED|NOT_PLAYED|{'PLAYED_ROLE_UNKNOWN','DID_NOT_PLAY'} or x['outcome'].startswith('REVIEW'):
+                continue
+            clocks.append(dict(status=x['role'],minutes=x['minutes'],provider={'FotMobHistory':'FotMob','11v11':'DERIVED_CLOCK'}.get(x['source'],x['source']),
+                               token=x['sha256'],match=x['match'],events=x['events']))
+        roles={r['status'] for r in clocks}
+        if len(roles & PLAYED)==1 and 'PLAYED_ROLE_UNKNOWN' in roles:
+            roles.discard('PLAYED_ROLE_UNKNOWN')
+        if roles<=NOT_PLAYED|{'DID_NOT_PLAY'}:roles={'DID_NOT_PLAY'}
+        if len({r['minutes'] for r in clocks if r['minutes'] is not None})<=1 and len(roles)<=1:
+            result.extend(rows)
+            continue
+        choice=select(clocks)
+        decisions.append(dict(match=mid,**choice))
+        if roles & (PLAYED|{'PLAYED_ROLE_UNKNOWN'}) and roles & (NOT_PLAYED|{'DID_NOT_PLAY'}):
+            decisions[-1].update(minutes=None,accepted=False,reason='APPEARANCE_STATUS_CONTRADICTION')
+            # Retain both assertions for review. Neither is a verified clock.
+            continue
+        for day,kind,key,minutes,role in rows:
+            result.append([day,kind,key,choice['minutes'],role])
+    return result,decisions

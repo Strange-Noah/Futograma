@@ -57,27 +57,54 @@ def decision(previous, own, role, minutes):
 def promote(db, mid, pid, team, day, role, minutes, proof):
     old = db.execute('SELECT represented_team_key,participation_status,minutes FROM '
                      'international_appearances WHERE match_id=? AND player_id=?', (mid, pid)).fetchone()
+    profile=proof.get('scope')=='RETAINED_PLAYER_HISTORY'
+    unknown=role=='PLAYED_ROLE_UNKNOWN'
+    if unknown:
+        require(profile and proof.get('played') is True and proof.get('player_key') and
+                proof.get('sha256') and proof.get('location') and proof.get('url') and
+                proof.get('provider_match_id'),'INCOMPLETE_HISTORY')
     action = decision(old, team, role, minutes)
+    if action=='PARTIAL' and old is None and (unknown or role in ('STARTER','SUBSTITUTE_USED')):
+        action='ADD'
+    if action=='CONFLICT' and proof.get('url') and proof.get('sha256') and old[0]==team and old[1]==role and minutes is not None:
+        from squad_pipeline.minute_policy import audit, select
+        check=select([dict(status=role,minutes=old[2],provider='RETAINED_ACCEPTED'),
+                      dict(status=role,minutes=minutes,provider=proof['provider'],source_url=proof['url'],
+                           sha256=proof['sha256'],events=proof.get('events'))])
+        audit(db,'NATIONAL',mid,pid,check)
+        if check['accepted'] and check['minutes']==old[2]:
+            return 'RECONCILED'
     if action not in ('ADD', 'FILL'):
         return action
-    if minutes <= 0 or role not in ('STARTER', 'SUBSTITUTE_USED'):
+    if (minutes is not None and minutes <= 0) or (not unknown and role not in ('STARTER', 'SUBSTITUTE_USED')):
         return 'PARTIAL'
     from squad_pipeline.minute_policy import select
     from squad_pipeline.quality_pipeline import verify_participation
     reported = proof.get('provider')=='FotMob' and proof.get('reported') is True
-    require(select([dict(status=role, minutes=minutes, provider='FotMob' if reported else 'DERIVED_CLOCK')])['accepted'], 'CLOCK')
-    scope = 'MATCH_REPORT'
+    if minutes is not None and not unknown:
+        require(select([dict(status=role, minutes=minutes, provider='FotMob' if reported else 'DERIVED_CLOCK')])['accepted'], 'CLOCK')
+    scope = 'RETAINED_PLAYER_HISTORY' if profile else 'MATCH_REPORT'
     claim = dict(match_id=mid, player_id=pid, represented_team_key=team,
                  participation_status=role, minutes=minutes, derived_minutes=minutes, reported_minutes=None,
                  verification_status='VERIFIED_PROVIDER_RECORD', evidence_scope=scope,
                  minutes_precision='DERIVED_CLOCK', revision=1,
                  metadata_json=encoded(dict(source=proof, policy='workload-v1')))
-    if reported:
+    if minutes is None:
+        claim.update(minutes_precision=None,verification_status='VERIFIED_PARTICIPATION')
+    elif reported:
         claim.update(derived_minutes=None,reported_minutes=minutes,minutes_precision='SOURCE_REPORTED_INTEGER')
     native = proof.get('player_key') or 'sky-name:'+team+':'+canon(proof['label']).replace(' ', '')
-    result = verify_participation(db, mid, dict(claim, provider_player_id=native), proof, day, 'BACKFILL')
-    require(result['decision'] == 'ACCEPT', 'PARTICIPATION_REVIEW')
-    eid = evidence(db, proof, scope, 'RAW_RESPONSE_VERIFIED')
+    if unknown:
+        if minutes is not None:nt.participation(role,minutes,False)
+    elif minutes is None:
+        from squad_pipeline.quality_pipeline import participation_contract
+        obligations=participation_contract(dict(claim,provider_player_id=native),proof)
+        require(all(obligations[k]['status']=='SATISFIED' for k in ('player_identity','participation')),
+                'PARTICIPATION_REVIEW')
+    else:
+        result=verify_participation(db,mid,dict(claim,provider_player_id=native),proof,day,'BACKFILL')
+        require(result['decision'] == 'ACCEPT', 'PARTICIPATION_REVIEW')
+    eid = evidence(db, proof, scope, 'RETAINED_PRIOR_VERIFICATION' if profile else 'RAW_RESPONSE_VERIFIED')
     if action == 'ADD':
         require(put_appearance(db, claim), 'INSERT_CONFLICT')
     else:
@@ -89,11 +116,11 @@ def promote(db, mid, pid, team, day, role, minutes, proof):
         claim['metadata_json'] = encoded(dict(previous=prior, source=proof))
         require(db.execute('''UPDATE international_appearances SET minutes=:minutes,
             derived_minutes=coalesce(derived_minutes,:derived_minutes),reported_minutes=coalesce(reported_minutes,:reported_minutes),
-            minutes_precision=:minutes_precision, revision=:revision, metadata_json=:metadata_json
+            minutes_precision=:minutes_precision,verification_status=:verification_status, revision=:revision, metadata_json=:metadata_json
             WHERE player_id=:player_id AND match_id=:match_id AND minutes IS NULL''', claim).rowcount == 1,
                 'STALE_NULL')
     db.execute('INSERT INTO international_fact_evidence VALUES(?,?,?,?,?,?,?)',
-               (mid, pid, eid, 'lineup_and_minutes', encoded(claim), claim['revision'], claim['verification_status']))
+               (mid, pid, eid, 'lineup' if minutes is None else 'lineup_and_minutes', encoded(claim), claim['revision'], claim['verification_status']))
     return action
 
 
@@ -719,14 +746,7 @@ def dated_side(db,day,mid):
     return sides
 
 
-def retain_detail(raw):
-    headings = [nt.flatten(x) for x in re.findall(rb'(?is)<h1\b[^>]*>(.*?)</h1>',raw)]
-    result = dict(headings=headings,labels=defaultdict(list))
-    for tr in re.findall(rb'(?is)<tr\b[^>]*>(.*?)</tr>',raw):
-        fields = [nt.flatten(x) for x in re.findall(rb'(?is)<t[dh]\b[^>]*>(.*?)</t[dh]>',tr)]
-        if len(fields)>1 and fields[0] in ('Venue','Score','Competition'):
-            result['labels'][fields[0]].append(' '.join(fields[1:]))
-    return result
+retain_detail = nt.detail_fields
 
 
 def recover_detail(db,row):
@@ -882,7 +902,7 @@ def personal_fixture(db,ctx,native,proof):
     return put_match(db,match,'FotMob',native,eid),keys,ctx['duration']
 
 
-def personal_sheet(db,panel,source,record,observations):
+def personal_sheet(db,panel,source,record,observations,registry=None,permit=None):
     claims = source['claims']
     bound=not claims and db.execute("SELECT 1 FROM international_match_provider_ids "
              "WHERE provider='FotMob' AND provider_match_id=?",(panel['native'],)).fetchone() is not None
@@ -904,13 +924,16 @@ def personal_sheet(db,panel,source,record,observations):
         if counts[native]!=1 or row['state']=='IDENTITY_REVIEW' or str(row['club']) not in ctx['ids']:
             continue
         own = teams[ctx['ids'].index(str(row['club']))]
-        ids = {r[0] for r in db.execute("SELECT player_id FROM verified_identity_links "
-                                      "WHERE provider='FotMob' AND provider_player_id=?",(native,))}
+        ids={int(p) for p in registry['verified'].get(('FotMob',native),())} if registry else {
+            r[0] for r in db.execute("SELECT player_id FROM verified_identity_links WHERE provider='FotMob' AND provider_player_id=?",(native,))}
         entry.update(team=own,candidates=sorted(map(str,ids)))
         if len(ids)!=1:
             entry['outcome'] = 'NO_NATIVE_LINK' if not ids else 'IDENTITY_CONFLICT'
             continue
         pid, = ids
+        if permit is not None and str(pid) not in permit:
+            entry['outcome']='OUTSIDE_SCOPE'
+            continue
         personal = [c for c in claims if c['provider_player']==native]
         if any(c['represented']!=str(row['club']) or c['pid']!=str(pid) for c in personal):
             entry['outcome'] = 'IDENTITY_CONFLICT'
@@ -946,11 +969,11 @@ def independent_numbers(db, observations):
                 seen[number].add(x['player'])
             continue
         if (x.get('source') not in ('Sky','FotMob') or not x.get('player')
-                or x['outcome'] not in ('EXISTING','ADD','FILL') ):
+                or x['outcome'] not in ('EXISTING','RECONCILED','ADD','FILL') ):
             continue
         corroborated[signature(x)].append(x)
     for x in observations:
-        if (x.get('source')!='11v11' or x['outcome'] not in ('EXISTING','ADD','FILL')
+        if (x.get('source')!='11v11' or x['outcome'] not in ('EXISTING','RECONCILED','ADD','FILL')
                 or not x.get('player') or x['candidates']!=[x['player']] ):
             continue
         number = x['native'].rsplit('-',1)[-1]
@@ -974,84 +997,32 @@ def independent_numbers(db, observations):
     return numbers
 
 
-def reconcile_numbers(db, observations, fixtures, permit=None):
-    # The target sheet itself must put the same provider ID on this side.
-    # Neither a historical affiliation nor a name alone transfers between games.
-    numbers = independent_numbers(db,observations)
-    by_hash = {(x.get('match'),x.get('sha256')):x for x in fixtures if x.get('match')}
-    counts = Counter((x['sha256'],x['native'].rsplit('-',1)[-1]) for x in observations
-                     if x.get('source')=='11v11')
-    for x in observations:
-        if (x.get('source')!='11v11' or x['outcome']!='DATED_EVIDENCE_REQUIRED'
-                or len(x['candidates'])!=1 or not x.get('minutes')
-                or x['role'] not in ('STARTER','SUBSTITUTE_USED')):
+def corroborations(db, records, aliases):
+    """Produce independent evidence, never write facts from a second resolver."""
+    numbers=independent_numbers(db,records)
+    for row in records:
+        if row.get('source')!='11v11' or not row.get('player') or row.get('identity_anchor'):
             continue
-        pid, = x['candidates']
-        if permit is not None and str(pid) not in permit:
-            continue
-        number = x['native'].rsplit('-',1)[-1]
-        if counts[x['sha256'],number]!=1:
-            continue
-        anchors = sorted(a for a in numbers.get((x['native'],identity(x['name']),x['team'],pid),())
-                         if a[0]!=x['match'] and a[1]!=x['sha256'])
-        row = by_hash.get((x['match'],x['sha256']))
-        if not anchors or not row or row.get('scope')=='EXISTING_PLAYER_ONLY':
-            continue
-        left,right = row['teams']
-        if left==right or x['team'] not in (left,right):
-            continue
-        other = right if x['team']==left else left
-        if bound_person(db,x,pid,{x['team']},numbers)!='INDEPENDENT_ID_REVIEW':
-            continue
-        proof = dict(provider='11v11',url=row['url'],sha256=x['sha256'],location='players/'+x['native'],
-                     label=x['name'],events=x['events'],provider_match_id=row['native'],
-                     player_key='11v11:'+number,corroboration=anchors)
-        try:
-            action = atomic(db,lambda:promote(db,x['match'],int(pid),x['team'],x['day'],
-                                               x['role'],x['minutes'],proof))
-            x.update(player=pid,identity_anchor=anchors,outcome=action)
-        except (ValueError,KeyError,TypeError,sqlite3.IntegrityError) as exc:
-            x.update(outcome='REVIEW:'+str(exc)[:100])
+        k=(row['native'],identity(row['name']),row['team'],row['player'])
+        for mid,token,provider,other in sorted(numbers.get(k,())):
+            if row['sha256']!=token:continue
+            yield dict(source='11v11',number=row['native'].rsplit('-',1)[-1],side=row['side'],
+                       player=row['player'],method='DUAL_REPORT',match=mid,physical=aliases.get(mid,mid),
+                       proof=[token,other,provider],locator=row['location'],role=row['role'])
 
 
-def replay(db, baseline, refs, index, hints, zones, cache, careers=None, *, links=(), permit=None, registry=None, panel_scope=None):
-    paths, by_token = index
-    routes = defaultdict(set)
-    for token, urls in by_token.items():
-        for url in urls:
-            if SKY.fullmatch(url) or '11v11.com/matches/' in url:
-                routes[url].add(token)
-    for url, ref in refs.items():
-        if ref.get('sha256'):
-            routes[url].add(ref['sha256'])
-    for items in hints.values():
-        for r in items:
-            if SKY.fullmatch(r['url']):
-                routes[r['url']].add(r['sha256'])
-    fixtures, panels, observations, clubs = [], [], [], []
-    parsers={}
-    def parse(kind, token, fn):
-        from inspect import getsource
-        import hashlib
-        adapter=club_detail if kind.startswith('FotMob:') else fn
-        if adapter not in parsers:
-            parsers[adapter]=hashlib.sha256(getsource(adapter).encode()).hexdigest()
-        revision=parsers[adapter]
-        key = 'fields-v5:'+kind+':'+revision+':'+token
-        if key not in cache:
-            path = paths.get(token)
-            require(path is not None, 'NO_BODY')
-            if sha(path) != token:
-                raise RuntimeError('EVIDENCE_DIGEST_CHANGED')
-            cache[key] = fn(path.read_bytes())
-        return cache[key]
+def replay(db, baseline, refs, fields, zones, careers, *, links, permit, registry):
+    """Adjudicate a single planned set. No implicit database-wide source discovery."""
+    paths=fields.paths
+    fixtures,panels,observations,clubs=[],[],[],[]
+    routes={u:[r['sha256']] for u,r in refs.items() if r.get('sha256') in paths}
     seen = set()
     for directory in baseline['directories']:
         for item in directory.get('match_links', []):
             url = item['url']
             if item.get('provider') != '11v11':
                 continue
-            for token in sorted(routes[url]) or [None]:
+            for token in routes.get(url,[]):
                 key = (digest(item), token)
                 if key in seen:
                     continue
@@ -1060,16 +1031,16 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None, *, link
                 fixtures.append(row)
                 try:
                     row['native'] = url.rstrip('/').rsplit('-',1)[-1]
-                    row['detail'] = parse('11v11:head',token or '',retain_detail)
+                    row['detail'] = dict(fields.read('11v11:head',token,retain_detail))
                     row['day'] = item['day']
                     from .collect import detail_zones
                     local = detail_zones(row['detail'],nt.fixture_zones(item,zones,(),directory=True))
-                    event = nt.historical_detail(paths[token].read_bytes(),item,local)
+                    event = nt.historical_detail(row['detail'],item,local)
                     row.update(duration=event['duration'],local_day=item['day'],zone=event.get('local_zone'),competition=event['competition'],clock=event.get('clock'))
                     event['source'] = dict(url=url, sha256=token, directory=directory['url'],
                                            directory_sha256=refs.get(directory['url'], {}).get('sha256'),
                                            scope='FIXTURE_ONLY')
-                    delay=re.search(r'kick[- ]?off (?:was )?delayed by (\d+|ten) minutes',nt.flatten(paths[token].read_bytes()),re.I)
+                    delay=re.search(r'kick[- ]?off (?:was )?delayed by (\d+|ten) minutes',row['detail']['text'],re.I)
                     if delay and event.get('clock',{}).get('actual'):
                         event['delay_minutes']=10 if delay[1].lower()=='ten' else int(delay[1])
                     row.update(kickoff=event['kickoff'],day=event['day'],delay_minutes=event.get('delay_minutes'))
@@ -1095,8 +1066,8 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None, *, link
         record = dict(url=url,sha256=token,native=native,provider='FotMob',claims=source['claims'])
         panels.append(record)
         try:
-            panel = parse('FotMob:national-v1:'+native,token,lambda raw:club_detail(raw,native))
-            personal_sheet(db,panel,source,record,observations)
+            panel = fields.panel(token,native)
+            personal_sheet(db,panel,source,record,observations,registry,permit)
         except (ValueError,KeyError,TypeError,AttributeError,IndexError,sqlite3.IntegrityError) as exc:
             record['status'] = str(exc)[:100]
     for item in baseline['club']:
@@ -1106,18 +1077,11 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None, *, link
                    expected_competition=item.get('competition'), units=result.get('units') or [item['unit']], sha256=token)
         clubs.append(row)
         try:
-            data = parse('FotMob:club3', token or '', lambda raw: club_detail(raw, item['url'].split('/')[-1]))
+            data = fields.panel(token,item['url'].split('/')[-1])
             row.update(data, status='OBSERVED' if data['players'] else 'NO_LINEUP')
         except (ValueError, KeyError, TypeError, IndexError, AttributeError) as exc:
             row['status'] = str(exc)[:100]
-    names, affiliation = defaultdict(set), defaultdict(set)
-    for sql in ['SELECT player_id, display_name FROM players',
-                'SELECT player_id, source_name FROM verified_name_aliases']:
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (sql.split()[-1],)).fetchone():
-            for p, label in db.execute(sql):
-                if label:
-                    names[identity(label)].add(p)
-    if registry is not None:names=registry['names']
+    names=registry['names']
     for row in clubs:
         if row.get('players'):
             try:
@@ -1140,8 +1104,6 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None, *, link
         ids[str(native)].add(mid)
         if url and SKY.fullmatch(url):
             ids[SKY.fullmatch(url)[1]].add(mid)
-            if token in paths and (panel_scope is None or token in panel_scope):
-                routes[url].add(token)
     for url, tokens in sorted(routes.items()):
         match = SKY.fullmatch(url)
         if not match:
@@ -1150,7 +1112,7 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None, *, link
             row = dict(url=url, sha256=token, bound=sorted(ids[match[1]]))
             panels.append(row)
             try:
-                panel = parse('Sky:sheet', token, unpack_sky)
+                panel = fields.read('Sky:sheet',token,unpack_sky)
                 opts = lookup[(*map(parties.team, panel['teams']), nt.madrid(panel['start']))]
                 require(len(opts) == 1, 'MATCH_NOT_UNIQUE')
                 mid, = opts
@@ -1164,14 +1126,15 @@ def replay(db, baseline, refs, index, hints, zones, cache, careers=None, *, link
     for row in fixtures:
         if row.get('sha256') and row['sha256'] in paths:
             try:
-                data = parse('11v11:eleven4',row['sha256'],eleven)
+                data = fields.sheet(row['sha256'])
                 appearances(db,row,data,names,dated_side(db,row.get('day'),row.get('match')),observations,careers,links,permit)
             except (ValueError,KeyError,TypeError,AttributeError,IndexError) as exc:
                 row['panel_review'] = str(exc)[:100]
-    reconcile_numbers(db,observations,fixtures,permit)
-    from .history import season_index
-    return dict(fixtures=fixtures, panels=panels, observations=observations, clubs=clubs,
-                personal=season_index(db,observations,fixtures,paths))
+    for row in fixtures:
+        if row.get('detail'):
+            row['detail'].pop('text',None)
+    return dict(fixtures=fixtures, panels=panels, observations=observations, clubs=clubs)
+
 
 def bound_person(db, row, pid, expected=(), numbers=None):
     """Physical match, date, side and identity are separate from the clock."""
@@ -1188,10 +1151,10 @@ def bound_person(db, row, pid, expected=(), numbers=None):
         return 'OPPOSING_SIDE'
     existing=db.execute('SELECT represented_team_key,participation_status,minutes FROM '
         'international_appearances WHERE player_id=? AND match_id=?',(pid,mid)).fetchone()
-    if existing and (existing[0]!=team or (existing[2] is not None and row.get('minutes') is not None
+    if existing and (existing[0]!=team or (row.get('outcome')!='RECONCILED' and existing[2] is not None and row.get('minutes') is not None
                                             and existing[2]!=row['minutes'])):
         return 'FACT_CONFLICT'
-    if str(row.get('player'))==pid and existing and row.get('outcome') in ('EXISTING','ADD','FILL'):
+    if str(row.get('player'))==pid and existing and row.get('outcome') in ('EXISTING','RECONCILED','ADD','FILL'):
         return 'FACT_BOUND'
     if [str(p) for p in row.get('candidates') or []]!=[pid]:
         return 'AMBIGUOUS'
@@ -1272,7 +1235,7 @@ def reconsider(db,records,fixtures,links,aliases,permit):
         p,=people
         row=by_token[o['sha256']]
         if row.get('scope')=='EXISTING_PLAYER_ONLY' or permit is not None and p not in permit:continue
-        if o['role']=='LISTED' or not o['minutes'] or not o.get('unambiguous'):continue
+        if o['role']=='LISTED' or not o.get('unambiguous'):continue
         opposed=next(t for t in row['teams'] if t!=o['team'])
         if int(p) in dated_side(db,o['day'],o['match'])[opposed]:continue
         evidence=dict(provider='11v11',url=row['url'],sha256=o['sha256'],location=o['location'],

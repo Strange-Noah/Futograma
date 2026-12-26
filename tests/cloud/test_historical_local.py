@@ -396,7 +396,11 @@ class SamePath(unittest.TestCase):
             self.assertNotIn('historical_experiment',source)
         self.assertIn('verify_participation(',inspect.getsource(facts.promote))
         self.assertIn('Journal(',inspect.getsource(cli.execute))
-        self.assertIn('engine.apply(',inspect.getsource(cli.execute))
+        for entry in (cli.execute,cli.offline_worker):
+            self.assertIn('run_batch(',inspect.getsource(entry))
+            self.assertNotIn('engine.apply(',inspect.getsource(entry))
+        self.assertEqual(inspect.getsource(cli.run_batch).count('engine.apply('),1)
+        self.assertIn('journal.batch(',inspect.getsource(cli.run_batch))
 
 
 class SingleExecutionPath(unittest.TestCase):

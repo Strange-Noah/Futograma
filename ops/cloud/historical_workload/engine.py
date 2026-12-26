@@ -6,29 +6,16 @@ import json
 import os
 import sqlite3
 from pathlib import Path
-from ops.cloud import historical_material_index as packs, historical_squad_material as stock
 from ops.cloud.historical_batch import local_path, write, unit_window
 from squad_pipeline.core import ROOT
 from squad_pipeline.cloud.quality import sha
 from squad_pipeline.international_store import digest, encoded
-from .facts import replay, require
+from .facts import require
 from .view import views, plus, destinations
 
 
 def read(path):
     return json.loads(path.read_bytes())
-
-
-def baseline(prior):
-    d = prior['latest_delivery']
-    unit = {x['match']:x['unit'] for x in d['fixture_admission']['review']}
-    comps = {x['match']:str(x.get('directory_check',{}).get('competition','')) for x in d['fixture_admission']['review']}
-    return dict(database=prior['database_sha256'], directories=d['national_production']['directories'],
-                held=[r['url'] for r in d['national_production']['child_details']
-                      if r.get('reason') == 'NO_FROZEN_TEAM_LINK'],
-                club=[dict(x,unit=unit[x['url']],competition=comps[x['url']]) for x in d['catalogue_followup'] if x['url'] in unit],
-                missing=[[u,m] for u,x in d['graded_scope'].items() for m in x['missing']],
-                sky=d['national_replay']['sky']['review'])
 
 
 def stream_observers(handoff,temp):
@@ -162,16 +149,22 @@ def compare_frozen(frozen,view):
                     yield from item[field]
                 for review in item.get('overlaps',[]):
                     yield review['other']
+                for decision in item.get('clock_review',[]):
+                    for witness in decision['observations']:
+                        if witness.get('retained'):
+                            yield [None,'N',witness['match'],witness['minutes'],witness['status']]
                 for original,_ in item.get('conflicts',[]):
                     yield original
-            actual = {(v[1],v[2]):v for v in projected(x)}
+            actual = list(projected(x))
             for row in values:
-                merged=actual.get((row[1],row[2]))
-                if not merged and row[1]=='N':
-                    merged=next((v for u,g in view.items() if u.split(':')[0]==key.split(':')[0] and str(p) in g
-                                 for v in projected(g[str(p)]) if v[1:3]==row[1:3]),None)
-                require(merged and (row[0]==merged[0] or row[1]=='N') and row[4]==merged[4]
-                        and row[3] in (None,merged[3]),'FROZEN_VALUE')
+                def agrees(v):
+                    return (row[1:3]==v[1:3] and (row[0]==v[0] or row[1]=='N')
+                            and row[4]==v[4] and row[3] in (None,v[3]))
+                match=any(map(agrees,actual))
+                if not match and row[1]=='N':
+                    match=any(agrees(v) for u,g in view.items() if u.split(':')[0]==key.split(':')[0] and str(p) in g
+                              for v in projected(g[str(p)]))
+                require(match,'FROZEN_VALUE')
         checks[key] = dict(players=sorted(ids),facts=digest(sorted((str(p),v) for p,v in facts.items())),
                            extra=sorted(set(group)-set(map(str,ids))),added=sum(len(x['dynamic']) for x in group.values()))
     return checks
@@ -293,69 +286,11 @@ def resume(db,name):
     return {}
 
 
-def schedule(views, careers=None, records=(),reviews=None):
-    tasks = defaultdict(list)
-    for key,group in views.items():
-        for rank,x in enumerate(sorted(group.values(),key=lambda r:(-r['priority'],r['player']))):
-            p = x['player']
-            refs = defaultdict(set)
-            periods = [(a,b) for a,b,c,*_ in x['periods'] if c not in ('EXCLUDED','YOUTH')]
-            if not periods:
-                continue
-            missing = set((kind,mid) for kind,mid,_ in x['missing_minutes'])
-            for day,domain,mid,*_ in x['included']+x['unattributed']:
-                if (domain,mid) in missing:
-                    refs['minutes',str(mid)].add((day,plus(day,1)))
-            for day,mid,t in x['possible']+x.get('explore',[]):
-                refs['lineup',str(mid)].add((day,plus(day,1)))
-            for t,a,b,*_ in x['links']:
-                if str(t).startswith('national:'):
-                    for lo,hi in periods:
-                        if lo<b and hi>a:
-                            refs['calendar',t].add((max(lo,a),min(hi,b)))
-            for r in (careers or {}).get(p,[]):
-                for lo,hi in periods:
-                    if lo<=r['hi'] and hi>r['lo']:
-                        refs['calendar','career:'+r['team']].add((max(lo,r['lo']),min(hi,plus(r['hi'],1))))
-            if x['unattributed'] or x['status']=='PENDING':
-                refs['management',p].update(periods)
-            if not x['observed'] or not x['links'] or x['unattributed']:
-                refs['history',p].update(periods)
-            for task,windows in refs.items():
-                tasks[task].append([key,p,rank,x['priority'],sorted(map(list,windows)),x.get('dependency')])
-    for r in records:
-        if r['follow'] and r['day'] and r['reason'] in ('MISSING_ROSTER','NO_DATED_LINK'):
-            check=r.get('scope_check',{})
-            if check.get('route')=='LOW_FREQUENCY':
-                if reviews is not None:
-                    reviews.append(dict(player=r['player_id'],day=r['day'],match=r['match_id'],
-                        evidence=r['evidence'],check=check,follow=r['follow']))
-                continue
-            tasks[tuple(r['follow'])].append(['unmapped',r['player_id'],99,0,
-                [[r['day'],plus(r['day'],1)]],r['evidence']])
-    from .collect import personal_targets
-    for native,reqs in personal_targets(views,careers or {}).items():
-        tasks['lineup',native].extend(reqs)
-    main, explore = [], []
-    for key,req in tasks.items():
-        # Multiple personal-history panels can cite a player in the same game.
-        # Keep every distinct locator while ranking a unit/player only once.
-        if key[0]=='lineup' and str(key[1]).startswith('fotmob:'):
-            targets = {(x[0],x[1]):x[3] for x in req}
-            item = [sum(targets.values()),len(targets),list(key),sorted(req,key=encoded)]
-        else:
-            item = [sum(x[3] for x in req),len(req),list(key),sorted(req)]
-        (main if any(x[2]<11 for x in req) else explore).append(item)
-    main.sort(reverse=True)
-    explore.sort(reverse=True)
-    for i,item in enumerate(explore):
-        main.insert(min(i*5+4,len(main)),item)
-    return main
+from .plan import schedule,recommend
 
 
 def settle(history,queue,output,dated,base,db=None,views=None):
-    pending = {kind+':'+key:requests for _,_,(kind,key),requests in queue}
-    legacy = {x[1][2] for _,x in base['missing'] if x[0] in ('CALLUP_OR_COMPLETE_SHEET','POSITIVE_PARTICIPATION_MINUTES')}
+    pending = {kind+':'+str(key):requests for _,_,(kind,key),requests in queue}
     parsed,observed = defaultdict(list),defaultdict(list)
     for r in output['panels']+output['fixtures']+output['clubs']:
         parsed[r['url']].append([r.get('match'),r.get('status'),r.get('sha256')])
@@ -364,7 +299,6 @@ def settle(history,queue,output,dated,base,db=None,views=None):
     counts = Counter()
     for name,t in history['tasks'].items():
         key = t['key']
-        t['outside_legacy'] = key not in legacy
         t['reopen'] = 'DEPENDENCY_OR_SOURCE_CHANGE'
         t['next'] = len(pending.get(name,[]))
         t['target_ids'] = sorted({x[1] for x in t['targets'] if x[1] is not None})
@@ -413,17 +347,15 @@ def settle(history,queue,output,dated,base,db=None,views=None):
     actions=recommend(history['tasks'],queue,history['lineup_trace'],history.get('pages',{}),
         history.pop('prior_actions',{}),low=history.get('low_frequency',[]),processed=True,holds=history.get('holds'),natives=natives)
     history['actions']=actions
-    legacy_counts=dict(counts)
     for key,tr in history['lineup_trace'].items():
         t=history['tasks'].get('lineup:'+key)
         if t is not None:
             t['material_state']='ROWS' if tr.get('physical_rows') else 'BODY' if tr.get('body_refs') else 'UNRESOLVED'
             if t['state']=='NO_SOURCE' and t['material_state']!='UNRESOLVED':
-                t['legacy_state']=t['state']
                 t['state']='INDIRECT_'+t['material_state']
                 counts['NO_SOURCE']-=1
                 counts[t['state']]+=1
-    return dict(legacy_outcomes=legacy_counts,actions={k:v for k,v in actions.items() if k not in ('tasks','pagination')},outcomes=dict(counts),pending=len(pending),new=len(pending.keys()-history['tasks'].keys()),
+    return dict(actions={k:v for k,v in actions.items() if k not in ('tasks','pagination')},outcomes=dict(counts),pending=len(pending),new=len(pending.keys()-history['tasks'].keys()),
                 runnable=counts['DEFERRED']+counts['RETRY'])
 
 
@@ -460,34 +392,6 @@ def previous_delivery(root,handoff,*,required=None,fetch=None):
     return checks
 
 
-def withheld(candidate,base,refs,archive,hints,zones,cache,careers,output):
-    """Only the ephemeral copy sees an unknown minute. Preserve represented team and role."""
-    keys = sorted({(r['match'],r['player']) for r in output['observations']
-                   if r['outcome']=='EXISTING' and r['minutes'] and r.get('player')})
-    if not keys:
-        return dict(status='NO_COMPATIBLE_CLOCK',business_increment=0)
-    with closing(sqlite3.connect(candidate.as_uri()+'?mode=ro',uri=True)) as source, closing(sqlite3.connect(':memory:')) as trial:
-        source.backup(trial)
-        trial.row_factory = sqlite3.Row
-        before = formal(trial)
-        chosen = []
-        for k in keys:
-            old = before[1].get(k)
-            if not old or not old[2] or old[1] not in ('STARTER','SUBSTITUTE_USED'):
-                continue
-            trial.execute('UPDATE international_appearances SET minutes=NULL,reported_minutes=NULL,derived_minutes=NULL '
-                          'WHERE match_id=? AND player_id=?',k)
-            trial.execute('DELETE FROM international_fact_evidence WHERE match_id=? AND player_id=?',k)
-            chosen.append(k)
-            if len(chosen)==8:
-                break
-        replay(trial,base,refs,archive,hints,zones,cache,careers)
-        after = formal(trial)
-        rebuilt = [list(k) for k in chosen if before[1][k]==after[1].get(k)]
-        return dict(status='REBUILT' if rebuilt else 'PENDING',business_increment=0,chosen=chosen,rebuilt=rebuilt,
-                    other_drift=sum(v!=after[1].get(k) for k,v in before[1].items() if k not in chosen))
-
-
 def replay_checkpoint(path):
     args = read(path)
     with closing(sqlite3.connect(Path(args['candidate']).as_uri()+'?mode=ro',uri=True)) as db:
@@ -521,9 +425,8 @@ def begin_batch(db,frozen,careers,management,links):
 
 def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
     """Single historical workload transaction, including final views and restart check."""
-    from pathlib import Path as FilePath
-    from .collect import collect,acquire_histories,venue_map
-    from .view import rolling,occurrence_context,physical_keys
+    from . import cycle,plan
+    from .view import rolling
     from ..historical_local_state import save
     from squad_pipeline.international_store import migrate
     require(candidate==folder/'candidate.sqlite' and sha(candidate)==initial,'ISOLATED_INPUT')
@@ -532,9 +435,8 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
     management=inputs['management']
     careers=inputs['careers']
     require(digest(careers)==inputs['careers_sha'],'CAREER_DIGEST')
-    prior=dict(inputs,unloaded=[])
-    base=dict(directories=[],missing=[],club=[],personal={},sky=[])
-    refs={}
+    dated=dict(careers=careers,covered={p for p,x in careers.items() if x},
+               spells=inputs.get('spells',[]),external=inputs.get('external',{}))
     with closing(sqlite3.connect(candidate)) as db,db:
         db.row_factory=sqlite3.Row
         migrate(db)
@@ -545,165 +447,61 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         current,totals,_=views(db,matrix,inputs.get('spells',[]),{},frozen,careers,retained_management=management)
         compare_frozen(frozen,current)
         retained=resume(db,'assignment-facts')
-        outstanding=destinations(db,current,retained,current)['records'] if retained else []
+        outstanding=destinations(db,current,retained,current,dated=dated)['records'] if retained else []
         queue=schedule(current,careers,outstanding)
         previous=resume(db,'http')
         fixed={k:sorted(g,key=lambda p:(-g[p]['priority'],p))[:11] for k,g in current.items()}
         fixed=resume(db,'fixed-priority') or fixed
-        policy=recommend(previous.get('tasks',{}),queue,previous.get('lineup_trace',{}),
-            previous.get('pages',{}),previous.get('actions',{}).get('tasks',{}))
-        # A directory has its own evidence dependencies, independent of outstanding player obligations.
-        deps=dict(calendar=digest(inputs['windows']),raw=digest(inputs['bodies']),
-            identity=digest([inputs['anchors'],inputs['profiles'],inputs.get('verified_ids',[])]),management=digest(management),
-            coverage=digest([careers,inputs.get('permit')]),parser=digest({p.name:sha(p) for p in [*FilePath(__file__).parent.glob('*.py'),FilePath(__file__).parents[1]/'historical_national.py',FilePath(__file__).parents[1]/'historical_discovery.py']}))
-        last=resume(db,'material-dependencies')
-        changed=sorted(k for k in deps if deps[k]!=last.get(k))
-        from .history import dependency
-        prior['directories']=inputs['directories']
-        base['directories']=inputs['directories']
-        paths={t:folder/(t+'.response') for t in set(inputs['bodies'].values())|
-               set(inputs.get('captures',{}).values())|{p['sha256'] for p in inputs['profiles']}}
-        live=list(queue)
-        links=acquire_histories(db,paths,folder,inputs,current,prior,previous,[],archive=paths)
-        from . import identity as party,facts as facts_api
-        old_links=resume(db,'identity-links') or []
-        # Carry independent reports across disjoint windows. An explicit withdrawal
-        # invalidates the affected number and prevents reuse of its cached proof.
-        removed=set(resume(db,'withdrawn-proofs'))|set(inputs.get('withdrawn',[]))
-        links=[a for a in links if not party.withdrawn(a,removed)]
-        prior_bridges=[a for a in old_links if a.get('method')=='DUAL_REPORT'
-                       and not party.withdrawn(a,removed)]
-        links=party.relink(links+prior_bridges)
-        registry,identities=begin_batch(db,frozen,careers,management,links)
-        cache=resume(db,'parse-v4')
-        material=resume(db,'sheet-records')
-        reopened=party.withdraw_observations(material,removed)
-        persist(db,'withdrawn-proofs',sorted(removed))
-        if reopened:
-            persist(db,'withdrawal-journal',list(resume(db,'withdrawal-journal'))+reopened)
-        zones=venue_map()
-        parsed=[]
-        hits=[]
-        candidates={}
-        def consume(directory,item,record):
-            token=record['sha256']
-            if token in removed or token in candidates:return False
-            key=dependency(item,token,deps['parser'],[x for x in links if x.get('method')!='DUAL_REPORT'],careers,management,inputs.get('permit'))
-            if material.get(token,{}).get('key')==key:
-                hits.append(token)
-                candidates[token]=material[token]['output']
-                return False
-            one=dict(base,directories=[dict(directory,match_links=[item])],personal={},club=[])
-            one_refs={item['url']:record,directory['url']:dict(sha256=directory.get('sha256'))}
-            out=replay(db,one,one_refs,(paths,{}),{},zones,cache,careers,links=links,permit=inputs.get('permit'),registry=registry,panel_scope=set())
-            parsed.append(token)
-            material[token]=dict(key=key,output=out)
-            candidates[token]=out
-            if inputs.get('stop_first') and not record.get('prior_body') and any(
-                    r['outcome'] in ('ADD','FILL') for r in out['observations']):
-                check=views(db,matrix,inputs.get('spells',[]),current,frozen,careers,retained_management=management)[0]
-                inc={(p,z[2]) for g in check.values() for p,x in g.items() for z in x['included'] if z[1]=='N' and z[3]}
-                return any((r['player'],r['match']) in inc and r['outcome'] in ('ADD','FILL') for r in out['observations'])
-            return False
-        history=collect(db,base,previous,refs,paths,folder,prior,live,careers,current,matrix,fetch=fetch,consume=consume)
-        supplements={r['url']:r['sha256'] for r in history['requests'] if r.get('sha256') in paths
-                     and ('skysports.com/' in r['url'] or 'fotmob.com/match/' in r['url'])}
-        panels={}
-        seen_reports={}
-        for url,t in sorted(supplements.items()):
-            if t not in paths or t in removed or t in candidates:continue
-            entry=next(r for r in history['requests'] if r['url']==url)
-            if 'fotmob.com/match/' in url:
-                name='fields-v5:provider:'+deps['parser']+':'+t
-                if name not in cache:
-                    try:cache[name]=facts_api.club_detail(paths[t].read_bytes(),url.rsplit('/',1)[-1])
-                    except (ValueError,KeyError,TypeError,IndexError,AttributeError) as ex:
-                        cache[name]=dict(error=str(ex)[:80])
-                if 'players' in cache[name]:panels[t]=cache[name]
-                else:entry.update(status='REVIEW',reason=cache[name]['error'])
-            prior_key=digest([t,deps['parser'],deps['identity'],deps['coverage'],deps['management']])
-            if material.get(t,{}).get('key')==prior_key:
-                candidates[t]=material[t]['output']
-                continue
-            seen_reports[url]=dict(sha256=t)
-        # Route each supplementary original once, outside the individual sheet loop.
-        for url,ref in seen_reports.items():
-            t=ref['sha256']
-            panel=dict(base,directories=[],personal={},club=[item for item in base['club'] if item['url']==url])
-            if t in panels and not panel['club']:
-                claims=base['personal'].get(url,{}).get('claims',[])
-                panel['personal'][url]=dict(sha256=t,claims=claims)
-            out=replay(db,panel,{url:ref},(paths,{}),{},zones,cache,careers,
-                       links=links,permit=inputs.get('permit'),registry=registry,panel_scope={t})
-            material[t]=dict(key=digest([t,deps['parser'],deps['identity'],deps['coverage'],deps['management']]),output=out)
-            candidates[t]=out
-        if not parsed and not seen_reports:
-            replay(db,dict(base,directories=[],personal={},club=[]),{},(paths,{}),{},zones,cache,careers,
-                   links=links,permit=inputs.get('permit'),registry=registry,panel_scope=set())
-        aliases=physical_keys(occurrence_context(db,frozen)[0])
-        # Only input anchors with independently checked raw provider rows can create
-        # a bridge. A derived decision cannot itself produce another anchor.
-        pending=resume(db,'unresolved-sheets') or {}
-        for t in sorted(set(pending)|{z[0] for z in reopened}):
-            if t not in candidates and t in material and t not in removed:candidates[t]=material[t]['output']
-        observations=[r for result in candidates.values() for r in result['observations']]
-        fixtures=[r for result in candidates.values() for r in result['fixtures']]
-        fresh=party.discover(db,observations,inputs['anchors'],paths,panels,aliases)
-        links=party.relink(links+[a for a in fresh if not party.withdrawn(a,removed)])
-        changed_rows=facts_api.reconsider(db,observations,fixtures,links,aliases,inputs.get('permit'))
-        # No conclusions are used as input to discover(). A second check must be stable.
-        if changed_rows:
-            require(not facts_api.reconsider(db,observations,fixtures,links,aliases,inputs.get('permit')),'NOT_STABLE')
-        unresolved={r['sha256']:True for r in observations if r['outcome']=='DATED_EVIDENCE_REQUIRED'}
-        persist(db,'unresolved-sheets',unresolved)
-        identities['anchors']=links
-        persist(db,'party-index',identities)
-        output=dict(personal={},reopened=reopened,resolved=changed_rows,rounds=1+bool(changed_rows),withdrawn=sorted(removed),
-                    bridge_count=len(fresh),report_reads=sorted(seen_reports))
-        for field in ('fixtures','observations','clubs','panels'):
-            output[field]=[row for obj in candidates.values() for row in obj[field]]
-        output['personal']={k:[x for obj in candidates.values() for x in obj['personal'][k]] for k in ('games','conflicts')}
-        output['parsed']=parsed
-        output['hits']=hits
+        history,output,changed,identities,cache_digest,base=cycle.run(
+            db,folder,inputs,current,queue,previous,careers,fetch)
+        reopened=output['reopened']
         diff=dict(national=delta(before,formal(db)),club=delta(clubs,club_formal(db)))
         view,totals,dirty=views(db,matrix,inputs.get('spells',[]),current,frozen,careers,retained_management=management)
         checks=compare_frozen(frozen,view)
-        routing=destinations(db,view,diff,current)
+        routing=destinations(db,view,diff,current,dated=dated)
         pending=routing['records']
         tracked=followups(retained,diff)
-        outstanding=destinations(db,view,tracked,current)['records']
+        outstanding=destinations(db,view,tracked,current,dated=dated)['records']
         persist(db,'assignment-facts',tracked)
-        after=schedule(view,careers,outstanding)
-        aliases=physical_keys(occurrence_context(db,frozen)[0])
-        output['physical_ids']=aliases
-        by_event=defaultdict(list)
-        for f in output['fixtures']:
-            if f.get('match'):
-                by_event[aliases.get(f['match'],f['match'])].append([f['url'],'RETAINED',f['status'],f['sha256']])
-        for name,task in history['tasks'].items():
-            mid=aliases.get(task['key'],task['key'])
-            for route in by_event.get(mid,[]):
-                if route[0] not in {x[0] for x in task['routes']}:
-                    task['routes'].append(route)
-        history['retired']={k:v for k,v in {**previous.get('retired',{}),**previous.get('tasks',{})}.items() if k not in history['tasks']}
-        history['prior_actions']=policy['tasks']
-        history['low_frequency']=[]
-        result=settle(history,after,output,dict(careers=careers,covered={p for p,x in careers.items() if x},
-                      spells=inputs.get('spells',[]),external=inputs.get('external',{})),base,db,view)
-        for k,val in [('http',history),('queue',after),('views',view),('parse-v4',cache),
-                      ('partial',output),('material-dependencies',deps),('identity-links',links),
-                      ('physical-aliases',aliases),('careers',careers),('fixed-priority',fixed),('sheet-records',material)]:
+        low=[]
+        after=schedule(view,careers,outstanding,reviews=low)
+        aliases=output['physical_ids']
+        history['low_frequency']=low
+        result=settle(history,after,output,dated,base,db,view)
+        next_jobs,_,next_steps=plan.dispatch(after,history,{},resume(db,'material-dependencies'),inputs.get('offline'))
+        history['next_dispatch']=next_steps
+        for name,step in next_steps.items():
+            item=history['actions']['tasks'][name]
+            item['forecast']=item['action']
+            item['action']=step
+        result.update(history_read=output['history_read'],runnable=len(next_jobs),assessed=len(output['assessed']),decoded=len(output['parsed']),
+                      reused_fields=len(output['hits']),low_frequency=len(low))
+        if inputs.get('offline'):
+            actions=history['actions']
+            actions['forecast_counts']=actions['counts']
+            actions['counts']=dict(Counter(next_steps.values()))
+            actions['requires_authorization']=sum(x['action']!='SOURCE_HOLD' for x in actions['pagination'])
+            actions.update(executable=len(next_jobs),pause=not next_jobs)
+            result['actions']={k:v for k,v in actions.items() if k not in ('tasks','pagination')}
+        for k,val in [('http',history),('queue',after),('views',view),
+                      ('careers',careers),('fixed-priority',fixed)]:
             persist(db,k,val)
         require(not db.execute('pragma foreign_key_check').fetchone(),'FOREIGN_KEY')
         db.commit()
     args=dict(candidate=str(candidate),matrix=matrix,registrations=inputs.get('spells',[]),snapshots=frozen,careers=careers,
-              records=outstanding,cache=digest(cache),ledger=digest(history),management=management)
+              records=outstanding,cache=cache_digest,ledger=digest(history),management=management)
     save(folder/'reopen.json',args)
     replay_checkpoint(folder/'reopen.json')
     def keyed(v):
         return sorted([[u,p,*r] for u,g in v.items() for p,x in g.items() for r in x['included']])
     windows=[]
+    pending=list(pending)
     affected={(r['player_id'],r['day']) for r in pending}
+    previous_keys={tuple(r) for r in keyed(previous_views or current)}
+    for _,p,day,*_ in sorted(previous_keys.symmetric_difference(map(tuple,keyed(view))),key=str):
+        if (p,day) not in affected:
+            pending.append(dict(player_id=p,day=day))
+            affected.add((p,day))
     for _,_,player,day,_,_ in reopened:
         if player and (str(player),day) not in affected:
             pending.append(dict(player_id=str(player),day=day))
@@ -712,11 +510,12 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         p=r['player_id']
         def entries(v):
             return [row for g in v.values() if p in g for row in g[p]['included']]
+        old_rows,new_rows=entries(previous_views or current),entries(view)
         for i in range(28):
             day=plus(r['day'],i)
-            windows.append([p,day,rolling(entries(current),day),rolling(entries(view),day)])
+            windows.append([p,day,rolling(old_rows,day),rolling(new_rows,day)])
     report=dict(input_sha256=initial,output_sha256=sha(candidate),resume='PASS',replay='PASS',
-        counts=result,dispatch=policy['counts'],net=routing['net'],diff=diff,changed=changed,
+        counts=result,dispatch=dict(Counter(history['dispatch'].values())),net=routing['net'],diff=diff,changed=changed,
         units=totals,freeze=checks,queue=digest(after),prior=digest(queue),alias=aliases,
         workload=[digest(keyed(current)),digest(keyed(view))],n=[len(keyed(current)),len(keyed(view))],
         windows=windows,route=routing,acquired=history['calls'],loaded=history['selected'])
@@ -751,61 +550,3 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         changed_files=sorted(current_files),local_delta=dict(business=business,membership=len(delta_rows['membership']),added=len(new_rows-prior_rows),
           removed=len(prior_rows-new_rows),minutes=sum(r[5] or 0 for r in new)-sum(r[5] or 0 for r in old)))
     return report,{'historical-workload-'+k+'.json':z for k,z in files.items()}
-
-
-def recommend(tasks,queue,trace,pages,prior=None,*,low=(),policy=None,processed=False,holds=None,natives=None):
-    """Describe work, never grant authority to perform it. Scope every dependency."""
-    from . import facts,collect,history,view
-    versions=policy or dict(facts='match-clock-v2',collect='directory-v2',history='native-v2',view='interval-v1')
-    actions={}; counts=Counter()
-    for _,_,(kind,key),requests in queue:
-        name=kind+':'+str(key)
-        t=tasks.get(name,{})
-        result=trace.get(str(key),{}) if kind=='lineup' else {}
-        players=sorted({r[1] for r in requests if r[1]})
-        hashes=sorted(set(result.get('body_refs',[]))|{r[3] for r in t.get('routes',[]) if r[3]})
-        windows=[[x[0],x[1],x[4]] for x in requests]
-        coverage={p:[pages[p]['state'],[[x['sha256'],x['earliest'],x['latest'],x['cursor']]
-                  for x in pages[p]['pages']],pages[p].get('errors',[])] for p in players if p in pages}
-        parser={k.removesuffix('.py'):versions[k] for k in versions if k.removesuffix('.py') in
-                (('history','view','collect') if kind in ('history','management') else ('facts','collect','view'))}
-        deps=dict(raw=hashes,parser=parser,identity=digest([[[x[1],x[5]] for x in requests],
-            result.get('identity'),t.get('profile')]),windows=windows,coverage=coverage,
-            routes=digest(sorted(r[0] for r in t.get('routes',[]))))
-        old=(prior or {}).get(name,{}).get('dependencies')
-        changed=sorted(k for k in deps if old and old.get(k)!=deps[k])
-        # Legacy implementation checksums are not field versions.
-        if not policy and old and all(len(str(v))==64 for v in old.get('parser',{}).values()):
-            changed=[k for k in changed if k!='parser']
-        state=t.get('state')
-        if not t:
-            action='NEW_TASK'
-        elif changed and not processed and (hashes or coverage or t.get('profile')):
-            action='OFFLINE_REPLAY'
-        elif state in ('RETRY','DEFERRED'):
-            action='RETRY_WINDOW' if holds else 'FETCH_PENDING'
-        elif kind in ('history','management') and any(c[0]=='PARTIAL' and c[1] and c[1][-1][3]
-                and not c[2] for c in coverage.values()):
-            action='NEXT_PAGE'
-        elif result.get('state')=='IDENTITY_REVIEW' or state in ('REDIRECT_REVIEW','CONFLICT'):
-            action='MANUAL_PROOF'
-        elif kind in ('history','management') and not coverage:
-            action='COVERAGE_GAP'
-        elif any(c[0] in ('PARTIAL','UNAVAILABLE') for c in coverage.values()):
-            action='SOURCE_HOLD'
-        elif state=='NO_SOURCE' and not hashes:
-            action='DISCOVERY_REQUIRED'
-        else:
-            action='UNCHANGED_EXHAUSTED'
-        counts[action]+=1
-        actions[name]=dict(action=action,changed=changed,dependencies=deps)
-    requests={i:dict(kind=kind,targets=targets) for i,(_,_,(kind,key),targets) in enumerate(queue)}
-    pagination=history.demands(requests,pages,natives or {})
-    for target in pagination:
-        prev=pages.get(target['player'],{})
-        host='pub.fotmob.com' if prev.get('pages') else 'www.fotmob.com'
-        target['action']='SOURCE_HOLD' if host in (holds or {}) else 'NEXT_PAGE' if prev.get('pages') else 'PROFILE_HISTORY'
-    executable=sum(counts[x] for x in ('NEW_TASK','OFFLINE_REPLAY','FETCH_PENDING','NEXT_PAGE'))
-    executable+=sum(t['action']!='SOURCE_HOLD' for t in pagination)
-    return dict(tasks=actions,pagination=pagination,counts=dict(counts),low_frequency=len(low),executable=executable,
-                pause=not executable,authorized=False)

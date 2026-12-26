@@ -304,6 +304,7 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
     def dated(x):
         if x[1]!='N':return x
         return [context.get(('N',x[2]),{}).get('day') or x[0],*x[1:]]
+    precision={}
     snapshot_rows=defaultdict(list)
     for unit,obj in frozen.items():
         for p,rows_ in frozen_input(obj)[1].items():
@@ -318,6 +319,9 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
         seen[r['club_id'],x.get('player_id')].append([r['day'],r['match_id'],x.get('observation_id') or digest(x)])
     from .engine import resume
     from .identity import invalidated
+    from .adjudicate import demand,reconcile
+    sheets=resume(db,'sheet-index') if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='historical_workload_state'").fetchone() else {}
     withdrawn=set(resume(db,'withdrawn-proofs')) if db.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='historical_workload_state'").fetchone() else set()
     for r in db.execute('SELECT a.*,m.madrid_date AS day FROM international_appearances a JOIN international_matches m USING(match_id)'):
@@ -327,6 +331,8 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
                 if invalidated(meta['source'].get('identity_proof'),withdrawn):
                     continue
         day=context['N',r['match_id']]['day'] or r['day']
+        if 'minutes_precision' in r.keys() and r['minutes_precision'] in ('DERIVED_CLOCK','SOURCE_REPORTED_INTEGER','OFFICIAL_REPORTED'):
+            precision[r['match_id'],r['player_id'],r['minutes']]={'SOURCE_REPORTED_INTEGER':'FotMob'}.get(r['minutes_precision'],r['minutes_precision'])
         national[r['player_id']].append([day,'N',r['match_id'],r['minutes'],r['participation_status']])
         teams[r['player_id']].append([r['represented_team_key'],day,plus(day,1),r['match_id']])
     for r in rows(db,'national_affiliation_events'):
@@ -381,8 +387,9 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
             k = (cid,p)
             signed=[x for x in original[p] if x[1]=='C']+[x for x in snapshot_rows[k] if lo<=x[0]<hi]
             facts,added,conflicts = combine(signed,[x for x in club[k]+list(map(dated,national[p])) if x[0] and lo<=x[0]<hi])
-            unresolved={a[2] for a,b in conflicts if a[3]!=b[3] and None not in (a[3],b[3])}
-            facts=[x for x in facts if x[2] not in unresolved]
+            unresolved={(a[1],a[2]) for a,b in conflicts if a[1]=='C' and a[3]!=b[3] and None not in (a[3],b[3])}
+            facts=[[*x[:3],None,x[4]] if (x[1],x[2]) in unresolved else x for x in facts]
+            facts,decisions=reconcile(facts,aliases,p,sheets,conflicts,precision)
             known = {aliases.get(x[2],x[2]) for x in facts if x[1]=='N'}
             refs = [x for x in teams[p] if overlaps(x[1],x[2])]
             possible = sorted([x for t in sorted({x[0] for x in refs}) for x in fixtures[t]
@@ -393,19 +400,23 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
                               if x[0] and lo<=x[0]<hi and aliases.get(x[1],x[1]) not in known and x not in possible
                               and lo[:4]<=a[:4]<=hi[:4] and plus(a,-12)<=x[0]<=plus(a,12)})
             explore = [list(x) for x in explore]
+            stages={m:demand(sheets.get(aliases.get(m,m)),p) for _,m,_ in possible+explore}
+            for _,kind,m,value,role in facts:
+                stages[m]=('NOT_PLAYED' if role in ('UNUSED_SUBSTITUTE','NOT_IN_MATCHDAY_SQUAD','ABSENT_COMPLETE_SQUAD')
+                           else 'MINUTES' if value is None else 'PLAYED')
             obs = [x for x in seen[k] if x[0] and lo<=x[0]<hi]
             if not obs:
                 obs = [[x[0],x[2]] for x in facts if x[1]=='C']
             unique,overlaps_review = separate_overlaps(facts,{(r[1],r[2]) for r in original[p]},context,squads,cid)
             args = [cid,p,lo,hi,events[p],elig[k]+extras[p],obs,unique,possible,refs+leads[k]]
             name = names.get(p) or labels.get(p)
-            dep = digest(['dated-v4',overlaps_review,obj.get('facts_sha256'),obj.get('frozen_roster',{}).get('freeze_sha256'),
+            dep = digest(['dated-v5',stages,decisions,overlaps_review,obj.get('facts_sha256'),obj.get('frozen_roster',{}).get('freeze_sha256'),
                           name,args,conflicts,added,explore])
             old = previous.get(key,{}).get(str(p))
             if old and old['dependency']==dep:
                 group.append(old)
             else:
-                item = dict(person(*args),name=name,dependency=dep,frozen=p in roster,baseline=original[p],
+                item = dict(person(*args),stages=stages,clock_review=decisions,name=name,dependency=dep,frozen=p in roster,baseline=original[p],
                             dynamic=added,conflicts=conflicts,explore=explore,overlaps=overlaps_review)
                 # Keep raw known totals comparable with the candidate matrix.
                 for key_name,kind in [('knownClub','C'),('knownNational','N')]:
@@ -482,8 +493,11 @@ def destinations(db, view, domains, previous, *, retained=False, dated=None):
                     indexed[kind,mid,p].append([field,unit])
     dates = {}
     for kind,table,field in [('C','matches','local_date'),('N','international_matches','madrid_date')]:
-        for mid,d in db.execute('SELECT match_id,'+field+' FROM '+table):
-            dates[kind,mid] = d
+        columns={r[1] for r in db.execute('PRAGMA table_info('+table+')')}
+        clock='kickoff_utc' if kind=='N' and 'kickoff_utc' in columns else 'NULL'
+        from .identity import madrid
+        for mid,d,stamp in db.execute('SELECT match_id,'+field+','+clock+' FROM '+table):
+            dates[kind,mid] = madrid(stamp) if stamp else d
     fresh = set()
     records = []
     for domain,part in domains.items():
