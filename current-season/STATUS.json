@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-26T22:03:48+08:00",
+  "updated_at": "2026-12-26T22:42:09+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -312,7 +312,7 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "原生产工程 Agent 立即接续 tasks.CUR-20261226-005 普通路径开发与隔离验证，先核对总体要求及该编号的指令、决策伪代码和回执。tasks.CUR-20261226-004 保持待决，不重做或上传待批批次。tasks.CUR-20261226-003 仅按原编号续验独立自然公网，避免重复生产。保留本任务调度绑定。已注册，勿重装。北京时间 12 月 27 日零点后核实两个旧标签卸载和新标签存续。08:17 后按实际首窗核验采集、结算、回执、网站传输与独立公网，12 月 30 日零点后核销退出。"
+      "next_action": "原生产工程 Agent 立即接续 tasks.CUR-20261226-006，四项工作完成后按当轮批准判定收益，达标自主完成剩余生产及验收。004 未完事项已并入 006，禁止重复领取。003 仅续验自然公网。保留本任务调度绑定，未经合规切换不得改在用作业。北京时间 12 月 27 日零点后核实两个旧标签卸载和新标签存续。08:17 后按实际首窗核验采集、结算、回执、网站传输与独立公网，12 月 30 日零点后核销退出。"
     },
     "CUR-20261226-003": {
       "version": 1,
@@ -332,7 +332,7 @@
       "version": 1,
       "instruction": "instructions/CUR-20261226-004.md",
       "instruction_commit": "f394f303b2898eca86c641b20e4722e6e8f50be3",
-      "status": "WAITING_DECISION",
+      "status": "SUPERSEDED",
       "supersedes": null,
       "latest_receipt": "receipts/CUR-20261226-004-v1-003.md",
       "decision": "decisions/20261226-workload-priorities.md",
@@ -340,7 +340,8 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "待私仓 Release 明确授权及普通候选独立审批。先核父版、结算键、site 与写锁，已办不重跑；有前移先重算。保留 002 计划与 003 独立公网续验。"
+      "next_action": "保留第 39 代和原回执。未完事项已交 CUR-20261226-006 统一去重，勿独立上传、晋升或重跑。",
+      "superseded_by": "CUR-20261226-006"
     },
     "CUR-20261226-005": {
       "version": 1,
@@ -355,6 +356,20 @@
         "INSTALL-2"
       ],
       "next_action": "交决策 Chat 复核两项固定版本和隔离证据。若批准接入，另行双固定、匹配 CI 并按最新父版验证安装与回滚。保留 002 自然日更、003 公网及 004 待决。"
+    },
+    "CUR-20261226-006": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261226-006.md",
+      "instruction_commit": "60960c4d46b97e9e07fb68e6a871e540af11a708",
+      "status": "READY",
+      "supersedes": "CUR-20261226-004",
+      "latest_receipt": null,
+      "decision": "decisions/20261226-six-club-completion.md",
+      "authority": [
+        "CURRENT",
+        "INSTALL-2"
+      ],
+      "next_action": "核对本指令、批准和总体要求。完成四项、独立验算并判断真实收益。达标后按批准自主完成受控补录、接入、晋升、交付、核验与恢复收尾。保留 002 和 003 的分工。"
     }
   },
   "latest_receipt": "receipts/CUR-20261226-005-v1-003.md",
