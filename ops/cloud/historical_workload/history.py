@@ -20,11 +20,13 @@ def join(games):
             clean={k:v for k,v in r.items() if k!='witnesses'}
             unique.setdefault(digest(clean),clean)
         group=list(unique.values())
-        best=max(group,key=lambda r:r.get('minutes') is not None)
+        best=max(group,key=lambda r:(r.get('minutes') is not None, bool(r.get('result'))))
         item=dict(best)
         fields=('kickoff','opponent_id','home','minutes','played','competition')
+        finals={(r['result'].get('homeScore'),r['result'].get('awayScore')) for r in group if r.get('result')}
         conflicts=[k for k in fields if len({r.get(k) for r in group if r.get(k) is not None})>1]
         item['witnesses']=[{k:x.get(k) for k in ('path','url','page_sha256')} for x in group]
+        if len(finals)>1:conflicts.append('result')
         if any(x.get('conflicts') for x in group):
             conflicts.append('prior_conflict')
         if conflicts:
@@ -293,8 +295,56 @@ def dependency(item,token,parser,links,careers,management,permit):
     return digest([item,token,parser,anchors,relevant,{p:management.get(p) for p in sorted(players)},permit])
 
 
-def verified_games(db, queue, careers, registry, aliases, permit, removed, *, retained=False, panels=()):
-    """Join typed, retained player reports to completed senior fixtures, never by date alone."""
+def from_result(db,registry,game,spell,day,url,token,path,ids,options):
+    """An explicit scored international on a bound profile can seed a missing game."""
+    from .. import historical_national as nt
+    from . import facts
+    from .identity import team
+    from squad_pipeline.international_discovery import level
+    import re
+    r=game['result']
+    native=game['provider_match_id']
+    labels=[spell['team'],game['opponent']]
+    category=level(labels[0])
+    if not game['home']:labels.reverse()
+    if not (game['played'] is True and r.get('teamName') and team(r['teamName'])==team(spell['team'])
+            and level(game['opponent'])==category==game['level']
+            and re.fullmatch(r'/matches/[^#]+#'+re.escape(native),r.get('matchPageUrl') or '')
+            and all(type(r.get(k))==int and 0<=r[k]<100 for k in ('homeScore','awayScore'))
+            and game['competition'].isdigit() and r.get('leagueName')
+            and url=='https://www.fotmob.com/players/'+spell['native'] and game.get('page_sha256')==token):
+        return 'UNVERIFIED_HEADER'
+    # Only regulation-only formats are known from this compact report.
+    if ((game['competition'],r['leagueName'],category) not in
+        {('114','Friendlies','SENIOR'),('10437','EURO U-21 Qualification','U21')} or
+        (game.get('minutes') is not None and (type(game['minutes'])!=int or not 0<=game['minutes']<=90))):
+        return 'DURATION_OR_EDITION_REQUIRED'
+    if any(team(n) in list(map(team,labels)) for n, in db.execute("""SELECT t.display_name FROM international_matches m
+            JOIN football_teams t ON t.team_key IN (m.home_team_key,m.away_team_key)
+            WHERE abs(julianday(m.madrid_date)-julianday(?))<=1 AND t.level=?""",(day,category))):
+        return 'NEARBY_OCCURRENCE'
+    for nid,label in zip(ids,labels):
+        for name,lvl in db.execute('''SELECT t.display_name,t.level FROM football_team_provider_ids b
+            JOIN football_teams t USING(team_key) WHERE b.provider='FotMob' AND b.provider_team_id=?
+            AND b.evidence_id IS NOT NULL AND (b.valid_from IS NULL OR b.valid_from<=?)
+            AND (b.end_exclusive IS NULL OR b.end_exclusive>?)''',(nid,day,day)):
+            if lvl!=category or team(name)!=team(label):return 'TEAM_CONFLICT'
+    event=dict(provider='FotMob',native=native,teams=labels,level=category,day=day,
+        competition='INTERNATIONAL_FRIENDLY' if category=='SENIOR' else 'UEFA_U21_QUALIFICATION',
+        kickoff=game['kickoff'],duration=90,
+        score=str(r['homeScore'])+'-'+str(r['awayScore']),
+        source=dict(url=url,sha256=token,location=path,profile_path=path,level=category,
+                    ordered_ids=ids,competition_id=game['competition'],competition_label=r['leagueName']))
+    def insert():
+        mid,_=nt.fixture(db,event,registry)
+        db.execute("UPDATE international_matches SET identity_status='VERIFIED_PROVIDER_RECORD' WHERE match_id=?",(mid,))
+        return db.execute("SELECT * FROM international_matches WHERE match_id=?",(mid,)).fetchone()
+    options.append(facts.atomic(db,insert))
+    return 'VERIFIED'
+
+
+def verified_games(db, queue, careers, registry, aliases, permit, removed, *, retained=False, panels=(), journal=None):
+    """Join typed reports to completed fixtures of the same level, never by date alone."""
     import re
     import sqlite3
     from . import facts
@@ -306,10 +356,10 @@ def verified_games(db, queue, careers, registry, aliases, permit, removed, *, re
                 wanted[p].update(map(tuple,intervals))
     if retained:wanted.update({p:set() for p in careers})
     matches=defaultdict(list)
-    labels={k:team(t) for k,t in db.execute("SELECT team_key,display_name FROM football_teams WHERE level='SENIOR' AND team_type='NATIONAL'")}
+    labels={k:team(t) for k,t in db.execute("SELECT team_key,display_name FROM football_teams WHERE team_type='NATIONAL'")}
     for m in db.execute("SELECT * FROM international_matches WHERE kickoff_utc IS NOT NULL AND match_state IN ('FINISHED','COMPLETED')"):
         sides=[m[k+'_team_key'] for k in ('home','away')]
-        if all(k in labels for k in sides) and m['score']:
+        if m['kickoff_utc'] and all(k in labels for k in sides) and m['score']:
             matches[datetime.fromisoformat(m['kickoff_utc']),*(labels[k] for k in sides)].append(m)
     records={}
     for p in sorted(wanted):
@@ -338,7 +388,17 @@ def verified_games(db, queue, careers, registry, aliases, permit, removed, *, re
                 if not all(n.isdigit() and int(n)>0 for n in [mid,*ids]) or ids[0]==ids[1]:continue
                 if not game['home']:sides.reverse();ids.reverse()
                 options=matches[kick,*sides]
+                if game.get('result') and not options and journal is not None and (permit is None or p in permit):
+                    try:state=from_result(db,registry,game,spell,day,url,token,path,ids,options)
+                    except (ValueError,TypeError,KeyError,sqlite3.IntegrityError) as exc:state='REVIEW:'+str(exc)[:80]
+                    journal.append([p,token,mid,day,state])
+                    if state=='VERIFIED':
+                        for side,label in zip(('home','away'),sides):
+                            labels[options[0][side+'_team_key']]=label
                 if len(options)!=1:continue
+                if game.get('result') and all(type(game['result'].get(k))==int for k in ('homeScore','awayScore')):
+                    observed='-'.join(str(game['result'][k])for k in ('homeScore','awayScore'))
+                    if observed!=options[0]['score'].replace(' ','').replace(':','-'):continue
                 m,=options
                 key=m['match_id']
                 previous={a for a, in db.execute("SELECT match_id FROM international_match_provider_ids WHERE provider='FotMob' AND provider_match_id=?",(mid,))}

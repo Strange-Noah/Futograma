@@ -245,7 +245,15 @@ def run(db,folder,inputs,current,queue,previous,careers,fetch,catalogue):
     if live:
         linked=set(history.get('pages',{}))|{r[1] for x in live for r in x[3]}
         augmented={p:careers[p] for p in careers if p in linked}
+        touched={r['url'] for r in history['requests'] if r.get('action')!='REUSE'}
+        full={p:x for p,x in augmented.items() if touched.intersection(
+            history.get('pages',{}).get(p,{}).get('captures',{}))}
+        if full:
+            games.update(verified_games(db,[],full,registry,aliases,permit,removed,retained=True,
+                journal=history.setdefault('result_leads',[])))
         games.update(verified_games(db,live,augmented,registry,aliases,permit,removed))
+    history['result_leads']=list({digest(x):x for x in previous.get('result_leads',[])+history.get('result_leads',[])
+        if x[1] not in removed}.values())
     history['typed_players']=inputs['_typed_players']
     history['prior_assertions']=inputs['_partial']
     history['calendar_facts']=inputs['_calendar_facts']

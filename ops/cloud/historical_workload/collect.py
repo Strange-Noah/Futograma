@@ -648,6 +648,9 @@ def profile_work(service,work,prior,history,tasks,registry,careers,paths,done,li
     pages=history.setdefault('pages',{})
     records=history.setdefault('profile_records',{})
     active={k:v for k,v in tasks.items() if v['kind'] in ('management','history')}
+    # Any dated unmet need may use a retained player page. This does not
+    # authorize an online request outside the original profile tasks.
+    eligible=tasks if prior.get('inventory') and prior.get('offline') else active
     natives=defaultdict(set)
     for provider,native,people in registry['index']['native']:
         if provider=='FotMob' and len(people)==1 and native.isdigit():
@@ -663,10 +666,10 @@ def profile_work(service,work,prior,history,tasks,registry,careers,paths,done,li
         if spans:
             records[pid]=dict(status='FOUND',sha256=spans[0]['source'],dependencies=digest(spans),
                               paths=[x['path'] for x in spans])
-    for target in demands(active,pages,natives):
+    for target in demands(eligible,pages,natives):
         pid=target['player']
         url='https://www.fotmob.com/players/'+target['native']
-        names=[name for name,t in active.items() if t['key']==pid]
+        names=[name for name,t in eligible.items() if any(x[1]==pid for x in t['targets'])]
         links[url].update(names)
         previous=pages.get(pid,{})
         inv=prior.get('inventory',{})
@@ -744,7 +747,7 @@ def national_rows(raw,native,pid,record,pages=()):
     section = (d.get('careerHistory',{}).get('careerItems',{}).get('national team') or {})
     for i,t in enumerate(section.get('teamEntries') or []):
         if (str(t.get('participantId'))!=native or not t.get('teamId') or not t.get('team')
-                or not t.get('startDate') or t.get('hasUncertainData') or level(t['team'])!='SENIOR'):
+                or not t.get('startDate') or t.get('hasUncertainData') or t.get('teamGender','male')!='male'):
             continue
         try:
             lo = date.fromisoformat(t['startDate'][:10]).isoformat()
@@ -765,6 +768,8 @@ def national_rows(raw,native,pid,record,pages=()):
             if not name or not isinstance(m.get('isHomeTeam'),bool):
                 continue
             game = dict(provider_match_id=str(m['id']),kickoff=stamp,opponent=name,
+                        result={k:m.get(k) for k in ('homeScore','awayScore','teamName','leagueName','matchPageUrl')},
+                        level=level(t['team']),
                         home=m['isHomeTeam'],minutes=m.get('minutesPlayed'),opponent_id=str(m.get('opponentTeamId') or ''),
                         competition=str(m.get('leagueId') or ''),played=m.get('playedInMatch'),url=meta.get('url'),
                         page_sha256=meta['sha256'],path=path)

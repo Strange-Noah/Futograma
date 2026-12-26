@@ -173,6 +173,8 @@ def unpack_sky(raw):
     canonical=[n.attrs.get('href') for n in root.all(tag='link') if n.attrs.get('rel')=='canonical']
     return dict(teams=teams, start=start, score=score, people=people, issues=issues,
                 title=' '.join(title.split()),canonical=canonical,
+                after_extra_time='After Extra Time' in header.txt(),
+                penalties=re.findall(r'win ([0-9]+-[0-9]+) on penalties',header.txt(),re.I),
                 status=header.attrs.get('data-status'))
 
 
@@ -1063,13 +1065,17 @@ def sky_occurrence(db,panel,url,token,registry,contexts,opts,bound):
         return bound[0]
     if len(exact)==1:return next(iter(exact))
     require(not opts,'MATCH_NOT_UNIQUE' if exact else 'MOVED')
-    require(panel.get('canonical')==[url] and panel['status']=='4' and
+    extra=panel['status']=='8' and panel.get('after_extra_time') and len(panel.get('penalties',[]))==1
+    require(panel.get('canonical')==[url] and (panel['status']=='4' or extra) and
             re.fullmatch('[0-9]+-[0-9]+',panel['score']),'FINAL_HEADER_REQUIRED')
     labels=panel['teams']
     require(len(labels)==2 and team(labels[0])!=team(labels[1]) and
             all(level(x)=='SENIOR' for x in labels),'LEVEL_REQUIRED')
     title=panel['title']
-    if title.endswith('. International Match.'):competition='INTERNATIONAL_FRIENDLY'
+    if extra and title.endswith('. FIFA World Cup European Qualifying Play-off Finals.'):
+        require(len(set(panel['score'].split('-')))==1,'SHOOTOUT_SCORE')
+        competition='OFFICIAL_COMPETITION:FIFA_WCQ_UEFA'
+    elif title.endswith('. International Match.') and not extra:competition='INTERNATIONAL_FRIENDLY'
     elif re.search(r'[.] FIFA World Cup Group [A-L][.]$',title):competition='OFFICIAL_COMPETITION:FIFA_WORLD_CUP'
     else:raise ValueError('COMPETITION_REVIEW')
     day=nt.madrid(panel['start'])
@@ -1078,7 +1084,8 @@ def sky_occurrence(db,panel,url,token,registry,contexts,opts,bound):
         if old['kickoff_utc'] and abs((datetime.fromisoformat(old['kickoff_utc'].replace('Z','+00:00'))-stamp).total_seconds())<86400:
             require(not {team(old['home']),team(old['away'])}.intersection(map(team,labels)),'NEARBY_GAME')
     event=dict(provider='Sky',native=SKY.fullmatch(url)[1],teams=labels,level='SENIOR',
-        competition=competition,score=panel['score'],day=day,kickoff=panel['start'],duration=90,
+        competition=competition,score=panel['score'],day=day,kickoff=panel['start'],duration=120 if extra else 90,
+        shootout=panel['penalties'][0] if extra else None,
         source=dict(url=url,sha256=token,title=title,status=panel['status']))
     def insert():
         mid,_=nt.fixture(db,event,registry)

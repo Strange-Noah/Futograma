@@ -68,3 +68,21 @@ class Scope(unittest.TestCase):
                 self.assertEqual([x['unit'] for x in z['leads']['https://www.fotmob.com/match/99']],['9847:2025/26-H1'])
                 self.assertFalse(calendars(db,inp,fields,{t})['leads'])
         finally:db.close()
+
+    def test_age_level_is_preserved_in_player_reports(self):
+        import json
+        from ops.cloud.historical_workload.collect import national_rows
+        game=dict(teamId=21,teamName='A U21',opponentTeamId=22,opponentTeamName='B U21',
+            isHomeTeam=True,id=123,matchDate={'utcTime':'2025-10-01T15:00:00Z'},homeScore=1,awayScore=0,
+            playedInMatch=True,minutesPlayed=85,leagueId=10437,leagueName='EURO U-21 Qualification')
+        team=dict(participantId=7,teamId=21,team='A U21',startDate='2025-08-01',hasUncertainData=False)
+        data=dict(id=7,gender='male',recentMatches=[game],careerHistory={'careerItems':{'national team':{'teamEntries':[team]}}})
+        raw=('<script id="__NEXT_DATA__" type="application/json">'+json.dumps(dict(props=dict(pageProps=dict(data=data))))+'</script>').encode()
+        a=national_rows(raw,'7',7,dict(observed='2025-12-01',sha256='t',url='p'))
+        self.assertEqual((a[0]['games'][0]['level'],a[0]['games'][0]['result']['homeScore']),('U21',1))
+
+    def test_friendly_frozen_and_personal_join_same_game(self):
+        from ops.cloud.historical_discovery import physical
+        a=dict(domain='N',teams=['A','B'],level='SENIOR',score='4-1',kickoff='2026-05-31T13:00:00Z',competition='INTERNATIONAL_FRIENDLY')
+        self.assertEqual(physical(a,dict(a,competition='OFFICIAL_COMPETITION:SENIOR_FRIENDLY')),'ALIAS')
+        self.assertEqual(physical(a,dict(a,level='U21')),'DISTINCT')

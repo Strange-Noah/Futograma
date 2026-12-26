@@ -74,8 +74,11 @@ def enumerate_routes(db,inp,queue,careers,prior,removed):
                 for url,day in by_team[side].items():
                     if any(a<=day<b for a,b in days):
                         options[url].add(digest([p,u,day,sorted(ids[p]),sorted(proofs[p])]))
+            if p:
+                for n in ids.get(p,()):
+                    url='https://www.fotmob.com/players/'+n
+                    if kind in ('management','history') or url in urls:options[url].add(q)
             if kind in ('management','history') and p:
-                for n in ids.get(p,()):options['https://www.fotmob.com/players/'+n].add(q)
                 for g in careers.get(p,[]):
                     for z in g.get('games',[]):
                         from .identity import madrid
