@@ -46,12 +46,12 @@ def key(url):
     if kind:return kind+':'+url.split('/')[-1]
 
 
-def migrate(ledger,folder,task,before,legacy):
+def migrate(ledger,folder,task,before,denied,proof):
     """Keep all material history across task changes, start a separate credit book."""
     if ledger.get('task')==task:return
     if ledger.get('task'):
         ledger.setdefault('books',{})[ledger['task']]={
-            k:json.loads(json.dumps(ledger[k])) for k in ('baseline','credited','changes','origin','yields','runs','outcomes') if k in ledger}
+            k:json.loads(json.dumps(ledger[k])) for k in ('baseline','credited','changes','origin','yields','runs','outcomes','inheritance') if k in ledger}
     logs=ledger.setdefault('history',{})
     for k,r in ledger.get('attempts',{}).items():
         if k in logs:continue
@@ -65,8 +65,7 @@ def migrate(ledger,folder,task,before,legacy):
     ledger['blocked']=sorted(set(ledger.get('blocked',[]))|{
         'pub.fotmob.com' for a in logs.values() for r in a
         if r['status']=='ROBOTS_DISALLOWED' and r['route']=='cursor'})
-    denied=set(ledger.get('paid_before',[]))|set(ledger.get('credited',{}))|set(legacy)
-    denied.update(k for k,v in before.items() if v[5] is not None)
+    ledger['inheritance']=proof
     ledger.update(task=task,paid_before=sorted(denied),baseline=before,credited={},changes=[],origin={})
 
 
@@ -194,12 +193,98 @@ def person_key(info,p,domain,m):
     return digest([str(p),domain,identity])
 
 
-def restate(db,inp,ledger,legacy,registry):
-    from .view import occurrence_context,physical_keys,club_keys
+class PersonKeys:
+    """One resolver for the view, the one-time restatement and subsequent handoffs."""
+    def __init__(self, info, aliases, players):
+        self.info = info
+        self.aliases = aliases
+        self.players = players
+        self.identities = {}
+
+    @classmethod
+    def context(cls, db, inp, views):
+        from .view import occurrence_context, physical_keys, club_keys
+        info, squads = occurrence_context(db, inp['snapshots'])
+        return cls(info, {'C':club_keys(info,squads), 'N':physical_keys(info)},
+                   {str(p) for group in views.values() for p in group})
+
+    def key(self, p, t, m):
+        if (type(p) not in (str, int) or not str(p).strip() or t not in ('C','N')
+                or not isinstance(m, str) or not m):
+            raise ValueError('INVALID_PERSON_GAME')
+        # attach() projects registered redirects onto the relevant domain only.
+        visited = set()
+        while True:
+            if (t,m) not in self.info or m in visited:
+                raise ValueError('UNRESOLVED_PERSON_GAME')
+            visited.add(m)
+            targets = {v for v in (self.info[t,m].get('representative'),
+                                   self.aliases[t].get(m)) if v is not None}
+            if not targets:
+                break
+            if len(targets) != 1:
+                raise ValueError('AMBIGUOUS_PERSON_GAME')
+            m = targets.pop()
+        k = person_key(self.info, p, t, m)
+        if self.identities.setdefault(k, (t,m)) != (t,m):
+            raise ValueError('AMBIGUOUS_PERSON_GAME')
+        return k
+
+    def normalize(self, entries, remap, known):
+        if not isinstance(entries, list):
+            raise ValueError('INVALID_HISTORY')
+        result = []
+        for row in entries:
+            if isinstance(row, list) and len(row) == 3:
+                if str(row[0]) not in self.players:
+                    raise ValueError('UNKNOWN_HISTORICAL_PLAYER')
+                k = self.key(*row)
+            elif isinstance(row, str) and re.fullmatch('[a-f0-9]{64}', row):
+                k = remap.get(row, row)
+                if not isinstance(k, str) or not re.fullmatch('[a-f0-9]{64}', k) or k not in known:
+                    raise ValueError('UNKNOWN_HISTORY_KEY')
+                if (k != row and row in known) or remap.get(k, k) != k:
+                    raise ValueError('AMBIGUOUS_HISTORY_KEY')
+            else:
+                raise ValueError('INVALID_HISTORY_KEY')
+            result.append(k)
+        return result
+
+
+def inherit(ledger, folder, task, before, legacy, keys, remap):
+    """Validate all old inputs before archiving. Withdrawals retain their first-use claim."""
+    if ledger.get('task') == task:
+        return
+    old = ledger.get('task')
+    if old in ledger.get('books', {}) or task in ledger.get('books', {}):
+        raise ValueError('ARCHIVED_TASK')
+    known = set(before) | set(remap.values())
+    # An absent or withdrawn player-game may survive only in a historical book.
+    for book in [ledger, *ledger.get('books', {}).values()]:
+        known.update(remap.get(k,k) for k in book.get('baseline', {}))
+        known.update(remap.get(k,k) for k in book.get('credited', {}))
+        for change in book.get('changes', []):
+            known.update(remap.get(r[0],r[0]) for r in change['rows'])
+    def normalized(rows):
+        return keys.normalize(rows, remap, known)
+    history = normalized(legacy)
+    denied = set(history) | set(normalized(ledger.get('paid_before', [])))
+    denied.update(normalized(list(ledger.get('origin', {}))))
+    for k, row in ledger.get('credited', {}).items():
+        ident, = normalized([k])
+        if keys.key(row[1], row[3], row[4]) != ident:
+            raise ValueError('CREDIT_BINDING')
+        denied.add(ident)
+    denied.update(k for k,v in before.items() if v[5] is not None)
+    proof = dict(previous=old, source=digest(legacy), normalized=digest(history),
+                 count=len(history), distinct=len(set(history)), remap=digest(remap),
+                 baseline=digest(before), excluded=digest(sorted(denied)))
+    migrate(ledger, folder, task, before, denied, proof)
+
+
+def restate(db,ledger,legacy,registry,keys):
     from .engine import persist
-    info,roles=occurrence_context(db,inp['snapshots'])
-    aliases={**physical_keys(info),**club_keys(info,roles),**registry['links']}
-    def key(p,t,m):return person_key(info,p,t,aliases.get(m,m))
+    key = keys.key
     def recode(row):
         u,p,day,t,m,n,r=row
         return key(p,t,m),[u,p,day,t,registry['links'].get(m,m),n,r]
@@ -207,7 +292,7 @@ def restate(db,inp,ledger,legacy,registry):
         rows={}
         for k,r in data.items():
             dest,value=recode(r)
-            trans[k]=dest
+            if trans.setdefault(k,dest)!=dest:raise ValueError("AMBIGUOUS_REMAP")
             if dest not in rows or r[4]==value[4]:rows[dest]=value
         return rows
     trans={}
@@ -224,7 +309,7 @@ def restate(db,inp,ledger,legacy,registry):
         run=runs.get(batch['run'],{})
         for old,category,a,b in batch['rows']:
             new,_=recode(a or b)
-            trans[old]=new
+            if trans.setdefault(old,new)!=new:raise ValueError("AMBIGUOUS_REMAP")
             if (a or b)[4] in registry['links'] and new in active:
                 removed.append([batch['run'],old,new,a,b])
                 continue
@@ -240,8 +325,9 @@ def restate(db,inp,ledger,legacy,registry):
         run.update(first=gain,direct=sum(r[5] for r in fresh if any(
             trans.get(k)==recode(r)[0] and x.get('kind')=='wire' for k,x in raw['origin'].items())),
             added=fresh,lost=lost,total=total,net=sum(((b and b[5]) or 0)-((a and a[5]) or 0) for _,_,a,b in rows))
-    paid={trans.get(k,k) for k in ledger.get('paid_before',[])}
-    paid.update(key(*r) if isinstance(r,list) else trans.get(r,r) for r in legacy)
+    known=set(trans.values())
+    paid=set(keys.normalize(ledger.get('paid_before',[]),trans,known))
+    paid.update(keys.normalize(legacy,trans,known))
     credit={k:r for k,r in earned.items() if k not in paid and k in active}
     origins={trans.get(k,k):z for k,z in raw['origin'].items() if trans.get(k,k) not in paid}
     stats={k:dict(v,minutes=0,downstream=0) for k,v in raw['yields'].items()}
@@ -262,16 +348,14 @@ def restate(db,inp,ledger,legacy,registry):
     return sorted(paid)
 
 
-def union(db,inp,views):
-    from .view import occurrence_context
-    from .view import physical_keys,club_keys
-    info,squads=occurrence_context(db,inp['snapshots'])
-    aliases={'C':club_keys(info,squads),'N':physical_keys(info)}
+def union(db,inp,views,*,keys=None):
+    keys = keys or PersonKeys.context(db,inp,views)
+    info = keys.info
     result={}
     for u,group in views.items():
         for p,x in group.items():
             for day,domain,m,minutes,role in x['included']:
-                ident=person_key(info,p,domain,aliases[domain].get(m,m))
+                ident=keys.key(p,domain,m)
                 representative=info.get((domain,m),{}).get('representative')
                 if ident in result:
                     if representative:continue

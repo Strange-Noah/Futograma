@@ -456,10 +456,14 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
                 legacy=read(folder/'earlier.json')
             from .physical import repair
             registry=repair(db,inputs,previous_views,ledger)
-            if registry:
-                require(not callable(getattr(fetch,'acquire',None)),'REPAIR_OFFLINE_FIRST')
-                legacy=online.restate(db,inputs,ledger,legacy,registry)
-            online.migrate(ledger,folder,task,online.union(db,inputs,previous_views),legacy)
+            if registry or ledger.get('task') != task:
+                keys = online.PersonKeys.context(db,inputs,previous_views)
+                if registry:
+                    require(not callable(getattr(fetch,'acquire',None)),'REPAIR_OFFLINE_FIRST')
+                    online.restate(db,ledger,legacy,registry,keys)
+                remap = resume(db,'event-restatement').get('remap',{})
+                online.inherit(ledger,folder,task,online.union(db,inputs,previous_views,keys=keys),
+                               legacy,keys,remap)
         before=formal(db)
         clubs=club_formal(db)
         if delivery_run and callable(getattr(fetch,'acquire',None)):
