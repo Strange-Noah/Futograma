@@ -149,10 +149,12 @@ def occurrence_context(db,frozen):
             day=madrid(r['kickoff_utc'])
         score = str(r.get('score' if kind=='N' else 'result') or '').replace(' ','').replace(':','-')
         # An older date-only frozen listing must not erase a verified kickoff.
-        if kind=='N' and not stamp and info.get((kind,mid),{}).get('time'):
+        if not stamp and info.get((kind,mid),{}).get('time'):
             return
         info[kind,mid] = dict(time=stamp,sides=sides,score=score,competition=r.get('competition_key' if kind=='N' else 'competition_id'),
-                              day=day,kickoff=r.get('kickoff_utc'),duration=r.get('duration_minutes'))
+                              day=day or r.get('local_date'),kickoff=r.get('kickoff_utc') or r.get('kickoff'),
+                              names=[json.loads(r.get('metadata_json') or '{}').get(s+'_team') for s in ('home','away')],
+                              duration=r.get('duration_minutes'))
     def observe(kind,r):
         roles[kind,r['match_id'],str(r.get('club_id',''))][str(r['player_id'])] = r.get('participation_status')
     labels = {r['team_key']:r['display_name'] for r in rows(db,'football_teams')}
@@ -170,62 +172,29 @@ def occurrence_context(db,frozen):
         for r in facts.get('club_appearances',[]):
             if 'club_id' in r:
                 observe('C',r)
+    from .physical import attach
+    attach(db,info)
     return info,roles
 
 
 def physical_keys(context):
-    from ops.cloud.historical_discovery import physical
-    from itertools import combinations
-    buckets=defaultdict(list)
-    for (kind,mid),r in context.items():
-        if kind=='N' and r.get('time') and all(r['sides']) and r['score']:
-            buckets[r['time'],tuple(r['sides']),str(r['score']).replace(' ','').replace(':','-')].append(mid)
-    keys={}
-    for mids in buckets.values():
-        def event(mid):
-            r=context['N',mid]
-            import re
-            youth=re.search(r'\bU[ -]?(\d{2})\b',str(r.get('competition')),re.I)
-            return dict(r,teams=r['sides'],domain='N',level=youth[0] if youth else 'SENIOR')
-        for a,b in combinations(sorted(mids),2):
-            if physical(event(a),event(b))=='ALIAS':
-                keys[b]=keys.get(a,a)
-    return keys
+    from .physical import groups
+    return groups(context,'N')
 
 
 def club_keys(context,squads):
-    """A missing opponent ID requires independent agreement on the playing XI.
-
-    An ordered club ID, competition, kickoff and result must all agree. Never
-    chain a weak third match through the first two.
-    """
-    from itertools import combinations
-    from squad_pipeline.minute_policy import PLAYED
-    groups=defaultdict(list)
-    for (kind,mid),r in context.items():
-        if kind!='C' or not all(r.get(k) for k in ('time','competition','score')):
-            continue
-        for pos,cid in enumerate(r['sides']):
-            if cid:groups[r['time'],r['competition'],r['score'],pos,cid].append(mid)
-    candidates=defaultdict(set)
-    for (*_,cid),mids in groups.items():
-        for a,b in combinations(sorted(mids),2):
-            sa,sb=[context['C',m]['sides'] for m in (a,b)]
-            if any(x and y and x!=y for x,y in zip(sa,sb)):continue
-            ra,rb=[squads.get(('C',m,cid),{}) for m in (a,b)]
-            if not (all(sa) and sa==sb) and sum(
-                    r in PLAYED and rb.get(pid)==r for pid,r in ra.items())<9:continue
-            candidates[a].add(b)
-            candidates[b].add(a)
-    return {b:a for b,partners in candidates.items() if len(partners)==1
-            for a in partners if len(candidates[a])==1 and a<b}
+    from .physical import groups
+    return groups(context,'C',squads)
 
 
 def separate_overlaps(facts,frozen,info,roles,club=None,*,club_aliases=None):
     """Do not count simultaneous appearances twice. Preserve both claims for audit."""
     groups = defaultdict(list)
+    links={'C':club_aliases or {},'N':physical_keys({(x[1],x[2]):info[x[1],x[2]] for x in facts
+           if x[1]=='N' and (x[1],x[2]) in info and info[x[1],x[2]].get('sides')})}
     for x in facts:
-        stamp=info.get((x[1],x[2]),{}).get('time')
+        rep=links[x[1]].get(x[2],x[2])
+        stamp=info.get((x[1],rep),{}).get('time') or info.get((x[1],x[2]),{}).get('time')
         groups[stamp or x[0],x[1]].append(x)
     keep,review = [],[]
     for (_,kind),items in groups.items():
@@ -249,9 +218,9 @@ def separate_overlaps(facts,frozen,info,roles,club=None,*,club_aliases=None):
                 first = roles.get((kind,y[2],str(club)),{})
                 second = roles.get((kind,x[2],str(club)),{})
                 overlap = sum(1 for p in first.keys() & second.keys() if first[p] and first[p]==second[p])
-                if not same and not (kind=='C' and overlap>=9):
+                if not same and links[kind].get(x[2],x[2])!=links[kind].get(y[2],y[2]) and not (kind=='C' and overlap>=9):
                     continue
-                exact = same and sides and score
+                exact = same and sides and score or links[kind].get(x[2],x[2])==links[kind].get(y[2],y[2])
                 if kind=='C' and club_aliases is not None:
                     exact=club_aliases.get(x[2],x[2])==club_aliases.get(y[2],y[2])
                 if exact and kind=='N':
@@ -338,9 +307,10 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
             if day and r.get('player_id') is not None:
                 leads[r.get('club_id'),r['player_id']].append([day[:10],r.get('end_exclusive') or r.get('end_date'),table,digest(r)])
     club, national, seen, teams, fixtures = (defaultdict(list) for _ in range(5))
+    representatives={'C':club_keys(context,squads),'N':physical_keys(context)}
     def dated(x):
-        if x[1]!='N':return x
-        return [context.get(('N',x[2]),{}).get('day') or x[0],*x[1:]]
+        mid=representatives[x[1]].get(x[2],x[2])
+        return [context.get((x[1],mid),{}).get('day') or x[0],*x[1:]]
     precision={}
     snapshot_rows=defaultdict(list)
     for unit,obj in frozen.items():
@@ -360,7 +330,7 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
     from .engine import resume
     from .identity import invalidated
     from .adjudicate import demand,reconcile
-    aliases=physical_keys(context)
+    aliases=representatives['N']
     sheets=resume(db,'sheet-index') if db.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='historical_workload_state'").fetchone() else {}
     withdrawn=set(resume(db,'withdrawn-proofs')) if db.execute(
@@ -410,7 +380,7 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
     for mid,d,h,a in db.execute('SELECT match_id,madrid_date,home_team_key,away_team_key FROM international_matches'):
         for team in (h,a):
             fixtures[team].append([context['N',mid]['day'] or d,mid,team])
-    club_aliases=club_keys(context,squads)
+    club_aliases=representatives['C']
     for t,items in fixtures.items():
         grouped={}
         for day,mid,team in items:
@@ -438,8 +408,8 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
         group = []
         for p in sorted(ids):
             k = (cid,p)
-            signed=[x for x in original[p] if x[1]=='C']+[x for x in snapshot_rows[k] if lo<=x[0]<hi]
-            facts,added,conflicts = combine(signed,[x for x in club[k]+list(map(dated,national[p])) if x[0] and lo<=x[0]<hi])
+            signed=[dated(x) for x in original[p] if x[1]=='C']+[x for x in snapshot_rows[k] if lo<=x[0]<hi]
+            facts,added,conflicts = combine(signed,[x for x in map(dated,club[k]+national[p]) if x[0] and lo<=x[0]<hi])
             facts,decisions=reconcile(facts,aliases,p,sheets,conflicts,precision,club_aliases=club_aliases)
             known = {aliases.get(x[2],x[2]) for x in facts if x[1]=='N'}
             refs = [x for x in teams[p] if overlaps(x[1],x[2])]

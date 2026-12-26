@@ -27,7 +27,10 @@ def enumerate_routes(db,inp,queue,careers,prior,removed):
         for x in d.get('match_links',[]):
             sides=list(map(team,x['teams']))
             for side in sides:by_team[side][x['url']]=x['day']
-            for mid in lookup[x['day'],*sides]:by_game[mid].add(x['url'])
+            from .view import plus
+            candidates={mid for offset in (-1,0,1) for mid in lookup[plus(x['day'],offset),*sides]
+                        if not x.get('score') or context['N',mid]['score']==str(x['score']).replace(' ','').replace(':','-')}
+            if len(candidates)==1:by_game[next(iter(candidates))].add(x['url'])
     for m,provider,native,url in db.execute("""SELECT b.match_id,b.provider,b.provider_match_id,p.source_url
             FROM international_match_provider_ids b LEFT JOIN persistent_source_evidence p USING(evidence_id)"""):
         key=aliases.get(m,m)
@@ -250,6 +253,25 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
                 for z in scope['decisions'].values()):continue
         add(url,kind,'calendar:'+u+':'+cid,'scope:'+u+':'+(cid if kind=='competition' else 'team'),
             300,.1 if kind=='competition' else .05,False,[cid,edition,u],subject=cid)
+    from .engine import resume
+    from .physical import nearby
+    from ..historical_discovery import clock_relation
+    # A missing sheet can be discovered via the opponent even after the
+    # player's own calendar has closed. Do not revisit covered sides.
+    sheets=set()
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='historical_workload_state'").fetchone():
+        for t,packet in resume(db,'sheet-records').items():
+            if t in inp.get('withdrawn',[]):continue
+            for row in packet['output']['observations']:
+                if row.get('role')=='STARTER' and row.get('match'):
+                    sheets.add(physical['N'].get(row['match'],row['match']))
+    senior={m:(labels[a],labels[b]) for m,a,b in db.execute(
+        'SELECT match_id,home_team_key,away_team_key FROM international_matches')
+        if a in labels and b in labels}
+    disclosed=defaultdict(list)
+    for directory in inp['directories']:
+        for link in directory.get('match_links',[]):
+            disclosed[tuple(map(team,link['teams']))].append((link,directory['url']))
     calendar=defaultdict(list)
     for _,_,(kind,m),req in queue:
         name=kind+':'+m
@@ -279,13 +301,32 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
             match=by_native.get(m[7:],m) if m.startswith('fotmob:') else m
             if claim and ('N',match) not in context:
                 c=claim[0];sides=tuple(map(team,c['teams']))
-                exact={j for d,j,s in by_day[sides] if context['N',j].get('time')==instant(c['kickoff'])}
+                exact={context['N',j].get('representative',j) for d,j,s in by_day[sides]
+                       if clock_relation(context['N',j],c)=='COMPATIBLE' or
+                       clock_relation(context['N',j].get('alternate'),c)=='COMPATIBLE'}
                 if len(exact)>1:continue
                 if exact:match=next(iter(exact))
             day=context.get(('N',match),{}).get('day') or periods[0][0]
             if not managed(day):continue
             k=online.person_key(context,p,'N',physical['N'].get(match,match))
             if k in known or mapped[k]:continue
+            rep=physical['N'].get(match,match)
+            if kind=='lineup' and rep in senior and rep not in sheets and not claim:
+                fixture=context['N',rep]
+                pair=tuple(map(team,senior[rep]))
+                links=[(link,src) for link,src in disclosed[pair]
+                       if nearby(fixture,link) and
+                       str(link.get('score','')).replace(' ','').replace(':','-')==fixture['score']]
+                if not links:
+                    year=int(day[:4])+int(day[5:]>'06-30')
+                    for label in map(directory_label,senior[rep]):
+                        for url in season_urls(label,year):
+                            add(url,'directory',name+':'+p,k,50,.08,primary,[dep,rep,pair,day],
+                                subject=label,year=year)
+                elif len({link['url'] for link,src in links})==1:
+                    link,src=links[0]
+                    if online.resource(link['url'])=='eleven':
+                        add(link['url'],'eleven',name+':'+p,k,50,.2,primary,[dep,rep,day],directory=src)
             for url in edges['edges'].get(name,{}):
                 route=online.resource(url)
                 if route not in ('report','sky','eleven'):continue
@@ -295,7 +336,7 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
         for link in directory.get('match_links',[]):
             day=link['day'];url=link['url'];sides=tuple(map(team,link['teams']))
             if online.resource(url)!='eleven':continue
-            candidates={physical['N'].get(j,j) for date,j,score in by_day[sides] if date==day and score and
+            candidates={physical['N'].get(j,context['N',j].get('representative',j)) for date,j,score in by_day[sides] if nearby({'day':date},link) and score and
                         score==str(link.get('score','')).replace(' ','').replace(':','-')}
             if len(candidates)>1:continue
             m=next(iter(candidates),online.key(url))

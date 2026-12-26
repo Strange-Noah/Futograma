@@ -397,6 +397,7 @@ def replay_checkpoint(path):
         require(digest(resume(db,'careers'))==digest(args['careers']),'REOPEN_CAREER')
         require(digest(resume(db,'parse-v4'))==args['cache'] and
                 digest(resume(db,'http'))==args['ledger'],'REOPEN_STATE')
+        if 'events' in args:require(digest(resume(db,'event-registry'))==args['events'],'REOPEN_EVENTS')
         if 'planning' in args:
             material=resume(db,'material-plan');ledger=resume(db,'online')
             require(digest(material)==args['planning'] and material['ledger']==digest(ledger)
@@ -443,8 +444,6 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         db.row_factory=sqlite3.Row
         migrate(db)
         db.execute('PRAGMA foreign_keys=ON')
-        before=formal(db)
-        clubs=club_formal(db)
         previous_views=resume(db,'views')
         ledger=resume(db,'online')
         receipt=None
@@ -455,7 +454,14 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
             if progress.get('earlier'):
                 require(sha(folder/'earlier.json')==progress['earlier'],'HISTORY_DRIFT')
                 legacy=read(folder/'earlier.json')
+            from .physical import repair
+            registry=repair(db,inputs,previous_views,ledger)
+            if registry:
+                require(not callable(getattr(fetch,'acquire',None)),'REPAIR_OFFLINE_FIRST')
+                legacy=online.restate(db,inputs,ledger,legacy,registry)
             online.migrate(ledger,folder,task,online.union(db,inputs,previous_views),legacy)
+        before=formal(db)
+        clubs=club_formal(db)
         if delivery_run and callable(getattr(fetch,'acquire',None)):
             require(inputs.get('offline') and previous_views and 'inventory' in inputs,'BOUND_STOCK_REQUIRED')
             receipt=fetch.acquire(initial)
@@ -472,7 +478,7 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         if inputs['_typed'] or inputs['_partial'] or inputs['_calendar_facts']:
             current,_,_=views(db,matrix,inputs.get('spells',[]),current,frozen,careers,retained_management=management)
         retained=resume(db,'assignment-facts')
-        outstanding=destinations(db,current,retained,current,dated=dated)['records'] if retained else []
+        outstanding=destinations(db,current,retained,current,retained=True,dated=dated)['records'] if retained else []
         queue,catalogue=plan.batch_plan(db,matrix,current,careers,outstanding,inputs=inputs)
         previous=resume(db,'http')
         history,output,changed,identities,cache_digest,base=cycle.run(
@@ -537,10 +543,13 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
                       ('careers',careers),('fixed-priority',fixed)]:
             persist(db,k,val)
         require(not db.execute('pragma foreign_key_check').fetchone(),'FOREIGN_KEY')
+        if delivery_run:event_digest=digest(resume(db,'event-registry'))
         db.commit()
     args=dict(scope={k:inputs[k] for k in ('matrix','directories','external','spells','calendar_index') if k in inputs},candidate=str(candidate),matrix=matrix,registrations=inputs.get('spells',[]),snapshots=frozen,careers=careers,
               records=outstanding,cache=cache_digest,ledger=digest(history),management=management)
-    if delivery_run:args['planning']=digest(material)
+    if delivery_run:
+        args['planning']=digest(material)
+        args['events']=event_digest
     save(folder/'reopen.json',args)
     replay_checkpoint(folder/'reopen.json')
     def keyed(v):

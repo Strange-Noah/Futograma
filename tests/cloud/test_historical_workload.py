@@ -1020,14 +1020,14 @@ class StockProduction(unittest.TestCase):
             self.assertFalse(kept)
             self.assertEqual({r['other'][3] for r in review},{44,45})
 
-    def test_delayed_kickoff_requires_explicit_evidence(self):
+    def test_short_delay_needs_no_explanation(self):
         from ops.cloud.historical_discovery import physical
         a=dict(domain='N',level='SENIOR',score='1-2',teams=['Germany','Portugal'],
                kickoff='2025-06-04T19:00:00Z',competition='UEFA_NATIONS_LEAGUE')
         b=dict(a,kickoff='2025-06-04T19:10:00Z')
-        self.assertEqual(physical(a,b),'CONFLICT')
+        self.assertEqual(physical(a,b),'ALIAS')
         self.assertEqual(physical(a,dict(b,delay_minutes=10)),'ALIAS')
-        self.assertEqual(physical(a,dict(b,delay_minutes=9)),'CONFLICT')
+        self.assertEqual(physical(a,dict(b,delay_minutes=9)),'ALIAS')
 
     def test_inventory_covers_known_directory_and_every_month(self):
         from ops.cloud.historical_prepare import rank_windows

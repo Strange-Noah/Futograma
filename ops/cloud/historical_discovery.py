@@ -5,6 +5,30 @@ import re
 from squad_pipeline.international_store import digest
 
 
+def utc(value):
+    from datetime import timezone
+    if isinstance(value,dict):value=value.get('kickoff') or value.get('time')
+    try:
+        t=value if isinstance(value,datetime) else datetime.fromisoformat(value)
+        if t.tzinfo:return t.astimezone(timezone.utc)
+    except (ValueError,TypeError,OverflowError):
+        pass
+
+
+def clock_relation(a,b):
+    left,right=utc(a),utc(b)
+    if not left or not right:return 'UNKNOWN'
+    return 'COMPATIBLE' if abs((left-right).total_seconds())<=1800 else 'OUTSIDE_WINDOW'
+
+
+def nearby(a,b):
+    if a.get('verified_event') and a['verified_event']==b.get('verified_event'):return True
+    def day(x):
+        return (utc(x) or datetime.fromisoformat(x['day'])).date()
+    try:return abs((day(a)-day(b)).days)<=1
+    except (KeyError,ValueError,TypeError):return True
+
+
 def physical(a,b):
     """Order is significant, including at neutral venues. Time alone never joins games."""
     from .historical_workload.identity import team
@@ -15,26 +39,25 @@ def physical(a,b):
         return 'DISTINCT'
     if a.get('teams') and b.get('teams') and set(a['teams'])!=set(b['teams']):
         return 'DISTINCT'
-    if not all(a.get(k) and b.get(k) for k in ('teams','kickoff','score','competition','level')):
+    binding=a.get('verified_event') and a['verified_event']==b.get('verified_event')
+    if not all(a.get(k) and b.get(k) for k in ('teams','level','domain','score','competition')):
         return 'INSUFFICIENT'
-    if set(a['teams'])!=set(b['teams']):
-        return 'DISTINCT'
-    if a['teams']!=b['teams'] or a['score']!=b['score']:
-        return 'CONFLICT'
-    if a.get('neutral')!=b.get('neutral') and None not in (a.get('neutral'),b.get('neutral')):
-        return 'CONFLICT'
-    try:
-        times=[datetime.fromisoformat(x['kickoff']) for x in (a,b)]
-        if any(t.tzinfo is None for t in times):
-            return 'INSUFFICIENT'
-        if times[0]!=times[1]:
-            if not any(z.get('delay_minutes') and (times[i]-times[1-i]).total_seconds()==60*z['delay_minutes']
-                       for i,z in enumerate((a,b))):return 'CONFLICT'
-    except ValueError:
-        return 'INSUFFICIENT'
+    if list(a['teams'])!=list(b['teams']) or a['score']!=b['score']:return 'CONFLICT'
+    for field in ('edition','round','leg','fixture_number'):
+        if a.get(field) and b.get(field) and a[field]!=b[field]:
+            return 'CONFLICT' if binding else 'DISTINCT'
+    for field in ('neutral','venue','duration','shootout','score_basis','state'):
+        if None not in (a.get(field),b.get(field)) and a[field]!=b[field]:return 'CONFLICT'
+    if not all(a['teams']):return 'INSUFFICIENT'
+    rel=clock_relation(a,b)
+    if rel!='COMPATIBLE' and not binding:
+        times=[utc(a),utc(b)]
+        delayed=all(times) and any(z.get('delay_minutes') and
+            (times[i]-times[1-i]).total_seconds()==60*z['delay_minutes'] for i,z in enumerate((a,b)))
+        if not delayed:return 'INSUFFICIENT' if rel=='UNKNOWN' else 'CONFLICT'
     def competition(x):
         from .historical_workload.identity import competition as category
-        key=category(x['competition'],x['kickoff'])
+        key=category(x['competition'],x.get('kickoff') or x.get('time'))
         if key in ('FIFA_WORLD_CUP_QUALIFYING:FIFA World Cup South America qualifying',
                    'OFFICIAL_COMPETITION:FIFA_WCQ_CONMEBOL'):
             return 'CONMEBOL_WCQ'
@@ -45,16 +68,25 @@ def physical(a,b):
 
 
 def resolve(event,games):
-    outcomes={k:physical(event,x) for k,x in games.items() if abs(
-        (datetime.fromisoformat(event['day'])-datetime.fromisoformat(x['day'])).days)<=1}
-    hits=[k for k,val in outcomes.items() if val=='ALIAS']
-    if hits and all(v in ('ALIAS','DISTINCT') for v in outcomes.values()):
-        # Use one stable representative, retaining every original id and source observation.
-        return min(hits)
-    if hits or any(v!='DISTINCT' for v in outcomes.values()):
-        return None
-    key='event:'+digest([event[k] for k in ('domain','level','teams','kickoff','score','competition')])
-    games[key]=event
+    witnesses=[]
+    for key,game in games.items():
+        if not nearby(event,game):continue
+        group=[game,*game.get('_observations',[])]
+        votes={physical(event,x) for x in group}
+        if votes=={'DISTINCT'}:continue
+        if votes!={'ALIAS'}:return None
+        witnesses.extend((key,x) for x in group)
+    if witnesses:
+        if any(physical(x,y)!='ALIAS' for _,x in witnesses for _,y in witnesses):return None
+        key=min(k for k,_ in witnesses)
+        if event is not games[key]:
+            games[key].setdefault('_observations',[]).append({k:v for k,v in event.items() if k!='_observations'})
+        return key
+    if physical(event,event)!='ALIAS':return None
+    from .historical_workload.physical import stable
+    key='event:'+stable(event)
+    if key in games:return None
+    games[key]=dict(event)
     return key
 
 

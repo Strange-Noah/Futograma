@@ -480,7 +480,16 @@ def resume_prior(store,root,folder,binding,args,parent):
     index=read(store.inputs(root/('inputs-'+args.parent),args.parent,key))
     src=safe(root,root/'prior')
     progress=read(src/'progress.json')
-    require(index['base']==binding['database'] and index['result']==sha(src/'candidate.sqlite')==progress['database']
+    base=index['base']
+    if base!=binding['database']:
+        previous=index.get('base_path','')
+        require(re.fullmatch(r'reports/historical/[0-9]{8}/HIST-[0-9]{8}-[0-9]{3}/index.json',previous),'ANCESTOR_SCOPE')
+        ancestor=read(store.inputs(root/('inputs-'+args.parent),args.parent,previous))
+        require(ancestor['result']==base==sha(safe(root,root/'old/candidate.sqlite')),'ANCESTOR_DATABASE')
+        base=ancestor['base']
+    for name,t in index.get('previous_network',{}).items():
+        require(name.startswith('network/') and sha(safe(src,src/name))==t,'PRIOR_NETWORK')
+    require(base==binding['database'] and index['result']==sha(src/'candidate.sqlite')==progress['database']
             and progress['binding']['input']==binding['input'] and progress['binding']['restore']==args.restore
             and key.split('/')[-2]==progress['binding']['task'],'CONTINUATION_BINDING')
     for name,t in index['files'].items():
@@ -505,8 +514,9 @@ def resume_prior(store,root,folder,binding,args,parent):
     if sha(db)==binding['database']:
         with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True)) as prior_db:
             prior_db.row_factory=sqlite3.Row
-            original=online.union(prior_db,read(folder/'input.json'),engine.resume(prior_db,'views'))
-            save(seed,sorted(k for k,r in original.items() if r[5] is not None))
+            original=engine.resume(prior_db,'views')
+            save(seed,sorted([p,t,m] for group in original.values() for p,x in group.items()
+                             for _,t,m,n,_ in x['included'] if n is not None))
     require(seed.is_file(),'MISSING_PRIOR_KEYS')
     temp=folder/'inherited.sqlite'
     shutil.copyfile(src/'candidate.sqlite',temp)

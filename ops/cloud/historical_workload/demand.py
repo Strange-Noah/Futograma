@@ -212,33 +212,17 @@ def club_routes(db,inputs,active):
     from squad_pipeline.canonical_fixture import instant
     data=inputs.get('calendar_index',{})
     leads=data.get('leads',{});routes={};review={}
-    known=defaultdict(set)
-    gaps=sheet_gaps(db);identity={}
-    timed=defaultdict(set)
-    for mid,a,b,t,c,score in db.execute('SELECT match_id,home_id,away_id,kickoff,competition_id,result FROM matches'):
-        if t and score:
-            timed[str(a),str(b),str(c),str(score).replace(' ','').replace(':','-')].add((instant(t),mid))
-    for mid,a,b,k,s,d in db.execute('SELECT match_id,home_id,away_id,kickoff,scheduled_kickoff,competition_id FROM matches'):
-        identity[mid]=([str(a or ""),str(b or "")],str(d))
-        for cid in (a,b):
-            if cid:
-                for clock in (k,s):
-                    if clock:known[str(cid),instant(clock)].add(mid)
+    from .physical import catalogue,locate
+    index=catalogue(db)
+    gaps=sheet_gaps(db)
     for url,rows in leads.items():
         f=rows[0]['fixture']
-        m=set().union(*(known[x['unit'].split(':')[0],instant(x['fixture']['kickoff'])] for x in rows))
+        m,ambiguous=locate(f,index)
         native=str(f['provider_match_id'])
         if url!='https://www.fotmob.com/match/'+native or not native.isdigit():continue
         sides=[str(f[side]['id']) for side in ('home','away')]
-        if not m and f.get('score'):
-            # A schedule can carry fractional/minor second offsets. Require
-            # ordered teams, result, competition and unique kickoff minute.
-            clock=instant(f['kickoff'])
-            score=str(f['score']).replace(' ','').replace(':','-')
-            m={mid for t,mid in timed[*sides,str(f['competition_key']),score] if t[:16]==clock[:16]}
         review[url]=dict(matches=sorted(m),units=sorted({x['unit'] for x in rows}),fixture=f)
-        if len(m)>1 or any(any(x and x!=y for x,y in zip(identity[mid][0],sides)) or
-                           identity[mid][1]!=str(f['competition_key']) for mid in m):
+        if ambiguous:
             review[url]['issue']='AMBIGUOUS_FIXTURE'
             continue
         mid=next(iter(m),None)

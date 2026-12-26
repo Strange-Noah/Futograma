@@ -49,7 +49,7 @@ def migrate(ledger,folder,task,before,legacy):
     if ledger.get('task')==task:return
     if ledger.get('task'):
         ledger.setdefault('books',{})[ledger['task']]={
-            k:ledger[k] for k in ('baseline','credited','changes') if k in ledger}
+            k:ledger[k] for k in ('baseline','credited','changes','origin','yields','runs','outcomes') if k in ledger}
     logs=ledger.setdefault('history',{})
     for k,r in ledger.get('attempts',{}).items():
         if k in logs:continue
@@ -181,10 +181,77 @@ def overlay(folder,inp,state):
 
 def person_key(info,p,domain,m):
     g=info.get((domain,m),{})
-    instant=str(g.get('time') or '')
-    sides=g.get('sides')
-    match=[domain,instant,sides,g.get('score')] if instant and sides and all(sides) else [domain,m]
-    return digest([p,match])
+    from .physical import event,stable
+    identity=g.get('anchor') or (stable(event(domain,g)) if g.get('sides') else m)
+    return digest([str(p),domain,identity])
+
+
+def restate(db,inp,ledger,legacy,registry):
+    from .view import occurrence_context,physical_keys,club_keys
+    from .engine import persist
+    info,roles=occurrence_context(db,inp['snapshots'])
+    aliases={**physical_keys(info),**club_keys(info,roles),**registry['links']}
+    def key(p,t,m):return person_key(info,p,t,aliases.get(m,m))
+    def recode(row):
+        u,p,day,t,m,n,r=row
+        return key(p,t,m),[u,p,day,t,registry['links'].get(m,m),n,r]
+    def convert(data):
+        rows={}
+        for k,r in data.items():
+            dest,value=recode(r)
+            trans[k]=dest
+            if dest not in rows or r[4]==value[4]:rows[dest]=value
+        return rows
+    trans={}
+    baseline=convert(ledger.get('baseline',{}))
+    earned=convert(ledger.get('credited',{}))
+    changes=[]
+    raw={k:ledger.get(k,{}) for k in ('runs','origin','yields','outcomes')}
+    runs={k:dict(x) for k,x in ledger.get('runs',{}).items()}
+    active=dict(baseline)
+    removed=[]
+    total=0
+    for batch in ledger.get('changes',[]):
+        rows=[]
+        run=runs.get(batch['run'],{})
+        for old,category,a,b in batch['rows']:
+            new,_=recode(a or b)
+            trans[old]=new
+            if (a or b)[4] in registry['links'] and new in active:
+                removed.append([batch['run'],old,new,a,b])
+                continue
+            before=active.pop(new,None)
+            after=recode(b)[1] if b else None
+            if after:active[new]=after
+            if before!=after:rows.append([new,category,before,after])
+        changes.append(dict(run=batch['run'],rows=rows))
+        fresh=[r for k,c,l,r in rows if c in ('first','fill') and r]
+        lost=[l for k,c,l,r in rows if c=='withdrawal' and l]
+        gain=sum(x[5] for x in fresh)
+        total+=gain-sum(x[5] for x in lost)
+        run.update(first=gain,direct=sum(r[5] for r in fresh if any(
+            trans.get(k)==recode(r)[0] and x.get('kind')=='wire' for k,x in raw['origin'].items())),
+            added=fresh,lost=lost,total=total,net=sum(((b and b[5]) or 0)-((a and a[5]) or 0) for _,_,a,b in rows))
+    paid={trans.get(k,k) for k in ledger.get('paid_before',[])}
+    paid.update(key(*r) if isinstance(r,list) else trans.get(r,r) for r in legacy)
+    credit={k:r for k,r in earned.items() if k not in paid and k in active}
+    origins={trans.get(k,k):z for k,z in raw['origin'].items() if trans.get(k,k) not in paid}
+    stats={k:dict(v,minutes=0,downstream=0) for k,v in raw['yields'].items()}
+    outcomes=dict(raw['outcomes'])
+    for record in ledger.get('attempts',{}).values():
+        route=record['route']
+        if route not in stats:continue
+        value=sum(r[5] for k,r in credit.items() if origins.get(k,{}).get('sources',[])[:1]==[record.get('sha256')])
+        stats[route]['minutes']+=value
+        if record.get('directory') and 'directory' in stats:stats['directory']['downstream']+=value
+        for k in record.get('marginal',[]):
+            if 'dependency' in record:
+                loc=digest([route,trans.get(k,k),record['dependency']])
+                outcomes[loc]=dict(dry=0 if value or trans.get(k) in credit else 1)
+    persist(db,'event-restatement',dict(original=raw,remap=trans,removed=removed))
+    ledger.update(baseline=baseline,credited=credit,changes=changes,origin=origins,runs=runs,
+                  paid_before=sorted(paid),yields=stats,outcomes=outcomes)
+    return sorted(paid)
 
 
 def union(db,inp,views):
@@ -197,7 +264,11 @@ def union(db,inp,views):
         for p,x in group.items():
             for day,domain,m,minutes,role in x['included']:
                 ident=person_key(info,p,domain,aliases[domain].get(m,m))
-                if ident in result:raise ValueError('DUPLICATE_PLAYER_GAME')
+                representative=info.get((domain,m),{}).get('representative')
+                if ident in result:
+                    if representative:continue
+                    if not info.get((domain,result[ident][4]),{}).get('representative'):
+                        raise ValueError('DUPLICATE_PLAYER_GAME')
                 result[ident]=[u,p,day,domain,m,minutes,role]
     return result
 

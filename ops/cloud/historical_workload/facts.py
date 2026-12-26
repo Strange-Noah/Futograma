@@ -4,6 +4,7 @@ import re
 import sqlite3
 from collections import defaultdict, Counter
 from datetime import datetime
+from ops.cloud.historical_discovery import clock_relation
 from ops.cloud import historical_national as nt
 from ops.cloud.historical_squad_material import SKY
 from squad_pipeline.cloud.quality import sha
@@ -212,7 +213,7 @@ def career_identity(label,names,counts,opposite,own,day,stamp,home,away,careers)
             if (parties.team(game['opponent'])!=parties.team(away if game['home'] else home)
                     or parties.team(own)!=parties.team(home if game['home'] else away)):
                 continue
-            if stamp and datetime.fromisoformat(stamp.replace('Z','+00:00'))==datetime.fromisoformat(game['kickoff'].replace('Z','+00:00')):
+            if stamp and clock_relation(stamp,game['kickoff'])=='COMPATIBLE':
                 match = game
                 break
         if len(label.split())<2 and not match:
@@ -374,7 +375,7 @@ def match_evidence(db,row,proof):
     header = row['header']
     stamp = cf.instant(g['matchTimeUTCDate'])
     require(g.get('finished') and header['status']['finished'] and g.get('gender') in (None,'male')
-            and stamp==cf.instant(header['status']['utcTime']), 'RESULT_REVIEW')
+            and clock_relation(g['matchTimeUTCDate'],header['status']['utcTime'])=='COMPATIBLE', 'RESULT_REVIEW')
     require(row['day']==nt.madrid(g['matchTimeUTCDate']) and not g.get('homeTeamIsNationalTeam')
             and not g.get('awayTeamIsNationalTeam'),'EDITION_REVIEW')
     teams=[]
@@ -420,6 +421,10 @@ def finished_fixture(db,row,proof,observed,kickoff,comp,location):
              season=season,kickoff_utc=kickoff,home=dict(id=home['id'],name=home['name']),
              away=dict(id=away['id'],name=away['name']),status='FINISHED',
              home_score=home['score'],away_score=away['score'])
+    from .physical import catalogue,locate
+    existing,ambiguous=locate(f,catalogue(db))
+    require(not ambiguous,'AMBIGUOUS_FIXTURE')
+    if existing:return next(iter(existing))
     fields = {k:dict(value=v,sha256=proof['sha256'],url=proof['url'],state='VERIFIED',
                     source_path=location,directories=row['directories']) for k,v in f.items()}
     output = process_fixture(db,f,dict(field_evidence=fields),row['day'],mode='BACKFILL')
@@ -439,15 +444,13 @@ def finished_fixture(db,row,proof,observed,kickoff,comp,location):
 def calendar_facts(db,index):
     """A final competition listing proves a fixture, never a lineup."""
     results={}
+    from .physical import catalogue,locate
+    candidates=catalogue(db)
     for url,items in index['leads'].items():
         item=items[0];f=item['fixture'];day=nt.madrid(f['kickoff'])
         units=sorted({x['unit']for x in items})
         ids=[int(f[k]['id']) for k in ('home','away')]
-        if any(db.execute('''SELECT 1 FROM matches WHERE ? IN (home_id,away_id)
-                  AND (julianday(kickoff)=julianday(?) OR julianday(scheduled_kickoff)=julianday(?)
-                  OR (home_id=? AND away_id=? AND competition_id=? AND abs(julianday(kickoff)-julianday(?))<0.1))''',
-                  (int(u.split(':')[0]),f['kickoff'],f['kickoff'],*ids,f['competition_key'],f['kickoff'])).fetchone()
-                  for u in units):continue
+        if locate(f,candidates)[0]:continue
         native=str(f['provider_match_id'])
         try:
             require(len({digest([x['fixture'][k]['id'] for k in ('home','away')]+[x['fixture']['kickoff'],x['fixture']['competition_key']])for x in items})==1 and not item['source'].get('match'),'EDITION_CONFLICT')
@@ -818,7 +821,7 @@ def recover_detail(db,row):
     options = []
     for r in db.execute("""SELECT m.*,h.display_name home,a.display_name away FROM international_matches m
         JOIN football_teams h ON h.team_key=m.home_team_key JOIN football_teams a ON a.team_key=m.away_team_key
-        WHERE m.madrid_date IN (?,date(?,'+1 day')) AND h.level='SENIOR' AND a.level='SENIOR' """,(day,day)):
+        WHERE abs(julianday(m.madrid_date)-julianday(?))<=1 AND h.level='SENIOR' AND a.level='SENIOR' """,(day,)):
         if (list(map(parties.team,item['teams']))==[parties.team(r['home']),parties.team(r['away'])]
                 and nt.normal_score(r['score'] or '')==normalized):
             options.append(r)
@@ -838,6 +841,8 @@ def recover_detail(db,row):
             if m['match_state'] not in ('FINISHED','COMPLETED') or physical(incoming,
                     event([m['home'],m['away']],m['kickoff_utc'],m['competition_key'],m['duration_minutes']))!='ALIAS':
                 return
+        from itertools import combinations
+        if any(clock_relation(a['kickoff_utc'],b['kickoff_utc'])!='COMPATIBLE' for a,b in combinations(options,2)):return
         if len({m['duration_minutes'] for m in options})!=1:return
         row['occurrence_ids']=sorted(m['match_id'] for m in options)
         if bound:options=[m for m in options if m['match_id'] in bound]
@@ -876,14 +881,14 @@ def match_context(panel,claims,*,bound=False):
     require([str(t['id']) for t in h['teams']]==ids,'HEADER_IDS')
     require(all(type(t.get('score')) is int and t['score']>=0 for t in h['teams']),'SCORE')
     kick = datetime.fromisoformat(g['matchTimeUTCDate'])
-    require(kick.tzinfo and kick==datetime.fromisoformat(status['utcTime']),'KICKOFF')
+    require(kick.tzinfo and clock_relation(kick,status['utcTime'])=='COMPATIBLE','KICKOFF')
     day = nt.madrid(kick.isoformat())
     require('2024-07-01'<=day<'2026-07-01' and (claims or bound),'WINDOW')
     for c in claims:
         require(panel['native']==c['native'] and c['ids']==ids,'ORDERED_TEAMS')
         from .identity import national_label
         require(all(national_label(x,t)==national_label(y,t) for x,y,t in zip(teams,c['teams'],tiers)),'TEAM_LABEL_CONFLICT')
-        require(kick==datetime.fromisoformat(c['kickoff']),'MOVED')
+        require(clock_relation(kick,c['kickoff'])=='COMPATIBLE','MOVED')
         require(c['competition'] in {str(g.get('leagueId')),str(g.get('parentLeagueId'))},'COMPETITION')
     period = status.get('halfs') or {}
     code = ((status.get('reason') or {}).get('short') or '').upper()
@@ -935,15 +940,15 @@ def personal_fixture(db,ctx,native,proof):
         sides.append(({fixed} if fixed else options,options))
     candidates = []
     unresolved=set()
-    for m in db.execute("SELECT * FROM international_matches WHERE madrid_date=?",(ctx['day'],)):
+    for m in db.execute("SELECT * FROM international_matches WHERE abs(julianday(madrid_date)-julianday(?))<=1",(ctx['day'],)):
         pair = [m['home_team_key'],m['away_team_key']]
         if not any(k in options for k in pair for _,options in sides):
             continue
         ordered=all(k in choices for k,(choices,_) in zip(pair,sides))
         other=datetime.fromisoformat(m['kickoff_utc']) if m['kickoff_utc'] else None
         if prior and prior[0]!=m['match_id']:continue
-        if other!=kick:
-            if ordered or not other or abs((other-kick).total_seconds())<=7200:
+        if clock_relation(other,kick)!='COMPATIBLE':
+            if ordered or not other or not other.tzinfo or abs((other-kick).total_seconds())<=7200:
                 unresolved.add('TIME_CONFLICT')
             continue
         if not ordered:
@@ -956,7 +961,7 @@ def personal_fixture(db,ctx,native,proof):
             require(str(m['competition_key']) in ctx.get('competitions',[ctx['competition']]),'COMPETITION_CONFLICT')
         candidates.append((m['match_id'],pair,m['duration_minutes'] or ctx['duration']))
     if candidates:
-        require(len(candidates)==1 and (not prior or prior[0]==candidates[0][0]),'PROVIDER_CONFLICT')
+        require(len(candidates)==1 and not unresolved and (not prior or prior[0]==candidates[0][0]),'PROVIDER_CONFLICT')
         return candidates[0]
     if unresolved:raise ValueError(sorted(unresolved)[0])
     require(tier=='SENIOR' and not prior and ctx['duration'] and all(len(options)<=1 for options,_ in sides),'NEW_FIXTURE_REVIEW')
@@ -1113,11 +1118,11 @@ def sky_occurrence(db,panel,url,token,registry,contexts,opts,bound):
     from squad_pipeline.international_discovery import level
     stamp=datetime.fromisoformat(panel['start'].replace('Z','+00:00'))
     exact={m for m in opts if contexts[m]['kickoff_utc'] and
-        datetime.fromisoformat(contexts[m]['kickoff_utc'].replace('Z','+00:00'))==stamp}
+        clock_relation(contexts[m]['kickoff_utc'],stamp)=='COMPATIBLE'}
     if bound:
         require(len(bound)==1 and bound[0] in exact,'PROVIDER_CONFLICT')
         return bound[0]
-    if len(exact)==1:return next(iter(exact))
+    if len(exact)==1 and exact==set(opts):return next(iter(exact))
     require(not opts,'MATCH_NOT_UNIQUE' if exact else 'MOVED')
     extra=panel['status']=='8' and panel.get('after_extra_time') and len(panel.get('penalties',[]))==1
     require(panel.get('canonical')==[url] and (panel['status']=='4' or extra) and
@@ -1254,7 +1259,11 @@ def replay(db, baseline, refs, fields, zones, careers, *, links, permit, registr
             panels.append(row)
             try:
                 panel = fields.read('Sky:sheet',token,unpack_sky)
-                opts = lookup[(*map(parties.team, panel['teams']), nt.madrid(panel['start']))]
+                pair=tuple(map(parties.team,panel['teams']))
+                opts=set(lookup[(*pair,nt.madrid(panel['start']))])
+                opts.update(m for m,x in contexts.items() if x.get('kickoff_utc') and
+                            (parties.team(x['home']),parties.team(x['away']))==pair and
+                            clock_relation(x['kickoff_utc'],panel['start'])=='COMPATIBLE')
                 mid=sky_occurrence(db,panel,url,token,registry,contexts,opts,row['bound'])
                 opts.add(mid)
                 row.update(match=mid, issues=panel['issues'])

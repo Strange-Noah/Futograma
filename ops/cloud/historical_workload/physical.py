@@ -1,0 +1,225 @@
+"""Historical event identity shared by scheduling, ingestion, settlement and audit trails."""
+from collections import defaultdict
+import json
+import re
+from itertools import combinations
+from squad_pipeline.international_store import digest
+from ops.cloud.historical_discovery import nearby, physical, utc, clock_relation
+from .identity import team,competition,madrid
+
+
+def event(kind,r):
+    stamp=r.get('kickoff') or r.get('time')
+    youth=re.search(r'\bU[ -]?(\d{2})\b',str(r.get('competition')),re.I)
+    return dict(r,domain=kind,level=r.get('level') or ('U'+youth[1] if youth else 'SENIOR'),
+                teams=r['sides'],kickoff=stamp,score=re.sub(r'\s+','',str(r.get('score') or '')).replace(':','-'))
+
+
+def stable(x):
+    day=madrid(utc(x).isoformat()) if utc(x) else x.get('day')
+    return digest([x['domain'],x['level'],day,competition(x.get('competition'),day),
+                   [s or n for s,n in zip(x['teams'],x.get('names') or ['',''])],
+                   *[x.get(k) for k in ('edition','round','leg','fixture_number')]])
+
+
+def club_pair(a,b,roles=(),ma=None,mb=None):
+    left,right=a['teams'][:],b['teams'][:]
+    common=[x for x,y in zip(left,right) if x and x==y]
+    if not common:
+        return 'CONFLICT' if (set(left)&set(right))-{''} else 'DISTINCT'
+    for i,(x,y) in enumerate(zip(left,right)):
+        if x and y:
+            if x!=y:return 'DISTINCT'
+            continue
+        n,m=[(g.get('names') or ['',''])[i] for g in (a,b)]
+        if not n or n!=m:
+            # Different display labels alone prove nothing. Require a complete
+            # independent XI and substitutions when neither source has an ID.
+            if not roles:return 'INSUFFICIENT'
+            rows=[roles.get(('C',k,common[0]),{}) for k in (ma,mb)]
+            xi=[{p for p,value in r.items() if value=='STARTER'} for r in rows]
+            if xi[0]!=xi[1] or len(xi[0])<7:return 'INSUFFICIENT'
+            if n and m and n!=m:
+                if x or y:return 'CONFLICT'
+                if not any(r=='SUBSTITUTE_USED' and rows[1].get(p)==r for p,r in rows[0].items()):
+                    return 'INSUFFICIENT'
+        left[i]=right[i]=x or y or n or 'verified-lineup'
+    return physical(dict(a,teams=left),dict(b,teams=right))
+
+
+def groups(context,kind,roles=None):
+    edges=defaultdict(set)
+    bins=defaultdict(set)
+    events={}
+    for (domain,m),r in context.items():
+        if domain!=kind:continue
+        g=events[m]=event(kind,r)
+        for side in g['teams']:
+            if side:bins[side].add(m)
+    for a,b in {p for members in bins.values() for p in combinations(sorted(members),2)}:
+        x,y=events[a],events[b]
+        if not nearby(x,y):continue
+        vote=physical(x,y) if kind=='N' else club_pair(x,y,roles,a,b)
+        if vote=='ALIAS':
+            edges[a].add(b)
+            edges[b].add(a)
+    result={}
+    for mid,neighbors in edges.items():
+        group=neighbors|{mid}
+        if all(edges[m]|{m}==group for m in group):
+            root=min(group,key=lambda k:(bool(events[k].get('representative')),not events[k].get('anchor'),not all(events[k]['teams']),k))
+            if mid!=root:result[mid]=root
+    return result
+
+
+def catalogue(db):
+    result={}
+    cursor=db.execute('SELECT * FROM matches')
+    for raw in cursor:
+        r=dict(zip([x[0] for x in cursor.description],raw))
+        meta=json.loads(r.get('metadata_json') or '{}')
+        result[r['match_id']]=event('C',dict(
+            sides=[str(r.get(s+'_id') or '') for s in ('home','away')],
+            names=[meta.get(s+'_team') for s in ('home','away')],
+            day=r.get('local_date'),score=r.get('result'),competition=r.get('competition_id'),
+            kickoff=r.get('kickoff') or r.get('scheduled_kickoff')))
+    return result
+
+
+def locate(f,index):
+    sides=[f[s] for s in ('home','away')]
+    obs=event('C',dict(kickoff=f.get('kickoff') or f.get('kickoff_utc'),
+        sides=[str(s.get('id') or '') for s in sides],names=[s.get('name') for s in sides],
+        score=f.get('score') or (str(f.get('home_score'))+'-'+str(f.get('away_score')) if f.get('home_score') is not None else ''),
+        competition=f['competition_key']))
+    hits=set()
+    pending=set()
+    for mid,g in index.items():
+        if not set(obs['teams']).intersection(g['teams']) or not nearby(obs,g):continue
+        # An unscored schedule is a discovery lead only.
+        if not obs['score'] and clock_relation(obs,g)=='OUTSIDE_WINDOW':continue
+        vote=club_pair(obs if obs['score'] else dict(obs,score=g['score']),g)
+        if vote=='ALIAS':hits.add(mid)
+        elif vote!='DISTINCT' or clock_relation(obs,g)=='COMPATIBLE':pending.add(mid)
+    return hits|pending,bool(pending or len(hits)>1)
+
+
+def attach(db,context):
+    from .engine import resume
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='historical_workload_state'").fetchone():return
+    book=resume(db,'event-registry')
+    for (kind,mid),r in context.items():
+        if mid in book.get('keys',{}):r['anchor']=book['keys'][mid]
+    for alias,target in book.get('links',{}).items():
+        for kind in ('N','C'):
+            if (kind,target) in context:
+                source=book['archive'][alias]['matches' if kind=='C' else 'international_matches'][0]
+                context[kind,alias]=dict(context[kind,target],representative=target,
+                    alternate=source.get('kickoff') or source.get('kickoff_utc'))
+
+
+def witnesses(records,ids,withdrawn):
+    """Corroborate a clock outside the window with both team sheets and substitutions."""
+    from .identity import person
+    by_mid=defaultdict(lambda:defaultdict(set))
+    for token,packet in records.items():
+        if token in withdrawn:continue
+        for x in packet['output']['observations']:
+            if x.get('match') not in ids or not x.get('name') or not x.get('side'):continue
+            seq=tuple(sorted((op,at.get('base')) for op,at in x.get('events',[])
+                             if op in ('sub-on','sub-off') and at.get('base')))
+            by_mid[x['match']][token].add((team(x['side']),person(x['name'],x['side']),x.get('role'),seq))
+    for t,a in by_mid[ids[0]].items():
+        for u,b in by_mid[ids[1]].items():
+            common=a&b
+            starters={s for s,p,r,z in common if r=='STARTER'}
+            changes={(s,p,z) for s,p,r,z in common if z}
+            if (t!=u and len(starters)==2 and {s for s,p,z in changes}==starters
+                    and len(changes)>=4 and len({z for _,_,z in changes})>=3):
+                return dict(sources=[t,u],roles=len(common),changes=len(changes))
+
+
+def transfer(db,kind,old,target,archive):
+    """Retire an alias transactionally. Preserve rejected assertions and original source bindings."""
+    parent,players=('matches','player_match_minutes') if kind=='C' else ('international_matches','international_appearances')
+    fields=('club_id' if kind=='C' else 'represented_team_key','participation_status','minutes')
+    tables=('canonical_fixture_sources','canonical_observations','canonical_field_claims','canonical_field_values',
+            'canonical_reconciliation_events','quality_fixture_acceptance','squad_observations',
+            'international_match_provider_ids','international_fact_evidence','minute_policy_decisions',
+            'international_acquisition_queue','international_reference_bridge','validation_match_aliases',
+            players,'canonical_fixtures',parent)
+    present={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for table in tables:
+        if table not in present:continue
+        records=[dict(x) for x in db.execute('SELECT * FROM '+table+' WHERE match_id=?',(old,))]
+        if not records:continue
+        archive[table]=records
+        if table==players:
+            for row in records:
+                bound=db.execute('SELECT * FROM '+players+' WHERE match_id=? AND player_id=?',
+                                 (target,row['player_id'])).fetchone()
+                if not bound:continue
+                if bound[fields[0]]!=row[fields[0]] or bound[fields[1]]!=row[fields[1]]:
+                    archive.setdefault('review',[]).append(row['player_id'])
+                elif bound['minutes'] is None and row['minutes'] is not None:
+                    db.execute('UPDATE '+players+' SET minutes=? WHERE match_id=? AND player_id=?',
+                               (row['minutes'],target,row['player_id']))
+                elif bound['minutes'] is not None and row['minutes'] is not None and abs(bound['minutes']-row['minutes'])>5:
+                    archive.setdefault('review',[]).append(row['player_id'])
+        if table not in (parent,'canonical_fixtures'):
+            db.execute('UPDATE OR IGNORE '+table+' SET match_id=? WHERE match_id=?',(target,old))
+        db.execute('DELETE FROM '+table+' WHERE match_id=?',(old,))
+
+
+def repair(db,inp,views,ledger):
+    from .view import occurrence_context
+    from .engine import persist,resume
+    if resume(db,'event-registry') or not views:return {}
+    context,roles=occurrence_context(db,inp['snapshots'])
+    members=defaultdict(set)
+    for g in views.values():
+        for p,x in g.items():
+            for day,t,m,n,r in x['included']:members[t,m].add(p)
+    records=resume(db,'sheet-records')
+    older={r[4] for r in ledger.get('baseline',{}).values()}
+    registry=dict(version=1,keys={},links={},support={},archive={})
+    for kind in ('C','N'):
+        matches=groups(context,kind,roles)
+        if kind=='N':
+            same=defaultdict(list)
+            for (t,m),r in context.items():
+                if t==kind and all(r['sides']):same[tuple(r['sides'])].append(m)
+            for ids in same.values():
+                for a,b in combinations(sorted(ids),2):
+                    if not members[kind,a]&members[kind,b]:continue
+                    x,y=[event(kind,context[kind,m]) for m in (a,b)]
+                    if not nearby(x,y) or clock_relation(x,y)=='COMPATIBLE':continue
+                    proof=witnesses(records,[a,b],inp.get('withdrawn',[]))
+                    if proof and physical(dict(x,verified_event=proof),dict(y,verified_event=proof))=='ALIAS':
+                        matches[b]=a
+                        registry['support'][b]=proof
+        for a,b in sorted(matches.items()):
+            if not members[kind,a]&members[kind,b]:continue
+            table='matches' if kind=='C' else 'international_matches'
+            if db.execute('SELECT count(*) FROM '+table+' WHERE match_id IN (?,?)',(a,b)).fetchone()[0]!=2:continue
+            if a in older and b not in older:a,b=b,a
+            registry['links'][a]=b
+            transfer(db,kind,a,b,registry['archive'].setdefault(a,{}))
+    links=registry['links']
+    for (t,mid),r in context.items():
+        target=links.get(mid,mid)
+        registry['keys'][mid]=stable(event(t,context[t,target]))
+    if db.execute('PRAGMA foreign_key_check').fetchone():raise ValueError('EVENT_FOREIGN_KEY')
+    def redirect(x):
+        if isinstance(x,list):return [redirect(y) for y in x]
+        if isinstance(x,dict):return {k:redirect(y) for k,y in x.items()}
+        return links.get(x,x) if isinstance(x,str) else x
+    if links:
+        from .adjudicate import index
+        for name in ('assignment-facts','history-observations','sheet-records','typed-bindings'):
+            prior=resume(db,name)
+            if prior:persist(db,name,redirect(prior))
+        observations=[redirect(x) for z in records.values() for x in z['output']['observations']]
+        persist(db,'sheet-index',index(observations,resume(db,'physical-aliases')))
+    persist(db,'event-registry',registry)
+    return registry

@@ -360,7 +360,13 @@ def verified_games(db, queue, careers, registry, aliases, permit, removed, *, re
     for m in db.execute("SELECT * FROM international_matches WHERE kickoff_utc IS NOT NULL AND match_state IN ('FINISHED','COMPLETED')"):
         sides=[m[k+'_team_key'] for k in ('home','away')]
         if m['kickoff_utc'] and all(k in labels for k in sides) and m['score']:
-            matches[datetime.fromisoformat(m['kickoff_utc']),*(labels[k] for k in sides)].append(m)
+            matches[tuple(labels[k] for k in sides)].append(m)
+    from .engine import resume
+    retired=resume(db,'event-registry') if db.execute("SELECT 1 FROM sqlite_master WHERE name='historical_workload_state'").fetchone() else {}
+    originals=defaultdict(list)
+    for k,target in retired.get('links',{}).items():
+        for old in retired['archive'][k].get('international_matches',[]):
+            originals[target].append(old['kickoff_utc'])
     records={}
     for p in sorted(wanted):
         for spell in careers.get(p,[]):
@@ -381,13 +387,18 @@ def verified_games(db, queue, careers, registry, aliases, permit, removed, *, re
                     kick=datetime.fromisoformat(game['kickoff'])
                 except (KeyError,TypeError,ValueError):
                     continue
-                if not (spell['lo']<=day<=spell['hi'] and (retained or any(a<=day<b for a,b in wanted[p]))):continue
+                def covered(d):
+                    return spell['lo']<=d<=spell['hi'] and (retained or any(a<=d<b for a,b in wanted[p]))
                 sides=[team(spell['team']),team(game['opponent'])]
                 ids=[str(spell['team_id']),str(game['opponent_id'])]
                 mid=str(game['provider_match_id'])
                 if not all(n.isdigit() and int(n)>0 for n in [mid,*ids]) or ids[0]==ids[1]:continue
                 if not game['home']:sides.reverse();ids.reverse()
-                options=matches[kick,*sides]
+                from ops.cloud.historical_discovery import clock_relation
+                options=[m for m in matches[tuple(sides)] if any(clock_relation(value,kick)=='COMPATIBLE'
+                         for value in (m['kickoff_utc'],*originals.get(m['match_id'],())))]
+                if len(options)==1:day=madrid(options[0]['kickoff_utc'])
+                if not covered(day):continue
                 if game.get('result') and not options and journal is not None and (permit is None or p in permit):
                     try:state=from_result(db,registry,game,spell,day,url,token,path,ids,options)
                     except (ValueError,TypeError,KeyError,sqlite3.IntegrityError) as exc:state='REVIEW:'+str(exc)[:80]
