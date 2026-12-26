@@ -45,8 +45,19 @@ def screen(db,prior,scope,phase):
         gaps.reconcile(db,scope,before)
         phase['coverage']=audit.coverage(db,scope)
         phase['changes']['identity_quarantined']=len(held)
-        phase['gaps']['new']=sorted(set(phase['gaps']['new'])|set(held))
+        gaps.claim_due(db,scope,index_only=True)
+        state=dict(db.execute("select id,state from wl_gap"))
+        prior_new=set(phase['gaps']['new'])
+        opened={k for k,v in state.items() if v=='OPEN' and before.get(k)!='OPEN'}
+        phase['gaps']['new']=sorted(prior_new|(state.keys()-before.keys()))
+        phase['gaps']['closed']=sorted((set(phase['gaps']['closed'])|{k for k in before
+             if before[k]=='OPEN' and state.get(k)=='CLOSED'})-opened)
+        phase['gaps']['reopened']=sorted({k for k in set(phase['gaps']['reopened'])|opened
+             if k in before and k not in prior_new and state[k]=='OPEN'})
+        phase['after_review_needs']=db.execute('select count(*) from wl_need').fetchone()[0]
         phase['gaps']['remaining']=sorted(x[0] for x in db.execute("select id from wl_gap where state='OPEN'"))
         phase['delta']=difference(prior,snapshot(db))
         if phase['delta']['disappeared']:raise ValueError('fact loss')
+        db.execute("UPDATE wl_phase SET result=? WHERE parent=? AND run=? AND phase=?",
+                   (dump(phase),scope.parent,scope.run,scope.mode))
     return dict(overlaps=rows,quarantined=held)
