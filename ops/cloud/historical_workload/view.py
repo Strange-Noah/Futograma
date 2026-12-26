@@ -382,6 +382,10 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
         day=context['N',r['match_id']]['day'] or r['day']
         if 'minutes_precision' in r.keys() and r['minutes_precision'] in ('DERIVED_CLOCK','SOURCE_REPORTED_INTEGER','OFFICIAL_REPORTED'):
             precision[r['match_id'],r['player_id'],r['minutes']]={'SOURCE_REPORTED_INTEGER':'FotMob'}.get(r['minutes_precision'],r['minutes_precision'])
+        if ({'derived_minutes','reported_minutes','metadata_json'}<=set(r.keys()) and r['derived_minutes']==r['minutes'] and r['reported_minutes'] is None
+                and r['minutes'] in (0,90) and json.loads(r['metadata_json'] or '{}').get('source_provider')=='Sky'
+                and context['N',r['match_id']].get('duration')==90):
+            precision[r['match_id'],r['player_id'],r['minutes']]='SKY_DERIVED'
         national[r['player_id']].append([day,'N',r['match_id'],r['minutes'],r['participation_status']])
         teams[r['player_id']].append([r['represented_team_key'],day,plus(day,1),r['match_id']])
     for r in rows(db,'national_affiliation_events'):

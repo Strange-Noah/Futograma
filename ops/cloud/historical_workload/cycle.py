@@ -269,8 +269,11 @@ def run(db,folder,inputs,current,queue,previous,careers,fetch,catalogue):
                 if route not in task['routes']:task['routes'].append(route)
     output['history_read']=len(games)
     persist(db,'history-observations',list(profiles.values()))
+    facts.check_substitutions(fields,observations)
     observations.extend(profiles.values())
     unresolved={r['sha256']:True for r in observations if r['outcome']=='DATED_EVIDENCE_REQUIRED'}
+    from .collect import refresh_days
+    history['refreshed_spells']=refresh_days(db,inputs,fields)
     identities['anchors']=links
     output.update(reopened=reopened,resolved=changed_rows,rounds=1+bool(changed_rows),withdrawn=sorted(removed),
         bridge_count=len(fresh),report_reads=sorted(u for u in chosen if '/match/' in u or 'skysports.com/' in u),

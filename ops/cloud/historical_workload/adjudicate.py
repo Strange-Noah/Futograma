@@ -34,6 +34,21 @@ def demand(group, pid):
     return 'LISTED'
 
 
+def event_clock(rows,clocks):
+    """An explicit change plus a matching stat supersede a missing Sky substitution only."""
+    if len(rows)!=1 or clocks[0]['provider']!='SKY_DERIVED':return
+    old=clocks[0]
+    if (old['status'],old['minutes']) not in (('STARTER',90),('UNUSED_SUBSTITUTE',0)):return
+    expected='STARTER' if old['minutes'] else 'SUBSTITUTE_USED'
+    for c in clocks[1:]:
+        e=c.get('events')
+        if not (c['provider']=='FotMob' and c['status']==expected and isinstance(e,dict)
+                and e.get('swap') and e.get('stat')==c['minutes'] and e.get('role')==expected):continue
+        if all(x['status'] in (expected,'PLAYED_ROLE_UNKNOWN') and
+               (x['minutes'] is None or abs(x['minutes']-c['minutes'])<=5) for x in clocks[1:]):
+            return c
+
+
 def reconcile(facts, aliases, pid, sheets, conflicts, precision, *, club_aliases=None):
     """Keep every clock witness. Never infer a zero from an incomplete report."""
     def physical(kind,mid):
@@ -58,6 +73,13 @@ def reconcile(facts, aliases, pid, sheets, conflicts, precision, *, club_aliases
                 continue
             clocks.append(dict(status=x['role'],minutes=x['minutes'],provider={'FotMobHistory':'FotMob','11v11':'DERIVED_CLOCK'}.get(x['source'],x['source']),
                                token=x['sha256'],match=x['match'],events=x['events']))
+        clock=event_clock(rows,clocks)
+        if clock:
+            decisions.append(dict(match=mid,domain=domain,observations=clocks,accepted=True,reason='SKY_DERIVATION_REPLACED',
+                                  selected_source=clock,minutes=clock['minutes']))
+            result.append([*rows[0][:3],clock['minutes'],clock['status']])
+            continue
+        if clocks[0]['provider']=='SKY_DERIVED':clocks[0]['provider']='RETAINED_ACCEPTED'
         roles={r['status'] for r in clocks}
         if len(roles & PLAYED)==1 and 'PLAYED_ROLE_UNKNOWN' in roles:
             roles.discard('PLAYED_ROLE_UNKNOWN')

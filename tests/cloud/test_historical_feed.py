@@ -50,3 +50,20 @@ class FeedTests(unittest.TestCase):
         with TemporaryDirectory() as w:
             self.assertRaises(ValueError,collect,Path(w),[dict(url=online.FM+'match/1',questions=[])],
                               dict(run_id='test',mode='GET'),{})
+
+    def test_event_overrides_only_inferred_sky_extreme(self):
+        from ops.cloud.historical_workload.adjudicate import event_clock
+        sub=dict(provider='FotMob',status='SUBSTITUTE_USED',minutes=31,
+                 events=dict(stat=31,role='SUBSTITUTE_USED',swap=dict(minute=59)))
+        prior=dict(provider='SKY_DERIVED',status='UNUSED_SUBSTITUTE',minutes=0)
+        self.assertEqual(event_clock([1],[prior,sub]),sub)
+        for change in [dict(provider='RETAINED_ACCEPTED'),dict(minutes=13)]:
+            self.assertIsNone(event_clock([1],[dict(prior,**change),sub]))
+        self.assertIsNone(event_clock([1],[prior,dict(sub,events=None)]))
+        self.assertIsNone(event_clock([1],[prior,sub,dict(sub,minutes=50)]))
+
+    def test_correction_is_not_gain(self):
+        g=online.account({}, {},{'k':['u','p','d','N','m',31,'SUBSTITUTE_USED']},
+            dict(run='a',plan=[],wire=[],eligible=0,records=[],holds={}),
+            {'u':{'p':dict(clock_review=[dict(match='m',reason='SKY_DERIVATION_REPLACED')])}})
+        self.assertEqual((g['first'],g['net']),(0,31))

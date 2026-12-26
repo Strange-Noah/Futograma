@@ -41,6 +41,9 @@ def offers(db,inp,views,queue,http,careers,ledger):
     """Only committed, date-trimmed targets may open a transport edge."""
     done=ledger.get('attempts',{})
     blocked=set(ledger.get('blocked',[]))
+    # One denied API family cannot be reopened under another player ID.
+    if any(r.get('route')=='cursor' and r.get('status')=='ROBOTS_DISALLOWED' for r in done.values()):
+        blocked.add('pub.fotmob.com')
     catalog={**inp['bodies'],**inp['captures']}
     seen={key(u) for u in catalog}
     pool={};holds=Counter()
@@ -206,8 +209,12 @@ def union(db,inp,views):
     return result
 
 
-def account(ledger,before,after,receipt):
+def account(ledger,before,after,receipt,views=None):
+    corrected={(p,d['match']) for g in (views or {}).values() for p,x in g.items()
+               for d in x['clock_review'] if d.get('reason')=='SKY_DERIVATION_REPLACED'}
     denied=set(ledger.setdefault('paid_before',sorted(k for k,v in before.items()if v[5] is not None)))
+    denied.update(k for k,v in after.items() if (v[1],v[4]) in corrected)
+    ledger['paid_before']=sorted(denied)
     prior=ledger.get('credited',{})
     current={k:v for k,v in after.items()if k not in denied and v[5] and v[5]>0}
     fresh={k:v for k,v in current.items()if k not in prior}
@@ -215,17 +222,18 @@ def account(ledger,before,after,receipt):
     ledger['credited']=current
     new=sum(v[5] for v in fresh.values())
     net=sum(v[5]or 0 for v in after.values())-sum(v[5]or 0 for v in before.values())
+    direct=sum(v[5]for v in fresh.values() if v[4] in set(receipt.get('matches',[]))) if 'matches' in receipt else new
     group=receipt['plan'][0]['route'] if receipt['plan'] else None
     wire=receipt['wire'];seconds=sum(r.get('end',r['time'])-r['time'] for r in wire)
     if group and receipt['records']:
         stats=ledger.setdefault('yields',{}).setdefault(group,dict(calls=0,minutes=0,dry=0,errors=0,seconds=0))
-        stats['calls']+=len(wire);stats['minutes']+=new
+        stats['calls']+=len(wire);stats['minutes']+=direct
         stats['seconds']+=round(seconds,2)
-        stats['dry']=0 if new else stats['dry']+1
+        stats['dry']=0 if direct else stats['dry']+1
         stats['errors']=0 if any(x['status']=='CAPTURED' for x in receipt['records']) else stats['errors']+1
     result=dict(route=group,requests=len(wire),seconds=round(seconds,2),eligible=receipt['eligible'],
         statuses=dict(Counter(r['status']for r in receipt['records'])),added=list(fresh.values()),
-        lost=list(removed.values()),first=new,total=sum(x[5]for x in current.values()),net=net,
+        lost=list(removed.values()),first=new,direct=direct,total=sum(x[5]for x in current.values()),net=net,
         holds=receipt['holds'],receipt=digest(receipt))
     ledger.setdefault('runs',{})[receipt['run']]=result
     return result

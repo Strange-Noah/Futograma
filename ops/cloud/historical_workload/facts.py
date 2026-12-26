@@ -334,7 +334,13 @@ def club_detail(raw, native):
                     row.update(minutes=int(val),state='EXACT_STAT')
                 except (ValueError,TypeError,KeyError,AttributeError) as exc:
                     row.update(state='REVIEW:'+str(exc)[:60])
-    return dict(native=native, general=g, header=data.get("header") or {}, players=people, fields=list(lineup))
+    swaps=[]
+    for e in ((content.get('matchFacts') or {}).get('events') or {}).get('events') or []:
+        if not isinstance(e,dict) or e.get('type')!='Substitution' or type(e.get('isHome'))!=bool:continue
+        ids=[str(x.get('id')) for x in e.get('swap') or [] if isinstance(x,dict)]
+        if len(ids)==2 and len(set(ids))==2 and all(x.isdigit() for x in ids) and type(e.get('time'))==int:
+            swaps.append(dict(players=ids,minute=e['time'],home=e['isHome']))
+    return dict(native=native, general=g, header=data.get("header") or {}, players=people, fields=list(lineup),swaps=swaps)
 
 
 def club_evidence(db, row, names):
@@ -942,6 +948,31 @@ def personal_fixture(db,ctx,native,proof):
         extra_time_status='EXTRA_TIME' if ctx['duration']==120 else 'REGULATION',
         identity_status='VERIFIED_PROVIDER_RECORD',metadata_json=encoded(dict(source=proof,level='SENIOR')))
     return put_match(db,match,'FotMob',native,eid),keys,ctx['duration']
+
+
+def check_substitutions(fields,observations):
+    """Check the event stream independently of the player-stat value for disputed Sky clocks."""
+    for row in observations:
+        if row.get('source')!='FotMob' or row.get('outcome')!='CONFLICT' or not row.get('minutes'):continue
+        token=row['sha256']
+        if token not in fields.paths or not row.get('source_match'):continue
+        try:panel=fields.panel(token,row['source_match'])
+        except ValueError:continue
+        found=[r for r in panel['players'] if r['native']==row['native']]
+        if len(found)!=1 or found[0]['state']!='EXACT_STAT' or found[0]['minutes']!=row['minutes']:continue
+        person=found[0]
+        if person['role']!=row['role'] or person['role'] not in ('STARTER','SUBSTITUTE_USED'):continue
+        transitions=[]
+        for event in panel.get('swaps',[]):
+            if event['home']!=(person['side']=='homeTeam'):continue
+            if row['native'] in event['players']:transitions.append(event)
+        if len(transitions)!=1:continue
+        event=transitions[0]
+        starter=row['role']=='STARTER'
+        if event['players'][int(starter)]!=row['native']:continue
+        expected=event['minute'] if starter else 90-event['minute']
+        if abs(row['minutes']-expected)<=1:
+            row['events']=dict(swap=event,stat=row['minutes'],role=row['role'])
 
 
 def personal_sheet(db,panel,source,record,observations,registry=None,permit=None):

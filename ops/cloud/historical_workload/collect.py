@@ -478,6 +478,77 @@ def senior_days(rows,native,observed,anchors,national):
     return result
 
 
+def dated_anchors(db):
+    anchors,national = defaultdict(list),defaultdict(set)
+    for p,d,c,m in db.execute("""SELECT p.player_id,m.local_date,p.club_id,m.match_id
+                FROM player_match_minutes p JOIN matches m USING(match_id)
+                WHERE p.minutes>0 AND p.participation_status IN ('STARTER','SUBSTITUTE_USED')
+                AND m.match_state='COMPLETED' AND p.club_id IN (m.home_id,m.away_id)
+                AND m.local_date IS NOT NULL ORDER BY m.local_date,m.match_id"""):
+        anchors[str(p)].append((d,c,m))
+    for p,d in db.execute("""SELECT a.player_id,m.madrid_date FROM international_appearances a
+                JOIN international_matches m USING(match_id) WHERE a.minutes>0 AND m.madrid_date IS NOT NULL"""):
+        national[str(p)].add(d)
+    return anchors,national
+
+
+def senior_fields(raw):
+    from squad_pipeline.identity_sources import next_data
+    data=next_data(raw.decode())['data']
+    return {k:data.get(k) for k in ('id','gender','isCoach','primaryTeam','careerHistory')}
+
+
+def refresh_days(db,inputs,fields):
+    """Re-evaluate senior evidence after new fixtures. An appearance alone cannot grant a period."""
+    from squad_pipeline.six_club_validation import CLUBS
+    versions=inputs.get('inventory',{}).get('profiles',{})
+    if not versions:return []
+    anchors,national=dated_anchors(db)
+    verified=defaultdict(set)
+    for n,p in db.execute("SELECT provider_player_id,player_id FROM verified_identity_links WHERE provider='FotMob'"):
+        verified[str(n)].add(str(p))
+    spells=inputs.setdefault('spells',[])
+    covered=defaultdict(list)
+    for c,p,a,b,t,*_ in spells:
+        covered[str(p)].append((c,a,b))
+    changed=[]
+    for url,(observed,_,pid,t) in sorted(versions.items()):
+        p=str(pid)
+        if (not re.fullmatch(r'https://www\.fotmob\.com/players/[1-9]\d*',url)
+                or not observed or t not in fields.paths or inputs['captures'].get(url)!=t):continue
+        native=url.rsplit('/',1)[1]
+        if verified[native]!={p}:continue
+        def missing(cid,day):
+            return not any(c==cid and a<=day<b for c,a,b in covered[p])
+        if not (any(missing(c,d) for d,c,m in anchors[p]) or
+                any(not any(a<=d<b for c,a,b in covered[p]) for d in national[p])):continue
+        try:
+            data=fields.read('senior-fields',t,senior_fields)
+            if str(data['id'])!=native or data['isCoach'] or data['gender']!='male':continue
+            rows=data['careerHistory']['careerItems']['senior']['teamEntries']
+            known=periods(data,native,observed,CLUBS)
+            primary=data['primaryTeam'] or {}
+            days=senior_days(rows,native,observed,anchors[p],national[p]) if all(
+                r.get('endDate') or str(primary.get('teamId',primary.get('id')))==str(r.get('teamId'))
+                for r in rows) else []
+        except (KeyError,ValueError,TypeError,AttributeError):continue
+        for c,a,b,status in known:
+            if a>='2026-07-01' or b<='2024-07-01':continue
+            if not any(a<=day<b and missing(c,day) for day in national[p]|{d for d,cid,m in anchors[p] if c==cid}):continue
+            row=[c,int(p),a,b,t,status]
+            if row in spells:continue
+            spells.append(row)
+            covered[p].append((c,a,b))
+            changed.append([row,[]])
+        for c,a,b,refs in days:
+            if '2024-07-01'<=a<'2026-07-01' and missing(c,a):
+                row=[c,int(p),a,b,t,'FIRST_TEAM']
+                spells.append(row)
+                covered[p].append((c,a,b))
+                changed.append([row,refs])
+    return changed
+
+
 def profiles(db,supplemental=None,history_pages=None):
     import base64
     import gzip
@@ -494,16 +565,7 @@ def profiles(db,supplemental=None,history_pages=None):
     links = {str(n):p for n,p in db.execute("SELECT provider_player_id,player_id FROM verified_identity_links WHERE provider='FotMob'")}
     links.update({v['native']:int(p) for p,v in (supplemental or {}).items()})
     spells,review,careers = [],[],{}
-    anchors,national = defaultdict(list),defaultdict(set)
-    for p,d,c,m in db.execute("""SELECT p.player_id,m.local_date,p.club_id,m.match_id
-                FROM player_match_minutes p JOIN matches m USING(match_id)
-                WHERE p.minutes>0 AND p.participation_status IN ('STARTER','SUBSTITUTE_USED')
-                AND m.match_state='COMPLETED' AND p.club_id IN (m.home_id,m.away_id)
-                AND m.local_date IS NOT NULL ORDER BY m.local_date,m.match_id"""):
-        anchors[str(p)].append((d,c,m))
-    for p,d in db.execute("""SELECT a.player_id,m.madrid_date FROM international_appearances a
-                JOIN international_matches m USING(match_id) WHERE a.minutes>0 AND m.madrid_date IS NOT NULL"""):
-        national[str(p)].add(d)
+    anchors,national=dated_anchors(db)
     diagnostics,external = {},{}
     for k,rec in records.items():
         try:

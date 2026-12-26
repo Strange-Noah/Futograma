@@ -473,7 +473,13 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         outstanding=destinations(db,view,tracked,current,dated=dated)['records']
         persist(db,'assignment-facts',tracked)
         if receipt:
-            gain=online.account(ledger,online.union(db,inputs,origin),online.union(db,inputs,view),receipt)
+            tokens={r['sha256'] for r in receipt['records'] if r.get('status')=='CAPTURED'}
+            matches={r['match'] for r in output['observations'] if r.get('sha256') in tokens and r.get('match')}
+            matches.update('club_fotmob_'+r['url'].split('/')[-1] for r in receipt['records']
+                           if r['route']=='club' and r.get('sha256') in tokens)
+            gain=online.account(ledger,online.union(db,inputs,origin),online.union(db,inputs,view),
+                                dict(receipt,matches=sorted(matches)),view)
+            gain['receipt']=digest(receipt)
             persist(db,'online',ledger)
         low=[]
         scope={}
