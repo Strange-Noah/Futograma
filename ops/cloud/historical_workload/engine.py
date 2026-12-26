@@ -459,7 +459,10 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         diff=dict(national=delta(before,formal(db)),club=delta(clubs,club_formal(db)))
         view,totals,dirty=views(db,matrix,inputs.get('spells',[]),current,frozen,careers,retained_management=management)
         checks=compare_frozen(frozen,view)
-        routing=destinations(db,view,diff,current,dated=dated)
+        # A version change can reproject existing facts before collection.
+        # The committed union, not that intermediate projection, is the baseline.
+        origin=previous_views or current
+        routing=destinations(db,view,diff,origin,dated=dated)
         pending=routing['records']
         tracked=followups(retained,diff)
         outstanding=destinations(db,view,tracked,current,dated=dated)['records']
@@ -498,7 +501,7 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
     windows=[]
     pending=list(pending)
     affected={(r['player_id'],r['day']) for r in pending}
-    previous_keys={tuple(r) for r in keyed(previous_views or current)}
+    previous_keys={tuple(r) for r in keyed(origin)}
     for _,p,day,*_ in sorted(previous_keys.symmetric_difference(map(tuple,keyed(view))),key=str):
         if (p,day) not in affected:
             pending.append(dict(player_id=p,day=day))
@@ -511,14 +514,14 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         p=r['player_id']
         def entries(v):
             return [row for g in v.values() if p in g for row in g[p]['included']]
-        old_rows,new_rows=entries(previous_views or current),entries(view)
+        old_rows,new_rows=entries(origin),entries(view)
         for i in range(28):
             day=plus(r['day'],i)
             windows.append([p,day,rolling(old_rows,day),rolling(new_rows,day)])
     report=dict(input_sha256=initial,output_sha256=sha(candidate),resume='PASS',replay='PASS',
         counts=result,dispatch=dict(Counter(history['dispatch'].values())),net=routing['net'],diff=diff,changed=changed,
         units=totals,freeze=checks,queue=digest(after),prior=digest(queue),alias=aliases,
-        workload=[digest(keyed(current)),digest(keyed(view))],n=[len(keyed(current)),len(keyed(view))],
+        workload=[digest(keyed(origin)),digest(keyed(view))],n=[len(keyed(origin)),len(keyed(view))],
         windows=windows,route=routing,acquired=history['calls'],loaded=history['selected'])
     if delivery_run is None:return report,{}
     require(inputs.get('offline') and not history['calls'] and previous_views,'FULL_PARENT_REQUIRED')
@@ -550,4 +553,5 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         archive_path=inputs['archive_path'],folder='historical-workload-',files={'spells':delivery['files']['spells'],**current_files},
         changed_files=sorted(current_files),local_delta=dict(business=business,membership=len(delta_rows['membership']),added=len(new_rows-prior_rows),
           removed=len(prior_rows-new_rows),minutes=sum(r[5] or 0 for r in new)-sum(r[5] or 0 for r in old)))
+    require(report['net']==report['local_delta']['minutes'],'WORKLOAD_DELTA_DRIFT')
     return report,{'historical-workload-'+k+'.json':z for k,z in files.items()}
