@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-26T23:12:26+08:00",
+  "updated_at": "2026-12-26T23:19:18+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261226-003",
   "next_task": "HIST-20261226-003",
@@ -296,15 +296,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261226-003.md",
       "instruction_commit": "9eb1707a5f3123ae9f9e180e0d19c4c68f8f09d5",
-      "status": "CHECKPOINT",
+      "status": "RUNNING",
       "supersedes": "HIST-20261226-002",
-      "latest_receipt": "receipts/HIST-20261226-003-v1-002.md",
+      "latest_receipt": "receipts/HIST-20261226-003-v1-003.md",
       "decision": "decisions/20261226-minute-yield.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "恢复本机后先查写锁和事务日志，沿原批次号补完 808060 分钟对照。再按登记兼容规则切换代码并执行受控取件，禁止重计已验收益或晋升。"
+      "next_action": "完成离线基线及版本重绑后，按新增分钟执行受控实取与独立复核，限历史隔离候选。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261226-003-v1-002.md"
+  "latest_receipt": "receipts/HIST-20261226-003-v1-003.md"
 }
