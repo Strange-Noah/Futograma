@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-26T19:36:29+08:00",
+  "updated_at": "2026-12-26T19:42:52+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -332,18 +332,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261226-004.md",
       "instruction_commit": "f394f303b2898eca86c641b20e4722e6e8f50be3",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": null,
-      "latest_receipt": null,
+      "latest_receipt": "receipts/CUR-20261226-004-v1-001.md",
       "decision": "decisions/20261226-workload-priorities.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "从 002 入口按本编号领取。先按总体要求核对实际路径，依序恢复真实未归属负荷、修复错场与整场隔离、分开核算完整性。用真实输入重验并在已授权范围内直接补录，按本编号回执并反馈跨轮偏差。"
+      "next_action": "依次复核逐人管理日期、错场与局部隔离、分项完整性，遇跨轮偏差在本编号回执反馈。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261226-003-v1-002.md",
+  "latest_receipt": "receipts/CUR-20261226-004-v1-001.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
