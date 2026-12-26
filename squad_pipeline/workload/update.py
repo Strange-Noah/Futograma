@@ -191,6 +191,7 @@ def run(scope, db, evidence, clock, *, atomic=False):
     stop=(scope.until.astimezone(MADRID).date()+timedelta(days=1)).isoformat()
     members=roster(db,scope.start,stop)
     reg=Registry(db,members)
+    verified_profiles={}
     for native,(rec,d) in profiles.items():
         pids=reg.ids["FotMob",native]
         if not pids and native.isdecimal() and 0<int(native)<2**63:
@@ -213,6 +214,7 @@ def run(scope, db, evidence, clock, *, atomic=False):
         if not day or day>until:
             continue
         from .membership import ingest_events
+        verified_profiles[pid]=d,dict(rec,acquired=rec["acquired_at"])
         affected=ingest_events(db,pid,d,rec,day,set(reg.clubs.values()))
         if affected:
             changes["membership"]+=len(affected)
@@ -232,6 +234,9 @@ def run(scope, db, evidence, clock, *, atomic=False):
                 else:
                     db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=? AND state='OPEN'",
                                (key("management",[cid,pid]),))
+    from .bounded import extend
+    intervals=extend(db,scope,verified_profiles)
+    if intervals:changes["bounded_membership"]+=len(intervals)
     reg.members=roster(db,scope.start,stop)
     if not atomic:db.commit()
     batches=defaultdict(list)
@@ -300,8 +305,13 @@ def run(scope, db, evidence, clock, *, atomic=False):
                     except ValueError as exc:
                         gap("actor",[mid,team,f["provider"],r["name"],r["shirt"]],str(exc),f["claim"])
                         continue
-                    if domain=="NATIONAL" and review(mid,pid,day)!="resolved":
-                        continue
+                    if domain=="NATIONAL":
+                        # Keep first-hand stable identities with a six-club link.
+                        # The workload projection independently resolves the date.
+                        if review(mid,pid,day)!="resolved" and not (
+                            len(reg.ids.get((f["provider"],str(r.get("native"))),set()))==1
+                            and any(p==pid and c in reg.clubs.values() for c,p in reg.members)):
+                            continue
                     people[pid].append((team,f,r,i))
         for pid,items in people.items():
             team=items[0][0]
@@ -309,6 +319,11 @@ def run(scope, db, evidence, clock, *, atomic=False):
             try:
                 if any(x[0]!=team for x in items) or len(claims)<len(items):
                     raise ValueError("duplicate_or_opponent")
+                if domain=="CLUB" and not fact(db,domain,mid,team,pid) and one(db,
+                    "SELECT 1 FROM wl_gap WHERE id=? AND kind='identity_review' AND state='OPEN'",
+                    (key("identity_review",[mid,team,pid]),)):
+                    # The raw peer claims remain available for an explicit identity decision.
+                    continue
                 rows=select_actor_versions(db,items)
                 state,n,method=decide(rows)
                 claims=[k for k in claims if not one(db,"SELECT 1 FROM wl_superseded WHERE old=?",(k,))]

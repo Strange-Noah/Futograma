@@ -133,6 +133,29 @@ def due(db,scope):
             yield row
 
 
+def national_routes(db):
+    """Index retained national sheets. Unidentified peers stay in raw claims.
+    Re-evaluate on every plan, so new stable links and aliases wake an old row.
+    """
+    from .resolve import Registry
+    from .sources import norm
+    registry=Registry(db,{})
+    actors=defaultdict(set)
+    for mid,body in db.execute("""SELECT DISTINCT mid,payload FROM wl_binding b JOIN wl_claim c ON c.id=b.claim
+        WHERE domain='NATIONAL' AND source='FotMob' AND json_extract(payload,'$.personal') IS NOT 1"""):
+        f=json.loads(body)
+        for side in f.get('sides',[]):
+            for row in side:
+                actors[mid,row["name"],row["shirt"]].add(str(row.get("native") or ""))
+    def relevant(sub):
+        mid,team,provider,name,shirt=sub
+        native=actors.get((mid,name,shirt),set())
+        if provider!="FotMob" or len(native)!=1 or not next(iter(native)).isdigit():
+            return True
+        return bool(registry.ids.get((provider,next(iter(native)))) or registry.names.get(norm(name)))
+    return relevant
+
+
 def claim_due(db,scope):
     by_mid=defaultdict(set)
     by_native=defaultdict(set)
@@ -165,13 +188,22 @@ def claim_due(db,scope):
             native_ids[pid].add(str(pid))
     queue={}
     mids=set()
+    matches_candidate=None
     for r in due(db,scope):
         sub=json.loads(r["subject"])
         typ=r["kind"]
         mid=pid=None
         urls=set()
         rank=int(r["action"]) if typ=="field" else 2
-        if typ=="field":
+        if typ=="actor" and r["reason"]=="stable_id_needed" and len(sub)==5:
+            if matches_candidate is None:
+                matches_candidate=national_routes(db)
+            if not matches_candidate(sub):
+                continue
+        if typ=="identity_review":
+            mid,_,pid=sub
+            rank=0
+        elif typ=="field":
             _,mid,_,pid,field=sub
         elif typ in ("management","timeline","minutes","player","actor","revision"):
             mid=sub[0]
@@ -186,7 +218,7 @@ def claim_due(db,scope):
         if mid is not None:
             mids.add(str(mid))
             urls.update(by_mid[mid])
-        if pid and (not urls or typ in ("management","player","minutes","timeline")
+        if pid and (not urls or typ in ("management","player","minutes","timeline","identity_review")
                     or typ=="field" and field in ("management","participation","minutes")):
             if len(native_ids[pid])==1:
                 native=next(iter(native_ids[pid]))

@@ -142,6 +142,13 @@ def classify(db,pid,day):
         state=status_at(intervals(events,day,"9999-12-31"),events,day)
         proof[str(club)]=["conflict" if len(flags)>1 else state,sorted(e["event_id"] for e in events)]
         included+=int(state=="managed")
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='wl_external_service'").fetchone():
+        external=list(db.execute("SELECT team,proof FROM wl_external_service WHERE pid=? AND start<=? AND stop>?",(pid,day,day)))
+        if external:
+            for team,evidence in external:
+                proof["external:"+str(team)]=["outside",[key(evidence)]]
+            if included or len({t for t,e in external})>1:
+                return "date_conflict",proof
     if included>1 or any(x[0]=="conflict" for x in proof.values()):
         return "date_conflict",proof
     if included:
