@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T05:01:07+08:00",
+  "updated_at": "2026-12-27T05:12:08+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261227-004",
-  "next_task": "HIST-20261227-004",
+  "business_task": "HIST-20261227-005",
+  "next_task": "HIST-20261227-005",
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -348,14 +348,27 @@
       "version": 1,
       "instruction": "instructions/HIST-20261227-004.md",
       "instruction_commit": "e8854a15789c0fe60f25421ccd7aecdd37f8383e",
-      "status": "BLOCKED",
+      "status": "SUPERSEDED",
       "supersedes": "HIST-20261227-003",
       "latest_receipt": "receipts/HIST-20261227-004-v1-002.md",
       "decision": "decisions/20261227-continuation-chain.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "请历史建设决策 Chat 独立复核，另发限定跨任务旧键兼容的指令。保持原第 27 步和全部未用预算，未经新指令不再执行。"
+      "next_action": "父链修复与第 27 步检查点保留。跨任务旧键阻塞由 HIST-20261227-005 接续，禁止重领。"
+    },
+    "HIST-20261227-005": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261227-005.md",
+      "instruction_commit": "18565b000c7d13281c18acd68f2f74a2d7f460c1",
+      "status": "READY",
+      "supersedes": "HIST-20261227-004",
+      "latest_receipt": null,
+      "decision": "decisions/20261227-cross-task-continuity.md",
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "由 004 执行者接续第 27 步，修复跨任务兼容并验证连续交接。验版登记、普通入口离线计划提交与重开通过后，直接按三任务共享的两批总预算实采，交付后待验。"
     }
   },
   "latest_receipt": "receipts/HIST-20261227-004-v1-002.md"
