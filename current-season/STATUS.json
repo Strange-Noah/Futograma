@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-27T02:08:55+08:00",
+  "updated_at": "2026-12-27T02:24:14+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -376,18 +376,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261227-001.md",
       "instruction_commit": "635541e288e6bcf83c74bb6caea9a34ebedda02e",
-      "status": "RUNNING",
+      "status": "CHECKPOINT",
       "supersedes": "CUR-20261226-006",
-      "latest_receipt": "receipts/CUR-20261227-001-v1-001.md",
+      "latest_receipt": "receipts/CUR-20261227-001-v1-002.md",
       "decision": "decisions/20261227-prewindow-candidate.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "先复现两窗之间专项导致的接续故障，验证锁前失败、真实进度继承和恢复。通过后按顺序补缺，禁止更新。"
+      "next_action": "继续国家队管理日复核，随后三场身份隔离及独立验算。002 和 003 原分工不变，禁止更新。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261227-001-v1-001.md",
+  "latest_receipt": "receipts/CUR-20261227-001-v1-002.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
