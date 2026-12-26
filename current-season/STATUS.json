@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-26T19:42:52+08:00",
+  "updated_at": "2026-12-26T20:05:05+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -334,16 +334,16 @@
       "instruction_commit": "f394f303b2898eca86c641b20e4722e6e8f50be3",
       "status": "RUNNING",
       "supersedes": null,
-      "latest_receipt": "receipts/CUR-20261226-004-v1-001.md",
+      "latest_receipt": "receipts/CUR-20261226-004-v1-002.md",
       "decision": "decisions/20261226-workload-priorities.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "依次复核逐人管理日期、错场与局部隔离、分项完整性，遇跨轮偏差在本编号回执反馈。"
+      "next_action": "原执行者继续本次单写结算和交付，复查普通入口分项数据与来源覆盖，按 CURRENT 和原结算键恢复，禁止重复领取。002、003 分工不变。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261226-004-v1-001.md",
+  "latest_receipt": "receipts/CUR-20261226-004-v1-002.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
