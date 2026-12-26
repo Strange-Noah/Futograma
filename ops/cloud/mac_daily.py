@@ -554,7 +554,7 @@ def commit_reports(s,files,latest_day=None):
         if known.get(k)==oid(body):continue
         if k==ROOTPATH+'latest.json':
             check(latest_day is not None,'latest requires day')
-            previous=json.loads(base64.b64decode(s.get('git/blobs/'+known[k])['content']))
+            previous=json.loads(base64.b64decode(s.get('git/blobs/'+known[k])['content'])) if k in known else None
             if not latest_ok(latest_day,previous):
                 check(previous['control']['day']>latest_day,'current day conflict')
                 continue

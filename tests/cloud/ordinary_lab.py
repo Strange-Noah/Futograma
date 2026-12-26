@@ -18,7 +18,7 @@ def event(k):
 class Repo(m.Store):
     def __init__(self,ptr,manifest):
         m.GitHubStore.__init__(self,m.D,'isolated')
-        self.files={};self.refs={};self.parents={};self.blobs={};self.tags={};self.assets={}
+        self.files={};self.refs={};self.parents={};self.stamps={};self.blobs={};self.tags={};self.assets={}
         self.data='f'*40
         for ref,files in [('main',{'current.json':ptr,'workload/windows.json':{'generation':0,'owner':None,'completed':{}}}),('site',{'data/manifest.json':manifest}),(m.REPORTS,{})]:
             h=m.key(ref)[:40];self.refs[ref]=h;self.files[h]={k:self.blob(m.encode(x)) for k,x in files.items()}
@@ -41,7 +41,7 @@ class Repo(m.Store):
             return {'content':base64.b64encode(self.blobs[self.files[h][name]]).decode()}
         if k.startswith('commits?path='):return [{'sha':self.data}]
         if k.startswith('git/commits/'):
-            h=k.split('/')[-1];return {'committer':{'date':clock.isoformat()},'tree':{'sha':h},'parents':[{'sha':self.parents.get(h)}]}
+            h=k.split('/')[-1];return {'committer':{'date':self.stamps.get(h)},'tree':{'sha':h},'parents':[{'sha':self.parents.get(h)}]}
         if k.startswith('git/trees/'):
             t=self.files[k.split('/')[-1].split('?')[0]]
             return {'sha':k.split('/')[-1].split('?')[0],'tree':[dict(path=k,sha=v,type='blob') for k,v in t.items()]}
@@ -52,7 +52,7 @@ class Repo(m.Store):
             for v in data['tree']:t[v['path']]=v.get('sha') or self.blob(v['content'].encode())
             h=m.key(t)[:40];self.files[h]=t;return {'sha':h}
         if k=='git/commits':
-            h=m.key(data)[:40];self.files[h]=self.files[data['tree']];self.parents[h]=data['parents'][0]
+            h=m.key(data)[:40];self.files[h]=self.files[data['tree']];self.parents[h]=data['parents'][0];self.stamps[h]=clock.isoformat()
             if data['message'].startswith('site:'):assert self.parents[h]==m.SITE
             return {'sha':h}
         if k.startswith('git/refs/heads/'):
@@ -105,6 +105,7 @@ def attempt(name,fault='',error=None):
     row=dict(name=name,clock=clock.isoformat(),before=before,after=snap(),events=list(trace),exit=code)
     print(name,code,trace,flush=True)
     result['cases'].append(row)
+    m.write(root/'checks/trace.json',result)
     return row
 
 def wipe():
@@ -210,6 +211,8 @@ if __name__=='__main__':
         wipe();clock+=timedelta(days=1)
         attempt('cross day')
         four=verified()
+        assert sum(x['events'].count('call:publish') for x in result['cases'])==1
+        assert all(sum(x['events'].count(event) for x in result['cases'])==4 for event in ['claim','settle','receipt','settlement'])
         assert snap()['generation']==base['generation']+1 and snap()['windows']==4
         assert sum(x['events'].count('call:collect') for x in result['cases'])==4
         assert sum(x['events'].count('site') for x in result['cases'])==4
