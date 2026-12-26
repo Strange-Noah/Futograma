@@ -14,8 +14,8 @@ AUTH='40018503762838263193e3c01d7dc9cd1f76e805'
 OLD_AUTH='1ccb826878a662d86c160c95617954a3ccab0052'
 TAG='cur-recovery-20261223-002'
 R=W/'reconcile26'
-A='2c4a30c1c5d26ac7c1ae3d15af2fffc6ed829c0d'
-T='4107241793b92ed616e3fc56e735834f794fd5dd'
+A='62a96d184233ebab9fd7bf3fbd0a8e1d59522e56'
+T='3d59eaf7e25f8b804b973007a2048ccb3dd43006'
 REPO='Strange-Noah/Futograma'
 D=REPO+'-data'
 def check(ok,msg):
@@ -103,14 +103,15 @@ def queues(s,d):
     check(not any(r['status']!='completed' for r in runs),'busy')
     return runs[0]['id']
 def gate(s):
-    review=dict(sha=A,tree=T,workflow='.github/workflows/ci.yml',python='3.14',state='approved',conclusion='success',run=51123073248)
+    runs=s.get('actions/runs?head_sha='+A+'&per_page=100',False)
+    check(len(runs['workflow_runs'])==runs['total_count'],'incomplete CI history')
+    ci=require_ci(runs['workflow_runs'],A,tree=T)
+    review=dict(sha=A,tree=T,workflow='.github/workflows/ci.yml',python='3.14',state='approved',conclusion='success',run=ci)
     for name in ['data-platform','release-operations']:
         wf=json.loads(s.file('.github/workflows/'+name+'.yml',BASE))
         check(wf['env']['EXPECTED_CODE_SHA']==A and json.loads(wf['env']['REVIEWED_SOFTWARE'])==review and wf['concurrency']=={'group':'futograma-data-authority-and-recovery','queue':'max','cancel-in-progress':False},'pins')
         if name=='data-platform':check(wf['jobs']['operate']['env']['FUTOGRAMA_WINDOW_PROTOCOL']=='v1','protocol')
-    check(json.loads(s.file('.github/workflows/pages.yml',PUB,False))['env']['APPROVED_PAGES_SHA']==A,'pages_pin')
-    runs=s.get('actions/runs?head_sha='+A+'&per_page=100',False)
-    check(len(runs['workflow_runs'])==runs['total_count'] and require_ci(runs['workflow_runs'],A,tree=T)==review['run'],'ci')
+    check(json.loads(s.file('.github/workflows/pages.yml',PUB,False))['env']['APPROVED_PAGES_SHA'] in (PREVIOUS,A),'pages_pin')
     return review
 from squad_pipeline.workload import ENGINE
 from squad_pipeline.workload import gaps
@@ -119,14 +120,21 @@ from squad_pipeline.cloud.all_match_export import export_all_matches
 from urllib.parse import urlsplit
 TZ=ZoneInfo('Asia/Shanghai')
 def authorize(s):
+    base=TERM['task'] if ORDINARY else ID
+    approved=TERM['authority'] if ORDINARY else AUTH
     h=s.branch('communication',False)
     j=json.loads(s.file('current-season/STATUS.json',h,False))
-    t=j['tasks'][ID]
-    check(j['next_task']==ID and t['version']==1 and t['instruction_commit']==AUTH and t['supersedes']==(TERM['previous'] if ORDINARY else OLD) and t['status'] in ('RUNNING','CHECKPOINT'),'revoked')
+    t=j['tasks'][base]
+    check(j['next_task']==base and t['version']==1 and t['instruction_commit']==approved and t['supersedes']==(TERM['previous'] if ORDINARY else OLD) and t['status'] in ('RUNNING','CHECKPOINT'),'revoked')
     for k in ['instruction','decision']:
-        check(t[k]==dict(instruction='instructions/'+ID+'.md',decision=TERM['decision'] if ORDINARY else 'decisions/20261226-delivery-replay.md')[k],'instruction path')
+        check(t[k]==dict(instruction='instructions/'+base+'.md',decision=TERM['decision'] if ORDINARY else 'decisions/20261226-delivery-replay.md')[k],'instruction path')
         path='current-season/'+t[k]
-        check(s.file(path,h,False)==s.file(path,AUTH,False),'changed '+k)
+        check(s.file(path,h,False)==s.file(path,approved,False),'changed '+k)
+    if ID!=base:
+        extra=j['tasks'][ID]
+        check(ID in t['next_action'] and extra['status'] in ('RUNNING','CHECKPOINT') and extra['version']==1 and extra['instruction_commit']==AUTH and ID==EXTRA and extra['supersedes']=='CUR-20261226-004','supplement authority')
+        for k,path in [('instruction','instructions/'+ID+'.md'),('decision','decisions/20261226-six-club-completion.md')]:
+            check(extra[k]==path and s.file('current-season/'+path,h,False)==s.file('current-season/'+path,AUTH,False),'supplement approval')
     return h
 
 def guard(s):
@@ -368,8 +376,9 @@ def replay(row,inventory,src,seed,label):
     return t
 def collect(db,ctx,p,scope):
     if ctx.origin=='mac-copy':return replay_inputs(db,ctx,p,scope)
-    check(ctx.authority is not None and in_term(now()),'expired writer')
-    client=Resumable(ctx.run,budget=1800,allowed_hosts=set(HOSTS)|{'www.fotmob.com'},storage_root=F)
+    check(ctx.authority is not None and writer_time(),'expired writer')
+    factory=Archived if ID==EXTRA else Resumable
+    client=factory(ctx.run,budget=1800,allowed_hosts=set(HOSTS)|{'www.fotmob.com'},storage_root=F)
     live=Indexed(db,scope,client,TAG)
 
     result=execute_phase(db,scope,live,iter(live),now,1,atomic=True)
@@ -986,7 +995,10 @@ def make_plan(s,head,ptr,clubs,win,run):
     p=dict(task=ID,instruction=AUTH,origin='mac-formal',app=A,tree=T,control_code=code(C),controller=head,
            pointer_commit=data,clubs=clubs,window=win,version=ptr['current']['version'],parent=ptr['current']['database']['sha256'],
            run=run,attempt=1,cutoff=at.isoformat(),day=day,start=str(local.year-int(local.month<7))+'-07-01',expires=END.isoformat())
-    check(planned_window(at,clubs)==win,'claim clock')
+    if ID==EXTRA:
+        check(win==supplement_key(clubs) and win!=planned_window(at,clubs),'supplement key')
+        p.update(intake=INPUT,reviewed=REVIEWED)
+    else:check(planned_window(at,clubs)==win,'claim clock')
     p['plan']=key(p)
     return p
 
@@ -1001,13 +1013,13 @@ def acquire(s,authority,head,ptr,state,clubs,win,prior):
     run=owner['run'] if owner else PREFIX+str(int(now().timestamp()*1000000))+'-'+uuid.uuid4().hex
     p=make_plan(s,BASE,ptr,clubs,win,run)
     b=binding(p)
-    def approve(x):return x==b and in_term(now()) and code(C)==p['control_code'] and ptr['current']['code_commit']==A
+    def approve(x):return x==b and writer_time() and code(C)==p['control_code'] and eligible_parent(ptr)
     ledger=Ledger(authority,approve)
     if owner:
         check(owner==b,'unverified owner')
         token=(head,state['generation'],b)
     else:
-        check(planned_window(now(),clubs)==win,'window changed')
+        check((supplement_key(clubs) if ID==EXTRA else planned_window(now(),clubs))==win,'window changed')
         authorize(s)
         token=ledger.claim(head,ptr,b)
     def held():
@@ -1029,6 +1041,7 @@ def acquire(s,authority,head,ptr,state,clubs,win,prior):
         ctx=RunContext('mac-formal',ledger,A,T,BASE,p['pointer_commit'],p['version'],p['parent'],p['plan'],win,run,1,F,now,Client,Cache(F,[]))
         if not (F/'verified.json').exists():
             stage(ctx,p,seed)
+        if ID==EXTRA:check(reviewed_facts(target)==REVIEWED,'supplement differs from review')
         held();authorize(s)
         seal(s,p,src)
     rep=read(F/'verified.json')
@@ -1039,6 +1052,7 @@ def acquire(s,authority,head,ptr,state,clubs,win,prior):
         UP.mkdir(exist_ok=True)
         restore_delta(src,F/'readback.zip',target)
         check(sha(target)==rep['candidate'],'candidate digest')
+        if ID==EXTRA:check(reviewed_facts(target)==REVIEWED,'supplement readback')
         compressed=UP/'database.sqlite.gz'
         if not compressed.exists():
             temporary=UP/(uuid.uuid4().hex+'.part')
@@ -1060,6 +1074,7 @@ def clean_stage(folder):
         if re.fullmatch('mac-[0-9]+-[0-9]+-[a-f0-9]+',run):(folder/(run+'.zip')).unlink(missing_ok=True)
 
 def finish_window(s,head,ptr,done):
+    extra=ID==EXTRA
     global BASE,R
     BASE=head
     b=done['owner'];run=b['run']
@@ -1082,7 +1097,7 @@ def finish_window(s,head,ptr,done):
     R=F/'delivery';folder=R/('delivery-'+p['day'])
     project(src,inv,p['day'],folder)
     final,mode=deliver(s,inv,row)
-    receipt=dict(rep,operation='daily',executor=read(F/'executor.json'),run_id=run,run_attempt=1,control=p,
+    receipt=dict(rep,operation='supplement' if extra else 'daily',executor=read(F/'executor.json'),run_id=run,run_attempt=1,control=p,
         window=p['window'],started_at=p['cutoff'],finished_at=finished,execution_origin=p['origin'],formal_ingestion=True,
         application_code_commit=A,before=before['current'],after=ptr['current'],transport=final,evidence=ev,
         status='PUBLISHED_PARTIAL_COVERAGE' if rep['business_changed'] else 'WINDOW_COMPLETE_NO_CHANGE',
@@ -1090,9 +1105,11 @@ def finish_window(s,head,ptr,done):
         delivery_target=dict(data_commit=data,version=done['version'],sha256=final['manifest']['browser_sha256']),
         publishable=True,deployment='PENDING_INDEPENDENT_PAGES',next_action='VERIFY')
     body=encode(receipt)
-    ref,count=commit_reports(s,{ROOTPATH+k+'.json':body for k in ('runs/'+run,'attempts/'+run+'-1','latest')},p['day'])
+    paths=('runs/'+run,'attempts/'+run+'-1')+(() if extra else ('latest',))
+    ref,count=commit_reports(s,{ROOTPATH+k+'.json':body for k in paths},p['day'])
     check(s.branch('site')==final['commit'] and s.head()==(head,ptr),'delivery drift')
     write(F/'receipt.json',dict(reports=ref,site=final['commit'],window=p['window'],writes=count,action=mode))
+    if extra:return receipt
     clean_stage(F)
     for path in (W/'cache').iterdir():
         if path.is_file() and re.fullmatch(r'[0-9a-f]{64}|[0-9]+[.](sqlite|gz)',path.name) and path!=src:
@@ -1156,16 +1173,115 @@ def run(s):
 def run_due(s):
     run(s)
 
+
+# Reviewed, one-parent supplement. Never invoked by launchd, never a daily window.
+PREVIOUS='2c4a30c1c5d26ac7c1ae3d15af2fffc6ed829c0d'
+EXTRA='CUR-20261226-006'
+PARENT='6194e45996ab086870c4e0664c08f2d77690a146fa305472c1ffbe0affb5da45'
+INPUT='babd231004cdc2eadb5c8bd633eac109f3417d425e61b2f1c25706f8d0b67ff1'
+REVIEWED='7b0e8c6b90a7b6f733037852f05d1d7925557f22753ea68053d70bd1847e54e4'
+
+def writer_time():
+    if ID!=EXTRA:return in_term(now())
+    clock=now()
+    at=FIRST
+    while at<END:
+        if abs((clock-at).total_seconds())<=3600:return False
+        at+=timedelta(days=1)
+    return clock<END
+
+def eligible_parent(ptr):
+    cur=ptr['current']
+    if ID!=EXTRA:return cur['code_commit']==A
+    return ptr['generation']==39 and cur['code_commit']==PREVIOUS and cur['database']['sha256']==PARENT
+
+def supplement_key(clubs):
+    return key(EXTRA,clubs,PARENT,INPUT)
+
+class Archived(Resumable):
+    def __init__(self,*args,**kwargs):
+        super().__init__(*args,**kwargs)
+        self.path=W/'inputs/ordinary6.zip'
+        check(sha(self.path)==INPUT,'archive')
+        with zipfile.ZipFile(self.path) as z:
+            rows=json.loads(z.read('records.json'))
+        self.by_url={r['url']:r for r in rows}
+        check(len(rows)==len(self.by_url),'ambiguous evidence')
+    def raw(self,url,purpose,conditional=True):
+        if url not in self.by_url:
+            return dict(url=url,status='SOURCE_UNAVAILABLE',http_status=None,error='archive_miss'),b''
+        rec=self.by_url[url]
+        with zipfile.ZipFile(self.path) as z:body=z.read('objects/'+rec['sha256'])
+        check(len(body)==rec['size'] and digest(body)==rec['sha256'],'archive object')
+        dest=self.root/'raw'/rec['sha256']
+        dest.parent.mkdir(exist_ok=True)
+        dest.write_bytes(body)
+        row=dict(rec,path=str(dest.relative_to(self.root)),run_id=self.run_id)
+        self.calls+=1
+        self.records.append(row)
+        return row,body
+
+def reviewed_facts(path):
+    # Bind semantic values across runs, independent of run ids, audit clocks and SQLite page order.
+    queries=[
+        'select club_id,player_id,status,effective_from,end_exclusive,date_precision,verification_status from club_management_events',
+        'select match_id,club_id,player_id,participation_status,minutes from player_match_minutes',
+        'select match_id,player_id,participation_status,minutes from international_appearances',
+        "select match_id,club_id,player_id,before_json from validation_fact_revisions where reason='SUPERSEDED_DUPLICATE'"]
+    with closing(readonly(path)) as db:
+        return key([sorted(dump(list(row)) for row in db.execute(q)) for q in queries])
+
+def run_supplement(s):
+    global ID,AUTH,TAG,BASE,PREFIX
+    activate()
+    ID=EXTRA
+    AUTH='60960c4d46b97e9e07fb68e6a871e540af11a708'
+    TAG='cur-recovery-'+ID[4:]
+    PREFIX='supplement-006-'
+    BASE=s.branch('main')
+    check(now()<END,'expired supplement')
+    check(s.api('GET',s.base)['private'] is True,'private data only')
+    guards=guard(s)
+    authority=GitAuthority(s)
+    head,ptr,state=authority.read()
+    check(BASE==head,'control drift')
+    clubs=sorted(r['club_id'] for r in read(E/'ops/cloud/clubs.json') if r['enabled'])
+    check(len(clubs)==6,'clubs')
+    win=supplement_key(clubs)
+    select_window(win)
+    done=state['completed'].get(win)
+    if done:
+        check(not state['owner'] and done['owner']['app']==A and done['owner']['parent']==PARENT,'settlement')
+        if (F/'receipt.json').exists():
+            check(read(F/'receipt.json')['site']==s.branch('site') and done['version']==ptr['current']['version'],'superseded')
+            print('ALREADY_DELIVERED')
+            return
+    else:
+        check(eligible_parent(ptr) and writer_time(),'rebase or window conflict')
+        archive=W/'inputs/ordinary6.zip'
+        check(sha(archive)==INPUT,'intake digest')
+        with zipfile.ZipFile(archive) as z:
+            rows=json.loads(z.read('records.json'))
+            check(max(datetime.fromisoformat(r['response_timestamp']) for r in rows)<=now(),'future evidence')
+        check(json.loads(s.file('data/manifest.json',guards[6]))['version']['sqlite_sha256']==PARENT,'transport drift')
+        head,ptr,state=acquire(s,authority,head,ptr,state,clubs,win,None)
+        done=state['completed'][win]
+        check(not state['owner'] and done['owner']['parent']==PARENT,'settlement')
+    return finish_window(s,head,ptr,done)
+
 def main():
     import argparse
     os.umask(0o077)
     parser=argparse.ArgumentParser()
-    parser.add_argument('operation',choices=['replay','settle','recover','verify','preflight','run-due'])
+    parser.add_argument('operation',choices=['replay','settle','recover','verify','preflight','run-due','supplement'])
     parser.add_argument('--window')
     arg=parser.parse_args()
     with (W/'state/exclusive').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         try:
+            if arg.operation=='supplement':
+                check(not arg.window,'fixed supplement only')
+                return run_supplement(Store())
             if arg.operation=='run-due':
                 check(not arg.window,'ordinary clock only')
                 activate()
