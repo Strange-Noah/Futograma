@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T02:33:29+08:00",
+  "updated_at": "2026-12-27T03:10:44+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261227-002",
   "next_task": "HIST-20261227-002",
@@ -322,15 +322,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261227-002.md",
       "instruction_commit": "a2c5d95f59fabdadaabc5be151a8e7871bdc2eda",
-      "status": "RUNNING",
+      "status": "CHECKPOINT",
       "supersedes": "HIST-20261227-001",
-      "latest_receipt": "receipts/HIST-20261227-002-v1-001.md",
+      "latest_receipt": "receipts/HIST-20261227-002-v1-002.md",
       "decision": "decisions/20261227-physical-match.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "在隔离副本复现并修复跨源同场重复，独立反查、重建收益与派发基线，完成核验及版本登记后再按普通入口续采。"
+      "next_action": "恢复本机执行环境后核对第 27 检查点，直接完成增量归档、远端恢复和清理。不得重跑已消费批次。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261227-002-v1-001.md"
+  "latest_receipt": "receipts/HIST-20261227-002-v1-002.md"
 }
