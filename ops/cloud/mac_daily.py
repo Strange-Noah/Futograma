@@ -119,14 +119,21 @@ from squad_pipeline.cloud.all_match_export import export_all_matches
 from urllib.parse import urlsplit
 TZ=ZoneInfo('Asia/Shanghai')
 def authorize(s):
+    base=TERM['task'] if ORDINARY else ID
+    approved=TERM['authority'] if ORDINARY else AUTH
     h=s.branch('communication',False)
     j=json.loads(s.file('current-season/STATUS.json',h,False))
-    t=j['tasks'][ID]
-    check(j['next_task']==ID and t['version']==1 and t['instruction_commit']==AUTH and t['supersedes']==(TERM['previous'] if ORDINARY else OLD) and t['status'] in ('RUNNING','CHECKPOINT'),'revoked')
+    t=j['tasks'][base]
+    check(j['next_task']==base and t['version']==1 and t['instruction_commit']==approved and t['supersedes']==(TERM['previous'] if ORDINARY else OLD) and t['status'] in ('RUNNING','CHECKPOINT'),'revoked')
     for k in ['instruction','decision']:
-        check(t[k]==dict(instruction='instructions/'+ID+'.md',decision=TERM['decision'] if ORDINARY else 'decisions/20261226-delivery-replay.md')[k],'instruction path')
+        check(t[k]==dict(instruction='instructions/'+base+'.md',decision=TERM['decision'] if ORDINARY else 'decisions/20261226-delivery-replay.md')[k],'instruction path')
         path='current-season/'+t[k]
-        check(s.file(path,h,False)==s.file(path,AUTH,False),'changed '+k)
+        check(s.file(path,h,False)==s.file(path,approved,False),'changed '+k)
+    if ID!=base:
+        extra=j['tasks'][ID]
+        check(ID in t['next_action'] and extra['status'] in ('RUNNING','CHECKPOINT') and extra['version']==1 and extra['instruction_commit']==AUTH and extra['supersedes'] is None,'supplement authority')
+        for k,path in [('instruction','instructions/'+ID+'.md'),('decision','decisions/20261226-coverage-production.md')]:
+            check(extra[k]==path and s.file('current-season/'+path,h,False)==s.file('current-season/'+path,AUTH,False),'supplement approval')
     return h
 
 def guard(s):
@@ -381,7 +388,7 @@ def collect(db,ctx,p,scope):
     write(F/'hits.json',live.hits)
     return dict(phase=result,captures=client.records)
 
-def stage(ctx,p,src):
+def stage(ctx,p,src,ingest=collect):
     path=F/'work.sqlite'
     if not path.exists():
         seed=src
@@ -395,7 +402,7 @@ def stage(ctx,p,src):
     with closing(sqlite3.connect(path)) as db:
         db.row_factory=sqlite3.Row
         db.execute('PRAGMA foreign_keys=ON')
-        i=batch(db,ctx,scope.mode,[p['plan']],lambda:collect(db,ctx,p,scope))
+        i=batch(db,ctx,scope.mode,[p['plan']],lambda:ingest(db,ctx,p,scope))
         check(verify_chain(db,ctx)[0] in (1,2),'chain')
         phase=i['result']['phase'];records=i['result']['captures']
         import importlib.util
@@ -1059,7 +1066,7 @@ def clean_stage(folder):
         run=read(folder/'plan.json')['run']
         if re.fullmatch('mac-[0-9]+-[0-9]+-[a-f0-9]+',run):(folder/(run+'.zip')).unlink(missing_ok=True)
 
-def finish_window(s,head,ptr,done):
+def finish_window(s,head,ptr,done,extra=False):
     global BASE,R
     BASE=head
     b=done['owner'];run=b['run']
@@ -1082,7 +1089,7 @@ def finish_window(s,head,ptr,done):
     R=F/'delivery';folder=R/('delivery-'+p['day'])
     project(src,inv,p['day'],folder)
     final,mode=deliver(s,inv,row)
-    receipt=dict(rep,operation='daily',executor=read(F/'executor.json'),run_id=run,run_attempt=1,control=p,
+    receipt=dict(rep,operation='supplement' if extra else 'daily',executor=read(F/'executor.json'),run_id=run,run_attempt=1,control=p,
         window=p['window'],started_at=p['cutoff'],finished_at=finished,execution_origin=p['origin'],formal_ingestion=True,
         application_code_commit=A,before=before['current'],after=ptr['current'],transport=final,evidence=ev,
         status='PUBLISHED_PARTIAL_COVERAGE' if rep['business_changed'] else 'WINDOW_COMPLETE_NO_CHANGE',
@@ -1090,9 +1097,11 @@ def finish_window(s,head,ptr,done):
         delivery_target=dict(data_commit=data,version=done['version'],sha256=final['manifest']['browser_sha256']),
         publishable=True,deployment='PENDING_INDEPENDENT_PAGES',next_action='VERIFY')
     body=encode(receipt)
-    ref,count=commit_reports(s,{ROOTPATH+k+'.json':body for k in ('runs/'+run,'attempts/'+run+'-1','latest')},p['day'])
+    paths=('runs/'+run,'attempts/'+run+'-1')+(() if extra else ('latest',))
+    ref,count=commit_reports(s,{ROOTPATH+k+'.json':body for k in paths},p['day'])
     check(s.branch('site')==final['commit'] and s.head()==(head,ptr),'delivery drift')
     write(F/'receipt.json',dict(reports=ref,site=final['commit'],window=p['window'],writes=count,action=mode))
+    if extra:return receipt
     clean_stage(F)
     for path in (W/'cache').iterdir():
         if path.is_file() and re.fullmatch(r'[0-9a-f]{64}|[0-9]+[.](sqlite|gz)',path.name) and path!=src:
