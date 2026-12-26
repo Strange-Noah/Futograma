@@ -210,21 +210,18 @@ def fingerprints(db):
     business=key(facts(db),rows("club_management_events","club_id,player_id,status,effective_from,end_exclusive,observed_on,verification_status"),
         rows("wl_national","pid,team,start,stop"),rows("wl_nt_scope","pid,first_day,last_day"),
         rows("matches","match_id,kickoff,match_state,result"),rows("players","player_id,display_name"))
+    outside=rows("wl_external_service","pid,team,start,stop")
+    if outside:business=key(business,outside)
     recovery=key(rows("wl_gap","id,state,dependency,first_seen,attempts"),rows("wl_retry","*"),
                  rows("wl_scan","kind,subject,stamp,proof,verified"),rows("wl_binding","*"),rows("wl_progress","*"))
+    if "wl_need" in tables:
+        recovery=key(recovery,rows("wl_need","*"),rows("wl_path_retry","*"),rows("wl_attempt","*"),rows("wl_observed","*"))
     return dict(business=business,recovery=recovery)
 
 
 def execute_phase(db,scope,live,inputs,clock,attempt,stage=None,atomic=False):
     from .update import run
-    result=run(scope,db,inputs,clock,atomic=atomic)
-    result.update(checkpoint=stage.tag if stage else None,national_calendar=live.national,directory=live.directory,
-                  attempt=attempt,network=dict(live.health),calls=live.client.calls,
-                  since=getattr(live,"since",None),directories=len(live.calendar))
-    db.execute("UPDATE wl_phase SET result=? WHERE parent=? AND run=? AND phase=?",
-               (dump(result),scope.parent,scope.run,scope.mode))
-    if not atomic:
-        db.commit()
+    result=run(scope,db,inputs,clock,atomic=atomic,live=live,attempt=attempt,stage=stage)
     return result
 
 

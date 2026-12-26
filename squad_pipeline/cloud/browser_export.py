@@ -16,6 +16,8 @@ def export_browser(database,out,data_head,pointer,as_of,acceptance=True):
  for c in db.execute('SELECT * FROM clubs ORDER BY name'):
   cid=c['club_id'];entries=[]
   ids={r[0] for r in db.execute('SELECT player_id FROM validation_roster_membership WHERE club_id=? UNION SELECT player_id FROM player_eligibility WHERE club_id=? UNION SELECT player_id FROM club_management_events WHERE club_id=? UNION SELECT player_id FROM player_match_minutes WHERE club_id=?',(cid,cid,cid,cid))}
+  if db.execute("SELECT 1 FROM sqlite_master WHERE name='validation_fact_revisions'").fetchone():
+   ids.update(p for p, in db.execute("SELECT player_id FROM validation_fact_revisions WHERE club_id=? AND reason='SUPERSEDED_DUPLICATE'",(cid,)))
   for pid in sorted(ids):
    p=db.execute('SELECT * FROM players WHERE player_id=?',(pid,)).fetchone()
    if not p:continue

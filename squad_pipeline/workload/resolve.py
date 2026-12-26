@@ -14,6 +14,28 @@ def score(s):
     return "-".join(m.groups()) if m else None
 
 
+def reference_ids(db):
+    """A verified reference can supply identity only, never dates or participation."""
+    needed={"verified_baseline_membership","official_membership","official_snapshots"}
+    if not needed.issubset({r[0] for r in db.execute("SELECT name FROM sqlite_master")}):
+        return {}
+    found=defaultdict(set)
+    for p,n,name,body,c in db.execute("""SELECT b.player_id,o.fotmob_player_id,p.display_name,o.provenance,b.club_id
+        FROM verified_baseline_membership b JOIN official_snapshots s USING(snapshot_id,club_id,period_id)
+        JOIN official_membership o USING(snapshot_id) JOIN players p ON p.player_id=b.player_id
+        WHERE s.acquisition_status='ACQUIRED' AND s.parse_status='VERIFIED' AND o.fotmob_player_id IS NOT NULL"""):
+        try:
+            info=json.loads(body)
+            if (isinstance(info,dict) and info.get("identity_status")=="CONFIRMED_MANUAL"
+                    and info.get("player_id")==p and info.get("club_id")==c
+                    and norm(info.get("display_name") or "")==norm(name) and str(n).isdecimal()
+                    and int(n)>0 and (info.get("source") or {}).get("sha256")):
+                found[str(n)].add(p)
+        except (AttributeError,TypeError,ValueError):
+            continue
+    return {n:next(iter(v)) for n,v in found.items() if len(v)==1}
+
+
 class Registry:
     def __init__(self, db, members):
         self.db, self.members = db, members
@@ -39,6 +61,8 @@ class Registry:
             self.team_names[norm(canon(alias))].add(entity)
         for p,n in db.execute("SELECT player_id,display_name FROM players WHERE identity_status='SOURCE_NATIVE_ONLY'"):
             self.ids["FotMob",str(p)].add(p)
+        for native,p in reference_ids(db).items():
+            self.ids["FotMob",native].add(p)
         for c,m,p,n,shirt in db.execute("SELECT club_id,match_id,player_id,source_name,shirt_number FROM squad_observations"):
             self.sides[c,m].append((p,norm(n),str(shirt)))
         self.by_time=defaultdict(list)
@@ -174,6 +198,29 @@ class Registry:
         if known and registered and known!=registered:
             raise ValueError("fixture_binding")
         prior=known or registered
+        if comp=="222":
+            from ..competition_identity import italian_supercup
+            personal=bool(f.get("personal"))
+            if national or (provider=="Sky" and f.get("label")!="Italian Super Cup"):
+                raise ValueError("competition")
+            if provider=="FotMob":
+                if not italian_supercup(comp,f.get("label"),country=f.get("country"),personal=personal):
+                    raise ValueError("competition_context")
+                if personal:
+                    if not prior or not score(f.get("score")) or len(ids)!=2:
+                        raise ValueError("personal_fixture_unbound")
+                    supported=False
+                    for body, in db.execute("""SELECT c.payload FROM wl_binding b JOIN wl_claim c ON b.claim=c.id
+                            WHERE b.domain='CLUB' AND b.mid=? AND b.source=? AND b.native=?""",(prior,provider,native)):
+                        ref=json.loads(body)
+                        if (not ref.get("personal") and ref.get("final") and ref.get("ids")==ids
+                            and str(ref.get("comp"))==comp and ref.get("country")=="ITA"
+                            and instant(ref["kickoff"])==kick and score(ref.get("score"))==score(f["score"])):
+                            supported=True
+                            break
+                    if not supported:raise ValueError("personal_fixture_unbound")
+            elif provider!="Sky" or personal:
+                raise ValueError("competition_context")
         if national:
             if not scope.start<=day<=scope.end:
                 return

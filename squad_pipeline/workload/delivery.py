@@ -87,5 +87,5 @@ def project(db,obj,as_of):
                     competitions={k:totals(r for r in games if r["competition"]==k)
                                 for k in sorted({r["competition"] for r in games if r["competition"]})})
             obj["workload"].append(dict(club_id=str(cid),period=period,start=start,
-                 through=last.isoformat(),players=entries,complete=report.get("complete",False),reasons=report.get("reasons",["no_audit"]),bridge=report.get("bridge"),denominator=report.get("catalog_total"),
+                 through=last.isoformat(),dimensions=report.get("dimensions"),players=entries,complete=report.get("complete",False),reasons=report.get("reasons",["no_audit"]),bridge=report.get("bridge"),denominator=report.get("catalog_total"),
                  sides=report.get("observed_sides"),covered=report.get("sides_with_facts")))

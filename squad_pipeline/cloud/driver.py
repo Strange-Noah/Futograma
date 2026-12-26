@@ -27,9 +27,15 @@ def validate_monotonic(old_path,new_path):
  before=readonly(old_path);after=readonly(new_path)
  try:
   old={tuple(r[:3]):r for r in before.execute('SELECT club_id,match_id,player_id,participation_status,minutes,revision FROM player_match_minutes')};new={tuple(r[:3]):r for r in after.execute('SELECT club_id,match_id,player_id,participation_status,minutes,revision FROM player_match_minutes')}
-  if old.keys()-new.keys():raise ValueError('EXISTING_FACT_REMOVED')
+  from ..workload.duplicate import retired
   corrections=0
+  for c,m,p in old.keys()-new.keys():
+   prior=retired(after,c,m,p)
+   row=before.execute('select * from player_match_minutes where club_id=? and match_id=? and player_id=?',(c,m,p))
+   if not prior or prior!=dict(zip((a[0] for a in row.description),row.fetchone())):raise ValueError('EXISTING_FACT_REMOVED')
+   corrections+=1
   for key,row in old.items():
+   if key not in new:continue
    updated=new[key]
    if row[3:5]==updated[3:5]:continue
    if updated[5]<=row[5] or not after.execute("SELECT 1 FROM validation_fact_revisions WHERE club_id=? AND match_id=? AND player_id=? AND reason IN ('LIVE_VALIDATED_CORROBORATED_CORRECTION','WORKLOAD_PROVEN_FIELD')",key).fetchone():raise ValueError('UNEXPLAINED_FACT_OVERWRITE')

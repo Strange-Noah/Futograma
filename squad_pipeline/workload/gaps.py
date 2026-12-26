@@ -9,7 +9,13 @@ from .scope import opportunities, PLAYED, ABSENT
 from .membership import managed
 
 DDL="""
+CREATE TABLE IF NOT EXISTS wl_path_retry(id TEXT,url TEXT,dependency TEXT,retry TEXT,PRIMARY KEY(id,url));
+CREATE TABLE IF NOT EXISTS wl_attempt(url TEXT,capability TEXT,dependency TEXT,stamp TEXT,outcome TEXT,digest TEXT,retry TEXT,PRIMARY KEY(url,capability,dependency));
+CREATE TABLE IF NOT EXISTS wl_need(id TEXT PRIMARY KEY,field TEXT,subject TEXT,dependency TEXT,affected TEXT,impact INTEGER,reason TEXT,first_seen TEXT);
+CREATE TABLE IF NOT EXISTS wl_observed(url TEXT,digest TEXT,parser TEXT,dependency TEXT,detail TEXT,PRIMARY KEY(url,digest,parser,dependency));
 CREATE TABLE IF NOT EXISTS wl_management_review(mid TEXT,pid INTEGER,day TEXT,stamp TEXT,classification TEXT,proof TEXT,PRIMARY KEY(mid,pid,stamp));
+CREATE TABLE IF NOT EXISTS wl_detail(response TEXT PRIMARY KEY,url TEXT,digest TEXT,acquired TEXT,requested TEXT,returned TEXT,ordered_sides TEXT,competition TEXT,kickoff TEXT,bound INTEGER);
+CREATE INDEX IF NOT EXISTS wl_detail_url ON wl_detail(url,acquired);
 CREATE TABLE IF NOT EXISTS wl_retry(id TEXT PRIMARY KEY,last_try TEXT,next_try TEXT,attempts INTEGER,dependency TEXT);
 CREATE TABLE IF NOT EXISTS wl_transition(id TEXT,stamp TEXT,state TEXT,proof TEXT, PRIMARY KEY(id,stamp,state,proof));
 CREATE TABLE IF NOT EXISTS wl_binding(claim TEXT PRIMARY KEY,domain TEXT,mid TEXT,source TEXT,native TEXT);
@@ -33,8 +39,9 @@ def proved(state,n):
     return state in PLAYED and n is not None or state in ABSENT and n==0
 
 
-def expected(db,scope):
-    for period,first,stop,c,pool,games,rows,ranks,bridge,exceptions,delta in opportunities(db,scope):
+def derive(sides,national):
+    """Pure expansion. Both the report and the planner use Audit.compare."""
+    for c,pool,games,rows,ranks,exceptions,dimensions in sides:
         for m,d in games.items():
             if not any(mm==m for mm,p in rows):
                 yield ["CLUB",m,c,None,"sheet"],0,[d]
@@ -53,7 +60,36 @@ def expected(db,scope):
                     yield ["CLUB",m,c,p,field],rank,[state,n,d,[s["event"] for s in sp if s["start"]<=d<s["end"]]]
         for m,p,status,n in exceptions:
             if status=="pending":
-                yield ["CLUB",m,c,int(p),"management"],2,[n,status]
+                yield ["CLUB",m,c,int(p),"management"],0 if n else 2,[n,status,games.get(m)]
+        for m,d in dimensions.items():
+            for target in d["targets"]:
+                field=target["field"]
+                if field in ("minutes","participation","dated_membership"):
+                    continue
+                pid=target["player"]
+                yield ["CLUB",m,c,int(pid) if pid else None,field],0 if pid else 1,[
+                    d["day"],d["duration"],d["reds"],d["difference"],d["identity_review"],d["starters"]]
+    yield from national
+
+
+def expected(db,scope):
+    from .dimensions import Audit
+    audit=Audit(db)
+    sides=[]
+    for _,_,_,c,pool,games,rows,ranks,_,exceptions,_ in opportunities(db,scope):
+        dims=audit.compare(c,games,rows,exceptions,{})
+        sides.append((c,pool,games,rows,ranks,exceptions,dims))
+    yield from derive(sides,list(national_fields(db,scope)))
+
+
+def national_fields(db,scope):
+    from .membership import classify
+    for m,t,p,n,day in db.execute("""SELECT a.match_id,represented_team_key,player_id,minutes,madrid_date
+            FROM international_appearances a JOIN international_matches USING(match_id)
+            WHERE madrid_date BETWEEN ? AND ?""",(scope.start,scope.end)):
+        state,proof=classify(db,p,day)
+        if state not in ("resolved","outside"):
+            yield ["NATIONAL",m,t,p,"management"],0 if n else 2,[n,state,day,proof]
     for m,t,p,n,state in db.execute("""SELECT a.match_id,represented_team_key,player_id,minutes,participation_status
         FROM international_appearances a JOIN international_matches b USING(match_id) WHERE madrid_date BETWEEN ? AND ?""",(scope.start,scope.end)):
         if n is None or state=="APPEARED":
@@ -70,15 +106,30 @@ def expected(db,scope):
 
 def plan_gaps(db,scope):
     expected_keys=set()
+    groups=defaultdict(dict)
+    prior=dict(db.execute("SELECT id,first_seen FROM wl_need"))
+    db.execute("DELETE FROM wl_need")
     for obj,rank,dep in expected(db,scope):
         gid=key("field",obj)
         expected_keys.add(gid)
+        domain,m,c,p,field=obj
+        subject=["service",p] if field=="management" else obj
+        groups[dump(subject)][dump(obj[:4])]=[dep,rank]
         digest=key(ENGINE,dep)
         db.execute("""INSERT INTO wl_gap VALUES(?,'field',?,?,?,?,?,'OPEN',0,?)
           ON CONFLICT(id) DO UPDATE SET state='OPEN',last_seen=excluded.last_seen,
           dependency=excluded.dependency,action=excluded.action
           WHERE wl_gap.state<>'OPEN' OR wl_gap.dependency<>excluded.dependency OR wl_gap.action<>excluded.action""",
           (gid,dump(obj),obj[-1],digest,scope.stamp,scope.stamp,str(rank)))
+    for subject,affected in groups.items():
+        uid=key(subject)
+        obj=json.loads(subject)
+        service=obj[0]=="service"
+        field="management" if service else obj[-1]
+        impact=sum(item[0][0] or 0 for item in affected.values()) if service else 0
+        dep=key(ENGINE,affected)
+        db.execute("INSERT INTO wl_need VALUES(?,?,?,?,?,?,?,?)",
+            (uid,field,subject,dep,dump(affected),impact,"awaiting_"+field,prior.get(uid,scope.stamp)))
     return expected_keys
 
 
@@ -95,6 +146,12 @@ def reconcile(db,scope,before):
             rows=db.execute("SELECT participation_status,minutes FROM international_appearances WHERE match_id=? AND player_id=?",(mid,pid)).fetchall()
         resolved=bool(rows) and (field=="sheet" or field=="role" and rows[0][0] in PLAYED-{"APPEARED"}
                        or field not in ("management","role") and proved(*rows[0]))
+        if field in ("duration_or_event_sheet","recheck_timeline","identity_review"):
+            resolved=True
+        if field=="management" and domain=="NATIONAL":
+            from .membership import classify
+            day=one(db,"SELECT madrid_date FROM international_matches WHERE match_id=?",(mid,))
+            resolved=day and classify(db,pid,day)[0] in ("outside","resolved")
         if not resolved and domain=="CLUB":
             from .scope import status_at
             from .membership import intervals
@@ -133,7 +190,30 @@ def due(db,scope):
             yield row
 
 
-def claim_due(db,scope):
+def national_routes(db):
+    """Index retained national sheets. Unidentified peers stay in raw claims.
+    Re-evaluate on every plan, so new stable links and aliases wake an old row.
+    """
+    from .resolve import Registry
+    from .sources import norm
+    registry=Registry(db,{})
+    actors=defaultdict(set)
+    for mid,body in db.execute("""SELECT DISTINCT mid,payload FROM wl_binding b JOIN wl_claim c ON c.id=b.claim
+        WHERE domain='NATIONAL' AND source='FotMob' AND json_extract(payload,'$.personal') IS NOT 1"""):
+        f=json.loads(body)
+        for side in f.get('sides',[]):
+            for row in side:
+                actors[mid,row["name"],row["shirt"]].add(str(row.get("native") or ""))
+    def relevant(sub):
+        mid,team,provider,name,shirt=sub
+        native=actors.get((mid,name,shirt),set())
+        if provider!="FotMob" or len(native)!=1 or not next(iter(native)).isdigit():
+            return True
+        return bool(registry.ids.get((provider,next(iter(native)))) or registry.names.get(norm(name)))
+    return relevant
+
+
+def claim_due(db,scope,*,index_only=False):
     by_mid=defaultdict(set)
     by_native=defaultdict(set)
     for m,url in db.execute("""SELECT b.mid,r.url FROM wl_binding b JOIN wl_claim c ON b.claim=c.id
@@ -152,7 +232,9 @@ def claim_due(db,scope):
         by_mid[m].update(by_native[src,str(native)])
     for m,url in db.execute("SELECT match_id,url FROM international_acquisition_queue WHERE match_id IS NOT NULL"):
         by_mid[m].add(url)
-    blocked={u for u,state in db.execute("SELECT url,state FROM match_retry_queue UNION SELECT url,state FROM international_acquisition_queue") if any(x in state.upper() for x in ("QUARANT","MANUAL","HUMAN","ESCALAT"))}
+    from .routing import Routes
+    routes=Routes(db)
+    blocked=routes.network
     native_ids=defaultdict(set)
     for pid,native in db.execute("SELECT player_id,provider_player_id FROM verified_identity_links WHERE provider='FotMob'"):
         native_ids[pid].add(str(native))
@@ -163,15 +245,29 @@ def claim_due(db,scope):
     if "players" in tables:
         for pid, in db.execute("SELECT player_id FROM players WHERE identity_status='SOURCE_NATIVE_ONLY'"):
             native_ids[pid].add(str(pid))
+    from .resolve import reference_ids
+    for native,pid in reference_ids(db).items():
+        native_ids[pid].add(native)
     queue={}
     mids=set()
-    for r in due(db,scope):
+    matches_candidate=None
+    tasks=db.execute("SELECT * FROM wl_gap WHERE state='OPEN' AND kind='field'").fetchall() if index_only else due(db,scope)
+    cooling={(uid,url,dep) for uid,url,dep,retry in db.execute("select * from wl_path_retry") if instant(retry)>scope.until}
+    for r in tasks:
         sub=json.loads(r["subject"])
         typ=r["kind"]
         mid=pid=None
         urls=set()
         rank=int(r["action"]) if typ=="field" else 2
-        if typ=="field":
+        if typ=="actor" and r["reason"]=="stable_id_needed" and len(sub)==5:
+            if matches_candidate is None:
+                matches_candidate=national_routes(db)
+            if not matches_candidate(sub):
+                continue
+        if typ=="identity_review":
+            mid,_,pid=sub
+            rank=0
+        elif typ=="field":
             _,mid,_,pid,field=sub
         elif typ in ("management","timeline","minutes","player","actor","revision"):
             mid=sub[0]
@@ -183,17 +279,26 @@ def claim_due(db,scope):
             urls.add(sub)
         elif typ=="profile" and str(sub).isdigit():
             urls.add("https://www.fotmob.com/players/"+str(sub))
+        if typ=="management" or typ=="field" and field=="management":
+            mid=None
         if mid is not None:
             mids.add(str(mid))
             urls.update(by_mid[mid])
-        if pid and (not urls or typ in ("management","player","minutes","timeline")
+            for u in routes.reuse(mid):
+                db.execute("INSERT OR IGNORE INTO wl_gap_source VALUES(?,?,?)",(r["id"],u,r["dependency"]))
+        if pid and (not urls-blocked or typ in ("management","player","minutes","timeline","identity_review")
                     or typ=="field" and field in ("management","participation","minutes")):
             if len(native_ids[pid])==1:
                 native=next(iter(native_ids[pid]))
                 if native.isdecimal() and int(native)>0:
-                    urls.add("https://www.fotmob.com/players/"+native)
+                    profile="https://www.fotmob.com/players/"+native
+                    if profile in routes.history and (pid,native) in routes.profiles:
+                        db.execute("INSERT OR IGNORE INTO wl_gap_source VALUES(?,?,?)",
+                            (r["id"],profile,routes.profiles[pid,native]))
+                    urls.add(profile)
         urls.update(u for u, in db.execute("SELECT url FROM wl_gap_source WHERE id=?",(r["id"],)))
         for url in sorted(urls-blocked-{None}):
+            if (r['id'],url,r['dependency']) in cooling:continue
             parsed=urlsplit(url)
             if (pid and parsed.hostname=="www.fotmob.com" and parsed.path.startswith("/players/")
                 and native_ids[pid]!={parsed.path.split("/")[2]}):
@@ -204,7 +309,14 @@ def claim_due(db,scope):
             item=queue.setdefault(url,[rank,r["first_seen"],[]])
             item[0]=min(rank,item[0])
             item[2].append((r["id"],r["dependency"],r["first_seen"]))
-    ordered=sorted(queue,key=lambda u:(queue[u][:2],u))
+    # Bind service jobs to unique raw appearances, never to one report per game.
+    weights={}
+    if "wl_need" in tables:
+        weights={json.loads(subject)[1]:n for subject,n in db.execute(
+            "SELECT subject,impact FROM wl_need WHERE field='management'")}
+    benefits={"https://www.fotmob.com/players/"+next(iter(ids)):weights[p]
+        for p,ids in native_ids.items() if p in weights and len(ids)==1}
+    ordered=sorted(queue,key=lambda u:(queue[u][0],-benefits.get(u,0),queue[u][1],u))
     age=sorted(queue,key=lambda u:(queue[u][1],u))
     sequence=[]
     for i,u in enumerate(ordered):
@@ -214,10 +326,14 @@ def claim_due(db,scope):
     return mids,{url:queue[url][2] for url in dict.fromkeys(sequence)}
 
 
-def attempted(db,scope,tasks):
+def attempted(db,scope,tasks,url=None):
     for uid,dep,first in tasks:
         age=(scope.until-instant(first)).total_seconds()/3600
         hours=168 if age>=168 else 72 if age>=72 else 24
+        if url is not None:
+            db.execute("INSERT OR REPLACE INTO wl_path_retry VALUES(?,?,?,?)",
+                (uid,url,dep,(scope.until+timedelta(hours=hours)).isoformat()))
+            continue
         db.execute("""INSERT INTO wl_retry VALUES(?,?,?,1,?) ON CONFLICT(id) DO UPDATE SET
             last_try=excluded.last_try,next_try=excluded.next_try,attempts=wl_retry.attempts+1,
             dependency=excluded.dependency WHERE wl_retry.last_try<>excluded.last_try""",

@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from ..live_parse import Tree, canon, uk_datetime, sky_competition
 from ..six_player_extract import take, text, players, clock
-from ..competition_identity import COMP
+from ..competition_identity import COMP, italian_supercup
 from ..international_discovery import payload, level
 from ..multi_source_dataset import norm
 
@@ -209,7 +209,10 @@ def fot(raw, url):
     national = [g.get(k+"TeamIsNationalTeam") for k in ("home","away")]
     return dict(provider="FotMob",native=native,ids=ids,names=[t["name"] for t in teams],
                 revision=g.get("revisionId"),replaces_revision=g.get("correctsRevisionId"),
-                comp=competition(g.get("parentLeagueId") or g.get("leagueId"),g.get("leagueName")), label=g.get("leagueName"),
+                comp=(222 if italian_supercup(g.get("leagueId"),g.get("leagueName"),country=g.get("countryCode"),
+                      parent=g.get("parentLeagueId")) and national==[False,False] else
+                      competition(g.get("parentLeagueId") or g.get("leagueId"),g.get("leagueName"))),
+                country=g.get("countryCode"),label=g.get("leagueName"),
                 score=status.get("scoreStr"),final=bool(g.get("finished") and status.get("finished")),
                 duration={"FT":90,"AET":120}.get(code),kickoff=g["matchTimeUTCDate"],
                 national=national==[True,True],sides=sides)
@@ -245,12 +248,15 @@ def personal(d, m):
     score = [m.get("homeScore"),m.get("awayScore")]
     if not all(type(s) is int and s>=0 for s in score):
         return
-    return dict(provider="FotMob",native=str(m["id"]),ids=ids,names=names,comp=competition(m["leagueId"],m.get("leagueName")),
+    return dict(provider="FotMob",native=str(m["id"]),ids=ids,names=names,comp=(
+                222 if not nt and italian_supercup(m["leagueId"],m.get("leagueName"),country=m.get("countryCode"),personal=True)
+                else competition(m["leagueId"],m.get("leagueName"))),country=m.get("countryCode"),
                 label=m["leagueName"],score="-".join(map(str,score)),final=True,duration=None,
                 kickoff=m["matchDate"]["utcTime"],national=nt,sides=sides,personal=True)
 
 
 def competition(native,label):
+    if str(native)=="222":return None
     # Native keys are provider-scoped. Italian and French cup keys overlap.
     verified = {("141","Coppa Italia"):COMP["Coppa Italia"],
                 ("134","Coupe de France"):COMP["Coupe de France"],
@@ -340,3 +346,61 @@ def dated_events(profile, observed):
             continue
         if when<=observed:
             yield row.get("registrationId"),team,when,"FIRST_TEAM","EXPLICIT_SIGNING_DAY",row
+
+
+def article(raw):
+    return re.sub(r'\s+',' ',html.unescape(re.sub('<[^<>]+>',' ',
+        re.sub(r'(?is)<(script|style).*?</\1>',' ',raw)))).strip()
+
+
+def ticker(raw,url):
+    """Use the document's canonical event, not the requested URL as identity."""
+    from . import instant
+    if not re.fullmatch(r'https://www\.bundesliga\.com/en/bundesliga/matchday/\d{4}-\d{4}/\d+/[^/]+/liveticker',url):
+        raise ValueError('event_url')
+    if set(re.findall(r'<link rel="canonical" href="([^"]+)"',raw))!={url}:
+        raise ValueError('wrong_target')
+    def unique(expr):
+        values=set(re.findall(expr,raw))
+        if len(values)!=1:raise ValueError('event_metadata')
+        return values.pop()
+    at=instant(unique(r'"startDate":"([^"]+)"'))
+    teams=[unique('"'+side+r'Team":\{"@type":"SportsTeam","name":"([^"]+)"') for side in ('home','away')]
+    heading=article(raw).split(' | ')[:3]
+    if heading!=[' - '.join(teams),'Matchday '+url.split('/')[-3],'Bundesliga']:
+        raise ValueError('event_title')
+    return at,teams
+
+
+def explicit_absence(text,name,unique_surname):
+    """Return a positive statement offset. A missing row is never evidence."""
+    import unicodedata
+    def fold(s):
+        return ''.join(c for c in unicodedata.normalize('NFD',s) if not unicodedata.combining(c)).lower()
+    words=fold(name).split()
+    if not words:return
+    subject=re.escape(' '.join(words))
+    if unique_surname:subject='(?:'+subject+'|'+re.escape(words[-1])+')'
+    clause=(r"(?:is |was |remains |will be )?(?:sidelined|suspended|out for (?:the |today)|"
+            r"not fit enough to (?:play|feature)|misses out today due to|unavailable for (?:this|the|today)|"
+            r"ruled out of (?:today|this|the match)|will be out until further notice)")
+    for sentence in re.finditer(r'[^.!?©]+',text):
+        s=fold(sentence[0])
+        for m in re.finditer(r'\b'+subject+r'\b(?: \(pictured\))? (?:'+clause+r"|who [^.!?]{1,115}will be unable to feature versus)\b",s.replace(', who ',' who ')):
+            if not re.search(r'\b(if|could|may|potentially|possibly|whether|not|might|previously|last week)\b',s[max(0,m.start()-32):m.start()]):
+                return [sentence.start()+m.start(),sentence.start()+m.end()]
+
+
+def series(text,name,raw):
+    from datetime import datetime
+    dates=set(re.findall(r'"datePublished":"(\d{4}-\d\d-\d\d)',raw))
+    if len(dates)!=1:return
+    end=dates.pop()
+    if norm(name) not in norm(text[:1050]):return
+    words='one two three four five six seven eight nine ten'.split()
+    for m in re.finditer(r"\bon (\d{1,2} [A-Za-z]+),? and has missed (?:the team.s |his side.s )?subsequent (\w+) (?:games|matches) in all competitions",text,re.I):
+        if norm(name.split()[-1]) not in norm(text[max(0,m.start()-175):m.start()]):continue
+        count=words.index(m[2])+1 if m[2] in words else int(m[2]) if m[2].isdigit() else 0
+        if not count:continue
+        start=datetime.strptime(m[1]+' '+end[:4],'%d %B %Y').date().isoformat()
+        if start<end:return start,end,count,m.span()

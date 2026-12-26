@@ -7,6 +7,7 @@ from . import dump, key, one, ENGINE
 from .sources import START, SUB, UNUSED
 
 DDL = """
+CREATE TABLE IF NOT EXISTS wl_external_service(pid INTEGER,team INTEGER,start TEXT,stop TEXT,proof TEXT,PRIMARY KEY(pid,team,start,stop));
 CREATE TABLE IF NOT EXISTS wl_response(
  id TEXT PRIMARY KEY, url TEXT, digest TEXT, acquired TEXT, asset TEXT, parser TEXT);
 CREATE INDEX IF NOT EXISTS wl_url ON wl_response(url, acquired);

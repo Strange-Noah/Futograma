@@ -230,3 +230,15 @@ class CheckpointTest(unittest.TestCase):
         errors=Counter()
         self.assertEqual(list(directories(raw,"FotMob",1,"2026-10-15",errors))[0]["native"],"10")
         self.assertEqual(errors["team_directory_row"],1)
+
+class CupIdentity(unittest.TestCase):
+    def test_context_required(self):
+        from squad_pipeline.competition_identity import italian_supercup
+        self.assertIsNone(s.competition(222,"Super Cup"))
+        for country in (None,"ESP","FRA"):
+            self.assertFalse(italian_supercup(222,"Super Cup",country=country))
+        self.assertFalse(italian_supercup(222,"Super Cup",country="ITA",parent=999))
+        for label in ("Super Cup","Supercoppa","Supercoppa Italiana"):
+            self.assertTrue(italian_supercup(222,label,country="ITA",parent=222))
+        self.assertEqual(s.COMP[s.sky_competition("Home vs Away. Italian Super Cup.")],222)
+        self.assertNotEqual(s.COMP.get(s.sky_competition("Home vs Away. Super Cup.")),222)
