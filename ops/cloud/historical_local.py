@@ -413,6 +413,7 @@ def parser():
     ap.add_argument('--batch')
     ap.add_argument('--count',type=int,default=1)
     ap.add_argument('--archive')
+    ap.add_argument('--acquire',type=int,default=0)
     ap.add_argument('--worker-fd',type=int,help=argparse.SUPPRESS)
     return ap
 
@@ -598,8 +599,13 @@ def offline_worker(args,root,binding):
         if any(x['id']==args.batch for x in state['batches']):
             print('COMMITTED',args.batch)
             return
+        if args.acquire:
+            from .historical_feed import Feed
+            require(args.batch.startswith(binding['task']+'-') and state['batches'],'COMMITTED_BASE_REQUIRED')
+            pipe=Feed(folder,session,args.batch,args.acquire)
+        else:
+            pipe=Channel(cap,folder)
         dep.restricted(folder)
-        pipe=Channel(cap,folder)
         try:
             state=run_batch(journal,folder,inp,args.batch,pipe,delivery=True)
         finally:pipe.close()
@@ -607,6 +613,10 @@ def offline_worker(args,root,binding):
 
 
 def authorize(args):
+    from .historical_gateway import LIMITS
+    if getattr(args,'acquire',0):
+        require(not args.validation_only and args.action=='batch' and
+                0<args.acquire<=LIMITS['details'],'ACQUISITION_SCOPE')
     require(args.repository==DATA and args.branch==BRANCH and args.count==1 and
             bool(args.batch)==(args.action=='batch'),'INVALID_ACTION')
     if args.validation_only:

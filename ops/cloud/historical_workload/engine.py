@@ -418,7 +418,7 @@ def begin_batch(db,frozen,careers,management,links):
 
 def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
     """Single historical workload transaction, including final views and restart check."""
-    from . import cycle,routes,demand
+    from . import cycle,routes,demand,online
     from .view import rolling
     from ..historical_local_state import save
     from squad_pipeline.international_store import migrate
@@ -437,6 +437,13 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         before=formal(db)
         clubs=club_formal(db)
         previous_views=resume(db,'views')
+        ledger=resume(db,'online')
+        receipt=None
+        if delivery_run and callable(getattr(fetch,'acquire',None)):
+            require(inputs.get('offline') and previous_views and 'inventory' in inputs,'BOUND_STOCK_REQUIRED')
+            receipt=fetch.acquire(initial)
+            online.receive(folder,ledger,receipt)
+        if ledger:inputs=online.overlay(folder,inputs,ledger)
         inputs=cycle.prepare(db,folder,inputs)
         careers=inputs['careers']
         dated.update(careers=careers,covered={p for p,x in careers.items() if x},spells=inputs.get('spells',[]),external=inputs.get('external',{}))
@@ -465,6 +472,9 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         tracked=followups(retained,diff)
         outstanding=destinations(db,view,tracked,current,dated=dated)['records']
         persist(db,'assignment-facts',tracked)
+        if receipt:
+            gain=online.account(ledger,online.union(db,inputs,origin),online.union(db,inputs,view),receipt)
+            persist(db,'online',ledger)
         low=[]
         scope={}
         after,_=plan.batch_plan(db,matrix,view,careers,outstanding,reviews=low,inputs=inputs,scope=scope)
@@ -535,6 +545,9 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
                changes=delta_rows,stock=dict(windows=inputs['windows'],bodies=inputs['bodies'],
                    captures=inputs['captures'],missing=inputs['missing_material']))
     files.update({u.replace(':','-').replace('/','_'):g for u,g in view.items()})
+    if receipt:
+        files['transport']=receipt
+        report['gain']=gain
     files.update(packages(output['observations']))
     current_files={k:digest(z) for k,z in files.items()}
     report.update(production=True,pipeline='historical_workload',mode='OFFLINE',
@@ -544,5 +557,8 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         archive_path=inputs['archive_path'],folder='historical-workload-',files={'spells':delivery['files']['spells'],**current_files},
         changed_files=sorted(current_files),local_delta=dict(business=business,membership=len(delta_rows['membership']),added=len(new_rows-prior_rows),
           removed=len(prior_rows-new_rows),minutes=sum(r[5] or 0 for r in new)-sum(r[5] or 0 for r in old)))
+    if receipt:
+        require(gain['net']==report['net'],'GAIN_DRIFT')
+        report.update(mode='STOCK_WITH_GET',source_requests=len(receipt['wire']),acquired=len(receipt['wire']))
     require(report['net']==report['local_delta']['minutes'],'WORKLOAD_DELTA_DRIFT')
     return report,{'historical-workload-'+k+'.json':z for k,z in files.items()}

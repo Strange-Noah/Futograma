@@ -64,9 +64,12 @@ class Budget:
         require(self.state['binding']==digest(cap) and not self.state.get('pending'),'UNSETTLED')
         self.last=0
 
+    def permitted(self,url):
+        return allowed(url,self.cap['windows'])
+
     def debit(self,url):
         s=self.state
-        require(self.cap['mode']=='GET' and allowed(url,self.cap['windows']),'REQUEST_SCOPE')
+        require(self.cap['mode']=='GET' and self.permitted(url),'REQUEST_SCOPE')
         number=url.rstrip('/').split('-')[-1] if '/matches/' in url and '/teams/' not in url else None
         if (len(s['log'])>=LIMITS['requests'] or s['spent']>=LIMITS['bytes'] or
             len(s['details'])>=LIMITS['details'] and number not in s['details']):
@@ -106,7 +109,7 @@ class Budget:
                     len(body)==int(resp.headers['Content-Length'])),'INCOMPLETE')
                 # The client treats 3xx as review-only. No implicit redirects.
                 return dict(code=resp.code,headers={k:v for k,v in resp.headers.items()
-                            if k.lower() in ('content-type','last-modified','etag','retry-after')},
+                            if k.lower() in ('content-type','last-modified','etag','retry-after','location')},
                             body=base64.b64encode(body).decode())
         except Exception as ex:
             row['error']=type(ex).__name__
