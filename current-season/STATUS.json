@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-27T01:24:31+08:00",
+  "updated_at": "2026-12-27T01:50:26+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -312,7 +312,7 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "保留 tasks.CUR-20261226-006 的独立接续入口，按该任务状态和精确批准处理。004 未完事项已并入 006，003 仅续验自然公网。保留本任务调度绑定，未经合规切换不得改在用作业。12 月 27 日 08:17 后核验真实首窗采集、结算、回执、站点传输及独立公网，12 月 30 日零点后核销退出。"
+      "next_action": "原生产工程 Agent 立即接续 tasks.CUR-20261227-001，先修复跨窗接续并通过反例，再完成候选补缺与验算，力争北京时间 12 月 27 日 08:17 前交付。仅隔离开发，006 已被替代，禁止更新或切换。003 仅续验既有公网。保留本任务原安装、调度绑定与期限。12 月 27 日 08:17 后核验真实首窗采集、结算、回执、站点传输及独立公网，12 月 30 日零点后核销退出。"
     },
     "CUR-20261226-003": {
       "version": 1,
@@ -361,7 +361,7 @@
       "version": 1,
       "instruction": "instructions/CUR-20261226-006.md",
       "instruction_commit": "60960c4d46b97e9e07fb68e6a871e540af11a708",
-      "status": "WAITING_DECISION",
+      "status": "SUPERSEDED",
       "supersedes": "CUR-20261226-004",
       "latest_receipt": "receipts/CUR-20261226-006-v1-004.md",
       "decision": "decisions/20261226-six-club-completion.md",
@@ -369,7 +369,22 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "待所有者精确批准上述两版。经 002 入口复核 006、授权及最新父版，若仍匹配，按规程快进并核实同版主线 CI，再双固定、独立补录、正式恢复核验、晋升、site 与自然公网验收。若父版推进，先重算并核继承，不复用旧专项写锁。保留 002 和 003。"
+      "next_action": "保留已验成果与证据。由 CUR-20261227-001 接续隔离工作。原条件生产授权已停止，不得重开、安装、晋升或发布。",
+      "superseded_by": "CUR-20261227-001"
+    },
+    "CUR-20261227-001": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261227-001.md",
+      "instruction_commit": "635541e288e6bcf83c74bb6caea9a34ebedda02e",
+      "status": "READY",
+      "supersedes": "CUR-20261226-006",
+      "latest_receipt": null,
+      "decision": "decisions/20261227-prewindow-candidate.md",
+      "authority": [
+        "CURRENT",
+        "INSTALL-2"
+      ],
+      "next_action": "先复现并修复跨窗接续故障，通过两种顺序和锁前失败测试后，继续查证国家队 10 项 267 分钟和阿森纳三项身份隔离。首窗前交候选或准确检查点。禁止更新，保留原日更。"
     }
   },
   "latest_receipt": "receipts/CUR-20261226-006-v1-004.md",
