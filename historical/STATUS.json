@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T04:28:03+08:00",
+  "updated_at": "2026-12-27T04:31:12+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261227-003",
   "next_task": "HIST-20261227-003",
@@ -335,15 +335,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261227-003.md",
       "instruction_commit": "d7ca9817fa6e3eee9e6ad6300a875cd35e6070b8",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "HIST-20261227-002",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/HIST-20261227-003-v1-001.md",
       "decision": "decisions/20261227-discovery-pilot.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "核验登记指定修复版，从已验第 27 步重建计划，按普通入口最多两批小批实采，核验增量后停下待验。"
+      "next_action": "完成同版测试和隔离恢复，只有通过完整父链及离线重建核验后才执行联网验证。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261227-002-v1-003.md"
+  "latest_receipt": "receipts/HIST-20261227-003-v1-001.md"
 }
