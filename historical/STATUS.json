@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T03:23:56+08:00",
+  "updated_at": "2026-12-27T03:33:55+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261227-002",
   "next_task": null,
@@ -322,14 +322,14 @@
       "version": 1,
       "instruction": "instructions/HIST-20261227-002.md",
       "instruction_commit": "a2c5d95f59fabdadaabc5be151a8e7871bdc2eda",
-      "status": "COMPLETED",
+      "status": "ACCEPTED",
       "supersedes": "HIST-20261227-001",
       "latest_receipt": "receipts/HIST-20261227-002-v1-003.md",
       "decision": "decisions/20261227-physical-match.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "暂停，等待历史建设决策 Chat 独立验收。未经另行批准不得晋升。"
+      "next_action": "本轮隔离修复、收益重述与续采已验收，见 decisions/20261227-physical-match-review.md。保留第 143 代，无晋升或新一轮执行授权。"
     }
   },
   "latest_receipt": "receipts/HIST-20261227-002-v1-003.md"
