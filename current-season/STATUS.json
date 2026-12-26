@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-26T12:13:28+08:00",
+  "updated_at": "2026-12-26T12:23:11+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-001",
   "next_task": "CUR-20261226-001",
@@ -297,7 +297,7 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "仅待自然 Pages 后按实际版本链核验五文件及 target，12 月 27 日零点后核实两个作业卸载状态。不得重领、重发或延长原自动期限。"
+      "next_action": "见 decisions/20261226-replay-checkpoint-review.md。三日回执、两日重放、26 日 site 已核。待自然 Pages、到期退出与清理验收。普通日更路径尚未接通，未批准新增自动窗口，不重领已结算窗口。"
     }
   },
   "latest_receipt": "receipts/CUR-20261226-001-v1-002.md",
