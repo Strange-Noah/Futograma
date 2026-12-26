@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-26T20:05:05+08:00",
+  "updated_at": "2026-12-26T20:25:07+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -332,18 +332,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261226-004.md",
       "instruction_commit": "f394f303b2898eca86c641b20e4722e6e8f50be3",
-      "status": "RUNNING",
+      "status": "WAITING_DECISION",
       "supersedes": null,
-      "latest_receipt": "receipts/CUR-20261226-004-v1-002.md",
+      "latest_receipt": "receipts/CUR-20261226-004-v1-003.md",
       "decision": "decisions/20261226-workload-priorities.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "原执行者继续本次单写结算和交付，复查普通入口分项数据与来源覆盖，按 CURRENT 和原结算键恢复，禁止重复领取。002、003 分工不变。"
+      "next_action": "待私仓 Release 明确授权及普通候选独立审批。先核父版、结算键、site 与写锁，已办不重跑；有前移先重算。保留 002 计划与 003 独立公网续验。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261226-004-v1-002.md",
+  "latest_receipt": "receipts/CUR-20261226-004-v1-003.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
