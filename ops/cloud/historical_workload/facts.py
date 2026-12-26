@@ -369,12 +369,23 @@ def match_evidence(db,row,proof):
             and stamp==cf.instant(header['status']['utcTime']), 'RESULT_REVIEW')
     require(row['day']==g['matchTimeUTCDate'][:10] and not g.get('homeTeamIsNationalTeam')
             and not g.get('awayTeamIsNationalTeam'),'EDITION_REVIEW')
-    teams = []
+    teams=[]
     for i,side in enumerate(('homeTeam','awayTeam')):
-        t = g[side]
-        name,tid = t['name'],int(t['id'])
-        detail = header['teams'][i]
-        require(str(detail['id'])==str(tid) and type(detail.get('score')) is int,'TEAM_OR_SCORE')
+        t=g[side]
+        detail=header['teams'][i]
+        require(str(detail['id'])==str(t['id']) and type(detail.get('score')) is int,'TEAM_OR_SCORE')
+        teams.append((int(t['id']),t['name'],detail['score']))
+    return finished_fixture(db,row,proof,teams,g['matchTimeUTCDate'],
+                            str(g.get('parentLeagueId') or g['leagueId']),'FotMob.general+header')
+
+
+def finished_fixture(db,row,proof,observed,kickoff,comp,location):
+    from squad_pipeline import canonical_fixture as cf
+    from squad_pipeline.quality_pipeline import process_fixture
+    from ops.cloud.coldstart_acceptance import persist_fixture_row
+    from squad_pipeline.six_club_validation import CLUBS
+    teams=[]
+    for tid,name,score in observed:
         key = cf.resolve_entity(db,'TEAM','FotMob',provider_id=tid)
         if not key:
             if tid in CLUBS:
@@ -383,7 +394,7 @@ def match_evidence(db,row,proof):
                 key = 'fotmob-club:'+str(tid)
                 cf.entity(db,'TEAM',key,name)
             cf.assert_alias(db,'TEAM','FotMob',name,key,proof,provider_id=tid)
-        teams.append(dict(id=key,name=name,native=tid,score=detail['score']))
+        teams.append(dict(id=key,name=name,native=tid,score=score))
     home,away = teams
     units = [u for u in row['units'] if int(u.split(':')[0]) in {t['native'] for t in teams}]
     require(units and home['id']!=away['id'],'TRACKED_CLUB')
@@ -391,7 +402,6 @@ def match_evidence(db,row,proof):
     y = int(season[:4])
     lo,hi = (f'{y}-07-01',f'{y+1}-01-01') if half=='H1' else (f'{y+1}-01-01',f'{y+1}-07-01')
     require(lo<=row['day']<hi,'UNIT_DATE')
-    comp = str(g.get('parentLeagueId') or g['leagueId'])
     require(comp==row['expected_competition'],'EDITION_COMPETITION')
     cid = cf.resolve_entity(db,'COMPETITION','FotMob',provider_id=comp) or comp
     entity = db.execute("SELECT name FROM canonical_entities WHERE kind='COMPETITION' AND entity_id=?",(cid,)).fetchone()
@@ -399,11 +409,11 @@ def match_evidence(db,row,proof):
     description = entity[0]
     f = dict(match_id='club_fotmob_'+row['native'],provider='FotMob',provider_match_id=row['native'],
              actual_provider_match_id=row['native'],competition_key=cid,competition_label=description,
-             season=season,kickoff_utc=g['matchTimeUTCDate'],home=dict(id=home['id'],name=home['name']),
+             season=season,kickoff_utc=kickoff,home=dict(id=home['id'],name=home['name']),
              away=dict(id=away['id'],name=away['name']),status='FINISHED',
              home_score=home['score'],away_score=away['score'])
     fields = {k:dict(value=v,sha256=proof['sha256'],url=proof['url'],state='VERIFIED',
-                    source_path='FotMob.general+header',directories=row['directories']) for k,v in f.items()}
+                    source_path=location,directories=row['directories']) for k,v in f.items()}
     output = process_fixture(db,f,dict(field_evidence=fields),row['day'],mode='BACKFILL')
     require(output['decision']=='ACCEPT','FIXTURE_CONFLICT')
     mid = output['match_id']
@@ -415,6 +425,33 @@ def match_evidence(db,row,proof):
                      tournament=dict(name=description))
     persist_fixture_row(db,dict(fixture=f,source=proof,discovery_row=discovery),mid)
     return mid
+
+
+def calendar_facts(db,index):
+    """A final competition listing proves a fixture, never a lineup."""
+    results={}
+    for url,items in index['leads'].items():
+        item=items[0];f=item['fixture'];day=nt.madrid(f['kickoff'])
+        units=sorted({x['unit']for x in items})
+        ids=[int(f[k]['id']) for k in ('home','away')]
+        if any(db.execute('SELECT 1 FROM matches WHERE local_date=? AND ? IN (home_id,away_id)',
+                          (day,int(u.split(':')[0]))).fetchone()for u in units):continue
+        native=str(f['provider_match_id'])
+        try:
+            require(len({digest(x['fixture'])for x in items})==1 and day==f['kickoff'][:10],'EDITION_CONFLICT')
+            require(url=='https://www.fotmob.com/match/'+native and native.isdigit() and ids[0]!=ids[1],'MATCH_ID')
+            score=re.fullmatch(r'([0-9]+)\s*-\s*([0-9]+)',f.get('score') or '')
+            require(score is not None,'FINAL_SCORE_REQUIRED')
+            obs=[(ids[j],f[k]['name'],int(score[j+1])) for j,k in enumerate(('home','away'))]
+            row=dict(native=native,units=units,day=day,expected_competition=f['competition_key'],
+                     directories=sorted({r['source']['sha256'] for r in items}))
+            proof=dict(item['source'],provider='FotMob',provider_match_id=native,
+                       location='fixtures.allMatches/'+native)
+            mid=atomic(db,lambda:finished_fixture(db,row,proof,obs,f['kickoff'],f['competition_key'],proof['location']))
+            results[url]=dict(status='VERIFIED',match=mid,units=units,proof=proof)
+        except (ValueError,KeyError,TypeError,sqlite3.IntegrityError) as exc:
+            results[url]=dict(status='PENDING',reason=str(exc)[:100],units=units)
+    return results
 
 
 def promote_club(db,row,path):

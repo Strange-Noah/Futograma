@@ -445,7 +445,7 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         fixed=resume(db,'fixed-priority') or {k:sorted(g,key=lambda p:(-g[p]['priority'],p))[:11] for k,g in current.items()}
         baseline=current
         cycle.reuse_index(db,inputs)
-        if inputs['_typed'] or inputs['_partial']:
+        if inputs['_typed'] or inputs['_partial'] or inputs['_calendar_facts']:
             current,_,_=views(db,matrix,inputs.get('spells',[]),current,frozen,careers,retained_management=management)
         retained=resume(db,'assignment-facts')
         outstanding=destinations(db,current,retained,current,dated=dated)['records'] if retained else []

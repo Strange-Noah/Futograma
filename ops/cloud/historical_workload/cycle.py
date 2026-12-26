@@ -86,6 +86,7 @@ def reuse_index(db,inp):
     links=profile_links(inp,inp['_fields'].paths,inp['_fields'])
     registry,_=identity.build(db,inp['snapshots'],careers,inp['management'],links)
     aliases=physical_keys(occurrence_context(db,inp['snapshots'])[0])
+    inp['_calendar_facts']=facts.calendar_facts(db,inp['calendar_index'])
     old=resume(db,'typed-bindings')
     # Older versions kept a positively identified starter as PARTIAL
     # whenever no clock was reported. Re-evaluate that assertion directly.
@@ -247,6 +248,7 @@ def run(db,folder,inputs,current,queue,previous,careers,fetch,catalogue):
         games.update(verified_games(db,live,augmented,registry,aliases,permit,removed))
     history['typed_players']=inputs['_typed_players']
     history['prior_assertions']=inputs['_partial']
+    history['calendar_facts']=inputs['_calendar_facts']
     for key,row in games.items():
         profiles[digest(key)]=row
     for row in games.values():

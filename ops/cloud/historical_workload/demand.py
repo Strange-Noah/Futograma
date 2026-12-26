@@ -164,7 +164,9 @@ def calendars(db,inputs,fields,removed):
     for stamp,item in inputs.get('inventory',{}).get('catalogues',{}).items():
         req=item['request'];token=item['content_sha256']
         key=(str(req['expected_ids']['competition']),req['context']['season'])
-        units=jobs.get(key)
+        # Provider editions can straddle two seasons. Use the edition
+        # only to authorize decoding. Join the resulting event by date.
+        units=sorted({u for group in jobs.values() for u in group}) if key in jobs else []
         if not units:continue
         evidence=dict(competition=key[0],season=key[1],units=units,url=req['url'],sha256=token)
         decisions[stamp]=evidence
@@ -186,7 +188,7 @@ def calendars(db,inputs,fields,removed):
                 if c not in (str(f['home']['id']),str(f['away']['id'])):continue
                 w=unit_window(dict(club_id=int(c),unit=period))
                 if w['start']<=day<w['end_exclusive']:
-                    leads[f['url']].append(dict(unit=unit,fixture=f,source=dict(url=req['url'],sha256=token)))
+                    leads[f['url']].append(dict(unit=unit,fixture=f,source=dict(url=req['url'],sha256=token,edition=key[1])))
     return dict(leads=dict(leads),decisions=decisions,missing=[list(k) for k in jobs if not any(
         (d['competition'],d['season'])==k for d in decisions.values())])
 
@@ -197,6 +199,7 @@ def club_routes(db,inputs,active):
     data=inputs.get('calendar_index',{})
     leads=data.get('leads',{});routes={};review={}
     known=defaultdict(set)
+    empty={m for m, in db.execute('SELECT match_id FROM matches EXCEPT SELECT match_id FROM player_match_minutes')}
     for mid,a,b,k,s,d in db.execute('SELECT match_id,home_id,away_id,kickoff,scheduled_kickoff,local_date FROM matches'):
         for cid in (a,b):
             if cid:
@@ -208,10 +211,10 @@ def club_routes(db,inputs,active):
         native=str(f['provider_match_id'])
         if url!='https://www.fotmob.com/match/'+native or not native.isdigit():continue
         review[url]=dict(matches=sorted(m),units=sorted({x['unit'] for x in rows}),fixture=f)
-        if m and not m.intersection(active):continue
+        if m and not m.intersection(active|empty):continue
         if len(m)>1:continue
         context=dict(domain='CLUB',home_id=str(f['home']['id']),away_id=str(f['away']['id']),
                      competition_id=str(f['competition_key']),kickoff=f['kickoff'])
         req=SourceRequest('FotMob','match',url,'Club calendar gap',expected_ids={'match':native},context=context,policy='LIVE_ALLOWED')
-        routes[url]=(req,rows,next(iter(m),'catalogue:'+native))
+        routes[url]=(req,rows,next(iter(m)) if m and not m.intersection(empty) else 'catalogue:'+native)
     return routes,{},review
