@@ -205,6 +205,11 @@ def internal_spell(row,other,cid):
         any('loan' in str(x.get('transferType','')).lower() for x in (row,other))):return False
     if str(other['teamId'])==str(cid):
         return row==other or bool(row.get('teamName') and row.get('teamName')==other.get('teamName'))
+    return reserve_name(row,other,cid)
+
+
+def reserve_name(row,other,cid):
+    """Exact name of an internal squad. This alone does not prove tenure."""
     from squad_pipeline.six_club_validation import CLUBS
     def norm(value):
         import unicodedata
@@ -213,11 +218,12 @@ def internal_spell(row,other,cid):
     main=norm(CLUBS[cid][0])
     labels={main}
     if main=='barcelona':labels.add('barca')
+    if main=='inter milan':labels.add('inter')
     name=norm(row.get('teamName') or row.get('name') or '')
     if name and name not in labels:return False
     squad=norm(other.get('teamName') or other.get('name') or '')
     return any(squad==label+' '+suffix for label in labels
-               for suffix in ('b','ii','u19','u21','u23','reserves','athletic','atletic'))
+               for suffix in ('b','ii','u17','u18','u19','u20','u21','u23','reserves','athletic','atletic'))
 
 
 def club_anchors(db,pid,cid,day):

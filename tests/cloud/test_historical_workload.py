@@ -408,6 +408,8 @@ class Workload(unittest.TestCase):
         panel = dict(general=g,header={'status':status,'teams':[{'id':1,'score':2},{'id':2,'score':0}]},native='9')
         claim = dict(teams=['Alpha','Beta'],ids=['1','2'],competition='8',kickoff=status['utcTime'],native='9')
         self.assertEqual(match_context(panel,[claim])['duration'],90)
+        parent=dict(panel,general=dict(g,parentLeagueId=7))
+        self.assertEqual(match_context(parent,[],bound=True)['competitions'],['7','8'])
         status['halfs'] = {}
         self.assertIsNone(match_context(panel,[claim])['duration'])
         for bad in (dict(ids=['2','1']),dict(kickoff='2024-09-02T19:00:00Z'),dict(competition='7')):

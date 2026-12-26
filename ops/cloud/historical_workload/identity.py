@@ -28,6 +28,15 @@ def team(s):
     return min(labels(s))
 
 
+def national_label(value,tier):
+    """Use a separate verified level column when a display label omits the age."""
+    from squad_pipeline.international_discovery import level
+    stated=level(value)
+    if stated not in ('SENIOR',tier):return None
+    base=re.sub(r'\b(?:U|Under)[ -]?\d{2}\b','',value,flags=re.I)
+    return tier,team('Republic of Ireland' if key(base)=='ireland' else base)
+
+
 def exact(s):
     """Token boundaries matter within a sheet even when search keys collide."""
     return tuple(key(w) for w in re.findall(r'[^\W_]+',unicodedata.normalize('NFC',s),re.UNICODE))

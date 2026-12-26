@@ -494,18 +494,26 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
             tokens={r['sha256'] for r in ledger['attempts'].values()
                     if r['status']=='CAPTURED' and r['run'].startswith(ledger['task']+'-')}
             proofs={}
+            before=online.union(db,inputs,origin)
+            after=online.union(db,inputs,view)
+            held={(p,t,m,n) for group in origin.values() for p,x in group.items()
+                  for day,t,m,n,role in x['unattributed'] if n}
+            sources=defaultdict(set)
             for row in output['observations']+output['clubs']:
-                if row.get('match') and row.get('sha256') in tokens:
-                    proofs.setdefault(row['match'],set()).add(row['sha256'])
+                if not row.get('match') or row.get('sha256') not in tokens:continue
+                for player in row.get('players',[row]):
+                    if player.get('player') and player.get('minutes'):
+                        sources[str(player['player']),row['match']].add(row['sha256'])
+            spans=defaultdict(list)
             for spell,_ in history.get('refreshed_spells',[]):
                 c,p,a,b,t,*_=spell
-                if t not in tokens:continue
-                for u,g in view.items():
-                    if u.split(':')[0]==str(c) and str(p) in g:
-                        for day,_,mid,*_ in g[str(p)]['included']:
-                            if a<=day<b:proofs.setdefault(mid,set()).add(t)
-            gain=online.account(ledger,online.union(db,inputs,origin),online.union(db,inputs,view),
-                                dict(envelope,matches=sorted(proofs),proofs={k:sorted(v) for k,v in proofs.items()}),view)
+                if t in tokens:spans[str(c),str(p)].append((a,b,t))
+            for k,(u,p,day,domain,m,n,role) in after.items():
+                if not n or k in before and before[k][5] is not None:continue
+                evidence={t for a,b,t in spans[u.split(':')[0],p] if a<=day<b}
+                if (p,domain,m,n) not in held:evidence.update(sources[p,m])
+                if evidence:proofs[k]=sorted(evidence)
+            gain=online.account(ledger,before,after,dict(envelope,proofs=proofs),view)
             gain['receipt']=digest(envelope)
             persist(db,'online',ledger)
         low=[]

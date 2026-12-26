@@ -135,14 +135,14 @@ class MaterialTests(unittest.TestCase):
         from ops.cloud.historical_workload.demand import directories,club_routes
         db=sqlite3.connect(':memory:')
         self.addCleanup(db.close)
-        db.executescript("""CREATE TABLE matches(competition_id,home_id,away_id,local_date,match_id,kickoff,scheduled_kickoff);
+        db.executescript("""CREATE TABLE matches(competition_id,home_id,away_id,local_date,match_id,kickoff,scheduled_kickoff,result);
         CREATE TABLE squad_observations(match_id,club_id,player_id,role);
         CREATE TABLE player_match_minutes(match_id,club_id,player_id,participation_status,minutes);""")
         u='9847:2024/25-H1'
         inp=dict(matrix=dict(units=[dict(club_id=9847,unit=u.split(':')[1],data_accepted=False)]))
         self.assertIn(online.FM+'teams/9847/fixtures',[x[1]for x in directories(db,inp)])
         self.assertEqual(online.key(online.FM+'teams/9847/fixtures'),'team:9847')
-        db.executescript("""INSERT INTO matches VALUES(1,9847,2,'2024-09-01','m','2024-09-01T10:00:00Z',NULL);
+        db.executescript("""INSERT INTO matches VALUES(1,9847,2,'2024-09-01','m','2024-09-01T10:00:00Z',NULL,'1 - 0');
         INSERT INTO squad_observations VALUES('m',9847,7,'starters'),('m',9847,8,'bench');
         INSERT INTO player_match_minutes VALUES('m',9847,7,'STARTER',NULL),('m',2,5,'STARTER',90);""")
         inp['calendar_index']=dict(leads={online.FM+'match/'+n:[dict(unit=u,fixture=dict(home={'id':9847},
@@ -152,6 +152,9 @@ class MaterialTests(unittest.TestCase):
         self.assertEqual((one[2],two[2]),('m','catalogue:2'))
         self.assertEqual(one[1][0]['gaps'],[['minutes',7],['use',8]])
         self.assertEqual(two[1][0]['gaps'],[['sheet',None]])
+        inp['calendar_index']['leads'][online.FM+'match/1'][0]['fixture'].update(
+            kickoff='2024-09-01T10:00:01Z',score='1-0')
+        self.assertEqual(club_routes(db,inp,{u})[0][online.FM+'match/1'][2],'m')
 
     def test_span_partition_and_credit(self):
         from ops.cloud.historical_workload.demand import management_targets
@@ -162,3 +165,30 @@ class MaterialTests(unittest.TestCase):
         spans,low=management_targets(views,outside,[],{'19'},{('p','N',x[2]):x[2] for x in rows})
         self.assertEqual([[r['key']for r in s] for s in spans],[['10'],['11'],['18'],['20','21']])
         self.assertEqual([r['key']for r in low],['12'])
+
+    def test_date_specific_not_current_club(self):
+        from ops.cloud.historical_workload.collect import senior_days,periods
+        main=dict(teamId=9825,participantId=9,teamGender='male',team='Arsenal',hasUncertainData=False,
+                  startDate='2024-01-01',endDate='2024-12-31',active=False)
+        internal=dict(main,teamId=20,team='Arsenal U18')
+        future=dict(main,teamId=30,team='Other',startDate='2026-07-01',endDate=None)
+        anchor=[('2024-04-02',9825,'a')]
+        def check(rows,primary):
+            return senior_days(rows,'9','2025-04-01',anchor,{'2024-04-01'},primary)
+        self.assertEqual(check([main,internal,future],dict(teamId=30)),[[9825,'2024-04-02','2024-04-03',['a']]])
+        self.assertFalse(check([main,dict(internal,team='Other U18')],dict(teamId=30)))
+        open_entry=dict(main,active=True,endDate=None)
+        self.assertEqual(len(check([open_entry],dict(teamId=20,teamName='Arsenal U18'))),1)
+        self.assertFalse(check([open_entry],dict(teamId=20,teamName='Other U18')))
+        data=dict(id=9,gender='male',careerHistory={'careerItems':{'senior':{'teamEntries':[
+            dict(main,transferType={'text':'back from loan'})]}}})
+        self.assertEqual(periods(data,'9','2026-01-01',{9825})[0][-1],'FIRST_TEAM')
+
+    def test_team_scope_and_compatible_clocks(self):
+        from ops.cloud.historical_workload.identity import national_label
+        from ops.cloud.historical_workload.facts import reported_role
+        self.assertEqual(national_label('Ireland U21','U21'),national_label('Republic of Ireland','U21'))
+        self.assertNotEqual(national_label('Ireland','SENIOR'),national_label('Northern Ireland','SENIOR'))
+        self.assertIsNone(national_label('Norway U21','SENIOR'))
+        self.assertEqual(reported_role(dict(state='EXACT_STAT',role='STARTER',minutes=79),[74],90),('STARTER',79))
+        self.assertRaises(ValueError,reported_role,dict(state='EXACT_STAT',role='STARTER',minutes=79),[73],90)

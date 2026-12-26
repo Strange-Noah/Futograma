@@ -871,7 +871,8 @@ def match_context(panel,claims,*,bound=False):
     require(all(g.get(s+'TeamIsNationalTeam') is not False for s in ('home','away')),'NATIONAL_TYPE')
     ids = [str(g[k]['id']) for k in ('homeTeam','awayTeam')]
     teams = [g[k]['name'] for k in ('homeTeam','awayTeam')]
-    require(len(set(ids))==2 and all(level(t)=='SENIOR' for t in teams),'LEVEL')
+    tiers=[level(t) for t in teams]
+    require(len(set(ids))==2 and len(set(tiers))==1,'LEVEL')
     require([str(t['id']) for t in h['teams']]==ids,'HEADER_IDS')
     require(all(type(t.get('score')) is int and t['score']>=0 for t in h['teams']),'SCORE')
     kick = datetime.fromisoformat(g['matchTimeUTCDate'])
@@ -880,15 +881,18 @@ def match_context(panel,claims,*,bound=False):
     require('2024-07-01'<=day<'2026-07-01' and (claims or bound),'WINDOW')
     for c in claims:
         require(panel['native']==c['native'] and c['ids']==ids,'ORDERED_TEAMS')
-        require(all(nt.team_labels(x)&nt.team_labels(y) for x,y in zip(teams,c['teams'])),'TEAM_LABEL_CONFLICT')
+        from .identity import national_label
+        require(all(national_label(x,t)==national_label(y,t) for x,y,t in zip(teams,c['teams'],tiers)),'TEAM_LABEL_CONFLICT')
         require(kick==datetime.fromisoformat(c['kickoff']),'MOVED')
         require(c['competition'] in {str(g.get('leagueId')),str(g.get('parentLeagueId'))},'COMPETITION')
     period = status.get('halfs') or {}
     code = ((status.get('reason') or {}).get('short') or '').upper()
     duration = (120 if period.get('secondExtraHalfEnded') or code=='AET' else
                 90 if code=='FT' and period.get('secondHalfEnded') and not period.get('firstExtraHalfStarted') else None)
-    return dict(ids=ids,teams=teams,day=day,kickoff=kick.isoformat(),duration=duration,
-                score='-'.join(str(t['score']) for t in h['teams']),competition=claims[0]['competition'] if claims else str(g.get('leagueId')))
+    return dict(ids=ids,teams=teams,level=tiers[0],day=day,kickoff=kick.isoformat(),duration=duration,
+                score='-'.join(str(t['score']) for t in h['teams']),
+                competitions=sorted({str(g[k]) for k in ('parentLeagueId','leagueId') if g.get(k)}),
+                competition=claims[0]['competition'] if claims else str(g.get('parentLeagueId') or g.get('leagueId')))
 
 
 def reported_role(row,history,duration):
@@ -897,8 +901,9 @@ def reported_role(row,history,duration):
         values.append(row['minutes'])
     require(not row['state'].startswith('REVIEW') and all(type(n) is int and 0<=n<=(duration or 120)
             for n in values),'STAT_REVIEW')
-    require(len(set(values))<=1,'MINUTE_CONFLICT')
-    minutes = values[0] if values and values[0]>0 else None
+    if len(set(values))>1:
+        require(min(values)>0 and max(values)-min(values)<=5,'MINUTE_CONFLICT')
+    minutes = values[-1] if values and values[-1]>0 else None
     return ('SUBSTITUTE_USED' if row['role']=='LISTED' and minutes else row['role']),minutes
 
 
@@ -909,6 +914,8 @@ def personal_fixture(db,ctx,native,proof):
     kick = datetime.fromisoformat(ctx['kickoff'])
     prior = db.execute("SELECT match_id FROM international_match_provider_ids WHERE provider='FotMob' "
                        "AND provider_match_id=?",(native,)).fetchone()
+    from .identity import national_label
+    tier=ctx.get('level','SENIOR')
     sides = []
     for tid,label in zip(ctx['ids'],ctx['teams']):
         bindings={r[0] for r in db.execute("SELECT team_key FROM football_team_provider_ids "
@@ -921,26 +928,38 @@ def personal_fixture(db,ctx,native,proof):
         require(not bound or not central or bound[0]==central,'TEAM_REGISTRY_CONFLICT')
         fixed = bound[0] if bound else central
         options = {k for k,name in db.execute("SELECT team_key,display_name FROM football_teams "
-                  "WHERE level='SENIOR' AND team_type='NATIONAL'") if nt.team_labels(name)&nt.team_labels(label)}
+                  "WHERE level=? AND team_type='NATIONAL'",(tier,))
+                   if national_label(name,tier)==national_label(label,tier)}
+        if tier!='SENIOR':require(bound and fixed in options,'AGE_BINDING')
         require(not fixed or fixed in options,'TEAM_PROVIDER_CONFLICT')
         sides.append(({fixed} if fixed else options,options))
     candidates = []
+    unresolved=set()
     for m in db.execute("SELECT * FROM international_matches WHERE madrid_date=?",(ctx['day'],)):
         pair = [m['home_team_key'],m['away_team_key']]
         if not any(k in options for k in pair for _,options in sides):
             continue
-        require(all(k in choices for k,(choices,_) in zip(pair,sides)),'ORDER_OR_TEAM_CONFLICT')
-        require(m['kickoff_utc'] and datetime.fromisoformat(m['kickoff_utc'])==kick,'TIME_CONFLICT')
+        ordered=all(k in choices for k,(choices,_) in zip(pair,sides))
+        other=datetime.fromisoformat(m['kickoff_utc']) if m['kickoff_utc'] else None
+        if prior and prior[0]!=m['match_id']:continue
+        if other!=kick:
+            if ordered or not other or abs((other-kick).total_seconds())<=7200:
+                unresolved.add('TIME_CONFLICT')
+            continue
+        if not ordered:
+            unresolved.add('ORDER_OR_TEAM_CONFLICT')
+            continue
         require(m['match_state'] in ('FINISHED','COMPLETED') and
                 re.sub(r'\s+','',m['score'] or '').replace(':','-')==ctx['score'],'SCORE_CONFLICT')
         require(not m['duration_minutes'] or not ctx['duration'] or m['duration_minutes']==ctx['duration'],'DURATION_CONFLICT')
         if str(m['competition_key']).isdigit():
-            require(str(m['competition_key'])==ctx['competition'],'COMPETITION_CONFLICT')
+            require(str(m['competition_key']) in ctx.get('competitions',[ctx['competition']]),'COMPETITION_CONFLICT')
         candidates.append((m['match_id'],pair,m['duration_minutes'] or ctx['duration']))
     if candidates:
         require(len(candidates)==1 and (not prior or prior[0]==candidates[0][0]),'PROVIDER_CONFLICT')
         return candidates[0]
-    require(not prior and ctx['duration'] and all(len(options)<=1 for options,_ in sides),'NEW_FIXTURE_REVIEW')
+    if unresolved:raise ValueError(sorted(unresolved)[0])
+    require(tier=='SENIOR' and not prior and ctx['duration'] and all(len(options)<=1 for options,_ in sides),'NEW_FIXTURE_REVIEW')
     require(proof['national_flags'] and proof['gender']=='male','NEW_FIXTURE_SCOPE')
     eid = evidence(db,proof,'MATCH_REPORT','RAW_RESPONSE_VERIFIED')
     keys = [next(iter(options)) if options else team(db,label,'SENIOR',eid,'FotMob',tid)

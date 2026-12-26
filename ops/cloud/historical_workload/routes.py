@@ -47,7 +47,8 @@ def enumerate_routes(db,inp,queue,careers,prior,removed):
         for r in obj.get('profiles',[]):
             if r.get('provider')=='FotMob':ids[str(r['player_id'])].add(str(r['provider_player_id']))
     from . import history,identity
-    version=dict(sheet=revision(facts.appearances),sky=[revision(facts.sky_rows),revision(facts.sky_occurrence),revision(facts.unpack_sky)],panel=revision(facts.personal_sheet),
+    version=dict(sheet=revision(facts.appearances),sky=[revision(facts.sky_rows),revision(facts.sky_occurrence),revision(facts.unpack_sky)],panel=[revision(fn) for fn in (
+            facts.personal_sheet,facts.personal_fixture,facts.match_context,facts.reported_role,identity.national_label)],
         identity=revision(identity.candidates),clock=revision(reconcile),history=revision(verified_games),profile=revision(history.walk))
     reports=report_leads(inp,urls,labels,queue,context) if inp.get('offline') and '_fields' in inp else {}
     by_owner=defaultdict(list)

@@ -391,7 +391,9 @@ def periods(data,native,observed,targets):
             primary = data.get('primaryTeam') or {}
             if not r.get('active') or str(primary.get('teamId',primary.get('id')))!=str(cid):
                 continue
-        loan = any(r.get(k) is True for k in ('onLoan','isLoan','loan','isOnLoan')) or 'loan' in str(r.get('transferType','')).lower()
+        transfer=str(r.get('transferType') or '').lower().replace('_',' ')
+        loan=any(r.get(k) is True for k in ('onLoan','isLoan','loan','isOnLoan')) or (
+            'loan' in transfer and not any(x in transfer for x in ('back from loan','return from loan','end of loan')))
         lo,hi = plus(a,1),b
         for s,e,other,_ in spells:
             if other!=cid and e>=lo and s<hi and not loan:
@@ -432,12 +434,12 @@ def snapshot_profiles(db,snapshots):
             and len(by_id[p])==1 and len(by_native[r['native']])==1}
 
 
-def senior_days(rows,native,observed,anchors,national):
+def senior_days(rows,native,observed,anchors,national,primary=None):
     """Confirm individual days inside a documented senior spell with internal team overlap."""
     from datetime import date
     from .view import plus
-    from ops.cloud.historical_membership import internal_spell
     from squad_pipeline.six_club_validation import CLUBS
+    from ops.cloud.historical_membership import internal_spell,reserve_name
     if not anchors:
         return []
     spells = []
@@ -447,6 +449,8 @@ def senior_days(rows,native,observed,anchors,national):
             item = dict(item,teamName=item['team'])
         try:
             a = date.fromisoformat(item['startDate'][:10]).isoformat()
+            # A future move cannot invalidate an earlier, closed appointment.
+            if a>observed[:10] and item.get('active') is False:continue
             b = date.fromisoformat((item.get('endDate') or observed)[:10]).isoformat()
             if b<a or not item.get('teamId'):
                 return []
@@ -461,14 +465,28 @@ def senior_days(rows,native,observed,anchors,national):
                 or row.get('active') is not (not bool(row.get('endDate')))):
             continue
         others = [(s,e,r) for s,e,r in spells if r is not row and s<=b and e>=a and r.get('teamId')!=cid]
-        if not any(internal_spell(row,r,cid) for _,_,r in others):
-            continue
+        if not row.get('endDate') and primary is not None:
+            # The current profile may point at the club's own reserve side.
+            if str(primary.get('teamId',primary.get('id')))!=str(cid):
+                if (not primary.get('teamId') or primary.get('onLoan') or
+                        not reserve_name(row,primary,cid)):
+                    continue
+        if not others and not primary:continue
+        # One dated first-team appearance can corroborate only its own day.
+        if any(row.get(k) for k in ('onLoan','isLoan','loan','isOnLoan')) or 'loan' in str(row.get('transferType')).lower():continue
         positives = sorted({d for d,c,m in anchors if c==cid and a<d<b})
+        # Disallow bridging an intervening external tenure or a loan return.
         for d in sorted(set(positives)|national):
             if not a<d<b:
                 continue
             left = max((x for x in positives if x<=d),default=None)
             right = min((x for x in positives if x>=d),default=None)
+            if (not left and right and d in national and primary and
+                str(primary.get('teamId'))==str(cid) and row.get('active') and
+                others and all(e<d and internal_spell(row,r,cid) for s,e,r in others)):
+                # The explicit, uninterrupted senior entry covers this day.
+                # Earlier completed reserve entries do not end it.
+                left=d
             if not left or not right or any(left<=t<=right and c!=cid for t,c,m in anchors):
                 continue
             if any(s<=right and e>=left and not internal_spell(row,r,cid) for s,e,r in others):
@@ -528,9 +546,7 @@ def refresh_days(db,inputs,fields):
             rows=data['careerHistory']['careerItems']['senior']['teamEntries']
             known=periods(data,native,observed,CLUBS)
             primary=data['primaryTeam'] or {}
-            days=senior_days(rows,native,observed,anchors[p],national[p]) if all(
-                r.get('endDate') or str(primary.get('teamId',primary.get('id')))==str(r.get('teamId'))
-                for r in rows) else []
+            days=senior_days(rows,native,observed,anchors[p],national[p],primary)
         except (KeyError,ValueError,TypeError,AttributeError):continue
         for c,a,b,status in known:
             if a>='2026-07-01' or b<='2024-07-01':continue

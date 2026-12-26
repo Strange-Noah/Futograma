@@ -217,13 +217,13 @@ def account(ledger,before,after,receipt,views=None):
     restored={k for k in fresh if k in ever}
     new=sum(v[5] for k,v in fresh.items() if k not in restored)
     net=sum(v[5]or 0 for v in after.values())-sum(v[5]or 0 for v in before.values())
-    direct=sum(v[5]for v in fresh.values() if v[4] in set(receipt.get('matches',[])) and v not in [fresh[k] for k in restored]) if 'matches' in receipt else new
+    direct=sum(v[5] for k,v in fresh.items() if k not in restored and k in receipt.get('proofs',{}))
     groups=sorted({r['route'] for r in receipt['records']})
     group=','.join(groups) or 'local'
     wire=receipt['wire'];seconds=sum(r.get('end',r['time'])-r['time'] for r in wire)
     origin=ledger.setdefault('origin',{})
     for k,row in fresh.items():
-        sources=receipt.get('proofs',{}).get(row[4],[])
+        sources=receipt.get('proofs',{}).get(k,[])
         origin.setdefault(k,dict(run=receipt['run'],sources=sources,kind='wire' if sources else 'stock'))
     for r in receipt['records']:
         stat=ledger.setdefault('yields',{}).setdefault(r['route'],dict(calls=0,minutes=0,seconds=0))
@@ -235,6 +235,19 @@ def account(ledger,before,after,receipt,views=None):
             loc=digest([r['route'],k,r['dependency']])
             prior_stat=ledger.setdefault('outcomes',{}).setdefault(loc,dict(dry=0))
             prior_stat['dry']=0 if k in fresh or earned else prior_stat['dry']+1
+    # Reconcile yield even when a prior capture pays off in a later offline transaction.
+    owners={r['sha256']:r for r in ledger.get('attempts',{}).values() if r.get('status')=='CAPTURED'}
+    for group_stats in ledger.get('yields',{}).values():
+        group_stats.update(minutes=0,downstream=0)
+    for k,value in current.items():
+        source=next((owners[t] for t in origin.get(k,{}).get('sources',[]) if t in owners),None)
+        if not source:continue
+        route=source['route']
+        if route in ledger.get('yields',{}):ledger['yields'][route]['minutes']+=value[5]
+        if source.get('directory') and 'directory' in ledger.get('yields',{}):
+            owner=ledger['attempts'].get(key(source['directory']),{})
+            if owner.get('run','').startswith(ledger.get('task','')+'-'):
+                ledger['yields']['directory']['downstream']+=value[5]
     changes=[]
     for k in sorted(before.keys()|after.keys()):
         a,b=before.get(k),after.get(k)
