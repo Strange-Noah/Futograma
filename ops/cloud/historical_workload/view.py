@@ -353,6 +353,7 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
     from .engine import resume
     from .identity import invalidated
     from .adjudicate import demand,reconcile
+    aliases=physical_keys(context)
     sheets=resume(db,'sheet-index') if db.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='historical_workload_state'").fetchone() else {}
     withdrawn=set(resume(db,'withdrawn-proofs')) if db.execute(
@@ -360,9 +361,17 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
     for r in db.execute('SELECT a.*,m.madrid_date AS day FROM international_appearances a JOIN international_matches m USING(match_id)'):
         if withdrawn and 'metadata_json' in r.keys():
             meta=json.loads(r['metadata_json'] or '{}')
-            if isinstance(meta,dict) and meta.get('policy')=='workload-v1':
-                if invalidated(meta['source'].get('identity_proof'),withdrawn):
-                    continue
+            if isinstance(meta,dict) and isinstance(meta.get('source'),dict) and (
+                    meta.get('policy')=='workload-v1' or 'previous' in meta):
+                proof=meta['source']
+                if (proof.get('sha256') in withdrawn or (proof['career'].get('source') if isinstance(proof.get('career'),dict) else None) in withdrawn
+                        or invalidated(proof.get('identity_proof'),withdrawn)):
+                    independent=sheets.get(aliases.get(r['match_id'],r['match_id']),{}).get(str(r['player_id']),[])
+                    if not any(x['sha256'] not in withdrawn and x['team']==r['represented_team_key']
+                        and x['role']==r['participation_status'] and x['minutes']==r['minutes']
+                        and x['outcome'] in ('EXISTING','FILL','ADD','RECONCILED') for x in independent):
+                        if not meta.get('previous'):continue
+                        r=dict(r,**meta['previous'])
         day=context['N',r['match_id']]['day'] or r['day']
         if 'minutes_precision' in r.keys() and r['minutes_precision'] in ('DERIVED_CLOCK','SOURCE_REPORTED_INTEGER','OFFICIAL_REPORTED'):
             precision[r['match_id'],r['player_id'],r['minutes']]={'SOURCE_REPORTED_INTEGER':'FotMob'}.get(r['minutes_precision'],r['minutes_precision'])
@@ -390,7 +399,6 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
     for mid,d,h,a in db.execute('SELECT match_id,madrid_date,home_team_key,away_team_key FROM international_matches'):
         for team in (h,a):
             fixtures[team].append([context['N',mid]['day'] or d,mid,team])
-    aliases=physical_keys(context)
     club_aliases=club_keys(context,squads)
     for t,items in fixtures.items():
         grouped={}

@@ -169,7 +169,10 @@ def unpack_sky(raw):
                     except Exception:
                         events.append(['?', None])
                 people.append([side, label, start_xi, events])
+    title=' '.join(n.txt() for n in header.all(h+'detail-fixture'))
+    canonical=[n.attrs.get('href') for n in root.all(tag='link') if n.attrs.get('rel')=='canonical']
     return dict(teams=teams, start=start, score=score, people=people, issues=issues,
+                title=' '.join(title.split()),canonical=canonical,
                 status=header.attrs.get('data-status'))
 
 
@@ -416,7 +419,7 @@ def match_evidence(db,row,proof):
 
 def promote_club(db,row,path):
     from ops.cloud.coldstart_acceptance import apply_appearance
-    proof = dict(provider='FotMob',url=row['url'],sha256=row['sha256'],path=str(path.relative_to(ROOT)),
+    proof = dict(provider='FotMob',url=row['url'],sha256=row['sha256'],path=str(path.relative_to(ROOT)) if path.is_relative_to(ROOT) else path.name,
                  size=path.stat().st_size)
     mid = atomic(db,lambda:match_evidence(db,row,proof))
     row['match'] = mid
@@ -1011,6 +1014,46 @@ def corroborations(db, records, aliases):
                        proof=[token,other,provider],locator=row['location'],role=row['role'])
 
 
+def sky_occurrence(db,panel,url,token,registry,contexts,opts,bound):
+    """Require independently observed final score, stage, side order and UTC."""
+    from .identity import team
+    from squad_pipeline.international_discovery import level
+    stamp=datetime.fromisoformat(panel['start'].replace('Z','+00:00'))
+    exact={m for m in opts if contexts[m]['kickoff_utc'] and
+        datetime.fromisoformat(contexts[m]['kickoff_utc'].replace('Z','+00:00'))==stamp}
+    if bound:
+        require(len(bound)==1 and bound[0] in exact,'PROVIDER_CONFLICT')
+        return bound[0]
+    if len(exact)==1:return next(iter(exact))
+    require(not opts,'MATCH_NOT_UNIQUE' if exact else 'MOVED')
+    require(panel.get('canonical')==[url] and panel['status']=='4' and
+            re.fullmatch('[0-9]+-[0-9]+',panel['score']),'FINAL_HEADER_REQUIRED')
+    labels=panel['teams']
+    require(len(labels)==2 and team(labels[0])!=team(labels[1]) and
+            all(level(x)=='SENIOR' for x in labels),'LEVEL_REQUIRED')
+    title=panel['title']
+    if title.endswith('. International Match.'):competition='INTERNATIONAL_FRIENDLY'
+    elif re.search(r'[.] FIFA World Cup Group [A-L][.]$',title):competition='OFFICIAL_COMPETITION:FIFA_WORLD_CUP'
+    else:raise ValueError('COMPETITION_REVIEW')
+    day=nt.madrid(panel['start'])
+    require('2024-07-01'<=day<'2026-07-01' and stamp.tzinfo is not None,'OUTSIDE_SCOPE')
+    for old in contexts.values():
+        if old['kickoff_utc'] and abs((datetime.fromisoformat(old['kickoff_utc'].replace('Z','+00:00'))-stamp).total_seconds())<86400:
+            require(not {team(old['home']),team(old['away'])}.intersection(map(team,labels)),'NEARBY_GAME')
+    event=dict(provider='Sky',native=SKY.fullmatch(url)[1],teams=labels,level='SENIOR',
+        competition=competition,score=panel['score'],day=day,kickoff=panel['start'],duration=90,
+        source=dict(url=url,sha256=token,title=title,status=panel['status']))
+    def insert():
+        mid,_=nt.fixture(db,event,registry)
+        require(mid not in contexts,'EXISTING_FIXTURE_REVIEW')
+        db.execute("UPDATE international_matches SET identity_status='VERIFIED_PROVIDER_RECORD' WHERE match_id=?",(mid,))
+        return mid
+    mid=atomic(db,insert)
+    contexts[mid]=dict(db.execute('SELECT * FROM international_matches WHERE match_id=?',(mid,)).fetchone(),
+                       home=labels[0],away=labels[1])
+    return mid
+
+
 def replay(db, baseline, refs, fields, zones, careers, *, links, permit, registry):
     """Adjudicate a single planned set. No implicit database-wide source discovery."""
     paths=fields.paths
@@ -1073,7 +1116,7 @@ def replay(db, baseline, refs, fields, zones, careers, *, links, permit, registr
     for item in baseline['club']:
         result = item['result']
         token = result.get('sha256')
-        row = dict(url=item['url'],directories=[t for t in result.get('directories',[]) if t in paths and sha(paths[t])==t],
+        row = dict(url=item['url'],directories=[t for t in result.get('directories',[]) if t in fields.decoded or t in fields.hits],
                    expected_competition=item.get('competition'), units=result.get('units') or [item['unit']], sha256=token)
         clubs.append(row)
         try:
@@ -1114,13 +1157,12 @@ def replay(db, baseline, refs, fields, zones, careers, *, links, permit, registr
             try:
                 panel = fields.read('Sky:sheet',token,unpack_sky)
                 opts = lookup[(*map(parties.team, panel['teams']), nt.madrid(panel['start']))]
-                require(len(opts) == 1, 'MATCH_NOT_UNIQUE')
-                mid, = opts
-                require(not row['bound'] or row['bound'] == [mid], 'PROVIDER_CONFLICT')
+                mid=sky_occurrence(db,panel,url,token,registry,contexts,opts,row['bound'])
+                opts.add(mid)
                 row.update(match=mid, issues=panel['issues'])
                 sky_rows(db, panel, contexts[mid], url, token, names, dated_side(db,contexts[mid]['madrid_date'],mid), observations, careers)
                 row['status'] = 'PARSED' if panel['people'] else 'NO_LINEUP'
-            except (ValueError, KeyError, TypeError, AttributeError, IndexError, UnicodeError) as exc:
+            except (ValueError, KeyError, TypeError, AttributeError, IndexError, UnicodeError, sqlite3.IntegrityError) as exc:
                 row['status'] = str(exc)[:100]
     # Apply FotMob, then Sky, then derived clocks in minute policy order.
     for row in fixtures:

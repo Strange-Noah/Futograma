@@ -1,11 +1,12 @@
 """Player intervals and physical games are the units of work."""
-from collections import defaultdict,Counter
+from collections import defaultdict
 from squad_pipeline.international_store import digest,encoded
 from .view import plus
 
 
-def schedule(views, careers=None, records=(),reviews=None):
+def schedule(views, careers=None, records=(),reviews=None,*,extra=None,trim=None,aliases=None):
     tasks = defaultdict(list)
+    for key,rows in (extra or {}).items():tasks[key].extend(rows)
     for key,group in views.items():
         for rank,x in enumerate(sorted(group.values(),key=lambda r:(-r['priority'],r['player']))):
             p = x['player']
@@ -72,7 +73,7 @@ def schedule(views, careers=None, records=(),reviews=None):
     for r in records:
         if r['follow'] and r['day'] and r['reason'] in ('MISSING_ROSTER','NO_DATED_LINK'):
             check=r.get('scope_check',{})
-            if check.get('route')=='LOW_FREQUENCY':
+            if trim is None and check.get('route')=='LOW_FREQUENCY':
                 if reviews is not None:
                     reviews.append(dict(player=r['player_id'],day=r['day'],match=r['match_id'],
                         evidence=r['evidence'],check=check,follow=r['follow']))
@@ -82,6 +83,17 @@ def schedule(views, careers=None, records=(),reviews=None):
     from .collect import personal_targets
     for native,reqs in personal_targets(views,careers or {}).items():
         tasks['lineup',native].extend(reqs)
+    if trim:trim(tasks)
+    grouped=defaultdict(dict)
+    for (kind,key),items in tasks.items():
+        if kind in ('minutes','lineup'):key=(aliases or {}).get(key,key)
+        for unit,p,rank,score,dates,dep,*claim in items:
+            ident=(unit,p,digest(claim),dep if unit=='unmapped' else '')
+            rec=grouped[kind,key].setdefault(ident,[unit,p,rank,score,[],set(),*claim])
+            rec[4].extend(dates)
+            if dep:rec[5].add(dep)
+    from .demand import windows
+    tasks={k:[[u,p,r,w,windows(days),digest(sorted(proof)),*claim] for u,p,r,w,days,proof,*claim in group.values()] for k,group in grouped.items()}
     main, explore = [], []
     for key,req in tasks.items():
         # Multiple personal-history panels can cite a player in the same game.
@@ -90,71 +102,13 @@ def schedule(views, careers=None, records=(),reviews=None):
             targets = {(x[0],x[1]):x[3] for x in req}
             item = [sum(targets.values()),len(targets),list(key),sorted(req,key=encoded)]
         else:
-            item = [sum(x[3] for x in req),len(req),list(key),sorted(req)]
+            item = [sum(x[3] for x in req),len(req),list(key),sorted(req,key=encoded)]
         (main if any(x[2]<11 for x in req) else explore).append(item)
     main.sort(reverse=True)
     explore.sort(reverse=True)
     for i,item in enumerate(explore):
         main.insert(min(i*5+4,len(main)),item)
     return main
-
-
-def recommend(tasks,queue,trace,pages,prior=None,*,low=(),policy=None,processed=False,holds=None,natives=None):
-    """Describe work, never grant authority to perform it. Scope every dependency."""
-    from . import history
-    versions=policy or dict(facts='match-clock-v2',collect='directory-v2',history='native-v2',view='interval-v1')
-    actions={}; counts=Counter()
-    for _,_,(kind,key),requests in queue:
-        name=kind+':'+str(key)
-        t=tasks.get(name,{})
-        result=trace.get(str(key),{}) if kind=='lineup' else {}
-        players=sorted({r[1] for r in requests if r[1]})
-        hashes=sorted(set(result.get('body_refs',[]))|{r[3] for r in t.get('routes',[]) if r[3]})
-        windows=[[x[0],x[1],x[4]] for x in requests]
-        coverage={p:[pages[p]['state'],[[x['sha256'],x['earliest'],x['latest'],x['cursor']]
-                  for x in pages[p]['pages']],pages[p].get('errors',[])] for p in players if p in pages}
-        parser={k.removesuffix('.py'):versions[k] for k in versions if k.removesuffix('.py') in
-                (('history','view','collect') if kind in ('history','management') else ('facts','collect','view'))}
-        deps=dict(raw=hashes,parser=parser,identity=digest([[[x[1],x[5]] for x in requests],
-            result.get('identity'),t.get('profile')]),windows=windows,coverage=coverage,
-            routes=digest(sorted(r[0] for r in t.get('routes',[]))))
-        old=(prior or {}).get(name,{}).get('dependencies')
-        changed=sorted(k for k in deps if old and old.get(k)!=deps[k])
-        # Legacy implementation checksums are not field versions.
-        if not policy and old and all(len(str(v))==64 for v in old.get('parser',{}).values()):
-            changed=[k for k in changed if k!='parser']
-        state=t.get('state')
-        if not t:
-            action='NEW_TASK'
-        elif changed and not processed and (hashes or coverage or t.get('profile')):
-            action='OFFLINE_REPLAY'
-        elif state in ('RETRY','DEFERRED'):
-            action='RETRY_WINDOW' if holds else 'FETCH_PENDING'
-        elif kind in ('history','management') and any(c[0]=='PARTIAL' and c[1] and c[1][-1][3]
-                and not c[2] for c in coverage.values()):
-            action='NEXT_PAGE'
-        elif result.get('state')=='IDENTITY_REVIEW' or state in ('REDIRECT_REVIEW','CONFLICT'):
-            action='MANUAL_PROOF'
-        elif kind in ('history','management') and not coverage:
-            action='COVERAGE_GAP'
-        elif any(c[0] in ('PARTIAL','UNAVAILABLE') for c in coverage.values()):
-            action='SOURCE_HOLD'
-        elif state=='NO_SOURCE' and not hashes:
-            action='DISCOVERY_REQUIRED'
-        else:
-            action='UNCHANGED_EXHAUSTED'
-        counts[action]+=1
-        actions[name]=dict(action=action,changed=changed,dependencies=deps)
-    requests={i:dict(kind=kind,targets=targets) for i,(_,_,(kind,key),targets) in enumerate(queue)}
-    pagination=history.demands(requests,pages,natives or {})
-    for target in pagination:
-        prev=pages.get(target['player'],{})
-        host='pub.fotmob.com' if prev.get('pages') else 'www.fotmob.com'
-        target['action']='SOURCE_HOLD' if host in (holds or {}) else 'NEXT_PAGE' if prev.get('pages') else 'PROFILE_HISTORY'
-    executable=sum(counts[x] for x in ('NEW_TASK','OFFLINE_REPLAY','FETCH_PENDING','NEXT_PAGE'))
-    executable+=sum(t['action']!='SOURCE_HOLD' for t in pagination)
-    return dict(tasks=actions,pagination=pagination,counts=dict(counts),low_frequency=len(low),executable=executable,
-                pause=not executable,authorized=False)
 
 
 def dispatch(queue, prior, inventory, rules, offline):
@@ -164,7 +118,9 @@ def dispatch(queue, prior, inventory, rules, offline):
         _,_,(kind,key),requests=item
         name=kind+':'+str(key)
         old=prior.get('tasks',{}).get(name,{})
-        stamp=digest([rules,kind,key,sorted([[x[0],x[1],*x[4:]] for x in requests],key=encoded),
+        # Scope the decision to evidence reachable from this question.
+        scope=rules.get('by_task',{}).get(name) if 'by_task' in rules else rules
+        stamp=digest([scope,kind,key,sorted([[x[0],x[1],*x[4:]] for x in requests],key=encoded),
                       inventory.get(name,[])])
         retry=not offline and old.get('state') in ('DEFERRED','RETRY')
         if old.get('processed')==stamp and not retry:
@@ -177,10 +133,18 @@ def dispatch(queue, prior, inventory, rules, offline):
     return live,retained,decisions
 
 
-def batch_plan(db,matrix,views,careers,records,reviews=None):
+def batch_plan(db,matrix,views,careers,records,reviews=None,*,inputs=None,scope=None):
     from .collect import catalogue_tasks
-    queue=schedule(views,careers,records,reviews)
-    catalogue=catalogue_tasks(db,matrix,queue)
+    from .demand import discover,dated_targets
+    from .view import physical_keys,occurrence_context
+    args={}
+    if inputs is not None:
+        extra,units=discover(db,inputs,views,careers)
+        if scope is not None:scope.update(units)
+        args=dict(extra=extra,aliases=physical_keys(occurrence_context(db,inputs['snapshots'])[0]),
+                  trim=dated_targets(views,inputs.get('external',{}),inputs.get('spells',[]),records,reviews))
+    queue=schedule(views,careers,records,reviews,**args)
+    catalogue=catalogue_tasks(db,matrix,queue,inputs) if inputs else catalogue_tasks(db,matrix,queue)
     for url,(_,items,mid) in sorted(catalogue[0].items()):
         if not mid.startswith('catalogue:'):continue
         targets=[]

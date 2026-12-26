@@ -10,29 +10,10 @@ from squad_pipeline.core import ROOT
 from squad_pipeline.source_interface import EvidenceStore, SourceRequest
 
 
-def catalogue_tasks(db,matrix,queue):
-    from ops.cloud import historical_catalogue as cat
-    if not matrix or not (ROOT/'.cloud').is_dir():return {},{},{}
-    sources = cat.index([ROOT/'.cloud'])
-    details = cat.retained_details(ROOT/'.cloud')
-    active = {str(k) for _,_,(kind,k),_ in queue if kind in ('minutes','lineup')}
-    diffs,urls,review = {},{},{}
-    for row in matrix['units']:
-        unit = str(row['club_id'])+':'+row['unit']
-        try:
-            d = cat.compare(db,row,sources)
-            review[unit] = dict(missing=len(d['missing_from_candidate']),held=d['unverified'],bound=len(d['bound']),season_complete=d['season_complete'])
-            for item in d['missing_from_candidate']:
-                mid = 'catalogue:'+str(item['fixture']['provider_match_id'])
-                urls[item['fixture']['url']] = mid
-            for item in d['bound']:
-                if str(item['match']) in active:
-                    urls[item['fixture']['url']] = str(item['match'])
-                    d['missing_from_candidate'].append(item)
-            diffs[unit] = d
-        except (KeyError,TypeError,ValueError,IndexError,AttributeError) as exc:
-            review[unit] = dict(reason=str(exc)[:120])
-    return {req.target_url:(req,items,urls[req.target_url]) for req,items in cat.gap_routes(diffs)},details,review
+def catalogue_tasks(db,matrix,queue,inputs=None):
+    from .demand import club_routes
+    active={str(k) for _,_,(kind,k),_ in queue if kind in ('minutes','lineup')}
+    return club_routes(db,inputs or {},active) if matrix and inputs else ({},{},{})
 
 
 def personal_targets(views,careers,*,retained=()):
@@ -101,12 +82,17 @@ def exhausted(record,dependency,route=None):
             or (record.get('status')=='UNAVAILABLE' and record.get('reason') in ('HTTP_404','HTTP_410')))
 
 
-def collect(db, base, history, refs, stock, work, prior, queue, careers, previous, *, catalogue=None, fetch=None, consume=None, evidence=None, aliases=None, registry=None):
+def collect(db, base, history, refs, stock, work, prior, queue, careers, previous, *, catalogue=None, fetch=None, consume=None, evidence=None, aliases=None, registry=None, routing=None):
     from ops.cloud import historical_national as national
     from squad_pipeline.international_store import digest
     from ops.cloud.historical_material_index import select_material
     from .identity import team as party_team
-    windows=prior.get('windows')
+    windows=None if prior.get('offline') and 'inventory' in prior else prior.get('windows')
+    attempts=history.get('attempts',{})
+    edges=(routing or {}).get('edges',{})
+    def edge(n,u):
+        return edges.get(n,{}).get(u) or [digest([u,tasks[n]['dependency'],prior.get('captures',{}).get(u),
+            prior.get('bodies',{}).get(u)]),'DISCOVERED',None]
     if isinstance(stock,dict):
         stock=(stock,{})
     aliases=aliases or {}
@@ -160,9 +146,14 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
         url = 'https://www.fotmob.com/match/'+native
         target = tasks.get('lineup:'+key)
         if not target:continue
-        claims = [r[6] for r in target['targets']]
+        claims = [r[6] for r in target['targets'] if len(r)>6]
         personal[url] = claims
         links[url].add('lineup:'+key)
+    for n in tasks:
+        for url,(_,state,token) in edges.get(n,{}).items():
+            if state=='AVAILABLE' and '/match/' in url and 'fotmob.com/' in url and url not in clubs and tasks[n]['kind'] in ('lineup','minutes'):
+                links[url].add(n)
+                personal.setdefault(url,[])
     retained={u.rsplit('/',1)[-1] for u in prior.get('captures',{}) if 'fotmob.com/match/' in u}
     if retained:
         for key,reqs in personal_targets(previous,careers,retained=retained).items():
@@ -191,12 +182,22 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
     def get(url):
         if url in done:
             return done[url]
+        if routing and prior.get('offline') and links[url] and all(
+                attempts.get(n,{}).get(url,[])[:1]==edge(n,url)[:1] for n in links[url]):
+            done[url]=dict(url=url,action='REUSE',status='RETAINED',demands=sorted(links[url]))
+            return done[url]
         dep = digest(sorted(tasks[n]['dependency'] for n in links[url]))
         # A changed rank does not refresh a missing provider page. Key the
         # HTTP result separately from per-player parsing and attribution.
         route = digest(['public-url-v1',url,sorted({tasks[n]['key'] for n in links[url]})])
         old = refs.get(url,{})
-        resolved=select_material(prior,url,stock[0])
+        token=prior.get('captures',{}).get(url) or prior.get('bodies',{}).get(url)
+        if token and token in prior.get('withdrawn',[]):
+            resolved=dict(url=url,action='SKIP',status='WITHDRAWN')
+        elif token and routing:
+            resolved=(dict(url=url,action='CACHE',status='FOUND',sha256=token) if token in stock[0]
+                      else dict(url=url,action='MISS',status='MISSING_BODY'))
+        else:resolved=select_material(prior,url,stock[0])
         if resolved:
             r=resolved
         elif old.get('sha256') in stock[0]:
@@ -255,14 +256,25 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
         if mid in matches and by_match[aliases.get(mid,mid)] and url and SKY.fullmatch(url):
             links[url].update(by_match[aliases.get(mid,mid)])
             routes.add(url)
+    for r in (routing or {}).get('reports',{}).values():
+        links[r['url']].update(set(r['live']).intersection(tasks))
     routes.update(u for u,owners in links.items() if owners and SKY.fullmatch(u))
     candidates = {x['url']:x for x in base.get('club',[])}
     stopped=False
     disclosed={}
     def visit(url):
         nonlocal stopped
-        if url in done:
-            return
+        if url in done:return
+        # Check direct needs again after projection. A calendar or player
+        # discovery link can still justify the same material independently.
+        for n in list(links[url]):
+            t=tasks[n]
+            if t['kind'] not in ('lineup','minutes') or t['key'] not in matches:continue
+            if all(x[1] and db.execute(
+                    'SELECT 1 FROM international_appearances WHERE match_id=? AND player_id=? AND minutes IS NOT NULL',
+                    (t['key'],x[1])).fetchone() for x in t['targets']):
+                links[url].discard(n)
+        if not links[url]:return
         if stopped and url not in prior.get('bodies',{}) and url not in prior.get('captures',{}):
             done[url]=dict(url=url,status='STOPPED',action='DEFERRED')
             return
@@ -306,7 +318,7 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
         if len(targets[url])!=1 or approved_url(url)!='www.11v11.com':
             return
         label, = targets[url]
-        if url in directories and directories[url].get('match_links') and url not in prior.get('captures',{}):
+        if url in directories and directories[url].get('match_links') and (url not in prior.get('captures',{}) or prior.get('offline') and directories[url].get('sha256')==prior['captures'][url]):
             done[url] = dict(url=url,action='CACHE',status='INDEX',sha256=directories[url].get('sha256'),demands=sorted(links[url]))
             return
         ref = get(url)
@@ -328,8 +340,7 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
         inspect_directory(url)
         if url in directories:
             expand(directories[url])
-            for detail in sorted((u for u in disclosed if u not in done),key=order):
-                visit(detail)
+
     for url,directory in directories.items():
         if url not in targets:
             expand(directory)
@@ -341,9 +352,14 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
         profile_work(service,work,prior,history,tasks,registry,careers,stock[0],done,links)
     for url,r in done.items():
         for name in sorted(links[url]):
-            tasks[name]['routes'].append([url,r.get('action'),r.get('status'),r.get('sha256')])
+            if r.get('action')!='REUSE':
+                attempts.setdefault(name,{})[url]=[edge(name,url)[0],r.get('status'),r.get('sha256'),r.get('reason')]
+            if r.get('action')=='REUSE' and url in attempts.get(name,{}):
+                _,status,token,_=attempts[name][url]
+                tasks[name]['routes'].append([url,'REUSE',status,token])
+            else:tasks[name]['routes'].append([url,r.get('action'),r.get('status'),r.get('sha256')])
     saved.update(refs)
-    return dict(refs=saved,requests=list(done.values()),selected=sum(bool(done[u].get('sha256')) for u in routes),
+    return dict(attempts=attempts,refs=saved,requests=list(done.values()),selected=sum(bool(done.get(u,{}).get('sha256')) for u in routes),
                 stopped=stopped,unselected=sorted(set(disclosed)-set(routes)),calendar_batch=directory_log,holds=service.checkpoint(state,int(time.time())),ledger=ledger,
                 calls=service.client.calls,bytes=service.bytes,waiting=len(deferred),tasks=tasks,catalogue=review,
                 profile_records=history.get('profile_records',{}),pages=history.get('pages',{}),prior_actions=history.get('actions',{}).get('tasks',{}))
@@ -653,12 +669,39 @@ def profile_work(service,work,prior,history,tasks,registry,careers,paths,done,li
         names=[name for name,t in active.items() if t['key']==pid]
         links[url].update(names)
         previous=pages.get(pid,{})
+        inv=prior.get('inventory',{})
+        alternatives={}
+        for other in inv.get('alternates',{}).get(url,[]):
+            if other not in paths or not inv['observed'].get(other):continue
+            record=dict(sha256=other,url=url,observed=inv['observed'][other])
+            try:
+                rows=prior['_fields'].read('alternate-profile',other,national_rows,target['native'],pid,record)
+                alternatives[other]=rows
+                if other not in previous.get('alternates',{}):merge(careers,{pid:dict(careers=rows)})
+                outcome='REUSED' if rows else 'NO_SENIOR_PERIOD'
+            except (KeyError,ValueError,IndexError,TypeError) as exc:outcome='REVIEW:'+str(exc)[:60]
+            for name in names:tasks[name]['routes'].append([url,'ARCHIVE',outcome,other])
         token=prior.get('captures',{}).get(url)
         if prior.get('offline') and token not in paths and not previous.get('captures'):
             done[url]=dict(url=url,status='NOT_LOADED',action='MISS',demands=names)
             continue
+        # A different interval or identity can reuse a page without opening the raw body.
+        versions=prior.get('inventory',{}).get('profiles',{})
+        from .adapters import revision
+        stamp=digest([revision(walk),token,versions.get(url),target['native'],pid,
+                      [(a,prior.get('captures',{}).get(a)) for a in [r['cursor'] for r in previous.get('pages',[]) if r.get('cursor')]]])
+        if prior.get('offline') and previous.get('binding')==stamp and (previous['target']['start']<=target['start'] or not any(a and a in prior['captures'] for a in [r.get('cursor') for r in previous.get('pages',[])])):
+            if previous['state']=='WINDOW_REACHED' and previous['target']['start']>target['start']:
+                previous.update(state='PARTIAL',errors=['MISSING_PAGE'])
+            done[url]=dict(url=url,status=previous['state'],action='REUSE',sha256=token,demands=names)
+            continue
         report=walk(service,target,work/'player-history',online=not prior.get('offline'),
-                    prior=previous or None,archive=(prior.get('captures',{}),paths))
+                    prior=previous or None,archive=(prior.get('captures',{}),paths,versions))
+        report['binding']=digest([revision(walk),token,versions.get(url),target['native'],pid,
+            [(a,prior.get('captures',{}).get(a)) for a in [r['cursor'] for r in report.get('pages',[]) if r.get('cursor')]]])
+        if '_fields' in prior and token:
+            prior['_fields'].trace.append(['history',token,report['binding'],'READ'])
+        report['alternates']=alternatives
         pages[pid]=report
         if report.get('careers'):
             merge(careers,{pid:report})
@@ -666,12 +709,21 @@ def profile_work(service,work,prior,history,tasks,registry,careers,paths,done,li
                        sha256=token or report.get('captures',{}).get(url,{}).get('content_sha256'),demands=names)
 
 
-def profile_links(source, paths):
+def profile_links(source, paths, fields=None):
     from ops.cloud.historical_discovery import biographies
     from .facts import cross_source
     links=cross_source(source['anchors'])+source.get('verified_ids',[])
-    inputs={p['sha256']:paths[p['sha256']].read_bytes() for p in source['profiles']}
-    return links+biographies(dict(profiles=source['profiles'],objects=inputs))
+    from .adapters import revision
+    from squad_pipeline.international_store import digest
+    for p in source['profiles']:
+        t=p['sha256']
+        if t not in paths:continue
+        key=digest([revision(biographies),p])
+        cache=fields.cache if fields else {}
+        if fields:fields.trace.append(['biography',t,key,'READ' if key not in cache else 'REUSE'])
+        if key not in cache:cache[key]=biographies(dict(profiles=[p],objects={t:paths[t].read_bytes()}))
+        links.extend(cache[key])
+    return links
 
 
 def national_rows(raw,native,pid,record,pages=()):

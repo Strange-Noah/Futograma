@@ -647,17 +647,21 @@ class CurrentObligations(unittest.TestCase):
         self.assertIsNone(join([dict(game,minutes=None)])[0]['minutes'])
 
     def test_actions_when_no_new_minutes(self):
-        from ops.cloud.historical_workload.engine import recommend
+        from ops.cloud.historical_workload.plan import dispatch
+        from ops.cloud.historical_workload.routes import describe
         queue=[[2,1,['history','7'],[['unit','7',1,2,[['a','b']],'map']]]]
-        old={'history:7':dict(state='PROFILE_READ',profile=['FOUND','digest'])}
-        self.assertFalse(recommend({},queue,{}, {})['pause'])
-        page=dict(state='PARTIAL',pages=[dict(sha256='p',earliest='c',latest='d',cursor='url')])
-        self.assertEqual(recommend(old,queue,{}, {'7':page})['counts'],{'NEXT_PAGE':1})
-        first=recommend(old,queue,{}, {},policy={'view':'a'})
-        self.assertTrue(recommend(old,queue,{}, {},first['tasks'],policy={'view':'a'})['pause'])
-        self.assertEqual(recommend(old,queue,{}, {},first['tasks'],policy={'view':'b'})['counts'],{'OFFLINE_REPLAY':1})
+        inv={}
+        rules={'by_task':{'history:7':'A'}}
+        live,_,steps=dispatch(queue,{},inv,rules,True)
+        self.assertEqual(live,queue)
+        old={'tasks':{'history:7':dict(state='PROFILE_READ',processed=inv['history:7'])}}
+        self.assertFalse(describe(old,queue,steps)['pause'])
+        self.assertTrue(describe(old,queue,dispatch(queue,old,{},rules,True)[2])['pause'])
+        rules['by_task']['history:7']='new-page'
+        self.assertEqual(dispatch(queue,old,{},rules,True)[0],queue)
+        rules['by_task']['history:7']='A'
         queue[0][3][0][5]='updated'
-        self.assertFalse(recommend(old,queue,{}, {},first['tasks'],policy={'view':'a'})['pause'])
+        self.assertEqual(dispatch(queue,old,{},rules,True)[0],queue)
 
     def test_same_name_wrong_team_and_reverse_alias(self):
         from ops.cloud.historical_workload.facts import bound_person,evidence_index

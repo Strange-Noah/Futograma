@@ -286,19 +286,23 @@ def build_inputs(folder,context,windows,read_body,*,permit=None):
     if not windows:
         windows,_=rank_windows(context.get('views',{}),context['careers'],context['directories'],
                               dict(context.get('index',{}),urls={**context.get('index',{}).get('urls',{}),**context.get('bodies',{})}))
-    selected=select(context,windows)
+    # Ranked windows are transport hints, never a completeness boundary.
+    full='inventory' in context and context.get('offline')
+    selected=context['bodies'] if full else select(context,windows)
     x={k:v for k,v in context.items() if k not in ('bodies','directories','profiles','views','supplemental')}
     x.update(bodies=selected,windows=windows,permit=permit,
         directories=[dict(d,match_links=[item for item in d['match_links'] if any(
             team==d['url'] and a<=item['day']<b for team,a,b in windows)])
             for d in context['directories'] if any(t==d['url'] for t,a,b in windows)])
+    if full:x['directories']=context['directories']
     x.setdefault('index',{})
     x.setdefault('stop_first',False)
     from .historical_national import team_labels
     sides={t for d in x['directories'] for r in d['match_links'] for t in r['teams']}
-    x['profiles']=[p for p in context.get('profiles',[]) if any(team_labels(p.get('side')) & team_labels(s) for s in sides)]
+    x['profiles']=[p for p in context.get('profiles',[]) if full or any(team_labels(p.get('side')) & team_labels(s) for s in sides)]
     x['careers_sha']=digest(x['careers'])
-    for t in sorted(set(selected.values())|set(x.get('captures',{}).values())|{p['sha256'] for p in x['profiles']}):
+    alternate={t for tokens in x.get('inventory',{}).get('alternates',{}).values() for t in tokens}
+    for t in sorted(alternate|set(selected.values())|set(x.get('captures',{}).values())|{p['sha256'] for p in x['profiles']}):
         check(re.fullmatch('[a-f0-9]{64}',t),'INVALID_TOKEN')
         raw=read_body(t)
         check(hashlib.sha256(raw).hexdigest()==t,'RAW_BODY')

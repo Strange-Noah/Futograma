@@ -287,7 +287,7 @@ def resume(db,name):
 
 
 from . import plan
-from .plan import schedule,recommend
+from .plan import schedule
 
 
 def settle(history,queue,output,dated,base,db=None,views=None):
@@ -338,16 +338,8 @@ def settle(history,queue,output,dated,base,db=None,views=None):
         counts[t['state']] += 1
     from ops.cloud.historical_target_audit import audit
     history['lineup_trace'] = audit(queue,history['tasks'],output['observations'],db=db,output=output,views=views)
-    natives=defaultdict(set)
-    if db is not None:
-        for p,n in db.execute("SELECT player_id,provider_player_id FROM verified_identity_links WHERE provider='FotMob'"):
-            if str(n).isdigit():
-                natives[str(p)].add(str(n))
-        for p,r in dated.get('snapshot_links',{}).items():
-            natives[p].add(str(r['native']))
-    actions=recommend(history['tasks'],queue,history['lineup_trace'],history.get('pages',{}),
-        history.pop('prior_actions',{}),low=history.get('low_frequency',[]),processed=True,holds=history.get('holds'),natives=natives)
-    history['actions']=actions
+    actions={}
+    history.pop('prior_actions',None)
     for key,tr in history['lineup_trace'].items():
         t=history['tasks'].get('lineup:'+key)
         if t is not None:
@@ -401,7 +393,7 @@ def replay_checkpoint(path):
         cold,totals,_ = views(db,args['matrix'],args['registrations'],{},args['snapshots'],args['careers'],retained_management=args.get('management'))
         warm,again,changed = views(db,args['matrix'],args['registrations'],prev,args['snapshots'],args['careers'],retained_management=args.get('management'))
         require(not changed and digest(cold)==digest(warm)==digest(prev) and totals==again,'REOPEN_VIEW')
-        require(digest(plan.batch_plan(db,args['matrix'],cold,args['careers'],args['records'])[0])==digest(resume(db,'queue')),'REOPEN_QUEUE')
+        require(digest(plan.batch_plan(db,args['matrix'],cold,args['careers'],args['records'],inputs=dict(args['scope'],snapshots=args['snapshots']))[0])==digest(resume(db,'queue')),'REOPEN_QUEUE')
         require(digest(resume(db,'careers'))==digest(args['careers']),'REOPEN_CAREER')
         require(digest(resume(db,'parse-v4'))==args['cache'] and
                 digest(resume(db,'http'))==args['ledger'],'REOPEN_STATE')
@@ -420,13 +412,13 @@ def followups(previous,diff):
 def begin_batch(db,frozen,careers,management,links):
     """FK parents, facts and checkpoint must commit or roll back together."""
     from . import identity
-    db.execute('BEGIN IMMEDIATE')
+    if not db.in_transaction:db.execute('BEGIN IMMEDIATE')
     return identity.build(db,frozen,careers,management,links)
 
 
 def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
     """Single historical workload transaction, including final views and restart check."""
-    from . import cycle
+    from . import cycle,routes,demand
     from .view import rolling
     from ..historical_local_state import save
     from squad_pipeline.international_store import migrate
@@ -445,14 +437,20 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         before=formal(db)
         clubs=club_formal(db)
         previous_views=resume(db,'views')
+        inputs=cycle.prepare(db,folder,inputs)
+        careers=inputs['careers']
+        dated.update(careers=careers,covered={p for p,x in careers.items() if x},spells=inputs.get('spells',[]),external=inputs.get('external',{}))
         current,totals,_=views(db,matrix,inputs.get('spells',[]),{},frozen,careers,retained_management=management)
         compare_frozen(frozen,current)
+        fixed=resume(db,'fixed-priority') or {k:sorted(g,key=lambda p:(-g[p]['priority'],p))[:11] for k,g in current.items()}
+        baseline=current
+        cycle.reuse_index(db,inputs)
+        if inputs['_typed'] or inputs['_partial']:
+            current,_,_=views(db,matrix,inputs.get('spells',[]),current,frozen,careers,retained_management=management)
         retained=resume(db,'assignment-facts')
         outstanding=destinations(db,current,retained,current,dated=dated)['records'] if retained else []
-        queue,catalogue=plan.batch_plan(db,matrix,current,careers,outstanding)
+        queue,catalogue=plan.batch_plan(db,matrix,current,careers,outstanding,inputs=inputs)
         previous=resume(db,'http')
-        fixed={k:sorted(g,key=lambda p:(-g[p]['priority'],p))[:11] for k,g in current.items()}
-        fixed=resume(db,'fixed-priority') or fixed
         history,output,changed,identities,cache_digest,base=cycle.run(
             db,folder,inputs,current,queue,previous,careers,fetch,catalogue)
         reopened=output['reopened']
@@ -461,38 +459,31 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         checks=compare_frozen(frozen,view)
         # A version change can reproject existing facts before collection.
         # The committed union, not that intermediate projection, is the baseline.
-        origin=previous_views or current
+        origin=previous_views or baseline
         routing=destinations(db,view,diff,origin,dated=dated)
         pending=routing['records']
         tracked=followups(retained,diff)
         outstanding=destinations(db,view,tracked,current,dated=dated)['records']
         persist(db,'assignment-facts',tracked)
         low=[]
-        after,_=plan.batch_plan(db,matrix,view,careers,outstanding,reviews=low)
+        scope={}
+        after,_=plan.batch_plan(db,matrix,view,careers,outstanding,reviews=low,inputs=inputs,scope=scope)
+        persist(db,'unit-discovery',scope)
         aliases=output['physical_ids']
         history['low_frequency']=low
         result=settle(history,after,output,dated,base,db,view)
-        next_jobs,_,next_steps=plan.dispatch(after,history,{},resume(db,'material-dependencies'),inputs.get('offline'))
+        next_rules=routes.enumerate_routes(db,inputs,after,careers,history,set(output['withdrawn']))
+        next_jobs,_,next_steps=plan.dispatch(after,history,{},next_rules,inputs.get('offline'))
         history['next_dispatch']=next_steps
-        for name,step in next_steps.items():
-            item=history['actions']['tasks'][name]
-            item['forecast']=item['action']
-            item['action']=step
+        actions=history['actions']=routes.describe(history,after,next_steps)
         result.update(history_read=output['history_read'],runnable=len(next_jobs),assessed=len(output['assessed']),decoded=len(output['parsed']),
-                      reused_fields=len(output['hits']),low_frequency=len(low))
-        if inputs.get('offline'):
-            actions=history['actions']
-            actions['forecast_counts']=actions['counts']
-            actions['counts']=dict(Counter(next_steps.values()))
-            actions['requires_authorization']=sum(x['action']!='SOURCE_HOLD' for x in actions['pagination'])
-            actions.update(executable=len(next_jobs),pause=not next_jobs)
-            result['actions']={k:v for k,v in actions.items() if k not in ('tasks','pagination')}
+                      reused_fields=len(output['hits']),low_frequency=len(low),actions={k:v for k,v in actions.items() if k!='tasks'})
         for k,val in [('http',history),('queue',after),('views',view),
                       ('careers',careers),('fixed-priority',fixed)]:
             persist(db,k,val)
         require(not db.execute('pragma foreign_key_check').fetchone(),'FOREIGN_KEY')
         db.commit()
-    args=dict(candidate=str(candidate),matrix=matrix,registrations=inputs.get('spells',[]),snapshots=frozen,careers=careers,
+    args=dict(scope={k:inputs[k] for k in ('matrix','directories','external','spells','calendar_index') if k in inputs},candidate=str(candidate),matrix=matrix,registrations=inputs.get('spells',[]),snapshots=frozen,careers=careers,
               records=outstanding,cache=cache_digest,ledger=digest(history),management=management)
     save(folder/'reopen.json',args)
     replay_checkpoint(folder/'reopen.json')

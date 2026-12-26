@@ -15,6 +15,11 @@ def join(games):
         by_match[str(row['provider_match_id'])].append(row)
     result=[]
     for mid,group in by_match.items():
+        unique={}
+        for r in group:
+            clean={k:v for k,v in r.items() if k!='witnesses'}
+            unique.setdefault(digest(clean),clean)
+        group=list(unique.values())
         best=max(group,key=lambda r:r.get('minutes') is not None)
         item=dict(best)
         fields=('kickoff','opponent_id','home','minutes','played','competition')
@@ -46,6 +51,9 @@ def walk(service, target, folder, *, online=True, prior=None, archive=None):
             issues.append('CURSOR_LOOP')
             break
         seen.add(url)
+        if previous and not online and url not in state['captures'] and (not archive or url not in archive[0]):
+            issues.append('MISSING_PAGE')
+            break
         if previous:
             try:
                 service.admit_player_history_link(previous,url,{club:[native]})
@@ -59,9 +67,14 @@ def walk(service, target, folder, *, online=True, prior=None, archive=None):
         if token and token in archive[1]:
             from squad_pipeline.cloud.quality import sha
             path=archive[1][token]
-            if sha(path)!=token:raise ValueError('PROFILE_DIGEST')
+            import hashlib
             raw=path.read_bytes()
+            if hashlib.sha256(raw).hexdigest()!=token:
+                issues.append('PROFILE_DIGEST')
+                break
             metadata=(cached or {}).get('metadata',{})
+            if len(archive)>2 and url in archive[2] and archive[2][url][-1]==token:
+                metadata=dict(metadata,response_timestamp=archive[2][url][0])
             art=RawSourceArtifact(req,token,path.name,metadata)
             state['captures'][url]=dict(content_sha256=token,locator=path.name,metadata=metadata)
         elif cached:
@@ -172,8 +185,11 @@ def demands(tasks, covered, natives):
             for a,b in windows:
                 entry=requests.setdefault(pid,dict(player=pid,native=next(iter(natives[pid])),
                     club=club,start=a,end_exclusive=b,rank=rank+1))
+                entry.setdefault('windows',[]).append([a,b])
                 entry.update(start=min(a,entry['start']),end_exclusive=max(b,entry['end_exclusive']),
                              rank=min(entry['rank'],rank+1))
+    from .demand import windows as union
+    for r in requests.values():r['windows']=union(r['windows'])
     return sorted((v for k,v in requests.items() if not (
         (covered.get(k,{}).get('state') in ('WINDOW_REACHED','TERMINAL') or
          any(issue.startswith(('CURSOR_','UNVERIFIED_','REPEATED_PAGE','OUT_OF_ORDER','EMPTY_PAGE',
@@ -193,7 +209,11 @@ def merge(careers, reports):
             if same is None:
                 spells.append(dict(row))
             else:
-                same['games']=join(same['games']+row['games'])
+                old={str(g['provider_match_id']):g for g in same['games']}
+                links=[g for g in row['games'] if not any(x.get('path')==g.get('path') and
+                       x.get('page_sha256')==g.get('page_sha256') for x in
+                       old.get(str(g['provider_match_id']),{}).get('witnesses',[]))]
+                if links:same['games']=join(same['games']+links)
     return careers
 
 
@@ -273,7 +293,7 @@ def dependency(item,token,parser,links,careers,management,permit):
     return digest([item,token,parser,anchors,relevant,{p:management.get(p) for p in sorted(players)},permit])
 
 
-def verified_games(db, queue, careers, registry, aliases, permit, removed):
+def verified_games(db, queue, careers, registry, aliases, permit, removed, *, retained=False):
     """Join typed, retained player reports to completed senior fixtures, never by date alone."""
     import re
     import sqlite3
@@ -284,6 +304,7 @@ def verified_games(db, queue, careers, registry, aliases, permit, removed):
         for unit,p,rank,score,intervals,*_ in targets:
             if p and isinstance(intervals,list):
                 wanted[p].update(map(tuple,intervals))
+    if retained:wanted.update({p:set() for p in careers})
     matches=defaultdict(list)
     labels={k:team(t) for k,t in db.execute("SELECT team_key,display_name FROM football_teams WHERE level='SENIOR' AND team_type='NATIONAL'")}
     for m in db.execute("SELECT * FROM international_matches WHERE kickoff_utc IS NOT NULL AND match_state IN ('FINISHED','COMPLETED')"):
@@ -310,7 +331,7 @@ def verified_games(db, queue, careers, registry, aliases, permit, removed):
                     kick=datetime.fromisoformat(game['kickoff'])
                 except (KeyError,TypeError,ValueError):
                     continue
-                if not (spell['lo']<=day<=spell['hi'] and any(a<=day<b for a,b in wanted[p])):continue
+                if not (spell['lo']<=day<=spell['hi'] and (retained or any(a<=day<b for a,b in wanted[p]))):continue
                 sides=[team(spell['team']),team(game['opponent'])]
                 ids=[str(spell['team_id']),str(game['opponent_id'])]
                 mid=str(game['provider_match_id'])
