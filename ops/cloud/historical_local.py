@@ -472,26 +472,98 @@ def upgrade_session(args,meta,binding,folder,base,old_inputs,lease,parent):
     save(meta,dict(info,binding=binding,upgrades=read(stage)['upgrades']))
 
 
+def continuation_task(path):
+    match = re.fullmatch(r'reports/historical/([0-9]{8})/(HIST-\1-[0-9]{3})/index[.]json',
+                         path if isinstance(path, str) else '')
+    require(match, 'CONTINUATION_SCOPE')
+    return match[2]
+
+
+def continuation_chain(store, root, binding, args):
+    """Check each recovered layer before copying anything to the active journal.
+
+    Stage the tip in prior/, its parent in old/ and any older restored databases
+    and progress files in ancestors/<task>/. All indexes come from one snapshot.
+    A historical base_parent, when supplied, must point to the same index there.
+    """
+    def ancestor(ref, head):
+        require(isinstance(ref, str) and re.fullmatch('[a-f0-9]{40}', ref), 'ANCESTOR_REF')
+        if ref != head:
+            comparison = store.api('GET', store.base+'/compare/'+ref+'...'+head)
+            require(comparison['merge_base_commit']['sha'] == ref, 'ANCESTOR_REF')
+
+    key = args.continuation
+    cache = safe(root, root/('inputs-'+args.parent))
+    versions = read(store.inputs(cache, args.parent, 'historical-software.json'))['versions']
+    seen = set()
+    child = historical = None
+    head = args.parent
+    while True:
+        task = continuation_task(key)
+        require(key not in seen, 'ANCESTOR_CYCLE')
+        seen.add(key)
+        path = store.inputs(cache, args.parent, key)
+        layer = read(path)
+        if historical is not None:
+            ancestor(historical, head)
+            original = store.api('GET', store.base+'/contents/'+key+'?ref='+historical)
+            raw = path.read_bytes()
+            require(original['sha'] == hashlib.sha1(b'blob %d\0' % len(raw)+raw).hexdigest(),
+                    'ANCESTOR_INDEX')
+        location = ('prior' if len(seen) == 1 else 'old' if len(seen) == 2
+                    else 'ancestors/'+task)
+        directory = safe(root, root/location)
+        checkpoint = safe(directory, directory/'progress.json')
+        require(sha(checkpoint) == layer['files']['progress.json'], 'ANCESTOR_JOURNAL')
+        state = read(checkpoint)
+        actual = state['binding']
+        steps = state['batches']
+        end = state['position']
+        # Legacy direct-to-base indexes omit task, binding and position. Their
+        # authenticated journal supplies all three, including the executing tree.
+        require(actual['task'] == task == layer.get('task', task)
+                and actual == layer.get('binding', actual)
+                and actual['full'] is True
+                and all(actual[k] == binding[k] for k in ('input','restore','database'))
+                and end == layer.get('position', end) == len(steps) and end > 0
+                and steps[-1]['execution_binding'] == actual, 'ANCESTOR_BINDING')
+        version = versions[actual['code']]
+        require(version['sha'] == actual['code'] and version['tree'] == actual['tree']
+                and version['state'] == 'approved' and version['conclusion'] == 'success',
+                'ANCESTOR_VERSION')
+        ancestor(actual['parent'], head)
+        head = actual['parent']
+        require(sha(safe(directory, directory/'candidate.sqlite')) == layer['result']
+                == state['database'] == steps[-1]['after'], 'ANCESTOR_DATABASE')
+        if child is None:
+            tip = layer, state
+            before = binding['database']
+            for i, step in enumerate(steps, 1):
+                require(step['position'] == i and step['before'] == before, 'ANCESTOR_PROGRESS')
+                before = step['after']
+        else:
+            require(child['origin'] == layer['result'] and child['inherited'] == actual
+                    and end < child['position'] and child['batches'][:end] == steps,
+                    'ANCESTOR_LINK')
+        if layer['base'] == binding['database']:
+            require(not layer.get('base_path') and not layer.get('base_parent')
+                    and state.get('origin', binding['database']) == binding['database']
+                    and 'inherited' not in state, 'ANCESTOR_TERMINUS')
+            return tip
+        require(state.get('origin') == layer['base'], 'ANCESTOR_BASE')
+        key = layer.get('base_path')
+        historical = layer.get('base_parent')
+        require('base_parent' not in layer or historical is not None, 'ANCESTOR_REF')
+        child = state
+
+
 def resume_prior(store,root,folder,binding,args,parent):
     """Adopt a verified, isolated journal without modifying the production pointer."""
-    key=args.continuation
-    require(args.action=='restore' and re.fullmatch(
-        r'reports/historical/[0-9]{8}/HIST-[0-9]{8}-[0-9]{3}/index.json',key),'CONTINUATION_SCOPE')
-    index=read(store.inputs(root/('inputs-'+args.parent),args.parent,key))
-    src=safe(root,root/'prior')
-    progress=read(src/'progress.json')
-    base=index['base']
-    if base!=binding['database']:
-        previous=index.get('base_path','')
-        require(re.fullmatch(r'reports/historical/[0-9]{8}/HIST-[0-9]{8}-[0-9]{3}/index.json',previous),'ANCESTOR_SCOPE')
-        ancestor=read(store.inputs(root/('inputs-'+args.parent),args.parent,previous))
-        require(ancestor['result']==base==sha(safe(root,root/'old/candidate.sqlite')),'ANCESTOR_DATABASE')
-        base=ancestor['base']
+    require(args.action == 'restore' and args.restore == binding['restore'], 'CONTINUATION_SCOPE')
+    index, progress = continuation_chain(store, root, binding, args)
+    src = safe(root, root/'prior')
     for name,t in index.get('previous_network',{}).items():
         require(name.startswith('network/') and sha(safe(src,src/name))==t,'PRIOR_NETWORK')
-    require(base==binding['database'] and index['result']==sha(src/'candidate.sqlite')==progress['database']
-            and progress['binding']['input']==binding['input'] and progress['binding']['restore']==args.restore
-            and key.split('/')[-2]==progress['binding']['task'],'CONTINUATION_BINDING')
     for name,t in index['files'].items():
         if name!='pages':require(sha(safe(src,src/name))==t,'PRIOR_ASSET')
     now=folder/'progress.json'
