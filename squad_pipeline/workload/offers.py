@@ -17,7 +17,18 @@ ROOTS={
     'barcelona':('www.fcbarcelona.com',('/en/sitemap/articles/detailed.xml',)),
     'parissaintgermain':('www.psg.fr',('/sitemap.xml',)),
 }
-VERSION='ordinary/1'
+VERSION='ordinary/2'
+CATALOGS=('/sitemap-news-detail-en.xml','/sitemap-general.xml',
+          '/sitemap-news-archive-overview-en.xml','/sitemap-news-archive-overview-it.xml')
+
+
+def archive_path(path,season):
+    return path in ('/en/archive/'+season,'/it/archivio/'+season)
+
+
+def retained_ready(seen):
+    # Other languages, TV or unrelated seasonal indexes are not dependencies.
+    return 'https://www.inter.it/sitemap.xml' in seen
 
 
 def safe(url,host):
@@ -65,6 +76,7 @@ class Feedback:
         self.trace=[]
         self.bodies={}
         self.history=set()
+        self.reasons=defaultdict(set)
         self.processed=set()
         self.cards={}
         self.stories={}
@@ -124,7 +136,7 @@ class Feedback:
             for u,origin in sorted(self.found.items()):
                 if not safe(u,host):continue
                 path=urlsplit(u).path
-                if path in ('/sitemap-news-detail-en.xml','/sitemap-general.xml'):
+                if host=='www.inter.it' and (path in CATALOGS or archive_path(path,f'{season}-{season+1}')):
                     yield u,'catalog',origin,ids
                 elif host=='www.bundesliga.com':
                     m=re.fullmatch('/en/bundesliga/matchday/'+str(season)+'-'+str(season+1)+r'/(\d+)/([^/]+)/liveticker',path)
@@ -145,9 +157,9 @@ class Feedback:
                     if selected & service:yield u,'club_report',origin,selected & service
                     if host=='www.inter.it' and service and re.search('world-?cup|mondiali|call-?up',path):
                         yield u,'duty',origin,service
-        # Only after exhausting current directories. These are raw inventory
-        # candidates and must pass the same content checks as newly found URLs.
-        if any(u.endswith('/sitemap.xml') and urlsplit(u).netloc=='www.inter.it' for u in self.live.seen) and not any(u not in self.live.seen and u not in self.live.routes.network for u in self.found if 'sitemap-' in u and 'inter.it' in u and u.endswith(('en.xml','general.xml'))):
+        # The current directory is attempted first. Reuse the raw response
+        # inventory independently of unrelated subsections and their failures.
+        if retained_ready(self.live.seen):
             for u in self.index:
                 if safe(u,'www.inter.it') and re.search(r'/(en/news|it/notizie)/[^/]*(world-?cup|mondiali|international|call-?up)',u):
                     ids={i for c in targets if self.clubs[c]['canonical_slug']=='inter' for i in targets[c] if needs[i]['field']=='management' and any(json.loads(k)[0]=='NATIONAL' for k in json.loads(needs[i]['affected']))}
@@ -175,6 +187,9 @@ class Feedback:
             self.history.add(url)
             digest=pair[0]['sha256'] if pair else None
             self.trace.append([url,sorted(j['origins']),j['impact'],digest])
+            for parser,ids in j['bindings'].items():
+                for uid in ids:
+                    self.reasons[uid].add(parser+(':received' if digest else ':archive_or_source_unavailable'))
             for parser,dep in active:
                 db.execute("INSERT OR REPLACE INTO wl_attempt VALUES(?,?,?,?,?,?,?)",
                     (url,parser,dep,scope.stamp,'received' if pair else 'unavailable',digest,

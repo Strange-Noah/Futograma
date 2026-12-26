@@ -53,3 +53,8 @@ class OrdinaryFeedback(unittest.TestCase):
             self.assertFalse(list(db.execute("select * from wl_retry")))
             gaps.attempted(db,s,[("task","new",s.stamp)],"one")
             self.assertEqual(db.execute("select dependency from wl_path_retry").fetchone()[0],"new")
+
+    def test_retained_inventory_independent_of_unrelated_catalogues(self):
+        from squad_pipeline.workload.offers import retained_ready
+        self.assertFalse(retained_ready(set()))
+        self.assertTrue(retained_ready({"https://www.inter.it/sitemap.xml"}))

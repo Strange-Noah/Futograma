@@ -78,9 +78,10 @@ def duty(db,scope,p,c,mid,profile,documents):
         summary=re.search(re.escape(name)+r"[^.]{0,90}(?:ever-present|played all \d+ of|every (?:one|minute))",body)
         if not summary:continue
         for other,text in documents:
-            if other['sha256']==rec['sha256']:continue
+            if other['sha256']==rec['sha256'] or other['url']==rec['url']:continue
             match=re.search(re.escape(name)+r".{0,195}?\b(?:tutti i|all|full) (?:90|120)(?:'| minutes)",text)
             if not match:continue
+            if not re.search(r"\b"+re.escape(name.split()[-1])+r"\b.{0,28}(?:ha giocato|è rimasto in campo|played)",match[0]):continue
             observed=max(x['acquired_at'][:10] for x in (rec,other))
             require(day<=observed<=scope.end and membership.classify(db,p,day)[0]=='insufficient','prior')
             anchor=db.execute("""select event_id from club_management_events where club_id=? and player_id=? and status='FIRST_TEAM'
@@ -107,6 +108,7 @@ def apply_reports(flow,profiles):
     open_rows=[json.loads(x) for x, in db.execute("select subject from wl_gap where state='OPEN' and kind='field'")]
     games={g['match_id']:g for g in db.execute("select * from matches where match_state='COMPLETED'")}
     names=flow.names
+    names.update(db.execute("SELECT player_id,display_name FROM players"))
     from .bounded import development_day
     for domain,mid,c,p,field in open_rows:
         if domain!='CLUB' or field!='management' or p not in profiles or mid not in games:continue
@@ -141,10 +143,6 @@ def apply_reports(flow,profiles):
         if not u.startswith('https://www.bundesliga.com/en/bundesliga/'):continue
         is_game=u.endswith('/liveticker')
         if not is_game and '/news/' not in u:continue
-        signature=key(u,r['sha256'],sorted((m,str(p)) for domain,m,c,p,field in open_rows
-            if domain=='CLUB' and field=='participation' and flow.clubs.get(c,{}).get('canonical_slug')=='bayern'))
-        if signature in flow.processed:continue
-        flow.processed.add(signature)
         try:
             text=src.article(raw)
             at,teams=src.ticker(raw,u) if is_game else (None,None)
@@ -159,6 +157,10 @@ def apply_reports(flow,profiles):
             if not scope.start<=day<=min(scope.end,r['acquired_at'][:10]) or not membership.managed(roster.get((c,p),[]),day):continue
             if at and (abs((instant(g['kickoff'])-at).total_seconds())>90 or
                     json.loads(g['metadata_json'])['competition'].lower() not in ('bundesliga','german bundesliga')):continue
+            signature=key(VERSION,u,r['sha256'],c,mid,p,day,roster.get((c,p)),sorted(native[p]),
+                          sorted(flow.live.routes.held),g['kickoff'],g['result'])
+            if signature in flow.processed:continue
+            flow.processed.add(signature)
             full=names[p]
             surname=src.norm(full.split()[-1])
             unique=sum(src.norm(names[q].split()[-1])==surname for club,q in roster if club==c and q in names)==1

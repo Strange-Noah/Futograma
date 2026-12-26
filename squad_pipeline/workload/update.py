@@ -433,7 +433,8 @@ def run(scope, db, evidence, clock, *, atomic=False, live=None, attempt=None, st
             reason=('budget' if live.client.calls>=live.client.budget else
                     'identity_conflict' if field=='identity_review' else
                     'term_or_corroboration' if field=='management' else 'unproved_'+field)
-            db.execute("update wl_need set reason=? where id=?",(reason,uid))
+            db.execute("update wl_need set reason=? where id=?",(dump(dict(reason=reason,
+                attempts=sorted(flow.reasons[uid]),reopen="new proof, changed binding or path due")),uid))
     matrix=coverage(db,scope)
     after=snapshot(db)
     diff=difference(before,after)
