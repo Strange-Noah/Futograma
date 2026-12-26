@@ -132,6 +132,7 @@ class Feedback:
             if slug=='manchestercity':
                 yield 'https://www.premierleague.com/sitemap_index.xml','catalog','directory',ids
             by_name=defaultdict(set)
+            first_names=defaultdict(set)
             opponents=defaultdict(set)
             for uid in ids:
                 if needs[uid]['field']!='management':continue
@@ -152,6 +153,7 @@ class Feedback:
                         if p in self.names and (rank<=1 or n['impact']):
                             words=self.names[p].split()
                             by_name[norm(self.names[p])].add(uid)
+                            if words:first_names[norm(words[0])].add(uid)
                             if len(words)>2:by_name[norm(words[0]+words[-1])].add(uid)
                             if len(words)>1 and len(norm(words[-1]))>=5:by_name[norm(words[-1])].add(uid)
             season=int(self.scope.start[:4])
@@ -176,6 +178,10 @@ class Feedback:
                         yield u,'registration',origin,ids
                     continue
                 if not safe(u,host):continue
+                if host=='www.fcbarcelona.com' and re.fullmatch(r'/en/football/barca-b/players/\d+/[a-zA-Z-]+',path):
+                    short=norm(path.rsplit('/',1)[-1])
+                    if len(short)>=3 and short in first_names and first_names[short]&service:
+                        yield u,'reserve_card',origin,first_names[short]&service
                 if host=='www.fcbarcelona.com' and re.fullmatch('/en/sitemap/articles/[123]/sitemap[.]xml',path):
                     yield u,'catalog',origin,ids
                 if host in ('www.psg.fr','www.fcbarcelona.com','www.mancity.com','www.inter.it') and service:

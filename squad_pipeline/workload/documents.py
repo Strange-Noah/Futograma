@@ -170,3 +170,26 @@ def official_lineup(bodies,g,name,state):
                 r'joueurs formés au Paris Saint-Germain ont participé[^.]{0,220}\b'+re.escape(name)+r'\b',t):
             report=dict(source=rec,kind='academy_participation',locator=t.index(name))
     if lineup and report:return [lineup,report]
+
+
+def development_card(rec,raw,club,data,day,active):
+    """Require a bound reserve team and a signed-off senior sheet at the caller."""
+    u=rec['url']
+    if not day<=rec['acquired_at'][:10] or data.get('transfers'):return
+    if not re.search(r'(?:rel="canonical" href=|property="og:url" content=)"'+re.escape(u)+'"',raw):return
+    birth=date.fromisoformat(data['birthDate']['utcTime'][:10])
+    name=data['name']
+    text=article(raw)
+    year=int(day[:4])-int(int(day[5:7])<7)
+    reserve=[r for r in active if r['teamId']!=club['club_id'] and r['teamId']==data['primaryTeam']['teamId']]
+    if len(reserve)!=1 or data['primaryTeam'].get('onLoan') is not False:return
+    if club['canonical_slug']=='barcelona' and re.fullmatch(r'https://www.fcbarcelona.com/en/football/barca-b/players/\d+/[\w-]+',u):
+        if norm(reserve[0]['team'])!=norm('Barça Atlètic') or birth.strftime('%d/%m/%Y') not in text:return
+        hit=re.search(r'\b'+re.escape(name)+r'\b[^.]{0,100}\.[^.]{0,120}Barça Atlètic[^.]{0,40}'+
+                      str(year)+'/'+str(year+1)[2:]+r' season\b',text)
+        if hit:return dict(kind='reserve_season',born=birth.isoformat(),locator=hit.span())
+    if club['canonical_slug']=='inter' and u.startswith('https://www.inter.it/it/squadra/under-23/giocatore/'):
+        slug=u.rsplit('/',1)[-1]
+        if norm(name)!=norm(slug) or not text.startswith(name+':') or norm(reserve[0]['team'])!=norm('Inter U23'):return
+        hit=re.search(r'"slug":"'+re.escape(slug)+r'"[^{}]{0,170}"dateOfBirth":"'+birth.isoformat()+r'T',raw)
+        if hit:return dict(kind='reserve_identity',born=birth.isoformat(),locator=hit.span())

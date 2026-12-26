@@ -137,6 +137,13 @@ def club_day(flow,g,c,p,ids,profile):
                 return accept(db,flow.scope,p,c,day,mid,docs)
     facts=sheet(flow,g,c,p,ids)
     if profile and not evidence and not move:
+        for u,(rec,html) in flow.bodies.items():
+            if not u.startswith(('https://www.inter.it/it/squadra/under-23/giocatore/','https://www.fcbarcelona.com/en/football/barca-b/players/')):continue
+            card=doc.development_card(rec,html,club,profile[0],day,active)
+            if card:
+                evidence=[dict(source=rec,statement=card),dict(source=profile[1],active=active)]
+                break
+    if profile and not evidence and not move:
         for aid,raw in db.execute("select affiliation_id,source_json from player_affiliations where player_id=? and club_id=? and verification_status='VERIFIED' and relationship_type='ACADEMY' and verified_as_of between ? and ?",(p,c,flow.scope.start,day)):
             for original in json.loads(raw):
                 url=original.get('url')
