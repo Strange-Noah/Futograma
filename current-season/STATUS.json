@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-27T05:23:01+08:00",
+  "updated_at": "2026-12-27T05:31:46+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -408,16 +408,16 @@
       "instruction_commit": "12aaf405ce7d210745e1206b71d3d45c3dbe51f6",
       "status": "RUNNING",
       "supersedes": "CUR-20261227-002",
-      "latest_receipt": "receipts/CUR-20261227-003-v1-001.md",
+      "latest_receipt": "receipts/CUR-20261227-003-v1-002.md",
       "decision": "decisions/20261227-approved-cutover.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "核验完整输入、必要恢复、同版 CI 和唯一派生控制器。保护期前仅在条件全部满足时切换，严禁提前日更。"
+      "next_action": "核验同树新提交及真实主线 CI、最终绑定、隔离双序与旧组合。门禁未全部通过前保留原作业，不提前执行日更。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261227-003-v1-001.md",
+  "latest_receipt": "receipts/CUR-20261227-003-v1-002.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
