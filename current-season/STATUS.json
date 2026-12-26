@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-27T03:01:43+08:00",
+  "updated_at": "2026-12-27T03:49:37+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -312,7 +312,7 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "原生产工程 Agent 立即接续 tasks.CUR-20261227-001，先修复跨窗接续并通过反例，再完成候选补缺与验算，力争北京时间 12 月 27 日 08:17 前交付。仅隔离开发，006 已被替代，禁止更新或切换。003 仅续验既有公网。保留本任务原安装、调度绑定与期限。12 月 27 日 08:17 后核验真实首窗采集、结算、回执、站点传输及独立公网，12 月 30 日零点后核销退出。"
+      "next_action": "原生产工程 Agent 立即接续 tasks.CUR-20261227-002。先修复六队普通路径能力限制并通过反例，再按 P0、P1、P2 连续执行隔离补缺和独立验算。禁止更新，不得干扰原日更。CUR-20261226-003 仅续验既有公网。保留本任务原安装、调度绑定与期限。12 月 27 日 08:17 后核验真实首窗采集、结算、回执、站点传输及独立公网，12 月 30 日零点后核销退出。"
     },
     "CUR-20261226-003": {
       "version": 1,
@@ -376,7 +376,7 @@
       "version": 1,
       "instruction": "instructions/CUR-20261227-001.md",
       "instruction_commit": "635541e288e6bcf83c74bb6caea9a34ebedda02e",
-      "status": "WAITING_DECISION",
+      "status": "SUPERSEDED",
       "supersedes": "CUR-20261226-006",
       "latest_receipt": "receipts/CUR-20261227-001-v1-003.md",
       "decision": "decisions/20261227-prewindow-candidate.md",
@@ -384,7 +384,22 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "待所有者复核候选及未结项。禁止更新，006 授权不恢复。002 维持原安装、自然运行和核验，003 仅验既有公网交付。若父版变化须重核差集。"
+      "next_action": "已核验隔离候选和 13 项裁决。保留交付与恢复证据。后续由 CUR-20261227-002 接续。禁止更新，旧上线授权不恢复。",
+      "superseded_by": "CUR-20261227-002"
+    },
+    "CUR-20261227-002": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261227-002.md",
+      "instruction_commit": "436a1071fc62293143c0138f191d443d2a62948e",
+      "status": "READY",
+      "supersedes": "CUR-20261227-001",
+      "latest_receipt": null,
+      "decision": "decisions/20261227-six-club-coverage.md",
+      "authority": [
+        "CURRENT",
+        "INSTALL-2"
+      ],
+      "next_action": "先修复发现、取件复用和跨队判定并通过反例，再 P0 俱乐部参与、P1 身份和管理、P2 两域联合重算与六类收尾。争取首窗前完成，避让原日更。仅隔离开发验证，交付后等复核，禁止更新。"
     }
   },
   "latest_receipt": "receipts/CUR-20261227-001-v1-003.md",
