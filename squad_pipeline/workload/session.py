@@ -217,14 +217,7 @@ def fingerprints(db):
 
 def execute_phase(db,scope,live,inputs,clock,attempt,stage=None,atomic=False):
     from .update import run
-    result=run(scope,db,inputs,clock,atomic=atomic)
-    result.update(checkpoint=stage.tag if stage else None,national_calendar=live.national,directory=live.directory,
-                  attempt=attempt,network=dict(live.health),calls=live.client.calls,
-                  since=getattr(live,"since",None),directories=len(live.calendar))
-    db.execute("UPDATE wl_phase SET result=? WHERE parent=? AND run=? AND phase=?",
-               (dump(result),scope.parent,scope.run,scope.mode))
-    if not atomic:
-        db.commit()
+    result=run(scope,db,inputs,clock,atomic=atomic,live=live,attempt=attempt,stage=stage)
     return result
 
 

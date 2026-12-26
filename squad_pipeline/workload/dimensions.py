@@ -93,7 +93,14 @@ class Audit:
             if minutes_unknown:actions.append('minutes')
             if unproved or missing:actions.append('participation')
             if totals['pending']:actions.append('dated_membership')
-            result[mid]=dict(day=day,duration=length,reds=list(reds) if reds is not None else None,expected=expected,raw=raw,difference=diff,
+            # Keep side and player identity even when both clubs share a match.
+            subjects={
+                'identity_review':review or [str(p) for p,(st,_) in players.items() if st=='STARTER'],
+                'participation':missing+unproved,'minutes':minutes_unknown,
+                'dated_membership':[p for m,p,k,n in exceptions if m==mid and k=='pending']}
+            targets=[dict(field=field,club=str(c),match=mid,player=p,reason=field)
+                     for field in actions for p in subjects.get(field,[None])]
+            result[mid]=dict(targets=targets,day=day,duration=length,reds=list(reds) if reds is not None else None,expected=expected,raw=raw,difference=diff,
                 starters=starts,missing_regular=missing,unproved=sorted(unproved),unknown_minutes=sorted(minutes_unknown),
                 identity_review=review,actions=actions,**totals)
         return result

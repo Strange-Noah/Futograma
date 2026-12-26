@@ -1,0 +1,169 @@
+"""Field work, catalogue expansion and request-level progress inside a phase."""
+from collections import defaultdict
+from datetime import timedelta
+import json
+import re
+from urllib.parse import urlsplit,urljoin
+from . import key,dump,instant
+from .sources import norm
+from .routing import Routes
+from . import gaps
+
+# Approved catalogue roots, never article or fixture locators.
+ROOTS={
+    'inter':('www.inter.it',('/sitemap.xml','/en/news','/en/news/category/team')),
+    'bayern':('www.bundesliga.com',tuple('/sitemaps/en/sitemap-'+s+'.xml' for s in ('matches','news','player'))),
+    'manchestercity':('www.mancity.com',('/sitemap.xml',)),
+    'barcelona':('www.fcbarcelona.com',('/en/sitemap/articles/detailed.xml',)),
+    'parissaintgermain':('www.psg.fr',('/sitemap.xml',)),
+}
+VERSION='ordinary/1'
+
+
+def safe(url,host):
+    u=urlsplit(url)
+    return (u.scheme=='https' and u.netloc==host and not u.query and not u.fragment
+        and re.fullmatch(r'/[a-zA-Z0-9_./-]+',u.path) and '..' not in u.path and '/api/' not in u.path)
+
+
+def inventory(db):
+    # No inference from a decision or its locator. Search all retained response
+    # addresses separately from links obtained through current catalogues.
+    return [r[0] for r in db.execute("SELECT DISTINCT url FROM wl_response ORDER BY url")]
+
+
+def plan(needs,offers):
+    jobs={}
+    for u,capability,origin,ids in offers:
+        item=jobs.setdefault(u,dict(bindings=defaultdict(set),origins=set(),keys={},age='9999',rank=4))
+        item['origins'].add(origin)
+        for uid in ids:
+            n=needs[uid]
+            item['bindings'][capability].add(uid)
+            item['age']=min(item['age'],n['first_seen'])
+            for k,(dep,rank) in json.loads(n['affected']).items():
+                item['keys'][k]=max(item['keys'].get(k,0),(dep[0] or 0) if n['field']=='management' else 0)
+                item['rank']=min(item['rank'],rank)
+    for j in jobs.values():
+        j['impact']=sum(j['keys'].values())
+    return sorted(jobs.items(),key=lambda t:(t[1]['rank'],-t[1]['impact'],t[1]['age'],t[0]))
+
+
+def links(url,body):
+    host=urlsplit(url).netloc
+    for v in re.findall(r'<loc>\s*([^<]+?)\s*</loc>|href="([^"]+)"',body):
+        u=urljoin(url,v[0] or v[1])
+        if safe(u,host):
+            yield u
+
+
+class Feedback:
+    def __init__(self,db,scope,live):
+        self.db,self.scope,self.live=db,scope,live
+        self.index=inventory(db)
+        self.found={}
+        self.trace=[]
+        self.bodies={}
+        self.processed=set()
+        self.names=dict(db.execute("select player_id,display_name from players"))
+        from ..core import ROOT
+        self.clubs={c['club_id']:c for c in json.loads((ROOT/'ops/cloud/clubs.json').read_text()) if c['enabled']}
+
+    def observe(self,rec,body):
+        url=rec['url']
+        if urlsplit(url).netloc not in {x[0] for x in ROOTS.values()}:return
+        if rec.get('acquired_at') and instant(rec['acquired_at'])<=self.scope.until:
+            self.bodies[url]=(rec,body)
+            for u in links(url,body):
+                self.found[u]=rec['sha256']
+
+    def discover(self,needs):
+        targets=defaultdict(set)
+        membership=defaultdict(set)
+        for p,c in self.db.execute("select distinct player_id,club_id from club_management_events where verification_status='VERIFIED'"):
+            membership[p].add(c)
+        for uid,n in needs.items():
+            for k in json.loads(n['affected']):
+                domain,m,c,p=json.loads(k)
+                for cid in ([c] if domain=='CLUB' else membership[p]):
+                    if cid in self.clubs and (not self.scope.clubs or cid in self.scope.clubs):
+                        targets[cid].add(uid)
+        for c,ids in targets.items():
+            club=self.clubs[c]
+            slug=club['canonical_slug']
+            if slug not in ROOTS:continue
+            host,paths=ROOTS[slug]
+            for path in paths:
+                yield 'https://'+host+path,'catalog','directory',ids
+            by_name=defaultdict(set)
+            service=set()
+            for uid in ids:
+                n=needs[uid]
+                if n['field']=='management':service.add(uid)
+                if n['field'] in ('management','participation','identity_review'):
+                    for k,(dep,rank) in json.loads(n['affected']).items():
+                        p=json.loads(k)[3]
+                        if p in self.names and (rank<=1 or n['impact']):
+                            by_name[norm(self.names[p])].add(uid)
+            season=int(self.scope.start[:4])
+            number=self.db.execute("""select count(*) from matches where (home_id=? or away_id=?)
+                and match_state='COMPLETED' and competition_id in
+                (select distinct competition_id from matches where lower(json_extract(metadata_json,'$.competition')) in ('bundesliga','german bundesliga'))
+                and local_date between ? and ?""",(c,c,self.scope.start,self.scope.end)).fetchone()[0]
+            for u,origin in sorted(self.found.items()):
+                if not safe(u,host):continue
+                path=urlsplit(u).path
+                if path in ('/sitemap-news-detail-en.xml','/sitemap-general.xml'):
+                    yield u,'catalog',origin,ids
+                elif host=='www.bundesliga.com':
+                    m=re.fullmatch('/en/bundesliga/matchday/'+str(season)+'-'+str(season+1)+r'/(\d+)/([^/]+)/liveticker',path)
+                    if m and int(m[1])<=number and club['torlytics_slug'] in m[2]:
+                        yield u,'match_report',origin,ids
+                    if path.startswith('/en/player/') and norm(path.split('/')[-1]) in by_name:
+                        yield u,'player_index',origin,by_name[norm(path.split('/')[-1])]
+                    if path.startswith('/en/bundesliga/news/') and re.search('injur|comeback|sidelin|ruled-out',path) and slug in path:
+                        yield u,'absence',origin,ids
+                elif re.search(r'^/(en/news|news/mens|content|it/notizie)/',path):
+                    selected=set().union(*(v for name,v in by_name.items() if name and name in norm(path)))
+                    if selected:yield u,'club_report',origin,selected
+                    if service and re.search('world-?cup|mondiali|international|call-?up|national-team',path):
+                        yield u,'duty',origin,service
+        # Only after exhausting current directories. These are raw inventory
+        # candidates and must pass the same content checks as newly found URLs.
+        if not any(u not in self.live.seen and u not in self.live.routes.network for u in self.found if 'sitemap-' in u and 'inter.it' in u and u.endswith(('en.xml','general.xml'))):
+            for u in self.index:
+                if safe(u,'www.inter.it') and re.search(r'/(en/news|it/notizie)/[^/]*(world-?cup|mondiali|international|call-?up)',u):
+                    ids={i for i,n in needs.items() if n['field']=='management'}
+                    if ids:yield u,'duty','retained_index',ids
+
+    def next(self):
+        db,scope,live=self.db,self.scope,self.live
+        live.routes=Routes(db)
+        needs={r['id']:r for r in db.execute('select * from wl_need')}
+        jobs=plan(needs,self.discover(needs))
+        pending=[]
+        for url,j in jobs:
+            if url in live.seen or url in live.routes.network:continue
+            active=[]
+            for parser,ids in j['bindings'].items():
+                dep=key(VERSION,sorted(needs[i]['dependency'] for i in ids),sorted(j['origins']))
+                row=db.execute("select retry from wl_attempt where url=? and capability=? and dependency=?",(url,parser,dep)).fetchone()
+                if not row or instant(row[0])<=scope.until:active.append((parser,dep))
+            if active:pending.append((url,j,active))
+        out=[]
+        for url,j,active in pending:
+            if live.client.calls>=live.client.budget:break
+            pair=live.route(url,'official_'+active[0][0])
+            if url not in live.seen:continue
+            digest=pair[0]['sha256'] if pair else None
+            self.trace.append([url,sorted(j['origins']),j['impact'],digest])
+            for parser,dep in active:
+                db.execute("INSERT OR REPLACE INTO wl_attempt VALUES(?,?,?,?,?,?,?)",
+                    (url,parser,dep,scope.stamp,'received' if pair else 'unavailable',digest,
+                     (scope.until+timedelta(hours=24)).isoformat()))
+            if pair:out.append(pair)
+        # Include new fixtures, changed bindings and alternative details discovered
+        # during the previous batch. Never mark unissued requests as attempted.
+        for pair in live.targeted():
+            out.append(pair)
+        return out
