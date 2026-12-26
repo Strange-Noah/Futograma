@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-23T20:07:27+08:00",
+  "updated_at": "2026-12-26T11:30:00+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261223-002",
   "next_task": "CUR-20261223-002",
@@ -282,7 +282,7 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "见 decisions/20261223-daily-coverage-checkpoint-review.md。第 36 代与调度注册已核。保留原双固定，候选未批准安装。待首个自然日更、独立 Pages 及到期退出清理分别验收。"
+      "next_action": "见 decisions/20261226-natural-window-review.md。三日自然采集均已结算，第 37 代已上线。三日回执、跨日投影交付与到期退出清理待验。保留检查点和正式双固定，不重复采集。"
     }
   },
   "latest_receipt": "receipts/CUR-20261223-002-v1-003.md",
