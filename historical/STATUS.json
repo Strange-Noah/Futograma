@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-26T22:23:58+08:00",
+  "updated_at": "2026-12-26T22:52:59+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261226-002",
-  "next_task": null,
+  "business_task": "HIST-20261226-003",
+  "next_task": "HIST-20261226-003",
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -291,6 +291,19 @@
         "HISTORICAL_HANDOFF"
       ],
       "next_action": "本轮离线交付已验收，见 decisions/20261226-production-logic-review.md。保留第 143 代。无联网、晋升或后续执行授权。"
+    },
+    "HIST-20261226-003": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261226-003.md",
+      "instruction_commit": "9eb1707a5f3123ae9f9e180e0d19c4c68f8f09d5",
+      "status": "READY",
+      "supersedes": "HIST-20261226-002",
+      "latest_receipt": null,
+      "decision": "decisions/20261226-minute-yield.md",
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "按本轮授权接通联网取件，在隔离候选连续建设。按真实新增分钟选路，有收益扩批，边际收益极低即换路，不设整单元目标。交付后暂停验收，不晋升。"
     }
   },
   "latest_receipt": "receipts/HIST-20261226-002-v1-002.md"
