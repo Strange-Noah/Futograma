@@ -59,7 +59,11 @@ class Store(GitHubStore):
             return result
         for i in range(3):
             try:return super().api(method,path,data,allow404)
-            except (OSError,RuntimeError,json.JSONDecodeError):
+            except RuntimeError as exc:
+                if not re.match(r'GITHUB_HTTP_(?:5\d\d|429|408) ',str(exc)):raise
+                if method!='GET' or i==2:raise OSError('transient GitHub response') from exc
+                time.sleep(2)
+            except (OSError,json.JSONDecodeError,IncompleteRead):
                 if method!='GET' or i==2:raise
                 time.sleep(2)
     def get(self,p,d=True,opt=False):
@@ -118,9 +122,9 @@ def authorize(s):
     h=s.branch('communication',False)
     j=json.loads(s.file('current-season/STATUS.json',h,False))
     t=j['tasks'][ID]
-    check(j['next_task']==ID and t['version']==1 and t['instruction_commit']==AUTH and t['supersedes']==OLD and t['status'] in ('RUNNING','CHECKPOINT'),'revoked')
+    check(j['next_task']==ID and t['version']==1 and t['instruction_commit']==AUTH and t['supersedes']==(TERM['previous'] if ORDINARY else OLD) and t['status'] in ('RUNNING','CHECKPOINT'),'revoked')
     for k in ['instruction','decision']:
-        check(t[k]==dict(instruction='instructions/'+ID+'.md',decision='decisions/20261226-delivery-replay.md')[k],'instruction path')
+        check(t[k]==dict(instruction='instructions/'+ID+'.md',decision=TERM['decision'] if ORDINARY else 'decisions/20261226-delivery-replay.md')[k],'instruction path')
         path='current-season/'+t[k]
         check(s.file(path,h,False)==s.file(path,AUTH,False),'changed '+k)
     return h
@@ -130,7 +134,7 @@ def guard(s):
     PUB=s.branch('main',False)
     check(Path(execute_phase.__code__.co_filename).resolve().is_relative_to(E) and Path(transport.__code__.co_filename).resolve().is_relative_to(E),'imports')
     check(ROOT==E and code(E)==[A,T] and not git(E,'status','--porcelain'),'engine')
-    check(not git(C,'status','--porcelain') and code(C)==read(W/'state/pin-fix26.json'),'control')
+    check(not git(C,'status','--porcelain') and code(C)==read(W/'state/pin-control.json'),'control')
     check(sys.version_info[:2]==(3,14) and not sys.flags.optimize,'python')
     guardpath(W)
     v=parallel(lambda fn:fn(),[lambda:authorize(s),lambda:queues(s,True),lambda:queues(s,False),
@@ -139,7 +143,7 @@ def guard(s):
     return v
 
 def in_term(clock):
-    return False  # no new automatic writer under the manual instruction
+    return ORDINARY and FIRST<=clock<END
 
 def cache_parent(s,ptr):
     cur=ptr['current']
@@ -192,7 +196,7 @@ class Indexed(Evidence):
         self.index={}
         self.hits={}
         for url,h,stamp,asset in self.db.execute("SELECT url,digest,acquired,asset FROM wl_response ORDER BY acquired"):
-            if stamp and self.scope.until-datetime.fromisoformat(stamp)<timedelta(hours=24):
+            if stamp and timedelta(0)<=self.scope.until-datetime.fromisoformat(stamp)<timedelta(hours=24):
                 self.index[short(url)]=(url,h,stamp,asset)
     def request(self,url,kind):
         if url in self.seen:return
@@ -472,7 +476,7 @@ def window_totals(body):
 
 def project(src,inventory,day,target):
     ptr=dict(inventory['ptr'],dataset_ref='main');data=inventory['data']
-    check(data==inventory['days'][0]['commit'],'data_commit')
+    check(data==inventory.get('data_commit',inventory['days'][0]['commit']),'data_commit')
     dest=target/'update/candidate.sqlite'
     dest.parent.mkdir(parents=True,exist_ok=True)
     if not dest.exists():
@@ -634,7 +638,10 @@ def deliver(s,inv,row):
     meta=read(folder/'projection.json')['manifest']
     check(sha(folder/'update/candidate.sqlite')==inv['ptr']['current']['database']['sha256'],'delivery bytes')
     current=json.loads(s.file('data/manifest.json',ref))
-    mode=delivery_mode(current,row['day'],meta['version'])
+    if ORDINARY and current['version']!=meta['version']:
+        check(ref==inv['site'] and current['as_of']<=row['day'] and current['version']['sqlite_sha256']==row['parent'],'unexpected site predecessor')
+        mode='send'
+    else:mode=delivery_mode(current,row['day'],meta['version'])
     if mode=='send':
         check(ref==inv['site'] and row==inv['days'][-1],'site parent')
         SITE=ref
@@ -804,16 +811,13 @@ def preflight(s,inv,official,remote):
     return dict(source=sha(resumed),origin=last['window'],prospective_key=win,automatic=status,
                 due_readonly=len(due),authorized=AUTH,app=A,control=code(C),head=BASE,read_only=True)
 
-def run(s,cmd,window=None):
+def legacy(s,cmd,window=None):
     inv=read(R/'inventory.json')
     check(len(inv['days'])==3 and [x['day'] for x in inv['days']]==['2026-12-24','2026-12-25','2026-12-26'],'scope')
     # Historical recovery precedes any wall-clock routing or acquisition.
     if window:check(window in {r['window'] for r in inv['days']},'unknown window')
-    if cmd=='run-due' and window:
-        cmd='recover'
-    if cmd=='run-due':
-        check(not in_term(now()),'unexpected authority')
-        raise PermissionError('automatic windows not extended')
+
+
     heads=bind(s,inv)
     src=resolve_delivery_source(s,inv['ptr'])
     if cmd=='preflight':
@@ -860,7 +864,299 @@ def run(s,cmd,window=None):
     write(R/(cmd+'.json'),result)
     print(result,flush=True)
 
-if __name__=='__main__':
+def seal(s,p,src):
+    out=F/(p['run']+'.zip')
+    if not out.exists():
+        tmp=out.with_suffix('.part')
+        with zipfile.ZipFile(tmp,'w',zipfile.ZIP_DEFLATED) as z:
+            for f in list(F.glob('*.json'))+list(F.glob('audits-*/*.json')):
+                z.write(f,f.relative_to(F))
+            for h in set(read(F/'hits.json').values()):
+                if not (F/'objects'/h).exists():
+                    check(sha(W/'cache/objects'/h)==h,'cache object')
+                    z.write(W/'cache/objects'/h,'objects/'+h)
+            for path in (F/'objects').iterdir():
+                check(sha(path)==path.name,'object')
+                z.write(path,'objects/'+path.name)
+            if (UP/'candidate.sqlite').is_file():
+                db=UP/'candidate.sqlite'
+                with src.open('rb') as a,db.open('rb') as b:
+                    changed=[];i=0
+                    with z.open('pages','w') as delta:
+                        while chunk:=b.read(4096):
+                            if a.read(4096)!=chunk:
+                                changed.append(i);delta.write(chunk)
+                            i+=1
+                    z.writestr('boundary.json',dump(dict(parent=sha(src),after=sha(db),length=db.stat().st_size,pages=changed)))
+        tmp.replace(out)
+    rel=s.get('releases/tags/'+TAG,opt=True)
+    if not rel:
+        rel=s.api('POST',s.base+'/releases',dict(tag_name=TAG,name=ID+' evidence',target_commitish=BASE,prerelease=True,make_latest='false'))
+    def lookup(h):
+        return next((x for x in s.get('releases/tags/'+TAG)['assets'] if x['name']==out.name),None)
+    dest=F/'readback.zip'
+    a=ensure_object(out,lookup,lambda f,h:s.upload(rel['id'],f),lambda v:download(s,v,dest))
+    with zipfile.ZipFile(dest) as z:
+        check(z.testzip() is None,'zip')
+        if 'boundary.json' in z.namelist():
+            m=json.loads(z.read('boundary.json'))
+            check(sha(src)==m['parent'],'base')
+            b=bytearray(src.read_bytes())
+            with z.open('pages') as diff:
+                for i in m['pages']:b[i*4096:(i+1)*4096]=diff.read(4096)
+            check(hashlib.sha256(b[:m['length']]).hexdigest()==m['after'],'boundary')
+    write(F/'evidence.json',{k:a[k] for k in ['name','size','id','digest']})
+
+
+TERM=read(C/'ops/cloud/mac_term.json')
+FIRST=datetime.fromisoformat(TERM['first'])
+END=datetime.fromisoformat(TERM['end'])
+ORDINARY=False
+
+def activate():
+    global ID,AUTH,TAG,ORDINARY
+    ID=TERM['task'];AUTH=TERM['authority'];TAG='cur-recovery-'+ID[4:];ORDINARY=True
+
+def original_seed(s,ptr,state,src):
+    # Only the database owning this signed-off transition may use its delta.
+    d=W/'inputs'
+    check(sha(d/'archive.json')==TERM['seed'],'seed index')
+    a=read(d/'archive.json')
+    arc=d/'remote.zip'
+    download(s,a,arc)
+    with zipfile.ZipFile(arc) as z:
+        inv=json.loads(z.read('inventory.json'));meta=json.loads(z.read('boundary.json'))
+    if inv['ptr']['current']!=ptr['current']:
+        check(ptr['generation']>inv['ptr']['generation'],'unknown predecessor')
+        return src
+    row=inv['days'][-1]
+    check(state['completed'][row['window']]==inv['state']['completed'][row['window']] and sha(src)==meta['official'],'original settlement')
+    origin=d/(row['window']+'.zip')
+    download(s,row['evidence'],origin)
+    with zipfile.ZipFile(origin) as z:
+        v=json.loads(z.read('verified.json'))
+        check(proof(v,row['evidence'])==state['completed'][row['window']]['proof'] and v['candidate']==meta['parent'],'original proof')
+    first=restore_delta(src,origin,W/'cache'/meta['parent'])
+    seed=restore_delta(first,arc,W/'cache'/a['recovery'])
+    check(fingerprint(seed)==meta['fingerprints'] and fingerprint(src)['business']==meta['fingerprints']['business'],'seed fingerprint')
+    first.unlink()
+    return seed
+
+def archive_for(s,owner):
+    rel=s.get('releases/tags/'+TAG,opt=True)
+    name=owner['run']+'.zip'
+    a=next((a for a in (rel or {}).get('assets',[]) if a['name']==name),None)
+    if not a:return None
+    ev={k:a[k] for k in ('id','name','size','digest')}
+    dest=W/'state'/owner['window']
+    dest.mkdir(exist_ok=True)
+    download(s,ev,dest/'readback.zip')
+    with zipfile.ZipFile(dest/'readback.zip') as z:
+        for k in ('verified','plan','claim','executor','parent','delivery-parent','seed'):
+            v=json.loads(z.read(k+'.json'))
+            path=dest/(k+'.json')
+            if path.exists():check(read(path)==v,'conflicting '+k)
+            else:write(path,v)
+    write(dest/'evidence.json',ev)
+    p=read(dest/'plan.json')
+    check(binding(p)==owner and p['plan']==key({k:v for k,v in p.items() if k!='plan'}) and p['instruction']==AUTH,'archive binding')
+    return p
+
+def binding(p):
+    return {k:p[k] for k in ('origin','controller','parent','version','app','tree','window','plan','run','attempt')}
+
+def continuation(s,ptr,state,src,prior):
+    if prior is None:return original_seed(s,ptr,state,src)
+    owner=prior['owner']
+    check(prior['version']==ptr['current']['version'],'prior version')
+    if prior['proof']==sha(src):return src
+    f=W/'state'/owner['window']
+    check(archive_for(s,owner),'missing progress archive')
+    v=read(f/'verified.json')
+    check(proof(v,read(f/'evidence.json'))==prior['proof'] and not v['business_changed'],'prior proof')
+    out=restore_delta(src,f/'readback.zip',W/'cache'/v['candidate'])
+    check(sha(out)==v['candidate'] and fingerprint(out)['business']==fingerprint(src)['business'],'progress drift')
+    (f/'readback.zip').unlink(missing_ok=True)
+    return out
+
+def make_plan(s,head,ptr,clubs,win,run):
+    at=datetime.fromtimestamp(int(run.split('-')[2])/1000000,timezone.utc)
+    data=s.get('commits?path=current.json&sha='+head+'&per_page=1')[0]['sha']
+    day=roster_day(at);local=at.astimezone(TZ)
+    p=dict(task=ID,instruction=AUTH,origin='mac-formal',app=A,tree=T,control_code=code(C),controller=head,
+           pointer_commit=data,clubs=clubs,window=win,version=ptr['current']['version'],parent=ptr['current']['database']['sha256'],
+           run=run,attempt=1,cutoff=at.isoformat(),day=day,start=str(local.year-int(local.month<7))+'-07-01',expires=END.isoformat())
+    check(planned_window(at,clubs)==win,'claim clock')
+    p['plan']=key(p)
+    return p
+
+def acquire(s,authority,head,ptr,state,clubs,win,prior):
+    global BASE
+    owner=state.get('owner')
+    if owner:
+        check(owner['window']==win and owner['run'].startswith(PREFIX),'foreign writer')
+        BASE=owner['controller']
+        check(s.get('git/commits/'+head)['parents'][0]['sha']==BASE,'claim parent')
+    else:BASE=head
+    run=owner['run'] if owner else PREFIX+str(int(now().timestamp()*1000000))+'-'+uuid.uuid4().hex
+    p=make_plan(s,BASE,ptr,clubs,win,run)
+    b=binding(p)
+    def approve(x):return x==b and in_term(now()) and code(C)==p['control_code'] and ptr['current']['code_commit']==A
+    ledger=Ledger(authority,approve)
+    if owner:
+        check(owner==b,'unverified owner')
+        token=(head,state['generation'],b)
+    else:
+        check(planned_window(now(),clubs)==win,'window changed')
+        authorize(s)
+        token=ledger.claim(head,ptr,b)
+    def held():
+        h,par,st=authority.read()
+        check((h,st['generation'],st['owner'])==token and par==ptr and approve(b),'lost fence')
+    held()
+    src=cache_parent(s,ptr)
+    saved=archive_for(s,b)
+    target=UP/'candidate.sqlite'
+    if not saved:
+        for k,v in [('plan',p),('parent',ptr),('claim',list(token))]:
+            path=F/(k+'.json')
+            if path.exists():check(read(path)==v,'stale checkpoint')
+            else:write(path,v)
+        if not (F/'delivery-parent.json').exists():write(F/'delivery-parent.json',s.branch('site'))
+        seed=continuation(s,ptr,state,src,prior)
+        write(F/'seed.json',dict(sha256=sha(seed),business=fingerprint(seed)['business']))
+        write(F/'executor.json',dict(initial=code(C),current=code(C),time=now().isoformat()))
+        ctx=RunContext('mac-formal',ledger,A,T,BASE,p['pointer_commit'],p['version'],p['parent'],p['plan'],win,run,1,F,now,Client,Cache(F,[]))
+        if not (F/'verified.json').exists():
+            stage(ctx,p,seed)
+        held();authorize(s)
+        seal(s,p,src)
+    rep=read(F/'verified.json')
+    check(guard(s)[6]==read(F/'delivery-parent.json'),'site drift')
+    held()
+    write(F/'publishing.json',dict(expected=token[0],at=now().isoformat()))
+    if rep['business_changed']:
+        UP.mkdir(exist_ok=True)
+        restore_delta(src,F/'readback.zip',target)
+        check(sha(target)==rep['candidate'],'candidate digest')
+        compressed=UP/'database.sqlite.gz'
+        if not compressed.exists():
+            temporary=UP/(uuid.uuid4().hex+'.part')
+            pack(target,temporary)
+            temporary.replace(compressed)
+        publish_with_export_preflight(s,target,compressed,token[0],A,UP,p['day'],acceptance=False,fence=(ledger,token))
+    else:ledger.complete(token,ptr,proof=proof(rep,read(F/'evidence.json')))
+    return authority.read()
+
+def clean_stage(folder):
+    # Delete only disposable paths inside the settled, verified run.
+    for name in ['work.sqlite','copy.sqlite','raw','objects','update','readback.zip','delivery']:
+        path=folder/name
+        check(path.resolve()==path and path.is_relative_to(W/'state'),'unsafe cleanup')
+        if path.is_dir():shutil.rmtree(path)
+        elif path.is_file():path.unlink()
+    if (folder/'plan.json').exists():
+        run=read(folder/'plan.json')['run']
+        if re.fullmatch('mac-[0-9]+-[0-9]+-[a-f0-9]+',run):(folder/(run+'.zip')).unlink(missing_ok=True)
+
+def finish_window(s,head,ptr,done):
+    global BASE,R
+    BASE=head
+    b=done['owner'];run=b['run']
+    p=archive_for(s,b)
+    check(p and done['version']==ptr['current']['version'],'missing or superseded receipt input')
+    rep=read(F/'verified.json');ev=read(F/'evidence.json');before=read(F/'parent.json')
+    check(proof(rep,ev)==done['proof'] and read(F/'claim.json')[2]==b,'proof')
+    if rep['business_changed']:
+        check(ptr['previous']==before['current'] and ptr['current']['database']['sha256']==rep['candidate'],'child')
+    else:check(ptr==before,'no change parent')
+    finished=s.get('git/commits/'+head)['committer']['date']
+    record=dict(finished_at=finished,day=p['day'],window=p['window'],run_id=run,run_attempt=p['attempt'],state='SETTLED',
+                proof=done['proof'],claim=read(F/'claim.json'),control_head=head,evidence=ev,version=done['version'],
+                collection=rep['collection'],promoted=rep['business_changed'],delivery='REQUIRES_SEPARATE_RECEIPT')
+    commit_reports(s,{ROOTPATH+'settlements/'+run+'.json':encode(record)})
+    src=resolve_delivery_source(s,ptr)
+    data=s.get('commits?path=current.json&sha='+head+'&per_page=1')[0]['sha']
+    row=dict(day=p['day'],parent=p['parent'],commit=data)
+    inv=dict(head=head,ptr=ptr,data=data,site=read(F/'delivery-parent.json'),days=[row])
+    R=F/'delivery';folder=R/('delivery-'+p['day'])
+    project(src,inv,p['day'],folder)
+    final,mode=deliver(s,inv,row)
+    receipt=dict(rep,operation='daily',executor=read(F/'executor.json'),run_id=run,run_attempt=1,control=p,
+        window=p['window'],started_at=p['cutoff'],finished_at=finished,execution_origin=p['origin'],formal_ingestion=True,
+        application_code_commit=A,before=before['current'],after=ptr['current'],transport=final,evidence=ev,
+        status='PUBLISHED_PARTIAL_COVERAGE' if rep['business_changed'] else 'WINDOW_COMPLETE_NO_CHANGE',
+        snapshot_publication=dict(published=rep['business_changed'],head=data,generation=ptr['generation']),
+        delivery_target=dict(data_commit=data,version=done['version'],sha256=final['manifest']['browser_sha256']),
+        publishable=True,deployment='PENDING_INDEPENDENT_PAGES',next_action='VERIFY')
+    body=encode(receipt)
+    ref,count=commit_reports(s,{ROOTPATH+k+'.json':body for k in ('runs/'+run,'attempts/'+run+'-1','latest')},p['day'])
+    check(s.branch('site')==final['commit'] and s.head()==(head,ptr),'delivery drift')
+    write(F/'receipt.json',dict(reports=ref,site=final['commit'],window=p['window'],writes=count,action=mode))
+    clean_stage(F)
+    for path in (W/'cache').iterdir():
+        if path.is_file() and re.fullmatch(r'[0-9a-f]{64}|[0-9]+[.](sqlite|gz)',path.name) and path!=src:
+            path.unlink()
+    print('DELIVERED',p['day'],mode,ref,flush=True)
+
+def select_window(win):
+    global F,UP
+    check(re.fullmatch('[0-9a-f]{64}',win),'window key')
+    F=W/'state'/win;UP=F/'update'
+    F.mkdir(exist_ok=True)
+    guardpath(F)
+
+def run(s):
+    global BASE,PREFIX
+    clock=now()
+    if not in_term(clock):
+        print('OUTSIDE_AUTHORITY',clock.isoformat(),code(C),flush=True)
+        return
+    authority=GitAuthority(s)
+    BASE=s.branch('main')
+    v=guard(s)
+    head,ptr,state=authority.read()
+    check(head==BASE and ptr['current']['code_commit']==A,'parent drift')
+    clubs=sorted(r['club_id'] for r in read(E/'ops/cloud/clubs.json') if r['enabled'])
+    check(len(clubs)==6,'clubs')
+    PREFIX='mac-'+ID.split('-')[1]+'-'
+    win=planned_window(clock,clubs)
+    prior=None
+    known=treeof(s,v[5])
+    at=FIRST;eligible=set()
+    while at<=clock:
+        w=planned_window(at,clubs);eligible.add(w);at+=timedelta(days=1)
+        done=state.get('completed',{}).get(w)
+        if not done:continue
+        run=done['owner']['run']
+        if not run.startswith(PREFIX):
+            prior=None
+            continue
+        prior=done
+        k=ROOTPATH+'runs/'+run+'.json'
+        if k not in known:
+            check(not state.get('owner'),'busy')
+            select_window(w)
+            finish_window(s,head,ptr,done)
+        else:
+            check(known[k]==known.get(ROOTPATH+'attempts/'+run+'-1.json') and ROOTPATH+'settlements/'+run+'.json' in known,'incomplete receipt')
+            select_window(w);clean_stage(F)
+    if win in state['completed']:
+        print('WINDOW_COMPLETE_NO_WRITE',win);return
+    if state.get('owner'):
+        owner=state['owner']
+        check(owner['run'].startswith(PREFIX) and owner['window'] in eligible,'foreign writer')
+        win=owner['window']
+    select_window(win)
+    head,ptr,state=acquire(s,authority,head,ptr,state,clubs,win,prior)
+    check(not state['owner'] and win in state['completed'],'unconfirmed settlement')
+    finish_window(s,head,ptr,state['completed'][win])
+    if win!=planned_window(now(),clubs) and in_term(now()):run_due(s)
+
+def run_due(s):
+    run(s)
+
+def main():
     import argparse
     os.umask(0o077)
     parser=argparse.ArgumentParser()
@@ -869,7 +1165,14 @@ if __name__=='__main__':
     arg=parser.parse_args()
     with (W/'state/exclusive').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        try:run(Store(),arg.operation,arg.window)
-        except (OSError,json.JSONDecodeError,subprocess.SubprocessError) as e:
+        try:
+            if arg.operation=='run-due':
+                check(not arg.window,'ordinary clock only')
+                activate()
+                if not in_term(now()):run_due(None)
+                else:run_due(Store())
+            else:legacy(Store(),arg.operation,arg.window)
+        except (OSError,json.JSONDecodeError,subprocess.SubprocessError,IncompleteRead) as e:
             print('transport interrupted',type(e).__name__,file=sys.stderr)
             raise SystemExit(75)
+if __name__=='__main__':main()

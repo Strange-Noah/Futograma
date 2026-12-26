@@ -6,19 +6,22 @@ from zoneinfo import ZoneInfo
 C=Path(__file__).resolve().parents[2]
 W=C.parent
 GUI='gui/'+str(os.getuid())
-LABEL='org.futograma.current.20261223'
+TERM=json.loads((C/'ops/cloud/mac_term.json').read_bytes())
+LABEL=TERM['label']
+FIRST=dt.datetime.fromisoformat(TERM['first'])
+END=dt.datetime.fromisoformat(TERM['end'])
 TZ=ZoneInfo('Asia/Shanghai')
 def call(*args,**kw):return sp.run(args,**kw)
 def verify():
     if sys.version_info[:2]!=(3,14) or C.resolve()!=C or W.stat().st_mode&0o077 or W.stat().st_uid!=os.getuid():raise ValueError('runtime')
-    for root,pair in [(C,json.loads((W/'state/pin-fix26.json').read_bytes())),(W/'app',['2c4a30c1c5d26ac7c1ae3d15af2fffc6ed829c0d','4107241793b92ed616e3fc56e735834f794fd5dd'])]:
+    for root,pair in [(C,json.loads((W/'state/pin-control.json').read_bytes())),(W/'app',['2c4a30c1c5d26ac7c1ae3d15af2fffc6ed829c0d','4107241793b92ed616e3fc56e735834f794fd5dd'])]:
         def g(*args):return sp.check_output(['git','-C',root,*args],text=True).strip()
         if g('status','--porcelain') or g('rev-parse','HEAD','HEAD^{tree}').splitlines()!=pair:raise ValueError('checkout')
 def make(name,cmd,calendar):
     paths=list(dict.fromkeys([str(Path(shutil.which(t)).parent) for t in ('gh','node','git','python3.14')]+['/usr/bin','/bin']))
     job=dict(Label=LABEL+name,ProgramArguments=[shutil.which('python3.14'),'-IBu',str(Path(__file__).resolve()),cmd],
-             WorkingDirectory=str(W),StartCalendarInterval=calendar,Umask=63,
-             EnvironmentVariables={'PATH':':'.join(paths),'TMPDIR':str(W/'tmp'),'HOME':os.environ['HOME']})
+             WorkingDirectory=str(W),StandardErrorPath=str(W/'logs/agent.err'),StandardOutPath=str(W/'logs/agent.out'),StartCalendarInterval=calendar,Umask=63,
+             EnvironmentVariables={'PATH':':'.join(paths),'GODEBUG':'http2client=0','TMPDIR':str(W/'tmp'),'HOME':os.environ['HOME']})
     path=W/('current'+name+'.plist')
     path.write_bytes(plistlib.dumps(job))
     call('plutil','-lint',path,check=True)
@@ -32,25 +35,28 @@ def remove(name):
     call('launchctl','bootout',target(name),check=True)
 def install():
     verify()
+    if dt.datetime.now(TZ)>=FIRST:raise ValueError('late installation')
     if any(loaded(x) for x in ('','.expiry')):raise ValueError('already present')
     times=[]
-    for i in (24,25,26):
-        t=dt.datetime(2026,12,i,8,17,tzinfo=TZ).astimezone()
+    due=FIRST
+    while due<END:
+        t=due.astimezone()
+        due+=dt.timedelta(days=1)
         times.append(dict(Month=t.month,Day=t.day,Hour=t.hour,Minute=t.minute))
-    expiry=dt.datetime(2026,12,27,tzinfo=TZ).astimezone()
+    expiry=END.astimezone()
     files=[make('','scheduled',times),make('.expiry','expire',dict(Month=expiry.month,Day=expiry.day,Hour=expiry.hour,Minute=expiry.minute))]
-    for p in files:call('launchctl','bootstrap',GUI,p,check=True)
+    for p in reversed(files):call('launchctl','bootstrap',GUI,p,check=True)
+    call('launchctl','kickstart',target(''),check=True)
     if not all(loaded(x) for x in ('','.expiry')):raise ValueError('unregistered')
 def scheduled():
     clock=dt.datetime.now(TZ)
-    if clock.date()>=dt.date(2026,12,27):return
-    if clock.date()<dt.date(2026,12,23):raise ValueError('too early')
+    if clock>=END:return
     verify()
     path=W/'logs'/('launch-'+str(clock.date())+'.log')
     if path.exists() and path.stat().st_size>1000000:path.replace(path.with_suffix('.old'))
     with path.open('a') as f:
         print(clock.isoformat(),sys.version_info[:2],flush=True,file=f)
-        for args in [['node','--version'],['gh','api','user','--jq','.login']]:
+        for args in [['node','--version'],['gh','--version']]:
             call(*args,check=True,stdout=f,stderr=f)
         test=W/'state/probe.json'
         test.write_text(json.dumps({'checked':clock.isoformat()}))
@@ -62,12 +68,12 @@ def scheduled():
             if r.returncode==0:break
             if r.returncode!=75:break
         if r.returncode:raise SystemExit(r.returncode)
-    if clock.day==26 and (clock.hour,clock.minute)>=(8,17):remove('')
+
 if __name__=='__main__':
     os.umask(0o077)
-    if sys.argv[1]=='install':raise PermissionError('No new schedule under replay authority')
+    if sys.argv[1]=='install':install()
     elif sys.argv[1]=='scheduled':scheduled()
-    elif sys.argv[1]=='expire' and dt.datetime.now(TZ).date()>=dt.date(2026,12,27):
+    elif sys.argv[1]=='expire' and dt.datetime.now(TZ)>=END:
         remove('');remove('.expiry')
     elif sys.argv[1]=='uninstall':remove('');remove('.expiry')
     else:raise ValueError('unsupported')
