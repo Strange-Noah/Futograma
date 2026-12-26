@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-26T18:17:01+08:00",
+  "updated_at": "2026-12-26T18:39:19+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -312,7 +312,21 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "已注册，勿重装。北京时间 12 月 27 日零点后核实两个旧标签卸载和新标签存续。08:17 后按实际首窗核验采集、结算、回执、网站传输与独立公网，12 月 30 日零点后核销退出。"
+      "next_action": "原生产工程 Agent 从本入口立即接续 tasks.CUR-20261226-003 人工补缺增量，按该编号核验指令、批准与回执，保留本任务调度绑定。已注册，勿重装。北京时间 12 月 27 日零点后核实两个旧标签卸载和新标签存续。08:17 后按实际首窗核验采集、结算、回执、网站传输与独立公网，12 月 30 日零点后核销退出。"
+    },
+    "CUR-20261226-003": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261226-003.md",
+      "instruction_commit": "e78a0a6d89ceae807706cded7f2c13c979fb3052",
+      "status": "READY",
+      "supersedes": null,
+      "latest_receipt": null,
+      "decision": "decisions/20261226-coverage-production.md",
+      "authority": [
+        "CURRENT",
+        "INSTALL-2"
+      ],
+      "next_action": "经 CUR-20261226-002 入口接续。先核对总体要求在实际程序中的落实，再直接投入六队补缺生产。国米意大利超级杯暂缓解除，逐项核验正式入库和负荷。"
     }
   },
   "latest_receipt": "receipts/CUR-20261226-002-v1-003.md",
