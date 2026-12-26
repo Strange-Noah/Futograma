@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-26T17:42:18+08:00",
+  "updated_at": "2026-12-26T17:46:33+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -304,18 +304,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261226-002.md",
       "instruction_commit": "b133207deadb019d3fdd257eaba67b503f280c6b",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "CUR-20261226-001",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/CUR-20261226-002-v1-001.md",
       "decision": "decisions/20261226-ordinary-daily-redeployment.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "接回普通 run-due，通过任意新窗口的增量、无变化及中断恢复验证，远端恢复验收后清理旧副本，部署 12 月 27 至 29 日三次本机日更并分步验收。"
+      "next_action": "接回普通生产，验证新窗口、故障恢复和独立迁移，按验收结果部署三日临时日更。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261226-001-v1-002.md",
+  "latest_receipt": "receipts/CUR-20261226-002-v1-001.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
