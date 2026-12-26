@@ -86,3 +86,16 @@ class Scope(unittest.TestCase):
         a=dict(domain='N',teams=['A','B'],level='SENIOR',score='4-1',kickoff='2026-05-31T13:00:00Z',competition='INTERNATIONAL_FRIENDLY')
         self.assertEqual(physical(a,dict(a,competition='OFFICIAL_COMPETITION:SENIOR_FRIENDLY')),'ALIAS')
         self.assertEqual(physical(a,dict(a,level='U21')),'DISTINCT')
+
+    def test_same_clock_alias_keeps_known_role_in_either_order(self):
+        from ops.cloud.historical_workload.view import separate_overlaps
+        a=['2025-10-01','N','profile',45,'PLAYED_ROLE_UNKNOWN']
+        b=[*a[:2],'sheet',45,'SUBSTITUTE_USED']
+        ctx=dict(time=a[0]+'T12:00:00Z',kickoff=a[0]+'T12:00:00Z',duration=90,
+                 competition='INTERNATIONAL_FRIENDLY',sides=['A','B'],score='1-0')
+        info={('N',x[2]):dict(ctx) for x in (a,b)}
+        for rows in ([a,b],[b,a]):
+            keep,review=separate_overlaps(rows,set(),info,{})
+            self.assertEqual((keep,review[0]['other'],review[0]['retained']),([b],a,b))
+        info['N','sheet']['score']='2-1'
+        self.assertEqual(separate_overlaps([a,b],set(),info,{})[0],[a])

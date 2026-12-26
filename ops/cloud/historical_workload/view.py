@@ -260,7 +260,14 @@ def separate_overlaps(facts,frozen,info,roles,club=None,*,club_aliases=None):
                     aliases=physical_keys({('N',y[2]):a,('N',x[2]):b})
                     exact=aliases.get(y[2],y[2])==aliases.get(x[2],x[2])
                 reason = ('PHYSICAL_ALIAS' if exact else 'SIMULTANEOUS_REVIEW' if same else 'SQUAD_OVERLAP_REVIEW')
-                review.append(dict(retained=y,other=x,reason=reason,first=a,second=b,common_roles=overlap))
+                # For a confirmed alias keep the independent lineup role when
+                # the clock is tied. Do not promote a mere time collision.
+                if (exact and x[3]==y[3] and y[4]=='PLAYED_ROLE_UNKNOWN'
+                        and x[4] in ('STARTER','SUBSTITUTE_USED')):
+                    choices[choices.index(y)]=x
+                    review.append(dict(retained=x,other=y,reason=reason,first=b,second=a,common_roles=overlap))
+                else:
+                    review.append(dict(retained=y,other=x,reason=reason,first=a,second=b,common_roles=overlap))
                 break
             else:
                 choices.append(x)
