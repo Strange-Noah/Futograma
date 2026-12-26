@@ -49,7 +49,7 @@ def migrate(ledger,folder,task,before,legacy):
     if ledger.get('task')==task:return
     if ledger.get('task'):
         ledger.setdefault('books',{})[ledger['task']]={
-            k:ledger[k] for k in ('baseline','credited','changes','origin','yields','runs','outcomes') if k in ledger}
+            k:json.loads(json.dumps(ledger[k])) for k in ('baseline','credited','changes','origin','yields','runs','outcomes') if k in ledger}
     logs=ledger.setdefault('history',{})
     for k,r in ledger.get('attempts',{}).items():
         if k in logs:continue
@@ -273,6 +273,18 @@ def union(db,inp,views):
     return result
 
 
+def route_yield(ledger,owners):
+    for stats in ledger.get('yields',{}).values():
+        stats.update(minutes=0,downstream=0)
+    for k,value in ledger.get('credited',{}).items():
+        source=next((owners[t] for t in ledger.get('origin',{}).get(k,{}).get('sources',[]) if t in owners),None)
+        if not source:continue
+        route=source['route']
+        if route in ledger.get('yields',{}):ledger['yields'][route]['minutes']+=value[5]
+        if source.get('directory') and 'directory' in ledger.get('yields',{}):
+            ledger['yields']['directory']['downstream']+=value[5]
+
+
 def account(ledger,before,after,receipt,views=None):
     corrected={(p,d['match']) for g in (views or {}).values() for p,x in g.items()
                for d in x['clock_review'] if d.get('reason')=='SKY_DERIVATION_REPLACED'}
@@ -308,17 +320,18 @@ def account(ledger,before,after,receipt,views=None):
             prior_stat['dry']=0 if k in fresh or earned else prior_stat['dry']+1
     # Reconcile yield even when a prior capture pays off in a later offline transaction.
     owners={r['sha256']:r for r in ledger.get('attempts',{}).values() if r.get('status')=='CAPTURED'}
-    for group_stats in ledger.get('yields',{}).values():
-        group_stats.update(minutes=0,downstream=0)
-    for k,value in current.items():
-        source=next((owners[t] for t in origin.get(k,{}).get('sources',[]) if t in owners),None)
-        if not source:continue
-        route=source['route']
-        if route in ledger.get('yields',{}):ledger['yields'][route]['minutes']+=value[5]
-        if source.get('directory') and 'directory' in ledger.get('yields',{}):
-            owner=ledger['attempts'].get(key(source['directory']),{})
-            if owner.get('run','').startswith(ledger.get('task','')+'-'):
-                ledger['yields']['directory']['downstream']+=value[5]
+    # A migrated book can predate isolation of the statistics dictionaries.
+    # Reconstruct its final yield from evidence ownership, including offline
+    # benefits. The planner uses all historical costs and corrected returns.
+    route_yield(ledger,owners)
+    for task,book in ledger.get('books',{}).items():
+        if not book.get('yields'):continue
+        book['runs']={k:v for k,v in book.get('runs',{}).items() if k.startswith(task+'-')}
+        route_yield(book,owners)
+        for route,stats in book['yields'].items():
+            if route in ledger.get('yields',{}):
+                for field in ('minutes','downstream'):
+                    ledger['yields'][route][field]+=stats[field]
     changes=[]
     for k in sorted(before.keys()|after.keys()):
         a,b=before.get(k),after.get(k)

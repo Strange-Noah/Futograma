@@ -69,3 +69,17 @@ class FixtureTests(unittest.TestCase):
         x=dict(self.base,sides=self.base['teams'])
         y=dict(x,kickoff=self.shifted(-600)['kickoff'],score='1-0')
         self.assertEqual(person_key({('N','m'):x},7,'N','m'),person_key({('N','n'):y},7,'N','n'))
+
+    def test_archived_source_income_survives_empty_successor(self):
+        from ops.cloud.historical_workload.online import account
+        past=dict(credited={'a':['unit','p','day','N','g',75,'STARTER']},
+                  origin={'a':dict(sources=['t'])},yields={'eleven':dict(calls=3,minutes=0)},
+                  runs={'old-get':{},'new-migration':{}})
+        ledger=dict(books={'old':past},attempts={'x':dict(status='CAPTURED',sha256='t',route='eleven')},
+                    yields={'eleven':dict(calls=3)})
+        for run in ['new-one','new-two']:
+            result=account(ledger,{},{},dict(records=[],wire=[],eligible=0,holds={},run=run))
+            self.assertEqual(result['first'],0)
+            self.assertEqual(past['yields']['eleven']['minutes'],75)
+            self.assertEqual(ledger['yields']['eleven']['minutes'],75)
+            self.assertEqual(list(past['runs']),['old-get'])
