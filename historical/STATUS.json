@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-26T17:52:08+08:00",
+  "updated_at": "2026-12-26T19:38:08+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261226-001",
-  "next_task": "HIST-20261226-001",
+  "next_task": null,
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -270,15 +270,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261226-001.md",
       "instruction_commit": "19461828622ac228fe4d4a432311a5bf3e136e41",
-      "status": "RUNNING",
+      "status": "COMPLETED",
       "supersedes": "HIST-20261224-002",
-      "latest_receipt": "receipts/HIST-20261226-001-v1-001.md",
+      "latest_receipt": "receipts/HIST-20261226-001-v1-002.md",
       "decision": "decisions/20261226-rebuild.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "沿普通入口重构计划、证据裁决与负荷计算，验证实际消费和重开续跑后固定交付版本。"
+      "next_action": "交付版本已固定，暂停等待历史决策 Chat 独立复核。保留第 143 代，不自行晋升或采集。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261226-001-v1-001.md"
+  "latest_receipt": "receipts/HIST-20261226-001-v1-002.md"
 }
