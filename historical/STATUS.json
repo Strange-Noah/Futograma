@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T05:47:06+08:00",
+  "updated_at": "2026-12-27T05:58:01+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261227-005",
-  "next_task": null,
+  "business_task": "HIST-20261227-006",
+  "next_task": "HIST-20261227-006",
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -369,6 +369,19 @@
         "HISTORICAL_HANDOFF"
       ],
       "next_action": "本轮兼容修复和小批实采已验收，首次新增及净增 310 分钟。见 decisions/20261227-cross-task-continuity-review.md。保留第 143 代，预算用尽，未授权新取件或晋升。"
+    },
+    "HIST-20261227-006": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261227-006.md",
+      "instruction_commit": "823dfccafae0de868dc114f8b807a48a1a71a6bd",
+      "status": "READY",
+      "supersedes": "HIST-20261227-005",
+      "latest_receipt": null,
+      "decision": "decisions/20261227-discovery-followthrough.md",
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "由 005 执行者核验并登记指定版，接续第 30 步，提交离线计划并重开，直接实采。先至多四批，逐批满足条件才可追加至六批，低收益提前停。"
     }
   },
   "latest_receipt": "receipts/HIST-20261227-005-v1-002.md"
