@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-27T02:24:14+08:00",
+  "updated_at": "2026-12-27T03:01:43+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -376,18 +376,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261227-001.md",
       "instruction_commit": "635541e288e6bcf83c74bb6caea9a34ebedda02e",
-      "status": "CHECKPOINT",
+      "status": "WAITING_DECISION",
       "supersedes": "CUR-20261226-006",
-      "latest_receipt": "receipts/CUR-20261227-001-v1-002.md",
+      "latest_receipt": "receipts/CUR-20261227-001-v1-003.md",
       "decision": "decisions/20261227-prewindow-candidate.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "继续国家队管理日复核，随后三场身份隔离及独立验算。002 和 003 原分工不变，禁止更新。"
+      "next_action": "待所有者复核候选及未结项。禁止更新，006 授权不恢复。002 维持原安装、自然运行和核验，003 仅验既有公网交付。若父版变化须重核差集。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261227-001-v1-002.md",
+  "latest_receipt": "receipts/CUR-20261227-001-v1-003.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
