@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-26T21:47:09+08:00",
+  "updated_at": "2026-12-26T22:03:48+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -346,18 +346,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261226-005.md",
       "instruction_commit": "e2b03cb3d0465b9f50431fe36a63abce404e8cc2",
-      "status": "CHECKPOINT",
+      "status": "COMPLETED",
       "supersedes": null,
-      "latest_receipt": "receipts/CUR-20261226-005-v1-002.md",
+      "latest_receipt": "receipts/CUR-20261226-005-v1-003.md",
       "decision": "decisions/20261226-ordinary-evidence-loop.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "继续检查取件过宽、任期可证范围及实际负荷，按总体要求第 2、4、7 条补齐独立验算、泛化及恢复验证。保留其他任务。"
+      "next_action": "交决策 Chat 复核两项固定版本和隔离证据。若批准接入，另行双固定、匹配 CI 并按最新父版验证安装与回滚。保留 002 自然日更、003 公网及 004 待决。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261226-005-v1-002.md",
+  "latest_receipt": "receipts/CUR-20261226-005-v1-003.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
