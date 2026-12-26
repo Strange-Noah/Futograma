@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T04:41:34+08:00",
+  "updated_at": "2026-12-27T05:01:07+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261227-004",
   "next_task": "HIST-20261227-004",
@@ -348,15 +348,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261227-004.md",
       "instruction_commit": "e8854a15789c0fe60f25421ccd7aecdd37f8383e",
-      "status": "RUNNING",
+      "status": "BLOCKED",
       "supersedes": "HIST-20261227-003",
-      "latest_receipt": "receipts/HIST-20261227-004-v1-001.md",
+      "latest_receipt": "receipts/HIST-20261227-004-v1-002.md",
       "decision": "decisions/20261227-continuation-chain.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "新执行者独占接续。完成同版验证，普通入口实证父链阻断后方可限项修复。"
+      "next_action": "请历史建设决策 Chat 独立复核，另发限定跨任务旧键兼容的指令。保持原第 27 步和全部未用预算，未经新指令不再执行。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261227-004-v1-001.md"
+  "latest_receipt": "receipts/HIST-20261227-004-v1-002.md"
 }
