@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-26T18:06:47+08:00",
+  "updated_at": "2026-12-26T18:17:01+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -306,16 +306,16 @@
       "instruction_commit": "b133207deadb019d3fdd257eaba67b503f280c6b",
       "status": "CHECKPOINT",
       "supersedes": "CUR-20261226-001",
-      "latest_receipt": "receipts/CUR-20261226-002-v1-002.md",
+      "latest_receipt": "receipts/CUR-20261226-002-v1-003.md",
       "decision": "decisions/20261226-ordinary-daily-redeployment.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "首窗前仅完成所有者终端安装并核实两新标签及门禁启动。27 日零点后查旧标签卸载；按实际自然事件分别验收采集、入库、回执、传输与公网。未延长期限。"
+      "next_action": "已注册，勿重装。北京时间 12 月 27 日零点后核实两个旧标签卸载和新标签存续。08:17 后按实际首窗核验采集、结算、回执、网站传输与独立公网，12 月 30 日零点后核销退出。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261226-002-v1-002.md",
+  "latest_receipt": "receipts/CUR-20261226-002-v1-003.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
