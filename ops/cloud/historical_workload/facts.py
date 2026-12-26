@@ -575,12 +575,47 @@ def competition_alias(info,event):
     return None
 
 
+def label_pair(existing, incoming):
+    # A provider's generic label can describe the same senior friendly.
+    # This is not a competition equivalence for grouping unrelated fixtures.
+    if existing == '114' and incoming in ('INTERNATIONAL_FRIENDLY', 'OFFICIAL_COMPETITION:KIRIN_CHALLENGE_CUP'):
+        return 'FotMob'
+    if existing in ('INTERNATIONAL_FRIENDLY','OFFICIAL_COMPETITION:SENIOR_FRIENDLY') and incoming == 'OFFICIAL_COMPETITION:KIRIN_CHALLENGE_CUP':
+        return 'Sky'
+
+
+def occurrence_label(db, info, event):
+    """Resolve only the label on one otherwise verified, completed match."""
+    existing = info.get('existing_competition')
+    provider = label_pair(existing, event.get('competition'))
+    if (not provider or info.get('fields') != ['competition_key']
+            or event.get('level') != 'SENIOR' or event.get('provider') != '11v11'
+            or not event.get('kickoff') or event.get('duration') != 90
+            or info.get('incoming_competition') != event.get('competition')
+            or info.get('existing_keys') != info.get('incoming_keys')):
+        return
+    row = db.execute("""SELECT m.* FROM international_matches m
+        JOIN football_teams h ON h.team_key=m.home_team_key
+        JOIN football_teams a ON a.team_key=m.away_team_key
+        WHERE m.match_id=? AND h.level='SENIOR' AND a.level='SENIOR'
+          AND h.team_type='NATIONAL' AND a.team_type='NATIONAL'
+          AND EXISTS (SELECT 1 FROM international_match_provider_ids i
+                      WHERE i.match_id=m.match_id AND i.provider=? AND i.evidence_id IS NOT NULL)""",
+        (info['match'],provider)).fetchone()
+    if (not row or row['competition_key'] != existing or row['duration_minutes'] != 90
+            or row['madrid_date'] != event['day'] or not re.fullmatch(r'\d+-\d+', event.get('score') or '')
+            or clock_relation(row['kickoff_utc'],event['kickoff']) != 'COMPATIBLE'):
+        return
+    nt.check_fixture_columns(row,info['incoming_keys'],event,True)
+    return existing
+
+
 def store_event(db,event,registry=None):
     try:
         return atomic(db,lambda:nt.fixture(db,event,registry))
     except ValueError as error:
         info = getattr(error,'differences',{})
-        exact = competition_alias(info,event)
+        exact = competition_alias(info,event) or occurrence_label(db,info,event)
         if not exact:
             raise
         # Preserve the observed competition label and the decision separately.

@@ -75,6 +75,10 @@ def prepare(db,folder,inputs):
     paths={t:folder/(t+'.response') for t in tokens-removed if t and (folder/(t+'.response')).is_file()}
     fields=inputs['_fields']=Fields(paths,resume(db,'parse-v4'))
     inputs['calendar_index']=demand.calendars(db,inputs,fields,removed)
+    # Rebuild dated evidence from the current, non-withdrawn inventory before
+    # the first view. A later pass handles fixtures added during this batch.
+    from .collect import refresh_days
+    inputs['_retained_spells']=refresh_days(db,inputs,fields)
     return inputs
 
 
@@ -91,6 +95,20 @@ def reuse_index(db,inp):
     # Older versions kept a positively identified starter as PARTIAL
     # whenever no clock was reported. Re-evaluate that assertion directly.
     sheets=resume(db,'sheet-records')
+    # Invalidate only affected fixture decisions, not every cached sheet.
+    reviews=inp['_binding_reviews']=set()
+    for token,item in sheets.items():
+        if token in inp['withdrawn']:continue
+        for row in item['output'].get('fixtures',()):
+            diff=row.get('differences') or row.get('competition_alias') or {}
+            if diff.get('fields')==['competition_key'] and facts.label_pair(
+                    diff.get('existing_competition'),diff.get('incoming_competition')):
+                reviews.add(token)
+            if diff.get('fields')==['kickoff_utc']:
+                prior=db.execute('SELECT kickoff_utc FROM international_matches WHERE match_id=?',
+                                 (diff.get('match'),)).fetchone()
+                if prior and facts.clock_relation(row.get('kickoff'),prior[0])=='COMPATIBLE':
+                    reviews.add(token)
     partial=[]
     for token,item in sheets.items():
         if token in inp['withdrawn']:continue
@@ -273,7 +291,7 @@ def run(db,folder,inputs,current,queue,previous,careers,fetch,catalogue):
     observations.extend(profiles.values())
     unresolved={r['sha256']:True for r in observations if r['outcome']=='DATED_EVIDENCE_REQUIRED'}
     from .collect import refresh_days
-    history['refreshed_spells']=refresh_days(db,inputs,fields)
+    history['refreshed_spells']=inputs.get('_retained_spells',[])+refresh_days(db,inputs,fields)
     identities['anchors']=links
     output.update(reopened=reopened,resolved=changed_rows,rounds=1+bool(changed_rows),withdrawn=sorted(removed),
         bridge_count=len(fresh),report_reads=sorted(u for u in chosen if '/match/' in u or 'skysports.com/' in u),

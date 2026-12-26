@@ -153,6 +153,11 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
         links[url].add('lineup:'+key)
     for n in tasks:
         for url,(_,state,token) in edges.get(n,{}).items():
+            # Route enumeration has already checked the unique ordered pair,
+            # score and adjacent date. A local calendar date may differ from Madrid.
+            if (state=='AVAILABLE' and tasks[n]['kind'] in ('lineup','minutes')
+                    and url.startswith('https://www.11v11.com/matches/')):
+                links[url].add(n)
             if state=='AVAILABLE' and '/match/' in url and 'fotmob.com/' in url and url not in clubs and tasks[n]['kind'] in ('lineup','minutes'):
                 links[url].add(n)
                 personal.setdefault(url,[])

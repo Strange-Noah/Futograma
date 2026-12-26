@@ -91,8 +91,10 @@ def choose(items,limit,requests=60,seconds=500):
     selected=[];covered=set();hosts=set();picked=set()
     while len(selected)<limit and min(requests,seconds)>0:
         best=None
+        cold=None
+        probes=[z for z in selected if z.get('explore')]
         for item in items:
-            if item.get('explore') and sum(bool(z.get('explore')) for z in selected)>=2:continue
+            if item.get('explore') and len(probes)>=2:continue
             if item['key'] in picked or item['state'] not in ('OPEN','RETRY','DEPENDENCY','NEW_VERSION'):continue
             host=urlsplit(item['url']).netloc
             calls,delay=item['cost']
@@ -108,9 +110,18 @@ def choose(items,limit,requests=60,seconds=500):
             discovery={'directory','team','competition','official','caps'}
             already=sum(r['route'] in discovery for r in selected)
             defer=item['route'] in discovery and already>=limit//3
+            # For the second exploratory slot, let an untried route compete
+            # before repeating a probe. Keep the normal viability and cost gates.
             rank=(defer,-round(score,2),-first,item['key'])
-            if best is None or rank<best[0]:best=(rank,item,host,calls,delay,remaining,value)
+            option=(rank,item,host,calls,delay,remaining,value)
+            if best is None or rank<best[0]:best=option
+            if (probes and item.get('explore') and item['route']!=probes[0]['route']
+                    and item.get('basis',{}).get('calls')==0 and (cold is None or rank<cold[0])):
+                cold=option
         if not best:break
+        if (cold and best[1].get('explore') and best[1]['route']==probes[0]['route']
+                and cold[0][0]==best[0][0]):
+            best=cold
         rank,item,host,calls,delay,targets,value=best
         selected.append(dict(item,reserved=[calls,delay],expected=round(value,4),marginal=sorted(targets)))
         covered.update(targets);hosts.add(host);picked.add(item['key'])
@@ -372,10 +383,11 @@ def exploration_cooldown(ledger):
     attempts=ledger.get('attempts',{})
     owners={x['sha256']:x for x in attempts.values() if x.get('sha256')}
     winners=set()
-    for key in ledger.get('credited',{}):
-        for t in ledger.get('origin',{}).get(key,{}).get('sources',[]):
-            src=owners.get(t,{})
-            winners.update([src.get('url'),src.get('directory')])
+    for book in [ledger,*ledger.get('books',{}).values()]:
+        for key in book.get('credited',{}):
+            for t in book.get('origin',{}).get(key,{}).get('sources',[]):
+                src=owners.get(t,{})
+                winners.update([src.get('url'),src.get('directory')])
     cold=defaultdict(set)
     for item in attempts.values():
         if not item.get('explore') or item.get('status')!='CAPTURED' or item['url'] in winners:continue

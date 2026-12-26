@@ -232,7 +232,8 @@ def check_fixture_columns(row,keys,f,compatible):
         try:
             recorded=datetime.fromisoformat(row['kickoff_utc'])
             actual=datetime.fromisoformat(f['kickoff'])
-            if recorded!=actual and not (f.get('delay_minutes') and
+            from .historical_discovery import clock_relation
+            if clock_relation(recorded,actual)!='COMPATIBLE' and not (f.get('delay_minutes') and
                     (actual-recorded).total_seconds()==60*f['delay_minutes']):
                 fields.append('kickoff_utc')
         except (ValueError,TypeError):
@@ -1284,21 +1285,37 @@ def short_name(label,players,linked):
     if len(candidates)==1 and candidates<=linked:return next(iter(candidates))
 
 
-def match_links(raw,label,start,end):
+def match_links(raw,label,start,end,*,personal=False):
     from urllib.parse import urljoin
     result={}
     for row in re.findall(rb'(?is)<tr\b[^>]*>(.*?)</tr>',raw):
         cells=re.findall(rb'(?is)<td\b[^>]*>(.*?)</td>',row)
-        if len(cells)<4:continue
-        pair=flatten(cells[1]).split(' v ')
-        if calendar_side(pair,label) is None:continue
-        if not re.fullmatch(r'\d{1,2} [A-Z][a-z]{2} \d{4}',flatten(cells[0])):continue
-        day=datetime.strptime(flatten(cells[0]),'%d %b %Y').date().isoformat()
+        if personal:
+            # A season table fixes the columns. A player page need not. Require
+            # one unambiguous dated pairing, score and disclosed report link.
+            text=[flatten(c) for c in cells]
+            dates=[c for c in text if re.fullmatch(r'\d{1,2} [A-Z][a-z]{2} \d{4}',c)]
+            games=[c for c,v in zip(cells,text) if calendar_side(v.split(' v '),label) is not None]
+            scores=[normal_score(v) for v in text if re.fullmatch(r'\d+-\d+',normal_score(v))]
+            if not len(dates)==len(games)==len(scores)==1:continue
+            when,game,score=dates[0],games[0],scores[0]
+        else:
+            if len(cells)<4:continue
+            when,game,score=flatten(cells[0]),cells[1],normal_score(flatten(cells[3]))
+        pair=flatten(game).split(' v ')
+        if calendar_side(pair,label) is None or not score:continue
+        if not re.fullmatch(r'\d{1,2} [A-Z][a-z]{2} \d{4}',when):continue
+        try:stamp=datetime.strptime(when,'%d %b %Y')
+        except ValueError:continue
+        day=stamp.date().isoformat()
         if not start<=day<end:continue
-        for href in re.findall(rb'(?i)href=["\x27]([^"\x27]+)',cells[1]):
+        hrefs=re.findall(rb'(?i)href=["\x27]([^"\x27]+)',game)
+        if personal and len(set(hrefs))!=1:continue
+        for href in hrefs:
             url=urljoin('https://www.11v11.com/',href.decode())
             if not re.fullmatch(r'https://www\.11v11\.com/matches/[a-z0-9-]+-\d+/',url):continue
-            result[url]=dict(day=day,teams=pair,score=normal_score(flatten(cells[3])).split()[0],provider='11v11',url=url)
+            if personal and not re.search(stamp.strftime('-%d-%B-%Y-').lower()+r'\d+/$',url):continue
+            result[url]=dict(day=day,teams=pair,score=score.split()[0],provider='11v11',url=url)
     return list(result.values())
 
 

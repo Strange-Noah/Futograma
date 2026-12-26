@@ -109,6 +109,9 @@ def enumerate_routes(db,inp,queue,careers,prior,removed):
             chain=[(x['cursor'],urls[x['cursor']]) for x in prior.get('pages',{}).get(k,{}).get('pages',[]) if x.get('cursor') in urls] if page else []
             variants=inp.get('inventory',{}).get('alternates',{}).get(url,[])
             stamp=digest([sorted(questions),token,state,page,chain,[(t,t in removed) for t in variants],version[adapter],version['identity'],version['clock'],inp.get('permit')])
+            if adapter=='sheet' and token in inp.get('_binding_reviews',()):
+                stamp=digest([stamp,revision(facts.occurrence_label),revision(facts.label_pair),
+                              revision(facts.nt.check_fixture_columns)])
             edge[url]=[stamp,state,token]
             if token:reverse[token].add(name)
             for t in variants:reverse[t].add(name)

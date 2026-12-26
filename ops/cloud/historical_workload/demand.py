@@ -300,6 +300,12 @@ def directory_fields(raw,label):
     return dict(links=match_links(raw,label,'2024-07-01','2026-07-01'))
 
 
+def cap_fields(raw,label):
+    """A player table may prepend a cap number. Extract report leads only."""
+    from ..historical_national import match_links
+    return dict(links=match_links(raw,label,'2024-07-01','2026-07-01',personal=True))
+
+
 def read_directories(db,inputs,fields,removed,leads,decisions):
     from ..historical_official import official_rows
     from ..historical_catalogue import season_scope
@@ -308,7 +314,8 @@ def read_directories(db,inputs,fields,removed,leads,decisions):
         t=r['sha256']
         if t in removed or r['route'] not in ('directory','caps') or r.get('parent') in removed:continue
         try:
-            links=fields.read('directory',t,directory_fields,r['subject'])['links']
+            decoder=cap_fields if r['route']=='caps' else directory_fields
+            links=fields.read('directory',t,decoder,r['subject'])['links']
             inputs['directories'].append(dict(team=r['subject'],url=url,sha256=t,match_links=links))
         except (ValueError,KeyError,TypeError):continue
     for u,url,cid,season in directories(db,inputs):
