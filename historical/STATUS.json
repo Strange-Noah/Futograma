@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T00:59:18+08:00",
+  "updated_at": "2026-12-27T01:16:43+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261227-001",
   "next_task": "HIST-20261227-001",
@@ -309,15 +309,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261227-001.md",
       "instruction_commit": "cc3bbd70d8eee306dcdb2f718c18c63715f1f8fe",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "HIST-20261226-003",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/HIST-20261227-001-v1-001.md",
       "decision": "decisions/20261227-integrated-acquisition.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "先完成主动发现与残阵核对、管理区间复用、边际收益排序与条件重开。普通入口独立验算和版本核验通过后，直接在 003 隔离成果上真实联网续采。按真实新增分钟换路、扩批或停止，交付后暂停验收，不晋升。"
+      "next_action": "恢复并逐键固定 003，完成三项改造与独立验算，同版本登记后沿普通入口续采。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261226-003-v1-004.md"
+  "latest_receipt": "receipts/HIST-20261227-001-v1-001.md"
 }
