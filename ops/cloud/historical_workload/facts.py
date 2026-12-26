@@ -375,7 +375,7 @@ def match_evidence(db,row,proof):
     stamp = cf.instant(g['matchTimeUTCDate'])
     require(g.get('finished') and header['status']['finished'] and g.get('gender') in (None,'male')
             and stamp==cf.instant(header['status']['utcTime']), 'RESULT_REVIEW')
-    require(row['day']==g['matchTimeUTCDate'][:10] and not g.get('homeTeamIsNationalTeam')
+    require(row['day']==nt.madrid(g['matchTimeUTCDate']) and not g.get('homeTeamIsNationalTeam')
             and not g.get('awayTeamIsNationalTeam'),'EDITION_REVIEW')
     teams=[]
     for i,side in enumerate(('homeTeam','awayTeam')):
@@ -425,10 +425,11 @@ def finished_fixture(db,row,proof,observed,kickoff,comp,location):
     output = process_fixture(db,f,dict(field_evidence=fields),row['day'],mode='BACKFILL')
     require(output['decision']=='ACCEPT','FIXTURE_CONFLICT')
     mid = output['match_id']
+    # Another game on the same business date is not a match alias.
     for u in units:
-        other = list(db.execute('''SELECT DISTINCT m.match_id FROM matches m JOIN player_match_minutes p USING(match_id)
-            WHERE m.local_date=? AND p.club_id=? AND m.match_id<>?''',(row['day'],int(u.split(':')[0]),mid)))
-        require(not other,'POSSIBLE_DUPLICATE')
+        require(not db.execute("""SELECT 1 FROM matches WHERE match_id<>?
+            AND ? IN (home_id,away_id) AND julianday(kickoff)=julianday(?)""",
+            (mid,int(u.split(':')[0]),kickoff)).fetchone(),'SIMULTANEOUS_FIXTURE')
     discovery = dict(home=dict(name=home['name'],id=home['native']),away=dict(name=away['name'],id=away['native']),
                      tournament=dict(name=description))
     persist_fixture_row(db,dict(fixture=f,source=proof,discovery_row=discovery),mid)
@@ -442,11 +443,14 @@ def calendar_facts(db,index):
         item=items[0];f=item['fixture'];day=nt.madrid(f['kickoff'])
         units=sorted({x['unit']for x in items})
         ids=[int(f[k]['id']) for k in ('home','away')]
-        if any(db.execute('SELECT 1 FROM matches WHERE local_date=? AND ? IN (home_id,away_id)',
-                          (day,int(u.split(':')[0]))).fetchone()for u in units):continue
+        if any(db.execute('''SELECT 1 FROM matches WHERE ? IN (home_id,away_id)
+                  AND (julianday(kickoff)=julianday(?) OR julianday(scheduled_kickoff)=julianday(?)
+                  OR (home_id=? AND away_id=? AND competition_id=? AND abs(julianday(kickoff)-julianday(?))<0.1))''',
+                  (int(u.split(':')[0]),f['kickoff'],f['kickoff'],*ids,f['competition_key'],f['kickoff'])).fetchone()
+                  for u in units):continue
         native=str(f['provider_match_id'])
         try:
-            require(len({digest(x['fixture'])for x in items})==1 and day==f['kickoff'][:10],'EDITION_CONFLICT')
+            require(len({digest([x['fixture'][k]['id'] for k in ('home','away')]+[x['fixture']['kickoff'],x['fixture']['competition_key']])for x in items})==1 and not item['source'].get('match'),'EDITION_CONFLICT')
             require(url=='https://www.fotmob.com/match/'+native and native.isdigit() and ids[0]!=ids[1],'MATCH_ID')
             score=re.fullmatch(r'([0-9]+)\s*-\s*([0-9]+)',f.get('score') or '')
             require(score is not None,'FINAL_SCORE_REQUIRED')

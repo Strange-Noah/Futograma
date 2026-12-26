@@ -19,6 +19,9 @@ MATCH=re.compile(r'https://www\.fotmob\.com/match/([1-9]\d*)')
 
 
 def resource(url):
+    from .demand import directory_type
+    directory=directory_type(url)
+    if directory:return directory
     for name,pattern in [('report',MATCH),('profile',PROFILE),('sky',SKY),('eleven',DETAIL)]:
         if pattern.fullmatch(url):return name
     if not re.fullmatch(r'https://pub\.fotmob\.com/prod/db/api/player/[1-9]\d*/matches\?[a-zA-Z0-9=&]+',url):return
@@ -34,123 +37,116 @@ def key(url):
     if kind=='cursor':
         return 'cursor:'+urlsplit(url).path.split('/')[-2]+':'+dict(parse_qsl(urlsplit(url).query))['before']
     if kind=='eleven':return kind+':'+url.rstrip('/').rsplit('-',1)[-1]
+    if kind=='competition':return kind+':'+url.split('/')[4]+':'+url.split('=')[-1]
+    if kind=='team':return kind+':'+url.split('/')[4]
+    if kind=='directory':return kind+':'+url.split('/')[4]+':'+url.split('/')[-2]
+    if kind=='official':return kind+':'+urlsplit(url).netloc+':'+url.split('/')[-1]
     if kind:return kind+':'+url.split('/')[-1]
 
 
-def offers(db,inp,views,queue,http,careers,ledger):
-    """Only committed, date-trimmed targets may open a transport edge."""
-    done=ledger.get('attempts',{})
-    blocked=set(ledger.get('blocked',[]))
-    # One denied API family cannot be reopened under another player ID.
-    if any(r.get('route')=='cursor' and r.get('status')=='ROBOTS_DISALLOWED' for r in done.values()):
-        blocked.add('pub.fotmob.com')
-    catalog={**inp['bodies'],**inp['captures']}
-    seen={key(u) for u in catalog}
-    pool={};holds=Counter()
-    def propose(url,route,q,subject,estimate,first,reason,**proof):
-        k=key(url)
-        if not k or k in seen:return
-        if k in done or urlsplit(url).netloc in blocked:
-            holds['attempted_or_restricted']+=1
-            return
-        item=pool.setdefault(k,dict(url=url,route=route,questions=set(),subjects={},first=set(),why=reason,**proof))
-        item['questions'].add(q)
-        item['subjects'][subject]=max(estimate,item['subjects'].get(subject,0))
-        if first:item['first'].add(subject)
-    dates={m:d for m,d in db.execute('select match_id,madrid_date from international_matches')}
-    solved={(str(p),m) for m,p,mins in db.execute('select match_id,player_id,minutes from international_appearances') if mins is not None}
-    for group in views.values():
-        for p,x in group.items():
-            solved.update((p,m)for _,k,m,n,_ in x['included']if k=='N' and n is not None)
-    active=defaultdict(list)
-    pages=http.get('pages',{})
-    for _,_,(kind,k),rows in queue:
-        name=kind+':'+k
-        task=http.get('tasks',{}).get(name,{})
-        if kind=='lineup' and k.startswith('catalogue:'):
-            native=k.split(':')[1]
-            for u,_,_,_,intervals,*_ in rows:
-                club=u.split(':')[0]
-                for day,_ in intervals:
-                    if db.execute('''select 1 from matches m join player_match_minutes p using(match_id)
-                                     where m.local_date=? and p.club_id=?''',(day,int(club))).fetchone():continue
-                    propose(FM+'match/'+native,'club',name,club+'/'+day,900,True,'missing team sheet')
-        for u,p,rank,weight,spans,*_ in rows:
-            if not p or p not in views.get(u,{}):continue
-            x=views[u][p]
-            def managed(d):return any(a<=d<b and c=='FIRST_TEAM'for a,b,c,*_ in x['periods'])
-            if kind in ('history','management','calendar','lineup','minutes'):
-                active[p].append((name,spans,u,rank))
-            if kind not in ('minutes','lineup') or (p,k) in solved:continue
-            if k.startswith('fotmob:'):
-                links=[FM+'match/'+k.split(':')[1]]
-            else:links=[t[0]for t in task.get('routes',[])]
-            day=dates.get(k) or spans[0][0]
-            if not any(a<=day<b for a,b in spans) or not managed(day):continue
-            for url in links:
-                route=resource(url)
-                if route in ('sky','report','eleven'):
-                    propose(url,route,name,p+'/'+day,65 if kind=='minutes' else 38,rank<11,'dated person game')
-    ids=defaultdict(set)
-    for p,n in db.execute("select player_id,provider_player_id from verified_identity_links where provider='FotMob'"):
-        ids[str(p)].add(str(n))
-    for p,requests in active.items():
-        page=pages.get(p,{})
-        target=page.get('target',{})
-        chain=page.get('pages',[])
-        for name,spans,u,rank in requests:
-            if not name.startswith(('history:','management:')):continue
-            if chain:
-                last=chain[-1];url=last.get('cursor')
-                if not url or resource(url)!='cursor' or not last.get('earliest'):continue
-                if urlsplit(url).path.split('/')[-2]!=str(target.get('native')):continue
-                if not any(a<last['earliest'] for a,b in spans):continue
-                if not any(a<last['earliest'] and c=='FIRST_TEAM' for a,b,c,*_ in views[u][p]['periods']):continue
-                propose(url,'cursor',name,p,120 if careers.get(p) else 24,rank<11,
-                        'disclosed prior page',parent=last['sha256'],previous=last['url'],player=p)
-            elif len(ids[p])==1:
-                native=next(iter(ids[p]))
-                propose(FM+'players/'+native,'profile',name,p,75,rank<11,'linked player history',player=p)
-    # Use dated independent calendar links even when the match has no database key.
-    by_team=defaultdict(list)
-    for p,requests in active.items():
-        for name,spans,u,rank in requests:
-            if not name.startswith('calendar:'):continue
-            for span in careers.get(p,[]):
-                if name.startswith('calendar:career:') and team(name[16:])!=team(span['team']):continue
-                by_team[team(span['team'])].append((p,name,spans,u,rank,span))
-    for directory in inp['directories']:
-        for link in directory.get('match_links',[]):
-            url=link['url'];day=link['day']
-            if resource(url)!='eleven' or key(url) in seen:continue
-            for label in link['teams']:
-                for p,name,spans,u,rank,span in by_team[team(label)]:
-                    if not span['lo']<=day<=span['hi'] or not any(a<=day<b for a,b in spans):continue
-                    x=views[u][p]
-                    if not any(a<=day<b and c=='FIRST_TEAM' for a,b,c,*_ in x['periods']):continue
-                    if any(d==day and k=='N' and n is not None for d,k,m,n,_ in x['included']):continue
-                    propose(url,'eleven',name,p+'/'+day,30,rank<11,'open calendar date')
-    scores=ledger.get('yields',{})
-    ranked=[]
-    for k,z in pool.items():
-        prior=scores.get(z['route'],{})
-        if prior.get('dry',0)>=2 or prior.get('errors',0)>=2:
-            holds['low_return:'+z['route']]+=1
-            continue
-        z.update(questions=sorted(z['questions']),first=sorted(z['first']))
-        potential=sum(z['subjects'].values())
-        cost=max(1,prior.get('calls',0))
-        value=(potential*3+prior.get('minutes',0))/(3+cost)
-        z.update(estimate=round(value,2))
-        ranked.append(z)
-    return sorted(ranked,key=lambda x:(-x['estimate'],-len(x['first']),x['url'])),dict(holds)
+def migrate(ledger,folder,task,before,legacy):
+    """Keep all material history across task changes, start a separate credit book."""
+    if ledger.get('task')==task:return
+    if ledger.get('task'):
+        ledger.setdefault('books',{})[ledger['task']]={
+            k:ledger[k] for k in ('baseline','credited','changes') if k in ledger}
+    logs=ledger.setdefault('history',{})
+    for k,r in ledger.get('attempts',{}).items():
+        if k in logs:continue
+        path=folder/'network'/r['run']/'source-budget.json'
+        log=read(path)['log'] if path.is_file() else []
+        hit=next((z for z in log if z['url']==r.get('actual',r['url'])),{})
+        temp=bool(hit.get('error') or (hit.get('status') or 0)>=500)
+        logs[k]=[dict(r,number=1,dependency=digest(r['questions']),version=k,
+            retry=hit.get('time',0)+900 if temp and hit.get('time') else None,
+            error=hit.get('error'),cost=[int(bool(hit)),hit.get('end',0)-hit.get('time',0)])]
+    ledger['blocked']=sorted(set(ledger.get('blocked',[]))|{
+        'pub.fotmob.com' for a in logs.values() for r in a
+        if r['status']=='ROBOTS_DISALLOWED' and r['route']=='cursor'})
+    denied=set(ledger.get('paid_before',[]))|set(ledger.get('credited',{}))|set(legacy)
+    denied.update(k for k,v in before.items() if v[5] is not None)
+    ledger.update(task=task,paid_before=sorted(denied),baseline=before,credited={},changes=[],origin={})
 
 
-def choose(items,limit):
-    # Keep each batch attributable to one route. One small probe before expansion.
-    if not items:return []
-    route=items[0]['route']
-    return [x for x in items if x['route']==route][:limit]
+def eligibility(item,ledger,now):
+    k=item['key']
+    if urlsplit(item['url']).netloc in ledger.get('blocked',[]):return 'RESTRICTED'
+    prior=ledger.get('history',{}).get(k,[])
+    if not prior:return 'OPEN'
+    last=prior[-1]
+    if last['status'] in ('HOST_LIMIT','CHALLENGE','ROBOTS_DISALLOWED','ROBOTS_UNAVAILABLE'):return 'RESTRICTED'
+    if last['version']!=item['version']:return 'NEW_VERSION'
+    if last['status']=='CAPTURED':
+        return 'LOCAL' if last['dependency']!=item['dependency'] else 'USED'
+    if last.get('retry'):
+        if sum(1 for x in prior if x['version']==item['version'])>=2:return 'EXHAUSTED'
+        return 'RETRY' if now>=last['retry'] else 'BACKOFF'
+    if last['dependency']!=item['dependency'] and last.get('code') not in (404,410):return 'DEPENDENCY'
+    return 'HELD'
+
+
+def choose(items,limit,requests=60,seconds=500):
+    """Reserve only marginal targets and share robots policy costs per host."""
+    selected=[];covered=set();hosts=set();picked=set()
+    while len(selected)<limit and min(requests,seconds)>0:
+        best=None
+        for item in items:
+            if item['key'] in picked or item['state'] not in ('OPEN','RETRY','DEPENDENCY','NEW_VERSION'):continue
+            host=urlsplit(item['url']).netloc
+            calls,delay=item['cost']
+            if host not in hosts:calls+=1;delay+=item.get('rules_seconds',4)
+            if calls>requests or delay>seconds or calls<=0 or delay<=0:continue
+            remaining=set(item['targets'])-covered
+            value=sum(item['targets'][p]['minutes']*item['targets'][p]['probability'] for p in sorted(remaining))
+            if value<=0 or value/calls<0.5:continue
+            score=value/max(calls/requests,delay/seconds)
+            first=sum(item['targets'][p]['primary'] for p in remaining)
+            rank=(-round(score,2),-first,item['key'])
+            if best is None or rank<best[0]:best=(rank,item,host,calls,delay,remaining,value)
+        if not best:break
+        rank,item,host,calls,delay,targets,value=best
+        selected.append(dict(item,reserved=[calls,delay],expected=round(value,4),marginal=sorted(targets)))
+        covered.update(targets);hosts.add(host);picked.add(item['key'])
+        requests-=calls;seconds-=delay
+    return selected
+
+
+def receive(folder,ledger,receipt,plan):
+    if receipt['run'] in ledger.get('runs',{}):raise ValueError('DUPLICATE_RECEIPT')
+    if receipt.get('origin')!=digest(plan) or not 1<=receipt['limit']<=12:raise ValueError('PLAN_CHANGED')
+    chosen=choose(plan['items'],receipt['limit'])
+    if chosen!=receipt['plan']:raise ValueError('UNPLANNED_SELECTION')
+    allowed={x['key']:x for x in chosen}
+    seen=ledger.setdefault('attempts',{})
+    wire={x['url']:x for x in receipt['wire']}
+    from ..historical_feed import redirect
+    permitted={'https://'+urlsplit(x['url']).netloc+'/robots.txt' for x in chosen}
+    for row in chosen:permitted.add(row['url'])
+    for row in receipt['records']:
+        actual=row.get('actual')
+        if not actual or actual==row['url']:continue
+        if redirect(row['url'],actual)!=actual or wire.get(row['url'],{}).get('status') not in (301,302,303,307,308):
+            raise ValueError('UNBOUND_REDIRECT')
+        permitted.add(actual)
+    if len(wire)!=len(receipt['wire']) or set(wire)-permitted:raise ValueError('UNPLANNED_WIRE')
+    for item in receipt['records']:
+        ident=key(item['url'])
+        batch=ledger['history'].get(ident,[])
+        if (ident not in allowed or not all(item.get(k)==v for k,v in allowed.pop(ident).items())
+                or item['number']!=len(batch)+1 or not item['questions']):raise ValueError('STALE_REQUEST')
+        obs=wire.get(item.get('actual',item['url']),{})
+        if item['status']=='CAPTURED':
+            if obs.get('status')!=200 or obs['sha256']!=item['sha256']:raise ValueError('NO_WIRE')
+            path=safe(folder,folder/'network'/receipt['run']/'wire'/item['sha256'])
+            if hashlib.sha256(path.read_bytes()).hexdigest()!=item['sha256']:raise ValueError('WIRE_DIGEST')
+        temporary=obs.get('error') or obs.get('status') in (408,500,502,503,504)
+        costs=[z for z in receipt['wire'] if z['url'] in (item['url'],item.get('actual'))]
+        r=dict(item,run=receipt['run'],retry=obs['time']+900*item['number'] if temporary else None,
+               error=obs.get('error'),reserved_cost=item['cost'],
+               cost=[len(costs),round(sum(z.get('end',z['time'])-z['time'] for z in costs),3)],
+               at=datetime.fromtimestamp(obs.get('end',0),timezone.utc).isoformat())
+        ledger['history'].setdefault(ident,[]).append(r);seen[ident]=r
+    ledger['blocked']=sorted(set(ledger.get('blocked',[]))|set(receipt['blocked']))
 
 
 def overlay(folder,inp,state):
@@ -158,6 +154,8 @@ def overlay(folder,inp,state):
     if not state:return inp
     bodies=dict(inp['bodies']);captures=dict(inp['captures'])
     profiles=dict(inp['inventory']['profiles'])
+    calendars=dict(inp['inventory'].get('catalogues',{}))
+    links={}
     for r in state.get('attempts',{}).values():
         if r['status']!='CAPTURED':continue
         url,t=r['url'],r['sha256']
@@ -170,40 +168,35 @@ def overlay(folder,inp,state):
             tmp.write_bytes(raw);tmp.replace(path)
         if sha(path)!=t:raise ValueError('RESPONSE_CHANGED')
         dst=bodies if resource(url)=='eleven' else captures
-        if dst.get(url,t)!=t:raise ValueError('SOURCE_OVERWRITE')
+        if resource(url) in ('team','official','directory','competition'):
+            links[url]=dict(r)
+        if resource(url)=='competition':
+            calendars[t]=dict(content_sha256=t,request=dict(url=url,
+                expected_ids=dict(competition=url.split('/')[4]),context=dict(season=url.split('=')[-1])))
         dst[url]=t
         if resource(url) in ('profile','cursor'):
             profiles[url]=[r['at'],{},r['player'],t]
-    return dict(inp,bodies=bodies,captures=captures,inventory=dict(inp['inventory'],profiles=profiles))
+    return dict(inp,bodies=bodies,captures=captures,directory_sources=links,inventory=dict(inp['inventory'],profiles=profiles,catalogues=calendars))
 
 
-def receive(folder,ledger,receipt):
-    if receipt['run'] in ledger.get('runs',{}):raise ValueError('DUPLICATE_RECEIPT')
-    seen=ledger.setdefault('attempts',{})
-    wire={x['url']:x for x in receipt['wire']}
-    for item in receipt['records']:
-        ident=key(item['url'])
-        if not ident or ident in seen or not item['questions']:raise ValueError('STALE_REQUEST')
-        obs=wire.get(item.get('actual'))
-        if item['status']=='CAPTURED':
-            if not obs or obs['status']!=200 or obs['sha256']!=item['sha256']:raise ValueError('NO_WIRE')
-        seen[ident]=dict(item,run=receipt['run'],at=datetime.fromtimestamp(
-            (obs or {}).get('end',0),timezone.utc).isoformat())
-    ledger['blocked']=receipt['blocked']
+def person_key(info,p,domain,m):
+    g=info.get((domain,m),{})
+    instant=str(g.get('time') or '')
+    sides=g.get('sides')
+    match=[domain,instant,sides,g.get('score')] if instant and sides and all(sides) else [domain,m]
+    return digest([p,match])
 
 
 def union(db,inp,views):
     from .view import occurrence_context
-    info,_=occurrence_context(db,inp['snapshots'])
+    from .view import physical_keys,club_keys
+    info,squads=occurrence_context(db,inp['snapshots'])
+    aliases={'C':club_keys(info,squads),'N':physical_keys(info)}
     result={}
     for u,group in views.items():
         for p,x in group.items():
             for day,domain,m,minutes,role in x['included']:
-                g=info.get((domain,m),{})
-                instant=str(g.get('time') or '')
-                sides=g.get('sides')
-                match=[domain,instant,sides,g.get('score')] if instant and sides and all(sides) else [domain,m]
-                ident=digest([p,match])
+                ident=person_key(info,p,domain,aliases[domain].get(m,m))
                 if ident in result:raise ValueError('DUPLICATE_PLAYER_GAME')
                 result[ident]=[u,p,day,domain,m,minutes,role]
     return result
@@ -220,17 +213,38 @@ def account(ledger,before,after,receipt,views=None):
     fresh={k:v for k,v in current.items()if k not in prior}
     removed={k:v for k,v in prior.items()if k not in current}
     ledger['credited']=current
-    new=sum(v[5] for v in fresh.values())
+    ever=ledger.setdefault('origin',{})
+    restored={k for k in fresh if k in ever}
+    new=sum(v[5] for k,v in fresh.items() if k not in restored)
     net=sum(v[5]or 0 for v in after.values())-sum(v[5]or 0 for v in before.values())
-    direct=sum(v[5]for v in fresh.values() if v[4] in set(receipt.get('matches',[]))) if 'matches' in receipt else new
-    group=receipt['plan'][0]['route'] if receipt['plan'] else None
+    direct=sum(v[5]for v in fresh.values() if v[4] in set(receipt.get('matches',[])) and v not in [fresh[k] for k in restored]) if 'matches' in receipt else new
+    groups=sorted({r['route'] for r in receipt['records']})
+    group=','.join(groups) or 'local'
     wire=receipt['wire'];seconds=sum(r.get('end',r['time'])-r['time'] for r in wire)
-    if group and receipt['records']:
-        stats=ledger.setdefault('yields',{}).setdefault(group,dict(calls=0,minutes=0,dry=0,errors=0,seconds=0))
-        stats['calls']+=len(wire);stats['minutes']+=direct
-        stats['seconds']+=round(seconds,2)
-        stats['dry']=0 if direct else stats['dry']+1
-        stats['errors']=0 if any(x['status']=='CAPTURED' for x in receipt['records']) else stats['errors']+1
+    origin=ledger.setdefault('origin',{})
+    for k,row in fresh.items():
+        sources=receipt.get('proofs',{}).get(row[4],[])
+        origin.setdefault(k,dict(run=receipt['run'],sources=sources,kind='wire' if sources else 'stock'))
+    for r in receipt['records']:
+        stat=ledger.setdefault('yields',{}).setdefault(r['route'],dict(calls=0,minutes=0,seconds=0))
+        count,sec=ledger['attempts'][r['key']]['cost']
+        stat['calls']+=count;stat['seconds']+=sec
+        earned=sum(row[5] for k,row in fresh.items() if k not in restored and origin[k]['sources'][:1]==[r.get('sha256')])
+        stat['minutes']+=earned
+        for k in r['marginal']:
+            loc=digest([r['route'],k,r['dependency']])
+            prior_stat=ledger.setdefault('outcomes',{}).setdefault(loc,dict(dry=0))
+            prior_stat['dry']=0 if k in fresh or earned else prior_stat['dry']+1
+    changes=[]
+    for k in sorted(before.keys()|after.keys()):
+        a,b=before.get(k),after.get(k)
+        if a==b:continue
+        v=a[5] if a else None;w=b[5] if b else None
+        category=('withdrawal' if k in removed else 'loss' if v and w is None else
+            'reinstated' if k in restored else 'fill' if k in fresh and a and v is None else 'first' if k in fresh else
+            'restore' if v is None and w and k in denied else 'correction' if v!=w else 'key_or_role')
+        changes.append([k,category,a,b])
+    ledger.setdefault('changes',[]).append(dict(run=receipt['run'],rows=changes))
     result=dict(route=group,requests=len(wire),seconds=round(seconds,2),eligible=receipt['eligible'],
         statuses=dict(Counter(r['status']for r in receipt['records'])),added=list(fresh.values()),
         lost=list(removed.values()),first=new,direct=direct,total=sum(x[5]for x in current.values()),net=net,

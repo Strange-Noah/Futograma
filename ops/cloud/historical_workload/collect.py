@@ -37,7 +37,7 @@ def personal_targets(views,careers,*,retained=()):
                         # A known row for the reporting player does not close the other players.
                         if game.get('provider_match_id') not in retained:continue
                     elif (not any(a<=day<b and kind in ('FIRST_TEAM','UNKNOWN') for a,b,kind,*_ in x['periods'])
-                          or any(r[0]==day and r[1]=='N' and r[3] is not None
+                          or any(r[1]=='N' and r[2]=='fotmob:'+str(game.get('provider_match_id')) and r[3] is not None
                                  for r in x['included']+x['unattributed']+x['supplementary'])):
                         continue
                     ids = [spell['team_id'],game.get('opponent_id')]

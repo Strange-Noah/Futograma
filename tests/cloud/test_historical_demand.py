@@ -60,7 +60,8 @@ class Scope(unittest.TestCase):
               context={'season':'2025'},url='https://www.fotmob.com/leagues/78/overview'))}))
         db=sqlite3.connect(':memory:')
         try:
-            db.execute('create table matches(competition_id,home_id,away_id,local_date)')
+            db.execute('create table matches(competition_id,home_id,away_id,local_date,match_id,kickoff)')
+            db.execute('create table canonical_fixture_sources(match_id,domain,provider,provider_match_id)')
             with tempfile.TemporaryDirectory() as tmp:
                 p=Path(tmp)/'page';p.write_bytes(body)
                 fields=Fields({t:p},{})

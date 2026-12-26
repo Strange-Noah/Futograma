@@ -146,10 +146,38 @@ def batch_plan(db,matrix,views,careers,records,reviews=None,*,inputs=None,scope=
     queue=schedule(views,careers,records,reviews,**args)
     catalogue=catalogue_tasks(db,matrix,queue,inputs) if inputs else catalogue_tasks(db,matrix,queue)
     for url,(_,items,mid) in sorted(catalogue[0].items()):
-        if not mid.startswith('catalogue:'):continue
+        from .identity import madrid
         targets=[]
         for item in items:
-            day=item['fixture']['kickoff'][:10]
-            targets.append([item['unit'],None,99,1,[[day,plus(day,1)]],item['source']['sha256']])
-        queue.append([len(targets),len(targets),['lineup',mid],targets])
+            day=madrid(item['fixture']['kickoff'])
+            targets.append([item['unit'],None,99,1,[[day,plus(day,1)]],digest([item['source'],item.get('gaps')])])
+        existing=next((row for row in queue if list(row[2])==['lineup',mid]),None)
+        if existing:existing[3].extend(targets)
+        else:queue.append([len(targets),len(targets),['lineup',mid],targets])
     return queue,catalogue
+
+
+def material_plan(db,inputs,views,queue,catalogue,edges,careers,ledger,priority,now):
+    from . import online,routes
+    pool,holds,coverage=routes.opportunities(db,inputs,views,queue,catalogue,edges,careers,ledger,priority)
+    items=[]
+    for key,m in sorted(pool.items()):
+        m['questions']=sorted(m['questions'])
+        m['dependencies']=sorted(m['dependencies'])
+        m.update(dependency=digest(m['dependencies']),number=len(ledger.get('history',{}).get(key,[]))+1)
+        state=m['state']=online.eligibility(m,ledger,now)
+        group=m['route']
+        stats=ledger.get('yields',{}).get(group,{})
+        seconds=stats.get('seconds',0)/max(1,stats.get('calls',0))
+        steps=2 if group in ('team','profile','club','competition','report') else 1
+        m['cost']=[steps,round(steps*(max(2,seconds)+2),2)]
+        m['basis']=dict(route=group,calls=stats.get('calls',0),seconds_per_call=round(seconds,2),
+                        minutes=stats.get('minutes',0),policy='conditional direct or downstream minutes')
+        if state not in ('OPEN','RETRY','DEPENDENCY','NEW_VERSION'):holds[state]=holds.get(state,0)+1
+        for k,z in m['targets'].items():
+            prior=ledger.get('outcomes',{}).get(digest([group,k,m['dependency']]),{})
+            if prior.get('dry',0)>=2 and state=='OPEN':z['probability']*=.05
+            if state=='RETRY':z['probability']*=.7
+        items.append(m)
+    return dict(items=items,holds=holds,coverage=coverage,queue=digest(queue),ledger=digest(ledger),
+                sources=digest([inputs.get('captures',{}),inputs.get('bodies',{}),inputs.get('withdrawn',[])]))

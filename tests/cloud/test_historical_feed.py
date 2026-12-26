@@ -33,11 +33,12 @@ class FeedTests(unittest.TestCase):
         self.assertEqual((r['first'],r['net']),(98,109))
         self.assertEqual(change(t,{})['total'],0)
         self.assertEqual(change({},s)['first'],0)
+        replay=change(s,t)
+        self.assertEqual((replay['first'],replay['total']),(0,98))
 
     def test_alias_and_attempt(self):
         self.assertEqual(online.key('https://www.skysports.com/football/a-vs-b/teams/123'),
                          online.key('https://www.skysports.com/football/c-vs-d/teams/123'))
-        self.assertEqual(online.choose([dict(route='a'),dict(route='b')],2),[dict(route='a')])
 
     def test_empty_reopen_binding(self):
         with TemporaryDirectory() as w:
@@ -67,3 +68,97 @@ class FeedTests(unittest.TestCase):
             dict(run='a',plan=[],wire=[],eligible=0,records=[],holds={}),
             {'u':{'p':dict(clock_review=[dict(match='m',reason='SKY_DERIVATION_REPLACED')])}})
         self.assertEqual((g['first'],g['net']),(0,31))
+
+
+class MaterialTests(unittest.TestCase):
+    @staticmethod
+    def item(n,route,targets,seconds=4):
+        return dict(key='report:'+str(n),route=route,state='OPEN',cost=[1,seconds],
+                    url=online.FM+'match/'+str(n),number=1,questions=['lineup:x'],
+                    version='1',dependency='v',targets={k:dict(minutes=v,probability=1,primary=False)
+                                                      for k,v in targets.items()})
+
+    def test_overlap_and_separate_constraints(self):
+        a=self.item(1,'club',{'x':80,'y':70})
+        b=self.item(2,'club',{'x':80,'z':5})
+        c=self.item(3,'report',{'j':60})
+        picked=online.choose([b,c,a],3,requests=3)
+        self.assertEqual([x['key']for x in picked],['report:1','report:3'])
+        self.assertEqual([r['reserved'] for r in picked],[[2,8],[1,4]])
+        self.assertEqual(online.choose([a],1,seconds=7),[])
+        self.assertEqual(online.choose([a],1,requests=1),[])
+        self.assertEqual(online.choose([a,b,c],3)[2]['expected'],5)
+        self.assertEqual(online.choose([a,dict(a,key='repeat')],2)[0]['expected'],150)
+        self.assertEqual(len(online.choose([a,dict(a,key='repeat')],2)),1)
+
+    def test_local_backoff_and_reopening(self):
+        i=self.item(1,'club',{'x':50})
+        hist=dict(history={'report:1':[dict(i,status='UNAVAILABLE',retry=80)]})
+        self.assertEqual(online.eligibility(i,hist,79),'BACKOFF')
+        self.assertEqual(online.eligibility(i,hist,80),'RETRY')
+        self.assertEqual(online.eligibility(dict(i,key='report:2'),hist,79),'OPEN')
+        hist['history'][i['key']].append(dict(i,status='UNAVAILABLE',retry=95))
+        self.assertEqual(online.eligibility(i,hist,96),'EXHAUSTED')
+        hist['history'][i['key']][-1].update(status='CAPTURED')
+        self.assertEqual(online.eligibility(i,hist,96),'USED')
+        self.assertEqual(online.eligibility(dict(i,dependency='new'),hist,96),'LOCAL')
+        self.assertEqual(online.eligibility(dict(i,version='2'),hist,96),'NEW_VERSION')
+        hist['blocked']=['www.fotmob.com']
+        self.assertEqual(online.eligibility(dict(i,version='2'),hist,97),'RESTRICTED')
+
+    def test_actual_trace_resume_and_stale(self):
+        from unittest.mock import patch
+        a=self.item(12,'club',{'x':77})
+        b=self.item(13,'report',{'x':5})
+        calls=[]
+        def wire(self,url):
+            calls.append(url)
+            self.state['log'].append(dict(url=url,status=404,time=1,end=2))
+            return dict(code=404)
+        with TemporaryDirectory()as w,patch('ops.cloud.historical_feed.Meter.fetch',wire):
+            f=Path(w);cap=dict(mode='GET',limits=LIMITS,run_id='test')
+            plan=dict(items=[a,b])
+            selection=online.choose(plan['items'],2)
+            r=collect(f,selection,cap,{})
+            self.assertEqual(r,collect(f,selection,cap,{}))
+            self.assertEqual(calls,[online.FM+'robots.txt',online.FM+'match/12'])
+            ledger={'history':{}}
+            r.update(origin=online.digest(plan),limit=2)
+            self.assertRaises(ValueError,online.receive,f,ledger,dict(r,origin='stale'),plan)
+            self.assertRaises(ValueError,online.receive,f,ledger,dict(r,records=[dict(r['records'][0],number=3)]),plan)
+            self.assertRaises(ValueError,online.receive,f,ledger,dict(r,wire=r['wire']+[dict(url=b['url'])]),plan)
+            online.receive(f,ledger,r,plan)
+            self.assertRaises(ValueError,online.receive,f,ledger,r,plan)
+
+    def test_empty_scope_and_same_day_partial(self):
+        import sqlite3
+        from ops.cloud.historical_workload.demand import directories,club_routes
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""CREATE TABLE matches(competition_id,home_id,away_id,local_date,match_id,kickoff,scheduled_kickoff);
+        CREATE TABLE squad_observations(match_id,club_id,player_id,role);
+        CREATE TABLE player_match_minutes(match_id,club_id,player_id,participation_status,minutes);""")
+        u='9847:2024/25-H1'
+        inp=dict(matrix=dict(units=[dict(club_id=9847,unit=u.split(':')[1],data_accepted=False)]))
+        self.assertIn(online.FM+'teams/9847/fixtures',[x[1]for x in directories(db,inp)])
+        self.assertEqual(online.key(online.FM+'teams/9847/fixtures'),'team:9847')
+        db.executescript("""INSERT INTO matches VALUES(1,9847,2,'2024-09-01','m','2024-09-01T10:00:00Z',NULL);
+        INSERT INTO squad_observations VALUES('m',9847,7,'starters'),('m',9847,8,'bench');
+        INSERT INTO player_match_minutes VALUES('m',9847,7,'STARTER',NULL),('m',2,5,'STARTER',90);""")
+        inp['calendar_index']=dict(leads={online.FM+'match/'+n:[dict(unit=u,fixture=dict(home={'id':9847},
+            away={'id':2},provider_match_id=n,competition_key='1',kickoff='2024-09-01T'+t+':00:00Z'))]
+            for n,t in [('1','10'),('2','18')]})
+        one,two=club_routes(db,inp,{u})[0].values()
+        self.assertEqual((one[2],two[2]),('m','catalogue:2'))
+        self.assertEqual(one[1][0]['gaps'],[['minutes',7],['use',8]])
+        self.assertEqual(two[1][0]['gaps'],[['sheet',None]])
+
+    def test_span_partition_and_credit(self):
+        from ops.cloud.historical_workload.demand import management_targets
+        period=['2025-01-01','2025-02-01','UNKNOWN','UNKNOWN']
+        rows=[['2025-01-'+str(n),'N',str(n),45,'STARTER']for n in (10,11,12,18,19,20,21)]
+        views={'1:H':{'p':dict(periods=[period],unattributed=rows+rows,management=[])}}
+        outside={'p':[['2','2025-01-11','2025-01-18','LOAN_IN','proof']]}
+        spans,low=management_targets(views,outside,[],{'19'},{('p','N',x[2]):x[2] for x in rows})
+        self.assertEqual([[r['key']for r in s] for s in spans],[['10'],['11'],['18'],['20','21']])
+        self.assertEqual([r['key']for r in low],['12'])

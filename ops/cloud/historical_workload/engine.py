@@ -397,6 +397,15 @@ def replay_checkpoint(path):
         require(digest(resume(db,'careers'))==digest(args['careers']),'REOPEN_CAREER')
         require(digest(resume(db,'parse-v4'))==args['cache'] and
                 digest(resume(db,'http'))==args['ledger'],'REOPEN_STATE')
+        if 'planning' in args:
+            material=resume(db,'material-plan');ledger=resume(db,'online')
+            require(digest(material)==args['planning'] and material['ledger']==digest(ledger)
+                    and material['queue']==digest(resume(db,'queue')),'REOPEN_PLAN')
+            for history in ledger['history'].values():
+                for row in history:
+                    if row['status']=='CAPTURED':
+                        token=row['sha256']
+                        require(sha(path.parent/'network'/row['run']/'wire'/token)==token,'REOPEN_ORIGINAL')
         compare_frozen(args['snapshots'],cold)
 
 
@@ -439,10 +448,18 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         previous_views=resume(db,'views')
         ledger=resume(db,'online')
         receipt=None
+        if delivery_run:
+            progress=read(folder/'progress.json')
+            task=progress['binding']['task']
+            legacy=[]
+            if progress.get('earlier'):
+                require(sha(folder/'earlier.json')==progress['earlier'],'HISTORY_DRIFT')
+                legacy=read(folder/'earlier.json')
+            online.migrate(ledger,folder,task,online.union(db,inputs,previous_views),legacy)
         if delivery_run and callable(getattr(fetch,'acquire',None)):
             require(inputs.get('offline') and previous_views and 'inventory' in inputs,'BOUND_STOCK_REQUIRED')
             receipt=fetch.acquire(initial)
-            online.receive(folder,ledger,receipt)
+            online.receive(folder,ledger,receipt,resume(db,'material-plan'))
         if ledger:inputs=online.overlay(folder,inputs,ledger)
         inputs=cycle.prepare(db,folder,inputs)
         careers=inputs['careers']
@@ -472,23 +489,37 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         tracked=followups(retained,diff)
         outstanding=destinations(db,view,tracked,current,dated=dated)['records']
         persist(db,'assignment-facts',tracked)
-        if receipt:
-            tokens={r['sha256'] for r in receipt['records'] if r.get('status')=='CAPTURED'}
-            matches={r['match'] for r in output['observations'] if r.get('sha256') in tokens and r.get('match')}
-            matches.update('club_fotmob_'+r['url'].split('/')[-1] for r in receipt['records']
-                           if r['route']=='club' and r.get('sha256') in tokens)
+        if delivery_run:
+            envelope=receipt or dict(records=[],plan=[],wire=[],run=delivery_run,eligible=0,holds={})
+            tokens={r['sha256'] for r in ledger['attempts'].values()
+                    if r['status']=='CAPTURED' and r['run'].startswith(ledger['task']+'-')}
+            proofs={}
+            for row in output['observations']+output['clubs']:
+                if row.get('match') and row.get('sha256') in tokens:
+                    proofs.setdefault(row['match'],set()).add(row['sha256'])
+            for spell,_ in history.get('refreshed_spells',[]):
+                c,p,a,b,t,*_=spell
+                if t not in tokens:continue
+                for u,g in view.items():
+                    if u.split(':')[0]==str(c) and str(p) in g:
+                        for day,_,mid,*_ in g[str(p)]['included']:
+                            if a<=day<b:proofs.setdefault(mid,set()).add(t)
             gain=online.account(ledger,online.union(db,inputs,origin),online.union(db,inputs,view),
-                                dict(receipt,matches=sorted(matches)),view)
-            gain['receipt']=digest(receipt)
+                                dict(envelope,matches=sorted(proofs),proofs={k:sorted(v) for k,v in proofs.items()}),view)
+            gain['receipt']=digest(envelope)
             persist(db,'online',ledger)
         low=[]
         scope={}
-        after,_=plan.batch_plan(db,matrix,view,careers,outstanding,reviews=low,inputs=inputs,scope=scope)
+        after,catalogue=plan.batch_plan(db,matrix,view,careers,outstanding,reviews=low,inputs=inputs,scope=scope)
         persist(db,'unit-discovery',scope)
         aliases=output['physical_ids']
         history['low_frequency']=low
         result=settle(history,after,output,dated,base,db,view)
         next_rules=routes.enumerate_routes(db,inputs,after,careers,history,set(output['withdrawn']))
+        if delivery_run:
+            import time
+            material=plan.material_plan(db,inputs,view,after,catalogue,next_rules,careers,ledger,fixed,time.time())
+            persist(db,'material-plan',material)
         next_jobs,_,next_steps=plan.dispatch(after,history,{},next_rules,inputs.get('offline'))
         history['next_dispatch']=next_steps
         actions=history['actions']=routes.describe(history,after,next_steps)
@@ -501,6 +532,7 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         db.commit()
     args=dict(scope={k:inputs[k] for k in ('matrix','directories','external','spells','calendar_index') if k in inputs},candidate=str(candidate),matrix=matrix,registrations=inputs.get('spells',[]),snapshots=frozen,careers=careers,
               records=outstanding,cache=cache_digest,ledger=digest(history),management=management)
+    if delivery_run:args['planning']=digest(material)
     save(folder/'reopen.json',args)
     replay_checkpoint(folder/'reopen.json')
     def keyed(v):
@@ -553,7 +585,8 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
     files.update({u.replace(':','-').replace('/','_'):g for u,g in view.items()})
     if receipt:
         files['transport']=receipt
-        report['gain']=gain
+    report['gain']=gain
+    report['planning']=digest(material)
     files.update(packages(output['observations']))
     current_files={k:digest(z) for k,z in files.items()}
     report.update(production=True,pipeline='historical_workload',mode='OFFLINE',

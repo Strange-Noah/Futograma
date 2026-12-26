@@ -413,6 +413,7 @@ def parser():
     ap.add_argument('--batch')
     ap.add_argument('--count',type=int,default=1)
     ap.add_argument('--archive')
+    ap.add_argument('--continuation')
     ap.add_argument('--acquire',type=int,default=0)
     ap.add_argument('--worker-fd',type=int,help=argparse.SUPPRESS)
     return ap
@@ -469,6 +470,50 @@ def upgrade_session(args,meta,binding,folder,base,old_inputs,lease,parent):
         Journal(folder,db,new,current).rebind(stage,old,folder/'input.json',proof,lease)
     require(read(folder/'progress.json')['binding']==new,'REBIND_STATE')
     save(meta,dict(info,binding=binding,upgrades=read(stage)['upgrades']))
+
+
+def resume_prior(store,root,folder,binding,args,parent):
+    """Adopt a verified, isolated journal without modifying the production pointer."""
+    key=args.continuation
+    require(args.action=='restore' and re.fullmatch(
+        r'reports/historical/[0-9]{8}/HIST-[0-9]{8}-[0-9]{3}/index.json',key),'CONTINUATION_SCOPE')
+    index=read(store.inputs(root/('inputs-'+args.parent),args.parent,key))
+    src=safe(root,root/'prior')
+    progress=read(src/'progress.json')
+    require(index['base']==binding['database'] and index['result']==sha(src/'candidate.sqlite')==progress['database']
+            and progress['binding']['input']==binding['input'] and progress['binding']['restore']==args.restore
+            and key.split('/')[-2]==progress['binding']['task'],'CONTINUATION_BINDING')
+    for name,t in index['files'].items():
+        if name!='pages':require(sha(safe(src,src/name))==t,'PRIOR_ASSET')
+    now=folder/'progress.json'
+    if now.exists() and read(now)['batches']:
+        require(read(now).get('origin')==index['result'],'NONEMPTY_JOURNAL')
+        return
+    latest=progress['batches'][-1]
+    require(latest['after']==index['result'] and sha(safe(src,src/latest['result']))==latest['digest'],'PRIOR_RESULT')
+    for path in [src/latest['result'],*src.glob('*.response'),*src.glob('network/**/*')]:
+        if not path.is_file():continue
+        target=safe(folder,folder/path.relative_to(src))
+        target.parent.mkdir(exist_ok=True,parents=True)
+        if not target.exists():os.link(path,target)
+        require(sha(path)==sha(target),'PRIOR_COPY')
+    db=folder/'candidate.sqlite'
+    require(sha(db) in (binding['database'],index['result']),'CONTINUATION_DRIFT')
+    import sqlite3
+    from .historical_workload import online
+    seed=folder/'earlier.json'
+    if sha(db)==binding['database']:
+        with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True)) as prior_db:
+            prior_db.row_factory=sqlite3.Row
+            original=online.union(prior_db,read(folder/'input.json'),engine.resume(prior_db,'views'))
+            save(seed,sorted(k for k,r in original.items() if r[5] is not None))
+    require(seed.is_file(),'MISSING_PRIOR_KEYS')
+    temp=folder/'inherited.sqlite'
+    shutil.copyfile(src/'candidate.sqlite',temp)
+    require(sha(temp)==index['result'],'INHERIT_HASH')
+    parent()
+    os.replace(temp,db)
+    save(now,dict(progress,binding=binding,origin=index['result'],earlier=sha(seed),inherited=progress['binding']))
 
 
 def formal_window(args,root,binding,lease):
@@ -537,6 +582,8 @@ def formal_window(args,root,binding,lease):
     require(info['binding']==binding and info['archive']==args.archive and
             info['input']==sha(folder/'input.json'),'SESSION_DRIFT')
     binding=dict(binding,input=info['input'],full=True)
+    if getattr(args,'continuation',None):
+        resume_prior(store,root,folder,binding,args,parent)
     state=Journal(folder,db,binding,lambda:args.parent).recover()
     if args.action=='restore':
         print('FULL',state['database'],info['baseline'])

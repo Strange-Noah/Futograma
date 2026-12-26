@@ -369,7 +369,7 @@ class Workload(unittest.TestCase):
         self.assertEqual(two[:2],[80,1])
         self.assertEqual(len(two[3]),2)
         person['included'] = [['2024-09-02','N','n',64,'STARTER']]
-        self.assertFalse(personal_targets(views,{'7':[spell]}))
+        self.assertEqual(list(personal_targets(views,{"7":[spell]})),["fotmob:9"])
         self.assertEqual(list(personal_targets(views,{'7':[spell]},retained={'9'})),['fotmob:9'])
         person['included'][0][3] = None
         self.assertTrue(personal_targets(views,{'7':[spell]}))

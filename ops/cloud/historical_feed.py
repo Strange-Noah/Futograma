@@ -41,6 +41,9 @@ def redirect(source,location):
     player=online.PROFILE.fullmatch(source)
     if player and re.fullmatch(online.FM.replace('.',r'\.')+'players/'+player[1]+r'/[a-z0-9-]+',url):
         return url
+    team=re.fullmatch(r'https://www\.fotmob\.com/teams/([1-9]\d*)/fixtures',source)
+    if team and re.fullmatch(r'https://www\.fotmob\.com/teams/'+team[1]+r'/fixtures/[A-Za-z0-9-]+',url):
+        return url
 
 
 def disclosed(folder,item):
@@ -59,6 +62,20 @@ def disclosed(folder,item):
                 int(online.key(prev).split(':')[-1])>int(online.key(url).split(':')[-1]),'CURSOR_CHAIN')
         page=read(path)
     require(page.get('previous')==url and isinstance(page.get('matches'),list),'DISCLOSURE')
+
+
+def valid_destination(item):
+    url=item['url'];kind=online.resource(url);subject=item.get('subject')
+    if kind=='team':return item['route']==kind and url==online.FM+'teams/'+str(subject)+'/fixtures'
+    if kind=='competition':return item['route']==kind and url.split('/')[4]==str(subject)
+    if kind=='official':
+        from .historical_official import owns_calendar,provider_for
+        return owns_calendar(provider_for(item),url,subject,url[-7:])
+    if kind=='directory':
+        from .historical_national import routes
+        return url in routes(subject,item['year'])
+    if kind=='profile':return bool(item.get('player')) and url.split('/')[-1]==item['native']
+    return False
 
 
 def collect(folder,items,cap,previous):
@@ -91,12 +108,17 @@ def collect(folder,items,cap,previous):
             return 200,{},path.read_bytes()
         result=meter.get(url)
         return result.get('code'),{k.lower():v for k,v in result.get('headers',{}).items()},base64.b64decode(result.get('body',''))
+    start=time.monotonic()
     for item in items:
+        if time.monotonic()-start>=500:break
         url=item['url'];kind=online.resource(url)
         require(kind and item['questions'],'NO_LIVE_EDGE')
         host=urlsplit(url).netloc
         if host in blocked:continue
         if kind=='cursor':disclosed(folder,item)
+        if kind in ('competition','team','profile','directory','official'):
+            require(valid_destination(item),'DESTINATION')
+        require(online.key(url)==item['key'] and item['number']==len(previous.get('history',{}).get(item['key'],[]))+1,'ATTEMPT')
         row=dict(item,status='UNAVAILABLE')
         try:
             if host not in rules:
@@ -109,9 +131,11 @@ def collect(folder,items,cap,previous):
             for hop in range(2):
                 allowed,delay=robots_rules(rules[host],target,UA)
                 if not allowed:
+                    if kind=='cursor':blocked.add(host)
                     row['status']='ROBOTS_DISALLOWED'
                     break
                 if delay>2:time.sleep(max(0,delay+meter.last-time.monotonic()))
+                if time.monotonic()-start>=500:raise RuntimeError('SOURCE_LIMIT')
                 code,headers,body=get(target)
                 row.update(code=code,actual=target)
                 if code in (301,302,303,307,308) and hop==0:
@@ -153,12 +177,15 @@ def broker():
     with closing(sqlite3.connect((folder/'candidate.sqlite').as_uri()+'?mode=ro&immutable=1',uri=True))as db:
         db.row_factory=sqlite3.Row
         previous=resume(db,'online')
-        inp=online.overlay(folder,read(folder/'input.json'),previous)
-        items,holds=online.offers(db,inp,resume(db,'views'),resume(db,'queue'),resume(db,'http'),resume(db,'careers'),previous)
+        plan=resume(db,'material-plan')
+        require(plan and plan['ledger']==digest(previous) and plan['queue']==digest(resume(db,'queue'))
+                and sha(folder/'candidate.sqlite')==request['database'],'PLAN_BINDING')
+        items,holds=plan['items'],plan['holds']
     chosen=online.choose(items,request['limit'])
     cap=dict(mode='GET',limits=LIMITS,run_id=request['run'],request=request,plan=digest(chosen))
     result=collect(folder,chosen,cap,previous)
-    print(json.dumps(dict(result,holds=holds,eligible=len(items))),flush=True)
+    print(json.dumps(dict(result,origin=digest(plan),limit=request['limit'],holds=holds,
+                          eligible=len(online.choose(items,LIMITS['details'])))),flush=True)
 
 
 class Feed:

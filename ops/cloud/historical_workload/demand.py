@@ -189,6 +189,20 @@ def calendars(db,inputs,fields,removed):
                 w=unit_window(dict(club_id=int(c),unit=period))
                 if w['start']<=day<w['end_exclusive']:
                     leads[f['url']].append(dict(unit=unit,fixture=f,source=dict(url=req['url'],sha256=token,edition=key[1])))
+    read_directories(db,inputs,fields,removed,leads,decisions)
+    for m,n,cid,opp,k,comp in db.execute('''SELECT m.match_id,s.provider_match_id,m.home_id,m.away_id,m.kickoff,m.competition_id
+            FROM matches m JOIN canonical_fixture_sources s USING(match_id)
+            WHERE s.domain='CLUB' AND s.provider='FotMob' '''):
+        if not k or not str(n).isdigit() or not cid or not opp:continue
+        url='https://www.fotmob.com/match/'+str(n)
+        if url in leads:continue
+        for row in inputs['matrix']['units']:
+            if row['data_accepted'] or int(row['club_id']) not in (cid,opp):continue
+            window=unit_window(row)
+            if window['start']<=madrid(k)<window['end_exclusive']:
+                unit=str(row['club_id'])+':'+row['unit']
+                f=dict(home=dict(id=cid),away=dict(id=opp),kickoff=k,competition_key=str(comp),provider_match_id=str(n),url=url)
+                leads[url].append(dict(unit=unit,fixture=f,source=dict(url=url,sha256=digest([m,n]),match=m)))
     return dict(leads=dict(leads),decisions=decisions,missing=[list(k) for k in jobs if not any(
         (d['competition'],d['season'])==k for d in decisions.values())])
 
@@ -199,8 +213,9 @@ def club_routes(db,inputs,active):
     data=inputs.get('calendar_index',{})
     leads=data.get('leads',{});routes={};review={}
     known=defaultdict(set)
-    empty={m for m, in db.execute('SELECT match_id FROM matches EXCEPT SELECT match_id FROM player_match_minutes')}
-    for mid,a,b,k,s,d in db.execute('SELECT match_id,home_id,away_id,kickoff,scheduled_kickoff,local_date FROM matches'):
+    gaps=sheet_gaps(db);identity={}
+    for mid,a,b,k,s,d in db.execute('SELECT match_id,home_id,away_id,kickoff,scheduled_kickoff,competition_id FROM matches'):
+        identity[mid]=([str(a or ""),str(b or "")],str(d))
         for cid in (a,b):
             if cid:
                 for clock in (k,s):
@@ -211,10 +226,166 @@ def club_routes(db,inputs,active):
         native=str(f['provider_match_id'])
         if url!='https://www.fotmob.com/match/'+native or not native.isdigit():continue
         review[url]=dict(matches=sorted(m),units=sorted({x['unit'] for x in rows}),fixture=f)
-        if m and not m.intersection(active|empty):continue
-        if len(m)>1:continue
+        sides=[str(f[side]['id']) for side in ('home','away')]
+        if len(m)>1 or any(any(x and x!=y for x,y in zip(identity[mid][0],sides)) or
+                           identity[mid][1]!=str(f['competition_key']) for mid in m):
+            review[url]['issue']='AMBIGUOUS_FIXTURE'
+            continue
+        mid=next(iter(m),None)
+        for r in rows:
+            cid=r['unit'].split(':')[0]
+            r['gaps']=gaps.get((mid,cid),[['sheet',None]])
+        rows=[r for r in rows if r['gaps']]
+        if not rows:continue
         context=dict(domain='CLUB',home_id=str(f['home']['id']),away_id=str(f['away']['id']),
                      competition_id=str(f['competition_key']),kickoff=f['kickoff'])
         req=SourceRequest('FotMob','match',url,'Club calendar gap',expected_ids={'match':native},context=context,policy='LIVE_ALLOWED')
-        routes[url]=(req,rows,next(iter(m)) if m and not m.intersection(empty) else 'catalogue:'+native)
+        routes[url]=(req,rows,mid or 'catalogue:'+native)
     return routes,{},review
+
+
+def directory_type(url):
+    import re
+    from ..historical_catalogue import ROUTES
+    from ..historical_official import owns_calendar
+    from ..historical_scope import native_season,calendar_exception
+    if re.fullmatch(r'https://www\.11v11\.com/teams/[a-z]+(?:-[a-z]+)*/tab/matches/season/202[56]/',url):
+        return 'directory'
+    if re.fullmatch(r'https://www\.fotmob\.com/teams/[1-9]\d*/fixtures',url):return 'team'
+    if url.startswith('https://www.fotmob.com/leagues/'):
+        for n,slug in ROUTES.items():
+            for season in ('2024/25','2025/26'):
+                if not calendar_exception(n,season) and url==f'https://www.fotmob.com/leagues/{n}/overview/{slug}?season={native_season(n,season)}':
+                    return 'competition'
+    if url.startswith(('https://www.psg.fr/','https://www.mancity.com/')):
+        for provider,cid in [('PSG',9847),('Mancity',8456)]:
+            if any(owns_calendar(provider,url,cid,s) for s in ('2024-25','2025-26')):return 'official'
+
+
+def directories(db,inp):
+    from ..historical_catalogue import season_scope,ROUTES
+    from ..historical_official import ADAPTERS
+    for r in inp['matrix']['units']:
+        if r['data_accepted']:continue
+        cid=str(r['club_id']);u=cid+':'+r['unit']
+        scope,league=season_scope(db,r)
+        if not league or not str(r.get('fixture_catalogue_completion','')).startswith('PASS'):
+            season=r['unit'][:-3].replace('/','-')
+            yield u,f'https://www.fotmob.com/teams/{cid}/fixtures',cid,season
+            for provider,owner,prefix in [('PSG','9847','/en/mens-football/fixtures/season/'),('Mancity','8456','/results/mens/season-')]:
+                if cid==owner:
+                    yield u,'https://'+ADAPTERS[provider][0]+prefix+season,cid,season
+        for n,edition in scope:
+            if int(n) in ROUTES:
+                yield u,f'https://www.fotmob.com/leagues/{n}/overview/{ROUTES[int(n)]}?season={edition}',n,edition
+
+
+def team_fields(raw,cid):
+    from squad_pipeline.international_discovery import team_fixture_hints,team_payload
+    text=raw.decode()
+    details=team_payload(text,cid)[0]['details']
+    if details.get('gender') not in ('male',None):raise ValueError('TEAM_GENDER')
+    fixtures=team_fixture_hints(text,{},dict(provider_team_id=cid,level='CLUB'),'2024-06-30','2026-07-01')
+    out=[]
+    for r in fixtures:
+        native=r['provider_match_id']
+        if not native.isdigit() or not r['competition_key'].isdigit():continue
+        if not r['url'].endswith(('#'+native,'/match/'+native)):continue
+        r.update(url='https://www.fotmob.com/match/'+native,score=r['discovery_claim']['status'].get('scoreStr'),domain='CLUB')
+        out.append(r)
+    return dict(matches=out)
+
+
+def directory_fields(raw,label):
+    from ..historical_national import match_links
+    return dict(links=match_links(raw,label,'2024-07-01','2026-07-01'))
+
+
+def read_directories(db,inputs,fields,removed,leads,decisions):
+    from ..historical_official import official_rows
+    from ..historical_catalogue import season_scope
+    for url,r in inputs.get('directory_sources',{}).items():
+        t=r['sha256']
+        if t in removed or r['route']!='directory':continue
+        try:
+            links=fields.read('directory',t,directory_fields,r['subject'])['links']
+            inputs['directories'].append(dict(team=r['subject'],url=url,sha256=t,match_links=links))
+        except (ValueError,KeyError,TypeError):continue
+    for u,url,cid,season in directories(db,inputs):
+        kind=directory_type(url)
+        if kind not in ('team','official'):continue
+        token=inputs.get('captures',{}).get(url)
+        if not token or token in removed or token not in fields.paths:continue
+        e=decisions.setdefault(token,dict(url=url,sha256=token,units=[],competition='',season=season))
+        e['units'].append(u)
+        try:
+            row=dict(unit=u.split(':')[1],club_id=int(cid))
+            w=unit_window(row)
+            if kind=='official':
+                rows=official_rows(e,fields.paths[token],int(cid),season)
+                e.update(status='OFFICIAL',count=len(rows),fixtures=rows)
+                continue
+            matches=fields.read('team-calendar',token,team_fields,cid)['matches']
+            e.update(status='PARTIAL',count=len(matches))
+            allowed={k for k,year in season_scope(db,row)[0]}
+            from ..historical_catalogue import DOMESTIC
+            for f in matches:
+                if f['competition_key'] not in allowed and int(f['competition_key']) not in DOMESTIC:continue
+                if w['start']<=madrid(f['kickoff'])<w['end_exclusive']:
+                    leads[f['url']].append(dict(unit=u,fixture=f,source=dict(url=url,sha256=token,edition=season)))
+        except (ValueError,TypeError,KeyError,IndexError,AttributeError) as ex:
+            e.update(status='UNAVAILABLE',reason=str(ex)[:70])
+
+
+def inspect_side(observations,players):
+    """A minute row on either side is not a certificate of roster completeness."""
+    starters={p for p,k in observations if k=='starters' and p}
+    bench={p for p,k in observations if k=='bench' and p}
+    unresolved=[p for p,k in observations if not p]
+    actual={p: (role,n) for p,role,n in players}
+    holes=[]
+    if not starters:holes.append(['starters',None])
+    if not bench:holes.append(['bench',None])
+    if unresolved or starters&bench:holes.append(['identity',None])
+    for p in sorted(starters|bench|set(actual)):
+        role,value=actual.get(p,(None,None))
+        if role=='NOT_IN_MATCHDAY_SQUAD' and p not in starters|bench:continue
+        if p in starters and role!='STARTER':holes.append(['starter',p])
+        elif p in bench and role not in ('SUBSTITUTE_USED','UNUSED_SUBSTITUTE'):holes.append(['use',p])
+        elif role in ('STARTER','SUBSTITUTE_USED') and value is None:holes.append(['minutes',p])
+        if role in ('STARTER','SUBSTITUTE_USED') and p not in starters|bench:holes.append(['unlisted',p])
+    return holes
+
+
+def sheet_gaps(db):
+    listed=defaultdict(list);clock=defaultdict(list)
+    for m,c,p,k in db.execute('SELECT match_id,club_id,player_id,role FROM squad_observations'):
+        listed[m,str(c)].append((p,k))
+    for m,c,p,k,n in db.execute('SELECT match_id,club_id,player_id,participation_status,minutes FROM player_match_minutes'):
+        clock[m,str(c)].append((p,k,n))
+    return {key:inspect_side(listed[key],clock[key]) for key in set(listed)|set(clock)}
+
+
+def management_targets(views,external,spells,paid,keys):
+    inside=defaultdict(list)
+    for c,p,a,b,t,*kind in spells:inside[str(p)].append([c,a,b,(kind or ['FIRST_TEAM'])[0],t])
+    for u,g in views.items():
+        for p,x in g.items():
+            for a,b,cohort,status,*_ in x['periods']:
+                if cohort=='FIRST_TEAM' or status=='CONFLICT':inside[p].append([u.split(':')[0],a,b,status,u])
+    spans=defaultdict(dict);held=[];seen=set()
+    for u,g in views.items():
+        for p,x in g.items():
+            for day,domain,m,n,role in x['unattributed']:
+                key=keys.get((p,domain,m))
+                if not n or n<=0 or key in paid or not key or (u,key) in seen:continue
+                seen.add((u,key))
+                for start,end,cohort,status,*_ in x['periods']:
+                    if not start<=day<end or cohort!='UNKNOWN':continue
+                    for a,b,low,proof in partition(p,[(start,end)],external,inside):
+                        if not a<=day<b:continue
+                        row=dict(unit=u,player=p,day=day,match=m,domain=domain,minutes=n,
+                                 key=key,interval=[a,b],dependency=digest([status,a,b,proof,x['management']]))
+                        if low:held.append(row)
+                        else:spans[u,p,a,b][key]=row
+    return [list(v.values()) for k,v in sorted(spans.items())],held

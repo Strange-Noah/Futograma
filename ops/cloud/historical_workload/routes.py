@@ -59,6 +59,11 @@ def enumerate_routes(db,inp,queue,careers,prior,removed):
         return [token,'WITHDRAWN' if token and token in removed else 'AVAILABLE' if url in urls else
                 'CORRUPT' if token in inp.get('corrupt',[]) else 'INDEX_ONLY' if token else 'UNAVAILABLE']
     person={p:digest([sorted(ids[p]),sorted(proofs[p]),careers.get(p),inp.get('external',{}).get(p)]) for p in set(ids)|set(proofs)|set(careers)}
+    from .demand import club_routes
+    clubs=defaultdict(list)
+    if inp.get('calendar_index'):
+        for url,(_,entries,mid) in club_routes(db,inp,set())[0].items():
+            clubs[mid].append((url,digest(entries)))
     for _,_,(kind,k),targets in queue:
         name=kind+':'+str(k)
         game=aliases.get(k,k); side=team(k[7:]) if kind=='calendar' and k.startswith('career:') else labels.get(k)
@@ -87,9 +92,7 @@ def enumerate_routes(db,inp,queue,careers,prior,removed):
                         if any(a<=day<b for a,b in days) and native_url(z.get('provider_match_id')) in urls:
                             options[native_url(z['provider_match_id'])].add(q)
             if p and careers.get(p):options['career/'+p].add(q)
-        for url,rows in inp.get('calendar_index',{}).get('leads',{}).items() if k.startswith('catalogue:') else ():
-            if str(rows[0]['fixture']['provider_match_id'])==k.split(':')[1]:
-                options[url].add(digest(rows))
+        for url,proof in clubs[k]:options[url].add(proof)
         for url,t,day in by_owner[name]:
             for u,p,_,_,days,*_ in targets:
                 if any(a<=day<b for a,b in days):options[url].add(digest([u,p,day,t,sorted(proofs[p])]))
@@ -163,3 +166,143 @@ def report_leads(inp,urls,labels,queue,context):
             except (KeyError,ValueError,IndexError,TypeError,AttributeError) as exc:
                 row.update(state='REJECTED',reason=str(exc)[:90])
     return leads
+
+
+def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
+    """Bind each unresolved fact to physical targets before considering transport."""
+    from . import demand,online
+    from .view import club_keys
+    from .collect import directory_label
+    from ..historical_national import routes as season_urls
+    from squad_pipeline.canonical_fixture import instant
+    from urllib.parse import urlsplit
+    context,squads=occurrence_context(db,inp['snapshots'])
+    physical={'C':club_keys(context,squads),'N':physical_keys(context)}
+    known=set(ledger.get('paid_before',[]))|set(ledger.get('credited',{}))
+    keys={};mapped=defaultdict(set)
+    for u,g in views.items():
+        for p,x in g.items():
+            for day,t,m,n,role in x['included']+x['unattributed']:
+                key=online.person_key(context,p,t,physical[t].get(m,m))
+                keys[p,t,m]=key
+                if n is not None:mapped[key].add(n)
+    ids=defaultdict(set)
+    for p,n in db.execute("SELECT player_id,provider_player_id FROM verified_identity_links WHERE provider='FotMob'"):
+        ids[str(p)].add(str(n))
+    for obj in inp.get('snapshots',{}).values():
+        for r in obj.get('profiles',[]):
+            if r.get('provider')=='FotMob':ids[str(r['player_id'])].add(str(r['provider_player_id']))
+    active={str(r['club_id'])+':'+r['unit'] for r in inp['matrix']['units'] if not r['data_accepted']}
+    labels={k:t for k,t in db.execute("SELECT team_key,display_name FROM football_teams WHERE team_type='NATIONAL' AND level='SENIOR'")}
+    inventory={**inp['bodies'],**inp['captures']}
+    held=Counter()
+    existing={online.key(u) for u in inventory}
+    existing.update(online.key(z['url']) for z in inp['directories'] if z.get('match_links') or z.get('sha256'))
+    existing.update(online.key(z['url'])for z in inp['calendar_index']['decisions'].values())
+    materials={};reverse=defaultdict(set)
+    def add(url,route,question,k,estimate,chance,primary,dependency,**detail):
+        key=online.key(url)
+        if not key or k in known:return
+        reverse[question].add(key)
+        if key in existing:
+            held['stock']+=1
+            return
+        if route=='sky' and any(x.get('code')==404 and x['url']==url for x in ledger.get('history',{}).get(key,[])):return
+        if route=='profile':detail['native']=url.split('/')[-1]
+        version=detail.pop('version',key)
+        item=materials.setdefault(key,dict(key=key,url=url,route=route,version=version,
+                         questions=set(),targets={},dependencies=set(),**detail))
+        item['questions'].add(question)
+        item['dependencies'].add(digest(dependency))
+        value=dict(minutes=estimate,probability=chance,primary=bool(primary))
+        old=item['targets'].get(k)
+        if not old or estimate*chance>old['minutes']*old['probability']:item['targets'][k]=value
+    spans,low=demand.management_targets(views,inp.get('external',{}),inp.get('spells',[]),known,keys)
+    for group in spans:
+        for r in group:
+            u,p=r['unit'],r['player']
+            if u not in active or len(ids[p])!=1 or len(mapped[r['key']])>1:continue
+            name='management:'+p+':'+u+':'+','.join(r['interval'])
+            add(online.FM+'players/'+next(iter(ids[p])),'profile',name,r['key'],r['minutes'],.48,
+                p in priority[u],r['dependency'],player=p)
+    by_day=defaultdict(list);by_native={}
+    for (kind,m),r in context.items():
+        if kind=='N' and r['day']:by_day[tuple(r['sides'])].append((r['day'],m,r['score']))
+    for m,n in db.execute("SELECT match_id,provider_match_id FROM international_match_provider_ids WHERE provider='FotMob'"):
+        by_native[str(n)]=m
+    for url,(_,rows,mid) in catalogue[0].items():
+        for r in rows:
+            u=r['unit'];cid=u.split(':')[0]
+            if u not in active:continue
+            for field,p in r['gaps']:
+                if field=='unlisted' and p is not None:continue
+                target=keys.get((str(p),'C',mid)) or digest(['club',cid,mid,p or 'side'])
+                amount=800 if field in ('sheet','starters') else 100 if field=='bench' else 55
+                add(url,'club','lineup:'+mid+':'+cid+':'+field,target,amount,.8 if amount==800 else .35,
+                    str(p) in priority[u],r['source'],subject=cid)
+    for u,url,cid,edition in demand.directories(db,inp):
+        kind=online.resource(url)
+        if not kind:continue
+        scope=inp['calendar_index']
+        # Once a competition directory has concrete leads use those, not its upper bound.
+        if kind=='competition' and any(z['competition']==cid and z['season']==edition and z.get('count')
+                for z in scope['decisions'].values()):continue
+        add(url,kind,'calendar:'+u+':'+cid,'scope:'+u+':'+(cid if kind=='competition' else 'team'),
+            300,.1 if kind=='competition' else .05,False,[cid,edition,u],subject=cid)
+    calendar=defaultdict(list)
+    for _,_,(kind,m),req in queue:
+        name=kind+':'+m
+        for u,p,rank,_,periods,dep,*claim in req:
+            if not p or u not in active or p not in views[u]:continue
+            x=views[u][p];primary=p in priority[u]
+            def managed(day):
+                return any(a<=day<b for a,b in periods) and any(
+                    a<=day<b and c=='FIRST_TEAM' for a,b,c,*_ in x['periods'])
+            if kind=='calendar':
+                label=labels.get(m) or (m[7:] if m.startswith('career:') else '')
+                if not label:continue
+                from squad_pipeline.international_discovery import level
+                if level(label)!='SENIOR':continue
+                label=directory_label(label)
+                calendar[team(label)].append((u,p,periods,primary,name,dep))
+                year=int(u.split(':')[1][:4])+1
+                if not any(a<hi and lo<b and c=='FIRST_TEAM' for lo,hi,c,*_ in x['periods'] for a,b in periods):continue
+                for url in season_urls(label,year):
+                    add(url,'directory',name,'scope:'+team(label)+':'+str(year)+':'+p,125,.12,primary,
+                        [u,p,periods,label],subject=label,year=year)
+            if kind in ('history','management') and len(ids[p])==1:
+                if kind=='history' and any(c=='FIRST_TEAM' for a,b,c,*_ in x['periods']):
+                    add(online.FM+'players/'+next(iter(ids[p])),'profile',name,'history:'+p,100,.15,primary,[p,periods],player=p)
+            if kind not in ('lineup','minutes'):continue
+            if ('C',m) in context or m.startswith('catalogue:'):continue
+            match=by_native.get(m[7:],m) if m.startswith('fotmob:') else m
+            if claim and ('N',match) not in context:
+                c=claim[0];sides=tuple(map(team,c['teams']))
+                exact={j for d,j,s in by_day[sides] if context['N',j].get('time')==instant(c['kickoff'])}
+                if len(exact)>1:continue
+                if exact:match=next(iter(exact))
+            day=context.get(('N',match),{}).get('day') or periods[0][0]
+            if not managed(day):continue
+            k=online.person_key(context,p,'N',physical['N'].get(match,match))
+            if k in known or mapped[k]:continue
+            for url in edges['edges'].get(name,{}):
+                route=online.resource(url)
+                if route not in ('report','sky','eleven'):continue
+                if route=='report' and m.startswith('fotmob:') and url!=native_url(m[7:]):continue
+                add(url,route,name+':'+p,k,65,.6 if kind=='minutes' or claim else .18,primary,[dep,day,match])
+    for directory in inp['directories']:
+        for link in directory.get('match_links',[]):
+            day=link['day'];url=link['url'];sides=tuple(map(team,link['teams']))
+            if online.resource(url)!='eleven':continue
+            candidates={physical['N'].get(j,j) for date,j,score in by_day[sides] if date==day and score and
+                        score==str(link.get('score','')).replace(' ','').replace(':','-')}
+            if len(candidates)>1:continue
+            m=next(iter(candidates),online.key(url))
+            for side in sides:
+                for u,p,periods,primary,name,dep in calendar[side]:
+                    if not any(a<=day<b for a,b in periods):continue
+                    if not any(a<=day<b and c=='FIRST_TEAM' for a,b,c,*_ in views[u][p]['periods']):continue
+                    k=online.person_key(context,p,'N',m)
+                    if k in known or mapped[k]:continue
+                    add(url,'eleven',name+':'+p+':'+m,k,50,.19,primary,[side,m,day,dep],directory=directory['url'])
+    return materials,dict(held),dict(spans=spans,held=low,reverse={k:sorted(v)for k,v in reverse.items()})
