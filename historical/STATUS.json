@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T03:10:44+08:00",
+  "updated_at": "2026-12-27T03:23:56+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261227-002",
-  "next_task": "HIST-20261227-002",
+  "next_task": null,
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -322,15 +322,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261227-002.md",
       "instruction_commit": "a2c5d95f59fabdadaabc5be151a8e7871bdc2eda",
-      "status": "CHECKPOINT",
+      "status": "COMPLETED",
       "supersedes": "HIST-20261227-001",
-      "latest_receipt": "receipts/HIST-20261227-002-v1-002.md",
+      "latest_receipt": "receipts/HIST-20261227-002-v1-003.md",
       "decision": "decisions/20261227-physical-match.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "恢复本机执行环境后核对第 27 检查点，直接完成增量归档、远端恢复和清理。不得重跑已消费批次。"
+      "next_action": "暂停，等待历史建设决策 Chat 独立验收。未经另行批准不得晋升。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261227-002-v1-002.md"
+  "latest_receipt": "receipts/HIST-20261227-002-v1-003.md"
 }
