@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T05:15:03+08:00",
+  "updated_at": "2026-12-27T05:41:01+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261227-005",
-  "next_task": "HIST-20261227-005",
+  "next_task": null,
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -361,15 +361,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261227-005.md",
       "instruction_commit": "18565b000c7d13281c18acd68f2f74a2d7f460c1",
-      "status": "RUNNING",
+      "status": "COMPLETED",
       "supersedes": "HIST-20261227-004",
-      "latest_receipt": "receipts/HIST-20261227-005-v1-001.md",
+      "latest_receipt": "receipts/HIST-20261227-005-v1-002.md",
       "decision": "decisions/20261227-cross-task-continuity.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "完成跨任务修复、验版及连续恢复与离线计划核验后，按普通入口小批实采。"
+      "next_action": "等待历史建设决策 Chat 独立验收。新增取件或赛事分类规则调整须另行授权。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261227-005-v1-001.md"
+  "latest_receipt": "receipts/HIST-20261227-005-v1-002.md"
 }
