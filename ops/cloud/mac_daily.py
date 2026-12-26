@@ -14,8 +14,8 @@ AUTH='40018503762838263193e3c01d7dc9cd1f76e805'
 OLD_AUTH='1ccb826878a662d86c160c95617954a3ccab0052'
 TAG='cur-recovery-20261223-002'
 R=W/'reconcile26'
-A='0fe0e36e370f4324eb5d8d3e0e045098a90d1f83'
-T='7de7690a4ff42ab25d43c316cda6f61f95edd570'
+A='20fdc35b5bc4c30bbc1b3ceb702ce5a15ad43769'
+T='014ff70ddcc85fcc1559007021c2fa398e9f55d2'
 REPO='Strange-Noah/Futograma'
 D=REPO+'-data'
 def check(ok,msg):
@@ -1350,6 +1350,11 @@ def reviewed_facts(path):
         json_extract(after_json,'$.evidence.status'),json_extract(after_json,'$.evidence.minutes')
         from validation_fact_revisions where reason='CONFIRMED_QUARANTINED_PEER'"""]
     with closing(readonly(path)) as db:
+        if db.execute("select 1 from sqlite_master where name='wl_observed'").fetchone() and db.execute(
+                "select 1 from wl_observed where parser='prior_club/1'").fetchone():
+            queries.append("""select a.dependency,a.digest,json_extract(c.payload,'$.previous.teamId')
+                from wl_observed a join wl_claim c on c.id=a.detail where a.parser='prior_club/1'
+                and not exists(select 1 from wl_superseded where old=c.id)""")
         return key([sorted(dump(list(row)) for row in db.execute(q)) for q in queries])
 
 def run_supplement(s):
