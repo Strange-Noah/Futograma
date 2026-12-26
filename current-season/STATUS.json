@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-26T22:42:09+08:00",
+  "updated_at": "2026-12-26T22:49:55+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -361,18 +361,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261226-006.md",
       "instruction_commit": "60960c4d46b97e9e07fb68e6a871e540af11a708",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "CUR-20261226-004",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/CUR-20261226-006-v1-001.md",
       "decision": "decisions/20261226-six-club-completion.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "核对本指令、批准和总体要求。完成四项、独立验算并判断真实收益。达标后按批准自主完成受控补录、接入、晋升、交付、核验与恢复收尾。保留 002 和 003 的分工。"
+      "next_action": "四组取证、普通入口对照、独立差集，按决策记录收益后判断可交付范围。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261226-005-v1-003.md",
+  "latest_receipt": "receipts/CUR-20261226-006-v1-001.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
