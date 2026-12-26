@@ -10,6 +10,8 @@ from .membership import managed
 
 DDL="""
 CREATE TABLE IF NOT EXISTS wl_management_review(mid TEXT,pid INTEGER,day TEXT,stamp TEXT,classification TEXT,proof TEXT,PRIMARY KEY(mid,pid,stamp));
+CREATE TABLE IF NOT EXISTS wl_detail(response TEXT PRIMARY KEY,url TEXT,digest TEXT,acquired TEXT,requested TEXT,returned TEXT,ordered_sides TEXT,competition TEXT,kickoff TEXT,bound INTEGER);
+CREATE INDEX IF NOT EXISTS wl_detail_url ON wl_detail(url,acquired);
 CREATE TABLE IF NOT EXISTS wl_retry(id TEXT PRIMARY KEY,last_try TEXT,next_try TEXT,attempts INTEGER,dependency TEXT);
 CREATE TABLE IF NOT EXISTS wl_transition(id TEXT,stamp TEXT,state TEXT,proof TEXT, PRIMARY KEY(id,stamp,state,proof));
 CREATE TABLE IF NOT EXISTS wl_binding(claim TEXT PRIMARY KEY,domain TEXT,mid TEXT,source TEXT,native TEXT);
@@ -156,7 +158,7 @@ def national_routes(db):
     return relevant
 
 
-def claim_due(db,scope):
+def claim_due(db,scope,*,index_only=False):
     by_mid=defaultdict(set)
     by_native=defaultdict(set)
     for m,url in db.execute("""SELECT b.mid,r.url FROM wl_binding b JOIN wl_claim c ON b.claim=c.id
@@ -175,7 +177,9 @@ def claim_due(db,scope):
         by_mid[m].update(by_native[src,str(native)])
     for m,url in db.execute("SELECT match_id,url FROM international_acquisition_queue WHERE match_id IS NOT NULL"):
         by_mid[m].add(url)
-    blocked={u for u,state in db.execute("SELECT url,state FROM match_retry_queue UNION SELECT url,state FROM international_acquisition_queue") if any(x in state.upper() for x in ("QUARANT","MANUAL","HUMAN","ESCALAT"))}
+    from .routing import Routes
+    routes=Routes(db)
+    blocked=routes.network
     native_ids=defaultdict(set)
     for pid,native in db.execute("SELECT player_id,provider_player_id FROM verified_identity_links WHERE provider='FotMob'"):
         native_ids[pid].add(str(native))
@@ -192,7 +196,8 @@ def claim_due(db,scope):
     queue={}
     mids=set()
     matches_candidate=None
-    for r in due(db,scope):
+    tasks=db.execute("SELECT * FROM wl_gap WHERE state='OPEN' AND kind='field'").fetchall() if index_only else due(db,scope)
+    for r in tasks:
         sub=json.loads(r["subject"])
         typ=r["kind"]
         mid=pid=None
@@ -221,12 +226,18 @@ def claim_due(db,scope):
         if mid is not None:
             mids.add(str(mid))
             urls.update(by_mid[mid])
-        if pid and (not urls or typ in ("management","player","minutes","timeline","identity_review")
+            for u in routes.reuse(mid):
+                db.execute("INSERT OR IGNORE INTO wl_gap_source VALUES(?,?,?)",(r["id"],u,r["dependency"]))
+        if pid and (not urls-blocked or typ in ("management","player","minutes","timeline","identity_review")
                     or typ=="field" and field in ("management","participation","minutes")):
             if len(native_ids[pid])==1:
                 native=next(iter(native_ids[pid]))
                 if native.isdecimal() and int(native)>0:
-                    urls.add("https://www.fotmob.com/players/"+native)
+                    profile="https://www.fotmob.com/players/"+native
+                    if profile in routes.history and (pid,native) in routes.profiles:
+                        db.execute("INSERT OR IGNORE INTO wl_gap_source VALUES(?,?,?)",
+                            (r["id"],profile,routes.profiles[pid,native]))
+                    urls.add(profile)
         urls.update(u for u, in db.execute("SELECT url FROM wl_gap_source WHERE id=?",(r["id"],)))
         for url in sorted(urls-blocked-{None}):
             parsed=urlsplit(url)

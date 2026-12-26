@@ -113,9 +113,20 @@ class Evidence:
         self.calendar={}
         self.seen=set()
         self.served={}
+        from .routing import Routes
+        self.routes=Routes(db)
         self.done=set()
         self.national={}
         self.directory=[]
+
+    def route(self,url,kind):
+        # Also applies before the operator's cached request override.
+        independent=(kind=="player_history" and url in self.routes.history or
+                     kind=="squad" and url in self.routes.squads)
+        if url in self.routes.network and not independent:
+            self.health["withheld:"+kind]+=1
+            return
+        return self.request(url,kind)
 
     def request(self,url,kind):
         if url in self.seen:
@@ -152,7 +163,7 @@ class Evidence:
         for url,tasks in queue.items():
             if self.client.calls>=self.client.budget:
                 break
-            pair=self.request(url,"due_detail")
+            pair=self.route(url,"due_detail")
             attempted(self.db,self.scope,tasks)
             if pair:
                 self.served[url]=([x[0] for x in tasks],pair[0]["sha256"])
@@ -183,7 +194,7 @@ class Evidence:
                 current=(current-timedelta(days=1)).replace(day=1)
                 urls.append(("Sky",urls[0][1]+"/"+current.isoformat()))
             for provider,url in urls:
-                pair=self.request(url,"catalog_"+str(cid))
+                pair=self.route(url,"catalog_"+str(cid))
                 if not pair:
                     continue
                 yield pair
@@ -209,7 +220,7 @@ class Evidence:
                             detail.setdefault(m["url"],1)
                 except (KeyError,ValueError,TypeError,AttributeError,IndexError):
                     self.health["catalog_unverified"]+=1
-            pair=self.request("https://www.fotmob.com/teams/"+str(cid)+"/squad","squad")
+            pair=self.route("https://www.fotmob.com/teams/"+str(cid)+"/squad","squad")
             if pair:
                 yield pair
                 try:
@@ -224,7 +235,7 @@ class Evidence:
                 break
             if url in self.seen:
                 continue
-            pair=self.request(url,"due_detail")
+            pair=self.route(url,"due_detail")
             attempted(db,scope,tasks)
             take-=1
             if pair:
@@ -233,7 +244,7 @@ class Evidence:
             if self.client.calls>=int(self.client.budget*0.65):
                 break
             if link not in self.done and link not in self.seen:
-                pair=self.request(link,"match_detail")
+                pair=self.route(link,"match_detail")
                 if pair:
                     yield pair
         members=roster(db,scope.start,(end+timedelta(days=1)).isoformat())
@@ -268,7 +279,7 @@ class Evidence:
             if scope.mode=="backfill" and url in self.done:
                 self.health["profiles_reused"]+=1
                 continue
-            pair=self.request(url,"player_history")
+            pair=self.route(url,"player_history")
             if not pair:
                 continue
             yield pair
@@ -283,7 +294,7 @@ class Evidence:
             except (ValueError,KeyError,TypeError,AttributeError):
                 self.health["profile_incomplete"]+=1
         for url in sorted(team_urls):
-            pair=self.request(url,"national_calendar")
+            pair=self.route(url,"national_calendar")
             if pair:
                 yield pair
                 try:
@@ -299,7 +310,7 @@ class Evidence:
                         href=m["url"]
                         mid=one(db,"SELECT match_id FROM international_match_provider_ids WHERE provider='FotMob' AND provider_match_id=?",(m["native"],))
                         if mid is None or str(mid) in due or m["date"]>=since:
-                            match=self.request(href,"national_match")
+                            match=self.route(href,"national_match")
                             if match:
                                 yield match
                 except (ValueError,KeyError,TypeError,AttributeError):

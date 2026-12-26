@@ -75,6 +75,8 @@ def coverage(db, scope):
     from .scope import opportunities, PLAYED
     from .gaps import national_status, calendar, proved
     from .membership import classify
+    from .dimensions import Audit
+    dimensions=Audit(db)
     national={}
     for period,first,end,cid,pool,games,rows,ranks,bridge,exceptions,delta in opportunities(db,scope):
             last=(date.fromisoformat(end)-timedelta(days=1)).isoformat()
@@ -124,7 +126,8 @@ def coverage(db, scope):
             if any(n is None for p,d,s,n in nt):reasons.append("national_minutes")
             if not windows or not all(x["complete"] for x in windows.values()):reasons.append("national_window")
             if any(x["conflict"] for x in delta):reasons.append("side_conflict")
-            detail=dict(club=cid,bridge=bridge,exceptions=exceptions,side_differences=delta,
+            by_match=dimensions.compare(cid,games,rows,exceptions,regulars)
+            detail=dict(club=cid,dimensions=by_match,bridge=bridge,exceptions=exceptions,side_differences=delta,
                         catalog_state=state,catalog_proof=proof,unbound=sorted(ids-bound.keys()),
                         reasons=reasons,national_windows=windows,
                         checked_profiles=sum(v["scanned"] for v in windows.values()),

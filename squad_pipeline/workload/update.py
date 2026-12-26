@@ -60,6 +60,8 @@ def run(scope, db, evidence, clock, *, atomic=False):
     if prior:
         return json.loads(prior)
     until=scope.end
+    from .routing import Routes
+    routes=Routes(db)
     previous=dict(db.execute("SELECT id,state FROM wl_gap"))
     before=snapshot(db)
     gaps.plan_gaps(db,scope)
@@ -133,6 +135,7 @@ def run(scope, db, evidence, clock, *, atomic=False):
                 elif host=="www.psg.fr" and "/matches/" in url:
                     retain(rec,src.official(raw,url),"official.lineUp")
                 elif host=="www.fotmob.com" and "/matches/" in url:
+                    routes.observe(rec,raw)
                     retain(rec,src.fot(raw,url),"content.lineup")
                 elif host=="www.fotmob.com" and "/squad" in url:
                     from .discovery import players
@@ -178,6 +181,8 @@ def run(scope, db, evidence, clock, *, atomic=False):
     touched_sources={(f["provider"],f["native"]) for f in observations}
     prior_ids={f["claim"] for f in observations}
     related=set(revisiting)
+    related.update(m for m in routes.local if routes.reuse(m) and
+        db.execute("SELECT 1 FROM wl_gap WHERE state='OPEN' AND kind='field' AND json_extract(subject,'$[1]')=?",(m,)).fetchone())
     for m,source,native in db.execute("SELECT mid,source,native FROM wl_binding"):
         if (source,native) in touched_sources:
             related.add(m)
@@ -244,6 +249,9 @@ def run(scope, db, evidence, clock, *, atomic=False):
         has_ids=bool(catalog.get(f["source"]["url"])) if f["provider"]=="Sky" else bool(f["ids"])
         return (not has_ids, bool(f.get("personal")), f["provider"]!="Sky")
     for f in sorted(observations,key=order):
+        if not routes.admissible(f):
+            checks['restricted_sheet']+=1
+            continue
         if f["provider"]=="Sky" and f["source"]["url"] in catalog:
             f["ids"]=[t["id"] for t in catalog.get(f["source"]["url"],[])]
         try:
@@ -251,7 +259,10 @@ def run(scope, db, evidence, clock, *, atomic=False):
                 bound=reg.bind(f,scope)
             if bound:
                 domain,mid,teams,day=bound
-                db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=? AND state='OPEN'",(key("source",f["source"]["url"]),))
+                if f['provider']=='FotMob' and not f.get('personal'):
+                    db.execute('UPDATE wl_detail SET bound=1 WHERE response=?',(f['source']['id'],))
+                if f["source"]["url"] not in routes.wrong or f["source"]["id"] in touched:
+                    db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=? AND state='OPEN'",(key("source",f["source"]["url"]),))
                 if domain=="CLUB":
                     slot=reg.by_time[instant(f["kickoff"])]
                     if not any(x["match_id"]==mid for x in slot):
@@ -292,6 +303,7 @@ def run(scope, db, evidence, clock, *, atomic=False):
             for team,side in zip(teams,f["sides"]):
                 if team:
                     for r in side:
+                        if routes.protected(f,r):continue
                         ids=reg.ids.get((f["provider"],r["native"]),set())
                         if len(ids)==1:
                             anchors[team].append((next(iter(ids)),src.norm(r["name"]),r["shirt"]))
@@ -301,10 +313,14 @@ def run(scope, db, evidence, clock, *, atomic=False):
                     continue
                 for i,r in enumerate(side):
                     try:
+                        if routes.protected(f,r):
+                            checks['held_actor']+=1
+                            raise ValueError('identity_quarantined')
                         pid=reg.person(f["provider"],team,mid,day,r,anchors[team])
                     except ValueError as exc:
                         gap("actor",[mid,team,f["provider"],r["name"],r["shirt"]],str(exc),f["claim"])
                         continue
+                    if f["claim"] in routes.allowed:checks["retained_actor"]+=1
                     if domain=="NATIONAL":
                         # Keep first-hand stable identities with a six-club link.
                         # The workload projection independently resolves the date.
@@ -354,6 +370,7 @@ def run(scope, db, evidence, clock, *, atomic=False):
     from .audit import reconcile, coverage
     reconcile(db)
     gaps.reconcile(db,scope,previous)
+    gaps.claim_due(db,scope,index_only=True)
     matrix=coverage(db,scope)
     after=snapshot(db)
     diff=difference(before,after)
