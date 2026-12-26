@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-26T20:06:30+08:00",
+  "updated_at": "2026-12-26T20:42:07+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261226-002",
   "next_task": "HIST-20261226-002",
@@ -283,15 +283,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261226-002.md",
       "instruction_commit": "f262bcbfa37311ea690c2d50620a5f486f89355d",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "HIST-20261226-001",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/HIST-20261226-002-v1-001.md",
       "decision": "decisions/20261226-production-logic.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "按总体要求与本轮指令沿普通入口实现，独立验算，真实存量离线隔离运行。交付后暂停复核，不采集、不晋升。"
+      "next_action": "按日期与具体问题约束消费，从独立赛历和材料线索反查遗漏，分列第 143 代及 001 两个基线。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261226-001-v1-002.md"
+  "latest_receipt": "receipts/HIST-20261226-002-v1-001.md"
 }
