@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T03:33:55+08:00",
+  "updated_at": "2026-12-27T04:28:03+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261227-002",
-  "next_task": null,
+  "business_task": "HIST-20261227-003",
+  "next_task": "HIST-20261227-003",
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -330,6 +330,19 @@
         "HISTORICAL_HANDOFF"
       ],
       "next_action": "本轮隔离修复、收益重述与续采已验收，见 decisions/20261227-physical-match-review.md。保留第 143 代，无晋升或新一轮执行授权。"
+    },
+    "HIST-20261227-003": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261227-003.md",
+      "instruction_commit": "d7ca9817fa6e3eee9e6ad6300a875cd35e6070b8",
+      "status": "READY",
+      "supersedes": "HIST-20261227-002",
+      "latest_receipt": null,
+      "decision": "decisions/20261227-discovery-pilot.md",
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "核验登记指定修复版，从已验第 27 步重建计划，按普通入口最多两批小批实采，核验增量后停下待验。"
     }
   },
   "latest_receipt": "receipts/HIST-20261227-002-v1-003.md"
