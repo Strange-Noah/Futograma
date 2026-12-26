@@ -14,8 +14,8 @@ AUTH='40018503762838263193e3c01d7dc9cd1f76e805'
 OLD_AUTH='1ccb826878a662d86c160c95617954a3ccab0052'
 TAG='cur-recovery-20261223-002'
 R=W/'reconcile26'
-A='62a96d184233ebab9fd7bf3fbd0a8e1d59522e56'
-T='3d59eaf7e25f8b804b973007a2048ccb3dd43006'
+A='a9407b37040ec196e2d983463ac539979ede0150'
+T='1159dad63575ee891c752db224a560d86b6bc31b'
 REPO='Strange-Noah/Futograma'
 D=REPO+'-data'
 def check(ok,msg):
@@ -1344,7 +1344,11 @@ def reviewed_facts(path):
         'select club_id,player_id,status,effective_from,end_exclusive,date_precision,verification_status from club_management_events',
         'select match_id,club_id,player_id,participation_status,minutes from player_match_minutes',
         'select match_id,player_id,participation_status,minutes from international_appearances',
-        "select match_id,club_id,player_id,before_json from validation_fact_revisions where reason='SUPERSEDED_DUPLICATE'"]
+        "select match_id,club_id,player_id,before_json from validation_fact_revisions where reason='SUPERSEDED_DUPLICATE'",
+        'select pid,team,start,stop from wl_external_service',
+        """select club_id,match_id,player_id,json_extract(after_json,'$.evidence.survivor'),
+        json_extract(after_json,'$.evidence.status'),json_extract(after_json,'$.evidence.minutes')
+        from validation_fact_revisions where reason='CONFIRMED_QUARANTINED_PEER'"""]
     with closing(readonly(path)) as db:
         return key([sorted(dump(list(row)) for row in db.execute(q)) for q in queries])
 
