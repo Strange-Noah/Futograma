@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-26T11:28:36+08:00",
+  "updated_at": "2026-12-26T11:37:53+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261224-002",
   "next_task": null,
@@ -264,7 +264,7 @@
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "复核见 decisions/20261226-stock-review.md。第 143 代已切换，计入明细核对相符。runnable 为零不能证明存量已穷尽。保留 COMPLETED，不重领，未授权新采集。"
+      "next_action": "第 143 代正式库已核对，专项复核见 decisions/20261226-demand-review.md。保留 COMPLETED，不重领，不启动新采集。"
     }
   },
   "latest_receipt": "receipts/HIST-20261224-002-v1-005.md"
