@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-26T23:19:30+08:00",
+  "updated_at": "2026-12-27T01:23:57+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -306,13 +306,13 @@
       "instruction_commit": "b133207deadb019d3fdd257eaba67b503f280c6b",
       "status": "CHECKPOINT",
       "supersedes": "CUR-20261226-001",
-      "latest_receipt": "receipts/CUR-20261226-002-v1-003.md",
+      "latest_receipt": "receipts/CUR-20261226-002-v1-004.md",
       "decision": "decisions/20261226-ordinary-daily-redeployment.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "原生产工程 Agent 立即接续 tasks.CUR-20261226-006，四项工作完成后按当轮批准判定收益，达标自主完成剩余生产及验收。004 未完事项已并入 006，禁止重复领取。003 仅续验自然公网。保留本任务调度绑定，未经合规切换不得改在用作业。北京时间 12 月 27 日零点后核实两个旧标签卸载和新标签存续。08:17 后按实际首窗核验采集、结算、回执、网站传输与独立公网，12 月 30 日零点后核销退出。"
+      "next_action": "保留 tasks.CUR-20261226-006 的独立接续入口，按该任务状态和精确批准处理。004 未完事项已并入 006，003 仅续验自然公网。保留本任务调度绑定，未经合规切换不得改在用作业。12 月 27 日 08:17 后核验真实首窗采集、结算、回执、站点传输及独立公网，12 月 30 日零点后核销退出。"
     },
     "CUR-20261226-003": {
       "version": 1,
@@ -372,7 +372,7 @@
       "next_action": "从 002 号回执恢复，执行全链重放、独立逐键验算和版本固定。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261226-006-v1-003.md",
+  "latest_receipt": "receipts/CUR-20261226-002-v1-004.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
