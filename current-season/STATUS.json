@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-26T23:13:21+08:00",
+  "updated_at": "2026-12-26T23:19:30+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -361,18 +361,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261226-006.md",
       "instruction_commit": "60960c4d46b97e9e07fb68e6a871e540af11a708",
-      "status": "BLOCKED",
+      "status": "RUNNING",
       "supersedes": "CUR-20261226-004",
-      "latest_receipt": "receipts/CUR-20261226-006-v1-002.md",
+      "latest_receipt": "receipts/CUR-20261226-006-v1-003.md",
       "decision": "decisions/20261226-six-club-completion.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "Mac 工作区恢复后核实暂存树与最新父版，重跑完整普通入口、掩蔽、撤输入、重启与独立逐键验算，再固定版本并按 006 判断实际可交付收益。无待签版本，不重复领取旧批次。"
+      "next_action": "从 002 号回执恢复，执行全链重放、独立逐键验算和版本固定。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261226-006-v1-002.md",
+  "latest_receipt": "receipts/CUR-20261226-006-v1-003.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
