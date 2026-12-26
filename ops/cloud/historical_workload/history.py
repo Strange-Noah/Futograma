@@ -293,7 +293,7 @@ def dependency(item,token,parser,links,careers,management,permit):
     return digest([item,token,parser,anchors,relevant,{p:management.get(p) for p in sorted(players)},permit])
 
 
-def verified_games(db, queue, careers, registry, aliases, permit, removed, *, retained=False):
+def verified_games(db, queue, careers, registry, aliases, permit, removed, *, retained=False, panels=()):
     """Join typed, retained player reports to completed senior fixtures, never by date alone."""
     import re
     import sqlite3
@@ -368,6 +368,11 @@ def verified_games(db, queue, careers, registry, aliases, permit, removed, *, re
             continue
         old=db.execute('SELECT participation_status FROM international_appearances WHERE match_id=? AND player_id=?',
                        (mid,pid)).fetchone()
+        # When a bound team sheet is available, let it supply the role
+        # before inserting a less specific player-history assertion.
+        if not old and row['source_match'] in panels:
+            row['outcome']='AWAITING_SHEET'
+            continue
         role=old[0] if old and old[0] in ('STARTER','SUBSTITUTE_USED') else row['role']
         proof=dict(row,provider='FotMob',reported=True,played=True,player_key=row['native'],
                    provider_match_id=row['source_match'],scope='RETAINED_PLAYER_HISTORY')

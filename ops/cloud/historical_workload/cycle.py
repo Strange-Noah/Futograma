@@ -122,7 +122,9 @@ def reuse_index(db,inp):
         for p,spans in careers.items() if spans}
     changed={p for p in stamps if stamps[p]!=old.get(p)}
     records=verified_games(db,[],{p:careers[p] for p in changed},registry,aliases,
-        inp.get('permit'),set(inp['withdrawn']),retained=True)
+        inp.get('permit'),set(inp['withdrawn']),retained=True,
+        panels={url.split('/')[-1] for url,t in inp.get('captures',{}).items()
+                if '/match/' in url and t in inp['_fields'].paths})
     persist(db,'typed-bindings',stamps)
     inp['_typed']=records
     inp['_linked']=links
@@ -236,6 +238,9 @@ def run(db,folder,inputs,current,queue,previous,careers,fetch,catalogue):
     # A retained typed page has no further transport cost. Keep the other
     # games on that page even where ownership excludes an active request.
     games=dict(inputs['_typed'])
+    deferred={r['player'] for r in games.values() if r['outcome']=='AWAITING_SHEET'}
+    if deferred:
+        games.update(verified_games(db,[],{p:careers[p] for p in deferred},registry,aliases,permit,removed,retained=True))
     if live:
         linked=set(history.get('pages',{}))|{r[1] for x in live for r in x[3]}
         augmented={p:careers[p] for p in careers if p in linked}
