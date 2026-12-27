@@ -132,8 +132,8 @@ def authorize(s):
         check(s.file(path,h,False)==s.file(path,approved,False),'changed '+k)
     if ID!=base:
         extra=j['tasks'][ID]
-        check(ID in t['next_action'] and extra['status'] in ('RUNNING','CHECKPOINT') and extra['version']==1 and extra['instruction_commit']==AUTH and ID==EXTRA and extra['supersedes']=='CUR-20261227-002','supplement authority')
-        for k,path in [('instruction','instructions/'+ID+'.md'),('decision','decisions/20261227-approved-cutover.md')]:
+        check(ID in t['next_action'] and extra['status'] in ('RUNNING','CHECKPOINT') and extra['version']==1 and extra['instruction_commit']==AUTH and ID==EXTRA and extra['supersedes']=='CUR-20261227-003','supplement authority')
+        for k,path in [('instruction','instructions/'+ID+'.md'),('decision','decisions/20261227-generation40-rebind.md')]:
             check(extra[k]==path and s.file('current-season/'+path,h,False)==s.file('current-season/'+path,AUTH,False),'supplement approval')
     return h
 
@@ -993,7 +993,7 @@ def settled(s,done,clubs,extra=False):
     owner=done['owner']
     task=EXTRA if extra else TERM['task']
     name=owner['run']
-    prefix='supplement-20261227003-' if extra else 'mac-'+task.split('-')[1]+'-'
+    prefix='supplement-20261227004-' if extra else 'mac-'+task.split('-')[1]+'-'
     check(re.fullmatch(re.escape(prefix)+r'\d+-[a-f0-9]{32}',name) and owner['origin']=='mac-formal','run identity')
     pair=[owner['app'],owner['tree']]
     old=[PREVIOUS,'4107241793b92ed616e3fc56e735834f794fd5dd']
@@ -1018,7 +1018,7 @@ def settled(s,done,clubs,extra=False):
     with zipfile.ZipFile(archive) as z:
         plan,claim,parent,report,seed,boundary=[json.loads(z.read(k+'.json')) for k in
             ('plan','claim','parent','verified','seed','boundary')]
-    expected='12aaf405ce7d210745e1206b71d3d45c3dbe51f6' if extra else TERM['authority']
+    expected='7b6bc46edac0e40e32d2683c25b2ed536361a26d' if extra else TERM['authority']
     check(plan['task']==task and plan['instruction']==expected and plan['clubs']==clubs and
           plan['plan']==key({k:v for k,v in plan.items() if k!='plan'}) and binding(plan)==owner and
           claim==row['claim'] and claim[2]==owner,'prior binding')
@@ -1289,10 +1289,10 @@ def run_due(s):
 
 # Reviewed, one-parent supplement. Never invoked by launchd, never a daily window.
 PREVIOUS='2c4a30c1c5d26ac7c1ae3d15af2fffc6ed829c0d'
-EXTRA='CUR-20261227-003'
-PARENT='6194e45996ab086870c4e0664c08f2d77690a146fa305472c1ffbe0affb5da45'
+EXTRA='CUR-20261227-004'
+PARENT='cbc19e0b5f8e2c541fd155cd23adee20b36bacd223da2778a57670308da7a6b3'
 INPUT='ca3a32dc0c5519fc9f86a61c003d5861433e4aa458800991fcdc7faeb1a94538'
-REVIEWED='1ed480fc9a7f967876b3b3d53089dc553a7cbc62c4e246d1be12f4e3f3f34669'
+REVIEWED='aa2ae46da9dabd86fb8babbb7fd794fcad009ae47be754601d748eebe37daa89'
 
 def writer_time():
     if ID!=EXTRA:return in_term(now())
@@ -1318,7 +1318,7 @@ def supplement_key(clubs):
 class Archived(Resumable):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
-        self.path=W/'inputs/ordinary-20261227-003.zip'
+        self.path=W/'inputs/ordinary-20261227-004.zip'
         check(sha(self.path)==INPUT,'archive')
         with zipfile.ZipFile(self.path) as z:
             rows=json.loads(z.read('records.json'))
@@ -1361,9 +1361,9 @@ def run_supplement(s):
     global ID,AUTH,TAG,BASE,PREFIX
     activate()
     ID=EXTRA
-    AUTH='12aaf405ce7d210745e1206b71d3d45c3dbe51f6'
+    AUTH='7b6bc46edac0e40e32d2683c25b2ed536361a26d'
     TAG='cur-recovery-'+ID[4:]
-    PREFIX='supplement-20261227003-'
+    PREFIX='supplement-20261227004-'
     BASE=s.branch('main')
     check(now()<END,'expired supplement')
     check(s.api('GET',s.base)['private'] is True,'private data only')
@@ -1384,7 +1384,7 @@ def run_supplement(s):
             return
     else:
         check(eligible_parent(ptr) and writer_time(),'rebase or window conflict')
-        archive=W/'inputs/ordinary-20261227-003.zip'
+        archive=W/'inputs/ordinary-20261227-004.zip'
         check(sha(archive)==INPUT,'intake digest')
         with zipfile.ZipFile(archive) as z:
             rows=json.loads(z.read('records.json'))
