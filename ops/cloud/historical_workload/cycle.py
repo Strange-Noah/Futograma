@@ -179,7 +179,10 @@ def run(db,folder,inputs,current,queue,previous,careers,fetch,catalogue):
     cache,paths=fields.cache,fields.paths
     material=resume(db,'sheet-records')
     old_links=resume(db,'identity-links') or []
-    links=inputs['_linked']+[a for a in old_links if a.get('method')=='DUAL_REPORT']
+    # Rebuild lineup exclusions from the complete current roster inventory.
+    # New contradictions can invalidate a mapping even without a withdrawal.
+    links=inputs['_linked']+[a for a in old_links if a.get('method')=='DUAL_REPORT'
+                             and not a.get('lineup_residual')]
     links=identity.relink([a for a in links if not identity.withdrawn(a,removed)])
     registry,identities=begin_batch(db,inputs['snapshots'],careers,inputs['management'],links)
     reopened=identity.withdraw_observations(material,removed)
@@ -268,6 +271,7 @@ def run(db,folder,inputs,current,queue,previous,careers,fetch,catalogue):
     fresh.extend(facts.corroborations(db,observations,aliases))
     links=identity.relink(links+[a for a in fresh if not identity.withdrawn(a,removed)])
     changed_rows=facts.reconsider(db,observations,fixtures,links,aliases,permit)
+    changed_rows.extend(facts.paired_clocks(db,observations,output['panels'],fields,permit))
     if changed_rows:
         facts.require(not facts.reconsider(db,observations,fixtures,links,aliases,permit),'NOT_STABLE')
     profiles={digest([r['match'],r['player'],r['sha256'],r['location']]):r

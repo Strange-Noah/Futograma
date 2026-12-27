@@ -258,11 +258,16 @@ def side_clocks(people,duration):
     return complete
 
 
+def sky_proof(url,token,side,label,events,clock_minutes,career=None):
+    return dict(provider='Sky',url=url,sha256=token,label=label,events=events,
+                side_ledger_minutes=clock_minutes,career=career,
+                location='lineup/'+side+'/'+label,provider_match_id=SKY.fullmatch(url)[1])
+
+
 def sky_rows(db, parsed, m, url, token, names, affiliation, record, careers=None):
     labels = [m['home'], m['away']]
     require(list(map(parties.team, parsed['teams'])) == list(map(parties.team, labels)), 'WRONG_TEAMS')
-    require(datetime.fromisoformat(parsed['start'].replace('Z', '+00:00')) ==
-            datetime.fromisoformat(m['kickoff_utc'].replace('Z', '+00:00')), 'MOVED')
+    require(clock_relation(parsed['start'],m['kickoff_utc'])=='COMPATIBLE','MOVED')
     if m['score'] and parsed['score'].strip('-'):
         require(parsed['score'] == re.sub(r'\s+', '', m['score']).replace(':', '-'), 'SCORE')
     counts = Counter(parties.person(p[1],p[0]) for p in parsed['people'])
@@ -283,9 +288,7 @@ def sky_rows(db, parsed, m, url, token, names, affiliation, record, careers=None
         from_side = clocks.get((side,identity(label)))
         if minutes is None and role!='LISTED':
             minutes = from_side
-        proof = dict(provider='Sky', url=url, sha256=token, label=label, events=events,
-                     side_ledger_minutes=from_side,career=bridge,
-                     location='lineup/'+side+'/'+label, provider_match_id=SKY.fullmatch(url)[1])
+        proof = sky_proof(url,token,side,label,events,from_side,bridge)
         outcome = 'TEAM_LABEL' if not own else identify_issue(parties.candidates(names,label,side),affiliation[team[1-which[0]]])
         if pid is not None:
             outcome = 'OBSERVED'
@@ -353,7 +356,12 @@ def club_detail(raw, native):
         ids=[str(x.get('id')) for x in e.get('swap') or [] if isinstance(x,dict)]
         if len(ids)==2 and len(set(ids))==2 and all(x.isdigit() for x in ids) and type(e.get('time'))==int:
             swaps.append(dict(players=ids,minute=e['time'],home=e['isHome']))
-    return dict(native=native, general=g, header=data.get("header") or {}, players=people, fields=list(lineup),swaps=swaps)
+    panel=dict(native=native, general=g, header=data.get("header") or {}, players=people, fields=list(lineup),swaps=swaps)
+    status=panel['header'].get('status') or {}
+    if (status.get('reason') or {}).get('longKey')=='afterpenalties':
+        events=((content.get('matchFacts') or {}).get('events') or {}).get('events') or []
+        panel['period_events']=[{k:e.get(k) for k in ('type','time','halfStrShort')} for e in events if isinstance(e,dict)]
+    return panel
 
 
 def club_evidence(db, row, names):
@@ -1017,16 +1025,43 @@ def identify_issue(candidates,opposed):
     return 'DATED_EVIDENCE_REQUIRED'
 
 
+def national_duration(status,events):
+    period=status.get('halfs') or {}
+    reason=status.get('reason') or {}
+    code=(reason.get('short') or '').upper()
+    if reason.get('longKey')=='afterpenalties':
+        # The provider uses 121 for the shootout even after a regulation draw.
+        from ..historical_catalogue import regulation_to_shootout
+        if (period.get('gameEnded') and period.get('secondHalfEnded') and
+                period.get('firstExtraHalfStarted') and period.get('secondExtraHalfStarted') and
+                len(events)>=2 and events[-1]['type']=='PenaltyShootout' and
+                events[-2]['type']=='Half' and events[-2]['time']==120 and events[-2]['halfStrShort']=='AET'
+                and not any(e['type']=='PenaltyShootout' for e in events[:-1])):
+            return 120
+        try:
+            return regulation_to_shootout(status,events)
+        except (ValueError,KeyError,TypeError):
+            return None
+    if period.get('secondExtraHalfEnded') or code=='AET':return 120
+    if code=='FT' and period.get('secondHalfEnded') and not any(
+            period.get(k) for k in ('firstExtraHalfStarted','secondExtraHalfStarted')):return 90
+
+
 def match_context(panel,claims,*,bound=False):
     from squad_pipeline.international_discovery import level
     g,h = panel['general'],panel['header']
     status = h['status']
-    require(g.get('finished') and status.get('finished') and g.get('gender') in (None,'male'),'RESULT_REVIEW')
+    require(g.get('finished') and status.get('finished') and not status.get('awarded')
+            and not status.get('cancelled') and g.get('gender') in (None,'male'),'RESULT_REVIEW')
     require(all(g.get(s+'TeamIsNationalTeam') is not False for s in ('home','away')),'NATIONAL_TYPE')
     ids = [str(g[k]['id']) for k in ('homeTeam','awayTeam')]
     teams = [g[k]['name'] for k in ('homeTeam','awayTeam')]
     tiers=[level(t) for t in teams]
-    require(len(set(ids))==2 and len(set(tiers))==1,'LEVEL')
+    require(len(set(ids))==2 and all(re.fullmatch('[1-9][0-9]*',i) for i in ids) and len(set(tiers))==1,'LEVEL')
+    require(level(g.get('leagueName') or '') in ('SENIOR',tiers[0]),'LEVEL')
+    require(not any(re.search(r"\b(?:Women(?:'s)?|Female|Girls|Ladies)\b",name,re.I)
+                    for name in [*teams,g.get('leagueName') or '']),'NATIONAL_SCOPE')
+    require(all(t.get('gender') in (None,'male') for t in [g['homeTeam'],g['awayTeam'],*h['teams']]),'NATIONAL_SCOPE')
     require([str(t['id']) for t in h['teams']]==ids,'HEADER_IDS')
     require(all(type(t.get('score')) is int and t['score']>=0 for t in h['teams']),'SCORE')
     kick = datetime.fromisoformat(g['matchTimeUTCDate'])
@@ -1036,18 +1071,16 @@ def match_context(panel,claims,*,bound=False):
     for c in claims:
         require(panel['native']==c['native'] and c['ids']==ids,'ORDERED_TEAMS')
         if c.get('kind')=='calendar':
-            # Older panels omit gender. They may corroborate a specific
-            # existing fixture, never establish a new one. personal_fixture
-            # rechecks the SQL binding before any observation is emitted.
-            anchored = (c.get('via')=='report' and c.get('required_match') and c.get('score')
-                        and 'gender' not in g)
+            # Missing gender is not a contradiction. New fixtures must still
+            # prove both team identities independently in personal_fixture.
             require(all(g.get(s+'TeamIsNationalTeam') is True for s in ('home','away'))
-                    and tiers[0]=='SENIOR' and (g.get('gender')=='male' or anchored),'NATIONAL_SCOPE')
+                    and tiers[0]=='SENIOR','NATIONAL_SCOPE')
             if c.get('score'):
                 require(re.sub(r'\s+','',c['score']).replace(':','-')==
                         '-'.join(str(t['score']) for t in h['teams']),'CALENDAR_SCORE')
         from .identity import national_label
-        require(all(national_label(x,t)==national_label(y,t) for x,y,t in zip(teams,c['teams'],tiers)),'TEAM_LABEL_CONFLICT')
+        require(len(c['teams'])==2 and all(national_label(x,t)==national_label(y,t)
+                for x,y,t in zip(teams,c['teams'],tiers)),'TEAM_LABEL_CONFLICT')
         require(clock_relation(kick,c['kickoff'])=='COMPATIBLE','MOVED')
         if c.get('kind')=='calendar' and c.get('via')=='report' and c['competition'] is None:
             # Recent form discloses the fixture, not its competition. The full
@@ -1055,10 +1088,7 @@ def match_context(panel,claims,*,bound=False):
             require(c.get('score') and str(g.get('leagueId')).isdigit(),'COMPETITION')
         else:
             require(c['competition'] in {str(g.get('leagueId')),str(g.get('parentLeagueId'))},'COMPETITION')
-    period = status.get('halfs') or {}
-    code = ((status.get('reason') or {}).get('short') or '').upper()
-    duration = (120 if period.get('secondExtraHalfEnded') or code=='AET' else
-                90 if code=='FT' and period.get('secondHalfEnded') and not period.get('firstExtraHalfStarted') else None)
+    duration=national_duration(status,panel.get('period_events',[]))
     return dict(ids=ids,teams=teams,level=tiers[0],day=day,kickoff=kick.isoformat(),duration=duration,
                 score='-'.join(str(t['score']) for t in h['teams']),
                 competitions=sorted({str(g[k]) for k in ('parentLeagueId','leagueId') if g.get(k)}),
@@ -1088,6 +1118,7 @@ def personal_fixture(db,ctx,native,proof):
     from .identity import national_label
     tier=ctx.get('level','SENIOR')
     sides = []
+    expired_binding=False
     for tid,label in zip(ctx['ids'],ctx['teams']):
         bindings={r[0] for r in db.execute("SELECT team_key FROM football_team_provider_ids "
                   "WHERE provider='FotMob' AND provider_team_id=? AND evidence_id IS NOT NULL "
@@ -1095,6 +1126,10 @@ def personal_fixture(db,ctx,native,proof):
                   (tid,ctx['day'],ctx['day']))}
         require(len(bindings)<=1,'TEAM_PROVIDER_CONFLICT')
         bound=tuple(bindings)
+        if not bound and db.execute("""SELECT 1 FROM football_team_provider_ids
+                WHERE provider='FotMob' AND provider_team_id=? AND evidence_id IS NOT NULL""",
+                (tid,)).fetchone():
+            expired_binding=True
         central = resolve_entity(db,'TEAM','FotMob',provider_id=tid)
         require(not bound or not central or bound[0]==central,'TEAM_REGISTRY_CONFLICT')
         fixed = bound[0] if bound else central
@@ -1115,7 +1150,9 @@ def personal_fixture(db,ctx,native,proof):
         other=datetime.fromisoformat(m['kickoff_utc']) if m['kickoff_utc'] else None
         if prior and prior[0]!=m['match_id']:continue
         if clock_relation(other,kick)!='COMPATIBLE':
-            if ordered or not other or not other.tzinfo or abs((other-kick).total_seconds())<=7200:
+            same_pair=any(all(k in options for k,(_,options) in zip(order,sides))
+                          for order in (pair,pair[::-1]))
+            if same_pair or not other or not other.tzinfo or abs((other-kick).total_seconds())<=7200:
                 unresolved.add('TIME_CONFLICT')
             continue
         if not ordered:
@@ -1153,7 +1190,9 @@ def personal_fixture(db,ctx,native,proof):
         return candidates[0]
     if unresolved:raise ValueError(sorted(unresolved)[0])
     require(tier=='SENIOR' and not prior and ctx['duration'] and all(len(options)<=1 for options,_ in sides),'NEW_FIXTURE_REVIEW')
-    require(proof['national_flags'] and proof['gender']=='male','NEW_FIXTURE_SCOPE')
+    # Explicit contradictions have already been checked in match_context.
+    # An absent optional field must not create a second admission policy.
+    require(proof['national_flags'] and not expired_binding,'NEW_FIXTURE_SCOPE')
     eid = evidence(db,proof,'MATCH_REPORT','RAW_RESPONSE_VERIFIED')
     keys = [next(iter(options)) if options else team(db,label,'SENIOR',eid,'FotMob',tid)
             for (options,_),label,tid in zip(sides,ctx['teams'],ctx['ids'])]
@@ -1538,7 +1577,7 @@ def reconsider(db,records,fixtures,links,aliases,permit):
     resolved=[]
     by_token={r['sha256']:r for r in fixtures}
     for o in records:
-        if o.get('source')!='11v11' or o['outcome']!='DATED_EVIDENCE_REQUIRED' or not o.get('match'):
+        if o.get('source')!='11v11' or o['outcome'] not in ('DATED_EVIDENCE_REQUIRED','NO_NAME_MATCH') or not o.get('match'):
             continue
         number=o['native'].rsplit('-',1)[-1]
         candidates=lookup.get((number,parties.team(o['side'])),[])
@@ -1548,7 +1587,12 @@ def reconsider(db,records,fixtures,links,aliases,permit):
                and a['match']!=o['match'] and o['sha256'] not in a['proof'] and a['locator']==o['location']]
         if not proof or any(a.get('revoked') for a in candidates):continue
         people={a['player'] for a in candidates}
-        if len(people)!=1 or people!=set(o['candidates']):continue
+        if len(people)!=1:continue
+        if o['candidates']:
+            if people!=set(o['candidates']):continue
+        else:
+            proof=[a for a in proof if a.get('lineup_residual')]
+            if not proof:continue
         p,=people
         row=by_token[o['sha256']]
         if row.get('scope')=='EXISTING_PLAYER_ONLY' or permit is not None and p not in permit:continue
@@ -1564,4 +1608,47 @@ def reconsider(db,records,fixtures,links,aliases,permit):
             resolved.append([o['sha256'],number,p,action])
         except (ValueError,KeyError,TypeError,sqlite3.IntegrityError) as exc:
             o['outcome']='REVIEW:'+str(exc)[:100]
+    return resolved
+
+def paired_clocks(db,records,panels,fields,permit):
+    """A separately verified appearance may borrow a closed clock on that game only."""
+    grouped=defaultdict(lambda:defaultdict(list))
+    for r in records:
+        if (r.get('source') in ('11v11','Sky') and r.get('match') and r.get('team')
+                and r.get('day') and len(parties.exact(r.get('name','')))>=2):
+            grouped[r['match'],r['team'],r['day'],parties.exact(r['name'])][r['source']].append(r)
+    available={r['sha256']:r for r in panels if r.get('status')=='PARSED' and SKY.fullmatch(r.get('url',''))}
+    resolved=[]
+    for (mid,own,day,_),sources in grouped.items():
+        if len(sources['11v11'])!=1 or len(sources['Sky'])!=1:continue
+        a,r=sources['11v11'][0],sources['Sky'][0]
+        pid=a.get('player')
+        if (not pid or permit is not None and pid not in permit or not a.get('unambiguous')
+                or not a.get('anchors') or a.get('minutes') is not None or a.get('role')!=r.get('role')
+                or a['outcome'] not in ('ADD','EXISTING','PARTIAL') or r.get('player')
+                or r['outcome']!='NO_NAME_MATCH' or r['candidates'] or not r.get('minutes')):continue
+        panel=available.get(r['sha256'])
+        if (not panel or panel.get('match')!=mid or a['sha256']==r['sha256']
+                or not all(x['sha256'] in fields.paths and sha(fields.paths[x['sha256']])==x['sha256']
+                           for x in (a,r))):continue
+        row=db.execute("""SELECT m.duration_minutes FROM international_appearances a
+            JOIN international_matches m USING(match_id) WHERE a.match_id=? AND m.madrid_date=?
+            AND a.represented_team_key=? AND a.player_id=? AND a.participation_status=?
+            AND a.minutes IS NULL""",(mid,day,own,int(pid),a['role'])).fetchone()
+        if not row:continue
+        sheet=fields.read('Sky:sheet',r['sha256'],unpack_sky)
+        if sheet['status'] not in ('4','8'):continue
+        clock_minutes=side_clocks(sheet['people'],row[0]).get((r['side'],identity(r['name'])))
+        if clock_minutes!=r['minutes']:continue
+        proof=sky_proof(panel['url'],r['sha256'],r['side'],r['name'],r['events'],clock_minutes)
+        anchors=[dict(link,proof=[*link['proof'],a['sha256']]) for link in a['anchors']]
+        proof.update(identity_proof=anchors,appearance_source=a['sha256'],appearance_locator=a['location'])
+        try:
+            action=atomic(db,lambda:promote(db,mid,int(pid),own,day,a['role'],clock_minutes,proof))
+        except (ValueError,KeyError,TypeError,sqlite3.IntegrityError) as exc:
+            r['outcome']='REVIEW:'+str(exc)[:100]
+            continue
+        if action=='FILL':
+            r.update(player=pid,outcome=action,anchors=anchors,identity_anchor=a['native'])
+            resolved.append([r['sha256'],r['native'],pid,action])
     return resolved

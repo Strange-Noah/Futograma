@@ -82,3 +82,91 @@ class RepeatedIdentity(unittest.TestCase):
         self.assertTrue(identity.invalidated([link],{token}))
         self.paths[token].read_bytes.return_value=b'different'
         self.assertFalse(self.links())
+
+
+class StartingLineupExclusion(unittest.TestCase):
+    def setUp(self):
+        harness=RepeatedIdentity()
+        harness.setUp()
+        self.addCleanup(harness.doCleanups)
+        self.harness=harness
+        self.rows=[]
+        harness.db.execute("UPDATE international_appearances SET participation_status='STARTER'")
+        for r in harness.rows:
+            left=r['source']=='11v11'
+            starter=dict(r,role='STARTER',name='A Name' if left else 'A Variant')
+            if left:
+                starter.update(outcome='NO_NAME_MATCH',closed_side=True,candidates=[],player=None)
+            self.rows.append(starter)
+            for i in range(10):
+                self.rows.append(dict(starter,player=None,candidates=[],native=str(100+i),
+                    name='Téammate '+str(i) if left else 'Teammate '+str(i),outcome='OBSERVED'))
+
+    def test_exclusion_succeeds_without_mutating_or_assuming_player_id(self):
+        link,=self.harness.links(self.rows)
+        self.assertEqual(self.rows[0]['candidates'],[])
+        self.assertTrue(link['lineup_residual'])
+        self.assertEqual([w['teammate_count'] for w in link['report_witnesses']],[10,10])
+        person=dict(self.rows[0],day='2025-04-15',match='third',sha256='other')
+        self.assertTrue(identity.independent_target(link,person))
+        self.assertFalse(identity.independent_target(link,dict(person,candidates=['5'])))
+        self.assertFalse(identity.independent_target(link,self.rows[0]))
+        self.assertTrue(identity.invalidated([link],{self.rows[0]['sha256']}))
+        self.assertFalse(self.harness.links(self.rows,aliases={'b':'a'}))
+        self.harness.paths[self.rows[0]['sha256']].read_bytes.return_value=b'unrelated'
+        self.assertFalse(self.harness.links(self.rows))
+
+    def test_two_unmatched_or_duplicate_or_unverified(self):
+        for i,kw in [(1,dict(name='Second mismatch')),(1,dict(name='Teammate 2')),
+                     (0,dict(closed_side=False)),(0,dict(candidates=['7'])),
+                     (11,dict(outcome='CONFLICT')),(11,dict(minutes=40)),
+                     (11,dict(native='99')),(2,dict(native='100'))]:
+            with self.subTest(index=i,change=kw):
+                rows=self.rows.copy()
+                rows[i]=dict(rows[i],**kw)
+                self.assertFalse(self.harness.links(rows))
+        self.assertFalse(self.harness.links(self.rows[1:]))
+
+    def test_another_complete_xi_can_contradict_either_number(self):
+        for i in [0,11]:
+            rows=[dict(r,match='c',day='2025-03-01',sha256='other'+r['source']) for r in self.rows[:22]]
+            rows[i]['native']='929'
+            rows[0]['name']=rows[11]['name']
+            self.assertFalse(self.harness.links(self.rows+rows))
+
+
+class SameGameClock(unittest.TestCase):
+    def test_compatible_kickoff_includes_boundary(self):
+        fixture=dict(home='Alpha',away='Beta',kickoff_utc='2025-03-01T17:00:00Z',score='1-0')
+        panel=dict(teams=['Alpha','Beta'],start='2025-03-01T17:30:00Z',score='1-0',people=[],status='0')
+        facts.sky_rows(None,panel,fixture,'','',{}, {}, [])
+        with self.assertRaisesRegex(ValueError,'MOVED'):
+            facts.sky_rows(None,dict(panel,start='2025-03-01T17:30:01Z'),fixture,'','',{}, {}, [])
+
+    def test_same_side_same_role_and_unambiguous_only(self):
+        anchor=dict(method='DUAL_REPORT',proof=['a','b','FotMob'])
+        opening=dict(source='11v11',name='A Name',match='m',day='2025-03-01',team='A',
+                     role='STARTER',native='a-name-2',location='players/a-name-2',player='5',
+                     minutes=None,outcome='ADD',unambiguous=True,anchors=[anchor],sha256='opening')
+        line=dict(opening,source='Sky',native='sky',sha256='sheet',player=None,candidates=[],
+                  outcome='NO_NAME_MATCH',minutes=90,anchors=[])
+        panel=dict(match='m',url='https://www.skysports.com/football/alpha-vs-beta/teams/123456',
+                   sha256='sheet',status='PARSED')
+        class NoRead:
+            @property
+            def paths(self):
+                raise AssertionError('disqualified evidence was opened')
+        for rows in ([opening,line,line],[opening,dict(line,role='SUBSTITUTE_USED')],
+                     [opening,dict(line,team='B')],[dict(opening,unambiguous=False),line],
+                     [opening,dict(line,match='n')],[dict(opening,anchors=[]),line],
+                     [opening,dict(line,candidates=['9'])],[dict(opening,minutes=60),line]):
+            self.assertFalse(facts.paired_clocks(None,rows,[panel],NoRead(),None))
+        self.assertFalse(facts.paired_clocks(None,[opening,line],[panel],NoRead(),{'6'}))
+
+    def test_withdrawing_identity_reopens_secondary_clock(self):
+        row=dict(source='Sky',player='2',match='g',day='2025-07-09',outcome='FILL',
+                 anchors=[dict(method='DUAL_REPORT',proof=['hash','other','appearance'])])
+        material={'sheet':dict(output=dict(observations=[row]))}
+        identity.withdraw_observations(material,{'appearance'})
+        self.assertIsNone(row['player'])
+        self.assertEqual(row['outcome'],'NO_NAME_MATCH')

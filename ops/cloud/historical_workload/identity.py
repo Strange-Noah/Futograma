@@ -195,6 +195,72 @@ def report_pairs(observations):
             yield x,other
 
 
+def lineup_pairs(observations):
+    """Identify an unmatched shirt by exclusion on paired starting XIs.
+
+    A residual is a witness, not an alias. Require a bijection on both
+    provider numbers across matches before using it for a different game.
+    """
+    sheets=defaultdict(lambda:defaultdict(lambda:defaultdict(list)))
+    left_ids=defaultdict(set)
+    right_ids=defaultdict(set)
+    pairings=defaultdict(set)
+    reverse=defaultdict(set)
+    for row in observations:
+        src=row.get('source')
+        if src not in ('11v11','FotMob') or not row.get('native'):continue
+        if src=='11v11' and row.get('player') and not row.get('identity_anchor'):
+            left_ids[row['native'].rsplit('-',1)[-1]].add(row['player'])
+        if row.get('role')=='STARTER' and row.get('team') and row.get('match') and row.get('day'):
+            sheets[row['match'],row['team'],row['day']][src][row['sha256']].append(row)
+
+    def starters(rows):
+        if len(rows)!=11 or len({r['native'] for r in rows})!=11:return
+        lineup={exact(r['name']):r for r in rows}
+        if len(lineup)==11 and () not in lineup:return lineup
+
+    pending=[]
+    for group in sheets.values():
+        if not group.get('11v11') or not group.get('FotMob'):continue
+        for a in group['11v11'].values():
+            left=starters(a)
+            if not left:continue
+            for b in group['FotMob'].values():
+                right=starters(b)
+                if not right:continue
+                common=left.keys() & right.keys()
+                # Count even unbound teammates and other exact XIs when
+                # checking uniqueness. A rejected proposal can still contradict.
+                pairs=[(left[n],right[n]) for n in common]
+                if len(common)==10:
+                    pairs.append((left[next(iter(left.keys()-common))],
+                                  right[next(iter(right.keys()-common))]))
+                for first,second in pairs:
+                    number=first['native'].rsplit('-',1)[-1]
+                    pairings[number].add(second['native'])
+                    reverse[second['native']].add(number)
+                if len(common)!=10:continue
+                if any(left[n].get('player') and right[n].get('player') and
+                       left[n]['player']!=right[n]['player'] for n in common):continue
+                x=left[next(iter(left.keys()-common))]
+                y=right[next(iter(right.keys()-common))]
+                if (x.get('player') or x.get('outcome') not in ('NO_NAME_MATCH','DATED_EVIDENCE_REQUIRED')
+                        or not x.get('closed_side') or not y.get('player')
+                        or y.get('outcome') not in ('EXISTING','RECONCILED','ADD','FILL')
+                        or (x.get('candidates') and x['candidates']!=[y['player']])
+                        or any(left[n].get('player')==y['player'] for n in common)
+                        or x['sha256']==y['sha256']):continue
+                number=x['native'].rsplit('-',1)[-1]
+                if not re.fullmatch('[1-9][0-9]*',number):continue
+                left_ids[number].add(y['player'])
+                right_ids[y['player']].add(number)
+                pending.append((x,y,number,digest(sorted(common))))
+    for x,y,number,peer_digest in pending:
+        if (left_ids[number]=={y['player']} and right_ids[y['player']]=={number}
+                and pairings[number]=={y['native']} and reverse[y['native']]=={number}):
+            yield x,y,peer_digest
+
+
 def repeated_links(db,observations,paths,aliases):
     """Two separate encounters can attest an ID even when a third report won the fact."""
     from hashlib import sha256
@@ -211,14 +277,16 @@ def repeated_links(db,observations,paths,aliases):
                 checked[token]=False
         return checked[token]
 
-    for x,y in report_pairs(observations):
+    from itertools import chain
+    established=((x,y,None) for x,y in report_pairs(observations))
+    for x,y,peers in chain(established,lineup_pairs(observations)):
         if (y['source']!='FotMob' or not x.get('unambiguous') or x.get('role') not in PLAYED
                 or not x.get('day') or x['day']!=y.get('day') or not x.get('match')
                 or not x.get('team') or not x.get('side') or not y.get('native')
-                or y.get('candidates')!=[x['player']] or x.get('location')!='players/'+x['native']
+                or y.get('candidates')!=[y['player']] or x.get('location')!='players/'+x['native']
                 or any(r.get('identity_anchor') or r.get('anchors') or r.get('revoked') for r in (x,y))):
             continue
-        p=x['player']
+        p=y['player']
         number=x['native'].rsplit('-',1)[-1]
         mapped={str(r[0]) for r in db.execute("""SELECT player_id FROM verified_identity_links
                 WHERE provider='FotMob' AND provider_player_id=?""",(y['native'],))}
@@ -245,11 +313,11 @@ def repeated_links(db,observations,paths,aliases):
             tokens.append(game.get('page_sha256'))
         if not all(map(valid,tokens)):continue
         mid=x['match']
-        group=(number,x['location'],x['side'],x['team'],p,str(y['native']))
+        group=(number,x['location'],x['side'],x['team'],p,str(y['native']),bool(peers))
         groups[group][x['day'],mid,*tokens]=dict(day=x['day'],match=mid,physical=aliases.get(mid,mid),
-            role=x['role'],minutes=minutes,reports=tokens[:2],profiles=sorted(set(tokens[2:])))
+            role=x['role'],minutes=minutes,reports=tokens[:2],profiles=sorted(set(tokens[2:])),**(dict(teammate_count=10,teammate_digest=peers) if peers else {}))
 
-    for (number,locator,side,own,p,native),events in groups.items():
+    for (number,locator,side,own,p,native,residual),events in groups.items():
         # Keep the entire independent basis out of future self-justifying replays.
         witnesses=[]
         days,physical,reports=set(),set(),set()
@@ -267,7 +335,8 @@ def repeated_links(db,observations,paths,aliases):
         yield dict(source='11v11',number=number,side=side,player=p,method='DUAL_REPORT',
             match=first['match'],physical=first['physical'],role=first['role'],locator=locator,
             proof=[*first['reports'],'FotMob',*sorted((reports|profiles)-set(first['reports']))],
-            report_witnesses=witnesses,provider_player=native,represented=own)
+            report_witnesses=witnesses,provider_player=native,represented=own,
+            **(dict(lineup_residual=True) if residual else {}))
 
 
 def independent_target(link,row,physical=None):
@@ -276,7 +345,8 @@ def independent_target(link,row,physical=None):
     if not witnesses:return True
     if row.get('team') and row['team']!=link['represented']:return False
     if row.get('location') and row['location']!=link['locator']:return False
-    if 'candidates' in row and row['candidates']!=[link['player']]:return False
+    if 'candidates' in row and row['candidates']!=[link['player']]:
+        if not link.get('lineup_residual') or row['candidates']!=[]:return False
     return (row.get('sha256') not in link['proof'] and all(
         row.get('day')!=w['day'] and row.get('match')!=w['match']
         and physical!=w['physical'] for w in witnesses))
@@ -307,9 +377,9 @@ def discover(db,observations,anchors,paths,existing,aliases):
                      AND team_key=? AND provider_team_id=? AND evidence_id IS NOT NULL
                      AND (valid_from IS NULL OR valid_from<=?) AND (end_exclusive IS NULL OR end_exclusive>?)""",
                      (a['team'],str(people[0]['club']),a['day'],a['day'])).fetchone():continue
-            from datetime import timezone
+            from ..historical_discovery import clock_relation
             stamp=panel['general'].get('matchTimeUTCDate')
-            if not stamp or datetime.fromisoformat(stamp)!=datetime.fromisoformat(match['kickoff_utc']):continue
+            if clock_relation(stamp,match['kickoff_utc'])!='COMPATIBLE':continue
             result.append(dict(source='11v11',number=o['native'].rsplit('-',1)[-1],side=o['side'],player=o['player'],
                                match=o['match'],physical=aliases.get(o['match'],o['match']),method='DUAL_REPORT',
                                proof=[o['sha256'],token,'FotMob'],locator=o['location'],role=o['role'],path=people[0]['path']))
@@ -341,7 +411,8 @@ def withdraw_observations(material,removed):
     if not removed:return reopened
     for token,cached in material.items():
         for o in cached['output']['observations']:
-            if o.get('source')!='11v11' or not invalidated(o.get('anchors'),removed):continue
+            if o.get('source') not in ('11v11','Sky') or not invalidated(o.get('anchors'),removed):continue
             reopened.append([token,o['match'],o.get('player'),o['day'],o['outcome'],o['anchors']])
-            o.update(outcome='DATED_EVIDENCE_REQUIRED',player=None,anchors=[],identity_anchor=None)
+            o.update(outcome='NO_NAME_MATCH' if o.get('source')=='Sky' else 'DATED_EVIDENCE_REQUIRED',
+                     player=None,anchors=[],identity_anchor=None)
     return reopened

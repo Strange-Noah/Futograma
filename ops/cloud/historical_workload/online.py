@@ -95,6 +95,11 @@ def choose(items,limit,requests=60,seconds=500):
     selected=[];covered=set();hosts=set();picked=set()
     lanes=Counter();channels=Counter();surveyed=set()
     sampled_absence=False
+    reports=Counter()
+    def group_for(row,k):
+        side=row['targets'][k].get('evidence',{}).get('side')
+        pid=row.get('people',{}).get(k)
+        return ('side',side) if side else ('person',pid) if pid else None
     while len(selected)<limit and min(requests,seconds)>0:
         best=None
         for item in items:
@@ -138,16 +143,31 @@ def choose(items,limit,requests=60,seconds=500):
                 absence=not calendar and all(item['targets'][k].get('unseen') for k in remaining)
                 if absence and sampled_absence:continue
                 focused=bool(remaining.intersection(item.get('focus',())))
-                if absence:tier=5
+                # Recompute from uncovered beneficiaries. A weak team-only
+                # link cannot borrow priority from an already served player.
+                proof=[item['targets'][k].get('evidence',{}) for k in remaining
+                       if not item['targets'][k].get('unseen')]
+                direct=any(r.get('direct') for r in proof)
+                supported=any(r.get('teammate') or r.get('same_competition') for r in proof)
+                repeats=min((reports[group_for(item,k)] for k in remaining
+                             if not item['targets'][k].get('unseen')),default=0)
+                dry=bool(proof) and all(r.get('prior_misses',0)>=2 for r in proof)
+                if absence:tier=6
                 elif calendar:tier=3
                 elif focused:tier=0 if remaining.intersection(item['focus'])-bridges else 1
+                elif direct:tier=1
+                elif not supported and (repeats or dry):tier=5
                 else:tier=2
                 rank=(tier,False,-value,not first,calls,item['key'])
+                if tier in (2,5):
+                    rank=(tier,bool(repeats or dry),not supported,repeats,-value,not first,calls,item['key'])
             if best is None or rank<best[0]:
                 best=rank,item,host,calls,delay,remaining,lane,expected
         if not best:break
         rank,item,host,calls,delay,targets,lane,expected=best
-        if rank[0]==5:sampled_absence=True
+        if rank[0]==6:sampled_absence=True
+        if item['route']=='report':
+            reports.update({group for k in targets if (group:=group_for(item,k))})
         if lane:
             lanes[lane]+=1
             if item['route'] in ('caps','directory'):surveyed.add(team(item.get('subject','')))

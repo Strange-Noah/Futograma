@@ -130,14 +130,13 @@ class JumpTests(unittest.TestCase):
         self.assertEqual(set(result),{'alpha'})
         self.assertEqual(result['alpha'][0]['required_match'],'one')
 
-    def test_legacy_missing_gender_requires_an_existing_fixture(self):
+    def test_legacy_missing_gender_is_not_a_conflict(self):
         row, = self.extract()
         g=dict(finished=True,homeTeamIsNationalTeam=True,awayTeamIsNationalTeam=True,
                homeTeam=self.form['home'],awayTeam=self.form['away'],leagueId=91,matchTimeUTCDate=self.time)
         h=dict(teams=[dict(id=1,score=2),dict(id=2,score=1)],status=dict(finished=True,utcTime=self.time))
         panel=dict(native='93',general=g,header=h)
-        with self.assertRaisesRegex(ValueError,'NATIONAL_SCOPE'):
-            match_context(panel,[row])
+        self.assertEqual(match_context(panel,[row])['score'],'2-1')
         row['required_match']='existing'
         self.assertEqual(match_context(panel,[row])['score'],'2-1')
         g['gender']='female'
@@ -147,3 +146,84 @@ class JumpTests(unittest.TestCase):
         g['awayTeamIsNationalTeam']=False
         with self.assertRaises(ValueError):
             match_context(panel,[row])
+
+    def legacy_fixture(self):
+        import sqlite3
+        from squad_pipeline import international_store as store
+        from ops.cloud.historical_workload.facts import personal_sheet
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.row_factory=sqlite3.Row
+        db.executescript('CREATE TABLE clubs(club_id INTEGER PRIMARY KEY,name TEXT); CREATE TABLE matches(match_id TEXT);')
+        store.migrate(db)
+        eid=store.evidence(db,dict(provider='FotMob',url='https://www.fotmob.com/match/94',sha256='a'*64))
+        for t in ('home','away'):
+            side=self.form[t]
+            store.team(db,side['name'],'SENIOR',eid,'FotMob',str(side['id']))
+        row,=self.extract()
+        g=dict(finished=True,homeTeamIsNationalTeam=True,awayTeamIsNationalTeam=True,
+               homeTeam=self.form['home'],awayTeam=self.form['away'],leagueId=91,matchTimeUTCDate=self.time)
+        status=dict(finished=True,utcTime=self.time,reason=dict(short='FT'),halfs=dict(secondHalfEnded=True))
+        h=dict(teams=[dict(id=1,score=2),dict(id=2,score=1)],status=status)
+        panel=dict(native='93',general=g,header=h,players=[])
+        def apply():
+            record=dict(url='https://www.fotmob.com/match/93',sha256='b'*64)
+            personal_sheet(db,panel,dict(claims=[row]),record,[])
+            return record
+        return db,apply,g,row
+
+    def test_dated_bilateral_bindings_create_once_even_without_gender(self):
+        db,apply,g,row=self.legacy_fixture()
+        first=apply()
+        self.assertEqual(apply()['match'],first['match'])
+        self.assertEqual([tuple(x) for x in db.execute(
+            'SELECT score,duration_minutes FROM international_matches')],[('2-1',90)])
+        self.assertEqual(db.execute('SELECT count(*) FROM international_appearances').fetchone()[0],0)
+
+    def test_missing_gender_never_replaces_an_expired_id_or_an_order_check(self):
+        db,apply,g,row=self.legacy_fixture()
+        db.execute("UPDATE football_team_provider_ids SET end_exclusive='2025-03-22' WHERE provider_team_id='2'")
+        with self.assertRaisesRegex(ValueError,'NEW_FIXTURE_SCOPE'):apply()
+        g['gender']='male'
+        with self.assertRaisesRegex(ValueError,'NEW_FIXTURE_SCOPE'):apply()
+        g.pop('gender')
+        db.execute("UPDATE football_team_provider_ids SET end_exclusive=NULL")
+        g['leagueName']="Women's Cup"
+        with self.assertRaisesRegex(ValueError,'NATIONAL_SCOPE'):apply()
+        g['leagueName']='International Under-21 Cup'
+        with self.assertRaisesRegex(ValueError,'LEVEL'):apply()
+        g.pop('leagueName')
+        g['awayTeam']['name']='Beta U21'
+        with self.assertRaisesRegex(ValueError,'LEVEL'):apply()
+        g['awayTeam']['name']='Beta'
+        apply()
+        db.execute("DELETE FROM international_match_provider_ids")
+        db.execute("UPDATE international_matches SET kickoff_utc='2025-03-22T13:00:00Z'")
+        with self.assertRaisesRegex(ValueError,'TIME_CONFLICT'):apply()
+        db.execute("UPDATE international_matches SET home_team_key=away_team_key,away_team_key=home_team_key,"
+                   "score='1-2',kickoff_utc='2025-03-22T17:00:00Z'")
+        with self.assertRaisesRegex(ValueError,'TIME_CONFLICT'):apply()
+        self.assertEqual(db.execute('SELECT count(*) FROM international_matches').fetchone()[0],1)
+
+    def test_penalty_sentinel_does_not_establish_duration(self):
+        from ops.cloud.historical_workload.facts import club_detail
+        row,=self.extract()
+        g=dict(finished=True,matchId=93,homeTeamIsNationalTeam=True,awayTeamIsNationalTeam=True,
+               homeTeam=self.form['home'],awayTeam=self.form['away'],leagueId=91,matchTimeUTCDate=self.time)
+        halves=dict(secondHalfEnded=True,gameEnded=True,firstExtraHalfStarted='',secondExtraHalfStarted='')
+        status=dict(finished=True,utcTime=self.time,reason=dict(short='Pen',longKey='afterpenalties'),halfs=halves)
+        h=dict(teams=[dict(id=1,score=1),dict(id=2,score=1)],status=status)
+        events=[dict(type='Half',time=45,halfStrShort='HT'),dict(type='Half',time=90,halfStrShort='FT'),
+                dict(type='PenaltyShootout',time=121)]
+        def duration():
+            page=dict(general=g,header=h,content=dict(matchFacts=dict(events=dict(events=events))))
+            body=('<script id="__NEXT_DATA__">'+json.dumps(dict(props=dict(pageProps=page)))+'</script>').encode()
+            return match_context(club_detail(body,'93'),[dict(row,score='1-1')])['duration']
+        self.assertEqual(duration(),90)
+        halves.update(firstExtraHalfStarted=True,secondExtraHalfStarted=True)
+        self.assertIsNone(duration())
+        events.insert(-1,dict(type='Half',time=120,halfStrShort='AET'))
+        self.assertEqual(duration(),120)
+        events.pop(-2)
+        halves.clear()
+        self.assertIsNone(duration())

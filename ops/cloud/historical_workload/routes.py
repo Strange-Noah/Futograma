@@ -193,6 +193,66 @@ def claim_matches(context,aliases,fixtures,claim):
     return matches
 
 
+def report_evidence(db,context,aliases,labels,ledger,packets,removed):
+    """Ordering only. Neither a teammate nor an earlier season proves participation."""
+    from .identity import competition
+    players=defaultdict(set)
+    seasons=set()
+    prior_sides=defaultdict(set)
+    attempted=defaultdict(set)
+    for mid,side,p in db.execute("SELECT match_id,represented_team_key,player_id "
+                                 "FROM international_appearances WHERE minutes>0"):
+        if side not in labels:continue
+        side=team(labels[side])
+        players[aliases.get(mid,mid),side].add(str(p))
+        game=context.get(('N',mid),{})
+        d=game.get('day')
+        if d:prior_sides[str(p),season(d)].add(side)
+        if d and game.get('competition'):
+            seasons.add((str(p),side,season(d),competition(game['competition'],d)))
+    for item in ledger.get('attempts',{}).values():
+        t=item.get('sha256')
+        if item.get('route')!='report' or item.get('status')!='CAPTURED' or t in removed:continue
+        for row in packets.get(t,{}).get('output',{}).get('panels',()):
+            if row.get('status')!='PARSED' or not row.get('match'):continue
+            for k in item.get('marginal',()):
+                p=item.get('people',{}).get(k)
+                if p:attempted[str(p)].add(row['match'])
+
+    def assess(p,view,rep,day,claim,need,personal):
+        game=context.get(('N',rep),{})
+        pair=game.get('sides') or list(map(team,claim.get('teams',())))
+        linked={team(labels[s]) for s,a,b,*_ in view.get('links',())
+                if s in labels and a and a<=day and (not b or day<b)}
+        sides=linked.intersection(pair)
+        # Membership can be point-dated on previous matches only. A known
+        # side in this season can guide dispatch, never a player binding.
+        if not linked:
+            sides=prior_sides[p,season(day)].intersection(pair)
+        career=personal and str(claim.get('pid'))==p and claim.get('sha256') not in removed
+        proof=dict(direct=need in ('minutes','identity') or career)
+        if len(sides)!=1:return proof
+        side,=sides
+        leagues={competition(c,day) for c in [game.get('competition'),claim.get('competition')] if c}
+        proof.update(side=side,teammate=bool(players.get((rep,side),set())-{p}),
+                     same_competition=any((p,side,season(day),cup) in seasons for cup in leagues))
+        # Only a previously requested and parsed sheet for this player and
+        # side counts. Re-evaluate the current verdict on every new plan.
+        misses=set()
+        for mid in attempted.get(p,()):
+            old=context.get(('N',mid),{})
+            if (view.get('stages',{}).get(mid) in ('NOT_PLAYED','NOT_SEEN','LISTED') and
+                    side in old.get('sides',()) and old.get('day') and season(old['day'])==season(day)):
+                misses.add(aliases.get(mid,mid))
+        proof['prior_misses']=len(misses-{rep})
+        return proof
+    return assess
+
+
+def season(day):
+    return int(day[:4])+int(day[5:]>'06-30')
+
+
 def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
     """Bind each unresolved fact to physical targets before considering transport."""
     from . import demand,online
@@ -338,6 +398,7 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
     packets=resume(db,'sheet-records') if db.execute(
         "SELECT 1 FROM sqlite_master WHERE name='historical_workload_state'").fetchone() else {}
     sheets=side_index(packets,physical['N'],set(inp.get('withdrawn',())))
+    assess=report_evidence(db,context,physical['N'],labels,ledger,packets,set(inp.get('withdrawn',())))
     team_keys={m:(a,b) for m,a,b in db.execute(
         'SELECT match_id,home_team_key,away_team_key FROM international_matches')
         if a in labels and b in labels}
@@ -452,7 +513,7 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
                             subject=native,explore=True,beneficiary=p,
                             historical=bool(first_day and day<first_day))
                 if not links and not claim:
-                    year=int(day[:4])+int(day[5:]>'06-30')
+                    year=season(day)
                     for label in map(directory_label,senior[rep]):
                         for url in season_urls(label,year):
                             add(url,'directory',name+':'+p,k,50,.08,primary,[dep,rep,pair,day],
@@ -469,6 +530,14 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
                 supported=need=='minutes' or personal
                 add(url,route,name+':'+p,k,65,.6 if supported else .18,primary,[dep,day,match],
                     directory=claim[0]['url'] if claim and claim[0].get('kind')=='calendar' else None,beneficiary=p)
+                if route=='report':
+                    target=materials.get(online.key(url),{}).get('targets',{}).get(k)
+                    if target is not None:
+                        proof=assess(p,x,rep,day,claim[0] if claim else {},need,personal)
+                        old=target.get('evidence',{})
+                        for field in ('direct','teammate','same_competition'):
+                            if old.get(field):proof[field]=True
+                        target['evidence']=proof
     for directory in inp['directories']:
         for link in directory.get('match_links',[]):
             day=link['day'];url=link['url'];sides=tuple(map(team,link['teams']))
