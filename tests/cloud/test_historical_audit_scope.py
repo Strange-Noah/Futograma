@@ -44,6 +44,10 @@ class PeriodScopeTests(unittest.TestCase):
             self.assertEqual(adapter.coverage['other_club_positives'],1)
             self.assertEqual(adapter.coverage['unmatched_club_positives'],0)
             self.assertEqual(service.client.calls,0)
+            for minutes, count in [(82,0),(81,1),(88,0),(0,1)]:
+                db.execute("UPDATE player_match_minutes SET minutes=? WHERE match_id='m'",(minutes,))
+                adapter.discover(self.a,self.c,'INCREMENTAL')
+                self.assertEqual(adapter.coverage['unmatched_club_positives'],count)
             db.execute("UPDATE player_match_minutes SET minutes=NULL WHERE match_id='m'")
             adapter.discover(self.a,self.c,'INCREMENTAL')
             self.assertEqual(adapter.coverage['unmatched_club_positives'],1)

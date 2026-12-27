@@ -3,6 +3,7 @@ from collections import Counter
 from datetime import timedelta
 
 from squad_pipeline.managed_roster import POSITIVE
+from squad_pipeline.minute_policy import PLAYED, select
 from squad_pipeline.reconstruction.engine import Membership, day, digest
 from .historical_workload.view import active
 from .historical_workload.identity import madrid
@@ -52,10 +53,11 @@ class HistoricalScope:
                 if domain == 'N':
                     self.national.add((pid, on, match))
                 elif domain == 'C' and minutes is not None and minutes > 0:
-                    self.positive[pid, on, match] = minutes
+                    self.positive[pid, on, match] = (minutes, role)
         self.coverage.update(scope_players=len(self.players), scope_intervals=len(self.spans),
                              projected_national=len(self.national))
-        self.coverage = dict(self.coverage, scope_basis='HISTORICAL_WORKLOAD_PERIODS_V1',
+        self.coverage = dict(self.coverage, unmatched_national_keys=sorted(self.national),
+                             scope_basis='HISTORICAL_WORKLOAD_PERIODS_V1',
                              scope_digest=digest([self.binding, self.spans, sorted(self.national)]))
 
     def national_day(self, recorded, kickoff):
@@ -75,9 +77,17 @@ class HistoricalScope:
         # Never filter retained facts by the membership decision. Missing or changed
         # matches must be visible, including when the source is a frozen snapshot.
         dates = {f.canonical: f.on for f in fixtures}
-        actual = {(s.player, dates[s.canonical], s.canonical): s.minutes for s in statuses
+        actual = {(s.player, dates[s.canonical], s.canonical): (s.minutes, s.status) for s in statuses
                   if s.team == str(self.binding[0]) and s.minutes is not None and s.minutes > 0}
-        missing = [k for k, minutes in self.positive.items() if actual.get(k) != minutes]
+        missing, compatible = [], []
+        for key, (minutes, role) in self.positive.items():
+            other, status = actual.get(key, (None, None))
+            if other is None or role != status or role not in PLAYED:
+                missing.append(key)
+            elif other != minutes:
+                decision = select([dict(status=role, minutes=x) for x in (minutes, other)])
+                (compatible if decision['accepted'] else missing).append(key)
         return dict(projected_club_positives=len(self.positive),
+                    compatible_club_variations=sorted(compatible),
                     unmatched_club_positives=len(missing), unmatched_club_keys=sorted(missing),
                     other_club_positives=len(actual.keys() - self.positive.keys()))
