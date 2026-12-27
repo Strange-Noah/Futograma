@@ -18,6 +18,7 @@ from squad_pipeline.reconstruction.retained_adapter import RetainedAdapter
 from squad_pipeline.source_interface import EvidenceStore, SourceService
 from .historical_batch import unit_window
 from .historical_workload.engine import resume
+from .historical_audit_scope import HistoricalScope
 
 
 def sha(path):
@@ -56,13 +57,16 @@ def audit_units(candidate, expected, calendar, archives, output):
         source.backup(db)
         db.row_factory = sqlite3.Row
         store = EvidenceStore(Path(temp)/'sources', archives=archives, index=index)
+        views = resume(db, 'views')
         for row in inputs['matrix']['units']:
             w = unit_window(row)
             unit = str(row['club_id'])+':'+row['unit']
             end = (date.fromisoformat(w['end_exclusive'])-timedelta(days=1)).isoformat()
             windows = fifa_windows(body, record['url'], record['observed_at'], w['start'], end)
             service = SourceService(store, 'historical-review', set(), max_calls=0)
-            adapter = RetainedAdapter(db, temp, row['club_id'], windows, source_service=service)
+            scope = HistoricalScope(row['club_id'], w['start'], end, views[unit])
+            adapter = RetainedAdapter(db, temp, row['club_id'], windows, source_service=service,
+                                      historical_scope=scope)
             # Each unit starts with the same evidence. Audit writes are ephemeral.
             db.execute('BEGIN')
             try:
@@ -241,6 +245,10 @@ def summarize(db, matrix, summary, output, archives):
                       final_gaps=len(result['final_gaps']), r6=dict(Counter(
                           f['state'] for f in result['resolutions'])))
         if not record['inherited_accepted']:
+            if row['coverage'].get('unmatched_national_keys'):
+                record['open_issues'].append('NATIONAL_FACT_RECONCILIATION')
+            if row['coverage'].get('unmatched_club_positives'):
+                record['open_issues'].append('CLUB_FACT_RECONCILIATION')
             if work:
                 record['open_issues'].append('R6_REVIEW')
             record['review'] = ('EVIDENCE_REQUIRED' if record['open_issues']

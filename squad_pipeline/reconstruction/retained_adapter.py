@@ -19,7 +19,8 @@ from ..roster_policy import roster_decision, latest
 
 
 class RetainedAdapter:
-    def __init__(self, db, archive_root, club_id, calendars=(), source_service=None):
+    def __init__(self, db, archive_root, club_id, calendars=(), source_service=None, *, historical_scope=None):
+        self.historical_scope = historical_scope
         self.db = db
         self.dossiers = latest(db)
         self.service = source_service or SourceService(EvidenceStore(Path.cwd()/'.cloud/reconstruction-sources',archives=[archive_root]),'reconstruction-offline',set(),max_calls=0)
@@ -85,37 +86,15 @@ class RetainedAdapter:
             accepted_baseline_managed_days=0,source_contract_replay_gap_days=0,
             raw_sheets=0,verified_source_sheets=0,national_membership='NO_VERIFIED_CALLUP_INTERVALS;NOT_INFERRED_FROM_CAREER_NATIONALITY_OR_APPEARANCES',
             broad_discovery='RETAINED_CLUB_SHEETS_ONLY;PLAYER_TEAM_NATIONAL_LIVE_ADAPTERS_REQUIRED')
-        d=day(start)
-        while d<=day(cutoff):
-            on=d.isoformat()
-            for pid in sorted(keys):
-                if hasattr(self,'frozen_players'):
-                    from ops.cloud.historical_national import management
-                    decision=management(self.db,self.club_id,pid,on,self.dossiers,None)
-                else:decision=roster_decision(self.db,self.club_id,pid,on,self.dossiers)
-                if not decision.get('included'):
-                    if decision.get('cohort')=='UNKNOWN':self.coverage['unknown_membership_days']+=1
-                    continue
-                if decision.get('effective_from') and on<decision['effective_from']:continue
-                if decision.get('end_exclusive') and on>=decision['end_exclusive']:continue
-                # A retained event's observation DAY can support its assertion.
-                # It is never represented as an invented HTTP retrieval timestamp.
-                observations=[r['observed_on'] for r in self.db.execute(
-                    'SELECT * FROM club_management_events WHERE club_id=? AND player_id=? AND status=? AND verification_status=?',
-                    (self.club_id,pid,decision['status'],'VERIFIED'))
-                    if r['effective_from']==decision.get('effective_from') and json.loads(r['source_json'])==decision.get('sources',[])]
-                event_day=max(observations,default=None)
-                sources=tuple(e for s in decision.get('sources',[]) if isinstance(s,dict)
-                    and (e:=self.source(dict(s,observed_on=s.get('observed_on') or event_day))))
-                if not sources:self.coverage['source_contract_replay_gap_days']+=1
-                receipt=self.baseline_receipt('roster_policy.roster_decision',dict(club_id=self.club_id,player_id=pid,decision=decision))
-                sources=(receipt,)
-                self.coverage['accepted_baseline_managed_days']+=1
-                self.coverage['managed_days']+=1
-                members.append(Membership(str(pid),str(self.club_id),'CLUB','SENIOR',on,
-                    (d+timedelta(days=1)).isoformat(),decision['status'] if decision['status'] in {'FIRST_TEAM','FIRST_TEAM_INJURED','LOAN_IN'} else 'AUTHORIZED_EXCEPTION',sources,
-                    precision='ACCEPTED_POLICY_AUDIT_DAY;'+str(decision.get('date_precision') or 'RETAINED_SCOPE')+';NOT_NEW_HISTORICAL_BOUNDARY'))
-            d+=timedelta(days=1)
+        if self.historical_scope is not None:
+            scope = self.historical_scope
+            if hasattr(self, 'frozen_players') or (self.club_id, start, cutoff) != scope.binding:
+                raise ValueError('HISTORICAL_SCOPE_BINDING')
+            keys = scope.players
+            members.extend(scope.members(self.baseline_receipt))
+            self.coverage.update(scope.coverage)
+        else:
+            members.extend(self.policy_members(keys, start, cutoff))
         source_rows=[dict(r) for r in self.db.execute('SELECT * FROM validation_match_sheets WHERE club_id=?',(self.club_id,))]
         seen_sources={(r['match_id'],json.loads(r['payload_json']).get('source',{}).get('sha256')) for r in source_rows}
         tables={r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -250,6 +229,8 @@ class RetainedAdapter:
                 native_complete_squad=bool(own.get('complete_squad')),provider=row['provider']),e))
             self.coverage['verified_source_sheets']+=1
         accepted_fixtures,accepted_statuses=self.accepted_club_facts(start,cutoff)
+        if self.historical_scope is not None:
+            self.coverage.update(self.historical_scope.check_club(accepted_fixtures, accepted_statuses))
         for retained in accepted_statuses:
             if retained.status not in {'STARTER','SUBSTITUTE_USED','UNUSED_SUBSTITUTE'}:continue
             for sheet,e in self.parsed.get(retained.canonical,[]):
@@ -270,6 +251,41 @@ class RetainedAdapter:
             else:joined.append(m)
         self.version=digest(['RETAINED_OBLIGATION_V6',VERSION,PARSER_VERSION,self.club_id,self.coverage,[e.sha256 for m in joined for e in m.evidence]])
         return joined,fixtures,statuses,self.calendars
+
+    def policy_members(self, keys, start, cutoff):
+        members = []
+        d=day(start)
+        while d<=day(cutoff):
+            on=d.isoformat()
+            for pid in sorted(keys):
+                if hasattr(self,'frozen_players'):
+                    from ops.cloud.historical_national import management
+                    decision=management(self.db,self.club_id,pid,on,self.dossiers,None)
+                else:decision=roster_decision(self.db,self.club_id,pid,on,self.dossiers)
+                if not decision.get('included'):
+                    if decision.get('cohort')=='UNKNOWN':self.coverage['unknown_membership_days']+=1
+                    continue
+                if decision.get('effective_from') and on<decision['effective_from']:continue
+                if decision.get('end_exclusive') and on>=decision['end_exclusive']:continue
+                # A retained event's observation DAY can support its assertion.
+                # It is never represented as an invented HTTP retrieval timestamp.
+                observations=[r['observed_on'] for r in self.db.execute(
+                    'SELECT * FROM club_management_events WHERE club_id=? AND player_id=? AND status=? AND verification_status=?',
+                    (self.club_id,pid,decision['status'],'VERIFIED'))
+                    if r['effective_from']==decision.get('effective_from') and json.loads(r['source_json'])==decision.get('sources',[])]
+                event_day=max(observations,default=None)
+                sources=tuple(e for s in decision.get('sources',[]) if isinstance(s,dict)
+                    and (e:=self.source(dict(s,observed_on=s.get('observed_on') or event_day))))
+                if not sources:self.coverage['source_contract_replay_gap_days']+=1
+                receipt=self.baseline_receipt('roster_policy.roster_decision',dict(club_id=self.club_id,player_id=pid,decision=decision))
+                sources=(receipt,)
+                self.coverage['accepted_baseline_managed_days']+=1
+                self.coverage['managed_days']+=1
+                members.append(Membership(str(pid),str(self.club_id),'CLUB','SENIOR',on,
+                    (d+timedelta(days=1)).isoformat(),decision['status'] if decision['status'] in {'FIRST_TEAM','FIRST_TEAM_INJURED','LOAN_IN'} else 'AUTHORIZED_EXCEPTION',sources,
+                    precision='ACCEPTED_POLICY_AUDIT_DAY;'+str(decision.get('date_precision') or 'RETAINED_SCOPE')+';NOT_NEW_HISTORICAL_BOUNDARY'))
+            d+=timedelta(days=1)
+        return members
 
     def accepted_club_facts(self,start,cutoff):
         """Accepted facts enter audits without re-certification or any fact write."""
@@ -302,17 +318,34 @@ class RetainedAdapter:
         packet=dict(domain=domain,match_id=mid,team=team,managing_club_id=self.club_id,player_id=int(pid),player=typed,source=source,artifact=asdict(a))
         self.candidate_packets[digest([domain,mid,team,pid,state,minutes,a.key])]=packet
 
+    def national_range(self, start, cutoff):
+        if getattr(self, 'historical_scope', None) is None:
+            return start, cutoff
+        return ((day(start) - timedelta(days=1)).isoformat(),
+                (day(cutoff) + timedelta(days=1)).isoformat())
+
     def accepted_national_facts(self,players,start,cutoff):
         tables={r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if not {'international_appearances','international_matches','football_teams'}<=tables:return [],[],[]
         members=[];fixtures=[];statuses=[];seen=set()
-        for row in self.db.execute('SELECT a.*,m.madrid_date,m.competition_key,m.home_team_key,m.away_team_key,t.level FROM international_appearances a JOIN international_matches m USING(match_id) JOIN football_teams t ON t.team_key=a.represented_team_key WHERE m.madrid_date BETWEEN ? AND ?',(start,cutoff)):
+        scope = getattr(self, 'historical_scope', None)
+        clock = ',m.kickoff_utc' if scope is not None else ''
+        included = set()
+        for row in self.db.execute('SELECT a.*,m.madrid_date'+clock+',m.competition_key,m.home_team_key,m.away_team_key,t.level FROM international_appearances a JOIN international_matches m USING(match_id) JOIN football_teams t ON t.team_key=a.represented_team_key WHERE m.madrid_date BETWEEN ? AND ?',self.national_range(start,cutoff)):
             pid=row['player_id'];on=row['madrid_date']
             if pid not in players:continue
             if hasattr(self,'frozen_players'):
                 from ops.cloud.historical_national import management,load_class
                 scope=management(self.db,self.club_id,pid,on,self.dossiers,None)
                 if load_class(row['level'],scope['cohort'],row['minutes'])!='FORMAL':continue
+            elif scope is not None:
+                on = scope.national_day(on, row['kickoff_utc'])
+                key = (str(pid), on, row['match_id'])
+                if key not in scope.national:
+                    continue
+                included.add(key)
+                if on != row['madrid_date']:
+                    self.coverage['adjusted_national_days'] = self.coverage.get('adjusted_national_days', 0) + 1
             elif not roster_decision(self.db,self.club_id,pid,on,self.dossiers).get('included'):continue
             receipt=self.baseline_receipt('international_appearances+matches',dict(row));team=row['represented_team_key'];mid=row['match_id']
             if (mid,team) not in seen:
@@ -323,6 +356,8 @@ class RetainedAdapter:
             minutes=row['minutes']
             if type(minutes) is float and minutes.is_integer():minutes=int(minutes)
             statuses.append(SquadStatus(str(pid),mid,team,row['participation_status'],minutes,(receipt,),authority='ACCEPTED_BASELINE'))
+        if scope is not None:
+            self.coverage['unmatched_national_keys'] = sorted(scope.national - included)
         self.coverage['accepted_national_fixtures']=len(fixtures);self.coverage['accepted_national_statuses']=len(statuses)
         self.coverage['national_membership']='ACCEPTED_MATCHDAY_SCOPE_REUSED;NO_CONTINUOUS_CALLUP_INFERRED'
         return members,fixtures,statuses
@@ -334,7 +369,12 @@ class RetainedAdapter:
         result=[];relevant={r[0] for r in self.db.execute('SELECT DISTINCT match_id,player_id FROM international_appearances') if r[1] in players}
         for provider_id in self.discovered_national:
             relevant.update(r[0] for r in self.db.execute('SELECT match_id FROM international_match_provider_ids WHERE provider=? AND provider_match_id=?',('FotMob',provider_id)))
-        for row in self.db.execute('SELECT * FROM international_matches WHERE madrid_date BETWEEN ? AND ?',(start,cutoff)):
+        for row in self.db.execute('SELECT * FROM international_matches WHERE madrid_date BETWEEN ? AND ?',self.national_range(start,cutoff)):
+            on = row['madrid_date']
+            if self.historical_scope is not None:
+                on = self.historical_scope.national_day(on, row['kickoff_utc'])
+                if on is None:
+                    continue
             if row['match_id'] not in relevant:continue
             self.coverage['national_fixture_candidates']=self.coverage.get('national_fixture_candidates',0)+1
             binding=self.db.execute('SELECT * FROM international_match_provider_ids WHERE provider=? AND match_id=?',('FotMob',row['match_id'])).fetchone()
@@ -406,7 +446,7 @@ class RetainedAdapter:
                     self.keep_candidate('NATIONAL',row['match_id'],represented,aliases[0][0],player,a,player.get('participation_status') or player.get('status'),minutes)
             for side,other in [('home','away'),('away','home')]:
                 result.append(Fixture(row['match_id'],binding['provider_match_id'],binding['provider_match_id'],row[side+'_team_key'],row[other+'_team_key'],
-                    'NATIONAL',teams[0]['level'],row['competition_key'],row['madrid_date'],(e,)))
+                    'NATIONAL',teams[0]['level'],row['competition_key'],on,(e,)))
             self.coverage['verified_national_fixtures']=self.coverage.get('verified_national_fixtures',0)+1
         return result
 
