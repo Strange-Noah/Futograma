@@ -135,7 +135,8 @@ def choose(items,limit,requests=60,seconds=500):
                 # lineup is a fallback sample. Re-evaluate after each pick.
                 absence=not calendar and all(item['targets'][k].get('unseen') for k in remaining)
                 if absence and sampled_absence:continue
-                rank=(3 if absence else int(calendar),-value,not first,calls,item['key'])
+                focused=bool(remaining.intersection(item.get('focus',())))
+                rank=(3 if absence else int(calendar),not focused,-value,not first,calls,item['key'])
             if best is None or rank<best[0]:
                 best=rank,item,host,calls,delay,remaining,lane,expected
         if not best:break

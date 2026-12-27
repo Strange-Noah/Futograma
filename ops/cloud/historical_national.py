@@ -1296,7 +1296,9 @@ def match_links(raw,label,start,end,*,personal=False):
             text=[flatten(c) for c in cells]
             dates=[c for c in text if re.fullmatch(r'\d{1,2} [A-Z][a-z]{2} \d{4}',c)]
             games=[c for c,v in zip(cells,text) if calendar_side(v.split(' v '),label) is not None]
-            scores=[normal_score(v) for v in text if re.fullmatch(r'\d+-\d+',normal_score(v))]
+            # A shootout suffix describes the tie-break, never the match score.
+            scores=[m[1] for v in text if (m:=re.fullmatch(
+                r'(\d+-\d+)(?:\s+\(\d+-\d+\))?',normal_score(v)))]
             if not len(dates)==len(games)==len(scores)==1:continue
             when,game,score=dates[0],games[0],scores[0]
         else:

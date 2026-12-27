@@ -221,6 +221,8 @@ def material_plan(db,inputs,views,queue,catalogue,edges,careers,ledger,priority,
         if probe:
             m['focus']=sorted(focus.intersection(m['targets']))
         else:
+            if m['route']=='report':
+                m['focus']=sorted(focus.intersection(m['targets']))
             price_targets(m,factor,group,ledger.get('outcomes',{}))
         if m.get('older'):
             m['older']=sorted(set(m['older']).intersection(m['targets']))

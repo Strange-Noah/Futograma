@@ -67,7 +67,8 @@ def directory_label(label):
     from .identity import team
     if team(label)==team('USA'):return 'USA'
     group = team_labels(label)
-    for name in ('Turkey','Korea Republic','Burkina Faso','Czech Republic','Venezuela'):
+    for name in ('Turkey','Korea Republic','Burkina Faso','Czech Republic','Venezuela',
+                 'Congo DR','Cape Verde Islands'):
         if group == team_labels(name):
             return name
     return label

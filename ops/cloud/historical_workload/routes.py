@@ -180,6 +180,19 @@ def report_leads(inp,urls,labels,queue,context):
     return leads
 
 
+def claim_matches(context,aliases,fixtures,claim):
+    # A frozen snapshot and a live SQL row can identify the same match.
+    # Only the established all-pairs physical groups may collapse two hits.
+    from ..historical_discovery import clock_relation
+    matches=set()
+    for _,mid,_ in fixtures:
+        fixture=context['N',mid]
+        if any(clock_relation(info,claim)=='COMPATIBLE' for info in (fixture,fixture.get('alternate'))):
+            root=fixture.get('representative',mid)
+            matches.add(aliases.get(mid,aliases.get(root,root)))
+    return matches
+
+
 def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
     """Bind each unresolved fact to physical targets before considering transport."""
     from . import demand,online
@@ -319,7 +332,6 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
             300,.1 if kind=='competition' else .05,False,[cid,edition,u],subject=cid)
     from .engine import resume
     from .physical import nearby
-    from ..historical_discovery import clock_relation
     from .coverage import side_index, needs_sheet, likely_coverage, management_summary, reverse_hint
     from .discovery import dated_id,senior_ids,team_horizon,peer_offers
     bindings=senior_ids(db)
@@ -396,9 +408,7 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
             match=by_native.get(m[7:],m) if m.startswith('fotmob:') else m
             if claim and ('N',match) not in context:
                 c=claim[0];sides=tuple(map(team,c['teams']))
-                exact={context['N',j].get('representative',j) for d,j,s in by_day[sides]
-                       if clock_relation(context['N',j],c)=='COMPATIBLE' or
-                       clock_relation(context['N',j].get('alternate'),c)=='COMPATIBLE'}
+                exact=claim_matches(context,physical['N'],by_day[sides],c)
                 if len(exact)>1:continue
                 if exact:match=next(iter(exact))
             day=context.get(('N',match),{}).get('day') or periods[0][0]

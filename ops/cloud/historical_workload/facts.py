@@ -804,6 +804,7 @@ def appearances(db, row, data, names, affiliation, records, careers=None, links=
             anchors=[a for a in links if a['source']=='11v11' and a['number']==native.rsplit('-',1)[-1]
                      and parties.team(a['side'])==parties.team(header) and a.get('match')!=row['match']
                      and a.get('physical') not in (row['match'],row.get('physical',row['match']))
+                     and parties.independent_target(a,result|dict(team=own),row.get('physical',row['match']))
                      and a.get('lo','')<=row['day']<a.get('hi','9999-12-31')]
             if anchors:
                 if any(a.get('revoked') for a in anchors) or counts[parties.person(name,header)]!=1:
@@ -925,6 +926,7 @@ def review_clocks(db,material,fields,registry,links,careers,permit,removed):
                 anchors=[a for a in links if a['source']=='11v11' and a['number']==number
                          and parties.team(a['side'])==parties.team(side)
                          and a.get('lo','')<=item['day']<a.get('hi','9999-12-31')
+                         and parties.independent_target(a,item)
                          and not parties.withdrawn(a,removed|{token})]
                 stable.update(str(a['player']) for a in anchors)
                 if not (stable or options):continue
@@ -1042,7 +1044,12 @@ def match_context(panel,claims,*,bound=False):
         from .identity import national_label
         require(all(national_label(x,t)==national_label(y,t) for x,y,t in zip(teams,c['teams'],tiers)),'TEAM_LABEL_CONFLICT')
         require(clock_relation(kick,c['kickoff'])=='COMPATIBLE','MOVED')
-        require(c['competition'] in {str(g.get('leagueId')),str(g.get('parentLeagueId'))},'COMPETITION')
+        if c.get('kind')=='calendar' and c.get('via')=='report' and c['competition'] is None:
+            # Recent form discloses the fixture, not its competition. The full
+            # match must supply it and personal_fixture checks existing bindings.
+            require(c.get('score') and str(g.get('leagueId')).isdigit(),'COMPETITION')
+        else:
+            require(c['competition'] in {str(g.get('leagueId')),str(g.get('parentLeagueId'))},'COMPETITION')
     period = status.get('halfs') or {}
     code = ((status.get('reason') or {}).get('short') or '').upper()
     duration = (120 if period.get('secondExtraHalfEnded') or code=='AET' else
@@ -1050,7 +1057,8 @@ def match_context(panel,claims,*,bound=False):
     return dict(ids=ids,teams=teams,level=tiers[0],day=day,kickoff=kick.isoformat(),duration=duration,
                 score='-'.join(str(t['score']) for t in h['teams']),
                 competitions=sorted({str(g[k]) for k in ('parentLeagueId','leagueId') if g.get(k)}),
-                competition=claims[0]['competition'] if claims else str(g.get('parentLeagueId') or g.get('leagueId')))
+                competition=next((c['competition'] for c in claims if c['competition']),
+                                 str(g.get('parentLeagueId') or g.get('leagueId'))))
 
 
 def reported_role(row,history,duration):
@@ -1237,43 +1245,15 @@ def personal_sheet(db,panel,source,record,observations,registry=None,permit=None
 
 def independent_numbers(db, observations):
     """Cross-check a provider number on a game also proven by a different source."""
-    corroborated = defaultdict(list)
     numbers = defaultdict(set)
-    seen = defaultdict(set)
-    def signature(x):
-        return x['match'], x['team'], x['player'], x['role']
-    for x in observations:
-        if x.get('source') == '11v11':
-            number = x['native'].rsplit('-',1)[-1]
-            if x.get('player'):
-                seen[number].add(x['player'])
+    for x,other in parties.report_pairs(observations):
+        if not db.execute("""SELECT 1 FROM international_fact_evidence e
+             JOIN persistent_source_evidence p USING(evidence_id)
+             WHERE e.match_id=? AND e.player_id=? AND p.body_sha256=?""",
+             (x['match'],x['player'],other['sha256'])).fetchone():
             continue
-        if (x.get('source') not in ('Sky','FotMob') or not x.get('player')
-                or x['outcome'] not in ('EXISTING','RECONCILED','ADD','FILL') ):
-            continue
-        corroborated[signature(x)].append(x)
-    for x in observations:
-        if (x.get('source')!='11v11' or x['outcome'] not in ('EXISTING','RECONCILED','ADD','FILL')
-                or not x.get('player') or x['candidates']!=[x['player']] ):
-            continue
-        number = x['native'].rsplit('-',1)[-1]
-        if not re.fullmatch('[1-9][0-9]*',number) or seen[number]!={x['player']}:
-            continue
-        specific = (x.get('career') or {}).get('specific_game')
-        if len(x['name'].split())<2 and not specific:
-            continue
-        for other in corroborated[signature(x)]:
-            if other['sha256']==x['sha256']:
-                continue
-            if other['source']=='Sky' and identity(other['name'])!=identity(x['name']):
-                continue
-            if not db.execute("""SELECT 1 FROM international_fact_evidence e
-                 JOIN persistent_source_evidence p USING(evidence_id)
-                 WHERE e.match_id=? AND e.player_id=? AND p.body_sha256=?""",
-                 (x['match'],x['player'],other['sha256'])).fetchone():
-                continue
-            key = (x['native'],identity(x['name']),x['team'],x['player'])
-            numbers[key].add((x['match'],x['sha256'],other['source'],other['sha256']))
+        key = (x['native'],identity(x['name']),x['team'],x['player'])
+        numbers[key].add((x['match'],x['sha256'],other['source'],other['sha256']))
     return numbers
 
 
@@ -1556,6 +1536,7 @@ def reconsider(db,records,fixtures,links,aliases,permit):
         candidates=lookup.get((number,parties.team(o['side'])),[])
         mid=aliases.get(o['match'],o['match'])
         proof=[a for a in candidates if a.get('method')=='DUAL_REPORT' and a.get('physical')!=mid
+               and parties.independent_target(a,o,mid)
                and a['match']!=o['match'] and o['sha256'] not in a['proof'] and a['locator']==o['location']]
         if not proof or any(a.get('revoked') for a in candidates):continue
         people={a['player'] for a in candidates}

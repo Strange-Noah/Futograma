@@ -272,18 +272,32 @@ def delta(before, after):
 
 
 def persist(db, name, value):
+    # Bind large payloads only when they change. The enclosing transaction
+    # fixes the snapshot. Outside it the upsert must still decide atomically.
+    payload=encoded(value)
+    # digest() hashes strings literally, including top-level string states.
+    checksum=digest(value if isinstance(value,str) else payload)
+    if db.in_transaction and db.execute(
+            'SELECT 1 FROM historical_workload_state WHERE name=? AND checksum=?',
+            (name,checksum)).fetchone():
+        return
     db.execute('INSERT INTO historical_workload_state VALUES(?,?,?) ON CONFLICT(name) DO UPDATE '
                'SET checksum=excluded.checksum,value=excluded.value WHERE checksum!=excluded.checksum',
-               (name,digest(value),encoded(value)))
+               (name,checksum,payload))
+
+
+def _verified_state(db,name):
+    """Return the decoded value and its independently recomputed checksum."""
+    r = db.execute('SELECT checksum,value FROM historical_workload_state WHERE name=?',(name,)).fetchone()
+    if not r:return {},digest({})
+    value=json.loads(r[1])
+    checksum=digest(value)
+    require(checksum==r[0],'RESUME_DIGEST')
+    return value,checksum
 
 
 def resume(db,name):
-    r = db.execute('SELECT checksum,value FROM historical_workload_state WHERE name=?',(name,)).fetchone()
-    if r:
-        value = json.loads(r[1])
-        require(digest(value)==r[0],'RESUME_DIGEST')
-        return value
-    return {}
+    return _verified_state(db,name)[0]
 
 
 from . import plan
@@ -393,15 +407,16 @@ def replay_checkpoint(path):
         cold,totals,_ = views(db,args['matrix'],args['registrations'],{},args['snapshots'],args['careers'],retained_management=args.get('management'))
         warm,again,changed = views(db,args['matrix'],args['registrations'],prev,args['snapshots'],args['careers'],retained_management=args.get('management'))
         require(not changed and digest(cold)==digest(warm)==digest(prev) and totals==again,'REOPEN_VIEW')
-        require(digest(plan.batch_plan(db,args['matrix'],cold,args['careers'],args['records'],inputs=dict(args['scope'],snapshots=args['snapshots']))[0])==digest(resume(db,'queue')),'REOPEN_QUEUE')
-        require(digest(resume(db,'careers'))==digest(args['careers']),'REOPEN_CAREER')
-        require(digest(resume(db,'parse-v4'))==args['cache'] and
-                digest(resume(db,'http'))==args['ledger'],'REOPEN_STATE')
-        if 'events' in args:require(digest(resume(db,'event-registry'))==args['events'],'REOPEN_EVENTS')
+        require(digest(plan.batch_plan(db,args['matrix'],cold,args['careers'],args['records'],inputs=dict(args['scope'],snapshots=args['snapshots']))[0])==_verified_state(db,'queue')[1],'REOPEN_QUEUE')
+        require(_verified_state(db,'careers')[1]==digest(args['careers']),'REOPEN_CAREER')
+        require(_verified_state(db,'parse-v4')[1]==args['cache'] and
+                _verified_state(db,'http')[1]==args['ledger'],'REOPEN_STATE')
+        if 'events' in args:require(_verified_state(db,'event-registry')[1]==args['events'],'REOPEN_EVENTS')
         if 'planning' in args:
-            material=resume(db,'material-plan');ledger=resume(db,'online')
-            require(digest(material)==args['planning'] and material['ledger']==digest(ledger)
-                    and material['queue']==digest(resume(db,'queue')),'REOPEN_PLAN')
+            material,plan_digest=_verified_state(db,'material-plan')
+            ledger,ledger_digest=_verified_state(db,'online')
+            require(plan_digest==args['planning'] and material['ledger']==ledger_digest
+                    and material['queue']==_verified_state(db,'queue')[1],'REOPEN_PLAN')
             for history in ledger['history'].values():
                 for row in history:
                     if row['status']=='CAPTURED':
@@ -551,7 +566,7 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
                       ('careers',careers),('fixed-priority',fixed)]:
             persist(db,k,val)
         require(not db.execute('pragma foreign_key_check').fetchone(),'FOREIGN_KEY')
-        if delivery_run:event_digest=digest(resume(db,'event-registry'))
+        if delivery_run:event_digest=_verified_state(db,'event-registry')[1]
         db.commit()
     args=dict(scope={k:inputs[k] for k in ('matrix','directories','external','spells','calendar_index') if k in inputs},candidate=str(candidate),matrix=matrix,registrations=inputs.get('spells',[]),snapshots=frozen,careers=careers,
               records=outstanding,cache=cache_digest,ledger=digest(history),management=management)

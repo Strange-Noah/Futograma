@@ -323,7 +323,7 @@ def directory_fields(raw,label):
 
 
 def cap_fields(raw,label):
-    """A player table may prepend a cap number. Extract report leads only."""
+    """A player table may prepend a cap number. Keep the match score separate from shootout notes."""
     from ..historical_national import match_links
     return dict(links=match_links(raw,label,'2024-07-01','2026-07-01',personal=True))
 

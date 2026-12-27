@@ -16,6 +16,7 @@ GROUPS=({'southkorea','korearepublic','republicofkorea','korearep'},
         {'czechrepublic','czechia','czechrep'},{'burkina','burkinafaso'},
         {'bosherz','bosniaandherzegovina','bosniaherzegovina'},{'southafrica','safrica'},
         {'congodr','drcongo','democraticrepublicofthecongo'},
+        {'capeverde','capeverdeislands','caboverde'},
         {'turkey','turkiye'},{'ivorycoast','cotedivoire'},{'usa','unitedstates','unitedstatesofamerica'})
 
 
@@ -160,6 +161,127 @@ def relink(links):
     return [records[k] for k in sorted(records)]
 
 
+def report_pairs(observations):
+    """Pair accepted observations on the same game, side, player and role."""
+    corroborated = defaultdict(list)
+    seen = defaultdict(set)
+    def signature(x):
+        return x['match'], x['team'], x['player'], x['role']
+    for x in observations:
+        if x.get('source') == '11v11':
+            number = x['native'].rsplit('-',1)[-1]
+            if x.get('player'):
+                seen[number].add(x['player'])
+            continue
+        if (x.get('source') not in ('Sky','FotMob') or not x.get('player')
+                or x['outcome'] not in ('EXISTING','RECONCILED','ADD','FILL') ):
+            continue
+        corroborated[signature(x)].append(x)
+    for x in observations:
+        if (x.get('source')!='11v11' or x['outcome'] not in ('EXISTING','RECONCILED','ADD','FILL')
+                or not x.get('player') or x['candidates']!=[x['player']] ):
+            continue
+        number = x['native'].rsplit('-',1)[-1]
+        if not re.fullmatch('[1-9][0-9]*',number) or seen[number]!={x['player']}:
+            continue
+        specific = (x.get('career') or {}).get('specific_game')
+        if len(x['name'].split())<2 and not specific:
+            continue
+        for other in corroborated[signature(x)]:
+            if other['sha256']==x['sha256']:
+                continue
+            if other['source']=='Sky' and key(other['name'])!=key(x['name']):
+                continue
+            yield x,other
+
+
+def repeated_links(db,observations,paths,aliases):
+    """Two separate encounters can attest an ID even when a third report won the fact."""
+    from hashlib import sha256
+    from squad_pipeline.minute_policy import PLAYED, select
+
+    groups=defaultdict(dict)
+    checked={}
+    def valid(token):
+        if token not in checked:
+            path=paths.get(token)
+            try:
+                checked[token]=bool(path and sha256(path.read_bytes()).hexdigest()==token)
+            except OSError:
+                checked[token]=False
+        return checked[token]
+
+    for x,y in report_pairs(observations):
+        if (y['source']!='FotMob' or not x.get('unambiguous') or x.get('role') not in PLAYED
+                or not x.get('day') or x['day']!=y.get('day') or not x.get('match')
+                or not x.get('team') or not x.get('side') or not y.get('native')
+                or y.get('candidates')!=[x['player']] or x.get('location')!='players/'+x['native']
+                or any(r.get('identity_anchor') or r.get('anchors') or r.get('revoked') for r in (x,y))):
+            continue
+        p=x['player']
+        number=x['native'].rsplit('-',1)[-1]
+        mapped={str(r[0]) for r in db.execute("""SELECT player_id FROM verified_identity_links
+                WHERE provider='FotMob' AND provider_player_id=?""",(y['native'],))}
+        if mapped!={p}:continue
+        if db.execute("""SELECT 1 FROM verified_identity_links WHERE provider='11v11'
+                AND provider_player_id=? AND CAST(player_id AS TEXT)<>?""",(number,p)).fetchone():continue
+        fact=db.execute("""SELECT a.minutes FROM international_matches m
+                JOIN international_appearances a USING(match_id)
+                WHERE m.match_id=? AND m.madrid_date=? AND a.player_id=?
+                AND a.represented_team_key=? AND a.participation_status=?""",
+                (x['match'],x['day'],p,x['team'],x['role'])).fetchone()
+        if not fact:continue
+        minutes=[x.get('minutes'),y.get('minutes'),fact[0]]
+        if not all(type(v) in (int,float) and 0<v<=150 for v in minutes):continue
+        if not select([dict(status=x['role'],minutes=v) for v in minutes])['accepted']:continue
+        tokens=[x['sha256'],y['sha256']]
+        career=x.get('career') or {}
+        game=career.get('specific_game')
+        if career:
+            if str(career.get('identity'))!=str(y['native']):continue
+            tokens.append(career.get('source'))
+        if game:
+            if not y.get('source_match') or str(game.get('provider_match_id'))!=str(y['source_match']):continue
+            tokens.append(game.get('page_sha256'))
+        if not all(map(valid,tokens)):continue
+        mid=x['match']
+        group=(number,x['location'],x['side'],x['team'],p,str(y['native']))
+        groups[group][x['day'],mid,*tokens]=dict(day=x['day'],match=mid,physical=aliases.get(mid,mid),
+            role=x['role'],minutes=minutes,reports=tokens[:2],profiles=sorted(set(tokens[2:])))
+
+    for (number,locator,side,own,p,native),events in groups.items():
+        # Keep the entire independent basis out of future self-justifying replays.
+        witnesses=[]
+        days,physical,reports=set(),set(),set()
+        for k in sorted(events):
+            event=events[k]
+            if (event['day'] in days or event['physical'] in physical
+                    or reports.intersection(event['reports'])):continue
+            witnesses.append(event)
+            days.add(event['day'])
+            physical.add(event['physical'])
+            reports.update(event['reports'])
+        if len(witnesses)<2:continue
+        first=witnesses[0]
+        profiles={t for w in witnesses for t in w['profiles']}
+        yield dict(source='11v11',number=number,side=side,player=p,method='DUAL_REPORT',
+            match=first['match'],physical=first['physical'],role=first['role'],locator=locator,
+            proof=[*first['reports'],'FotMob',*sorted((reports|profiles)-set(first['reports']))],
+            report_witnesses=witnesses,provider_player=native,represented=own)
+
+
+def independent_target(link,row,physical=None):
+    """Never let a repeated ID establish one of its own witnesses."""
+    witnesses=link.get('report_witnesses')
+    if not witnesses:return True
+    if row.get('team') and row['team']!=link['represented']:return False
+    if row.get('location') and row['location']!=link['locator']:return False
+    if 'candidates' in row and row['candidates']!=[link['player']]:return False
+    return (row.get('sha256') not in link['proof'] and all(
+        row.get('day')!=w['day'] and row.get('match')!=w['match']
+        and physical!=w['physical'] for w in witnesses))
+
+
 def discover(db,observations,anchors,paths,existing,aliases):
     """Bridge only raw provider evidence with a separate, already verified ID."""
     other=defaultdict(list)
@@ -191,6 +313,7 @@ def discover(db,observations,anchors,paths,existing,aliases):
             result.append(dict(source='11v11',number=o['native'].rsplit('-',1)[-1],side=o['side'],player=o['player'],
                                match=o['match'],physical=aliases.get(o['match'],o['match']),method='DUAL_REPORT',
                                proof=[o['sha256'],token,'FotMob'],locator=o['location'],role=o['role'],path=people[0]['path']))
+    result.extend(repeated_links(db,observations,paths,aliases))
     return relink(result)
 
 

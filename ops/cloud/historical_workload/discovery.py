@@ -174,6 +174,7 @@ def calendar_ranges(index):
     days=defaultdict(set)
     for entries in index.values():
         for row in entries:
+            if row.get('via') == 'report':continue
             if row.get('url') and row.get('day'):days[row['url']].add(row['day'])
     return {u:(min(ds),max(ds)) for u,ds in days.items()}
 
@@ -220,6 +221,8 @@ def national_index(db,inputs,fields,removed):
                     if key not in seen:
                         index[target].append(claim)
                         seen.add(key)
+    from .report_links import extend_index
+    extend_index(index,inputs,fields,removed,bindings)
     return dict(index)
 
 
