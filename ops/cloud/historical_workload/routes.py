@@ -320,7 +320,7 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
     from .engine import resume
     from .physical import nearby
     from ..historical_discovery import clock_relation
-    from .coverage import side_index, needs_sheet, likely_coverage, management_summary
+    from .coverage import side_index, needs_sheet, likely_coverage, management_summary, reverse_hint
     from .discovery import dated_id,senior_ids,team_horizon,peer_offers
     bindings=senior_ids(db)
     packets=resume(db,'sheet-records') if db.execute(
@@ -406,10 +406,10 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
             k=online.person_key(context,p,'N',physical['N'].get(match,match))
             if k in known or mapped[k]:continue
             rep=physical['N'].get(match,match)
-            need=needs_sheet(sheets,rep,team_keys.get(rep,()),p,x,day,kind)
+            need=needs_sheet(sheets,rep,team_keys.get(rep,()),p,x,day,kind,physical['N'])
             if not need:continue
             personal=bool(claim and claim[0].get('kind')!='calendar')
-            if personal or need=='minutes':supported_targets.add(k)
+            if personal or need in ('minutes','identity','participation'):supported_targets.add(k)
             if need=='unseen':unlikely.add(k)
             if rep in senior:
                 fixture=context['N',rep]
@@ -467,7 +467,8 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
                         score==str(link.get('score','')).replace(' ','').replace(':','-')}
             if len(candidates)>1:continue
             m=next(iter(candidates),online.key(url))
-            likely=None if candidates else likely_coverage(link,by_anchor,physical['N'])
+            mirror=None if candidates else reverse_hint(link,by_day,physical['N'],context,senior)
+            likely=mirror or (None if candidates else likely_coverage(link,by_anchor,physical['N']))
             if candidates:day=context['N',m].get('day') or day
             for side in sides:
                 for u,p,periods,primary,name,dep in calendar[side]:
@@ -480,12 +481,16 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
                         if side in context['N',likely]['sides'] and (prior in known or mapped[prior]):
                             covered.add((online.key(url),prior))
                             continue
-                    if candidates:
-                        need=needs_sheet(sheets,m,team_keys.get(m,()),p,views[u][p],day,'lineup')
-                        if not need:
+                    cap=directory.get('cap_player')==p and team(directory.get('team',''))==side
+                    if cap:supported_targets.add(k)
+                    if candidates or mirror:
+                        ref=mirror or m
+                        need=needs_sheet(sheets,ref,team_keys.get(ref,()),p,views[u][p],
+                                         context['N',ref].get('day') or day,'lineup',physical['N'])
+                        if not need and not mirror:
                             if online.key(url) not in existing:closed.add((online.key(url),k))
                             continue
-                        if need=='unseen':unlikely.add(k)
+                        if need=='unseen' and not (mirror and prior in supported_targets):unlikely.add(k)
                     add(url,'eleven',name+':'+p+':'+m,k,50,.19,primary,[side,m,day,dep],directory=directory['url'],beneficiary=p)
     peer_offers(db,calendar,views,senior,context,add,bindings)
     from .coverage import peer_calendar

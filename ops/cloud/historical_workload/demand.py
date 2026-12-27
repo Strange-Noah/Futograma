@@ -68,6 +68,22 @@ def dated_targets(views,external,spells,records,low):
     return trim
 
 
+def cap_dates(directories):
+    """Exact leads only. A dated cap link cannot establish a national spell."""
+    from .online import resource
+    from squad_pipeline.international_discovery import level
+    by_player=defaultdict(list)
+    for page in directories:
+        pid=page.get('cap_player')
+        if not pid or not page.get('sha256') or resource(page['url'])!='caps':continue
+        label=page['team']
+        if level(label)!='SENIOR':continue
+        dates={r['day'] for r in page['match_links'] if r.get('provider')=='11v11'
+               and resource(r['url'])=='eleven' and team(label) in map(team,r['teams'])}
+        if dates:by_player[pid].append((label,sorted(dates),page['sha256']))
+    return by_player
+
+
 def discover(db, inputs, views, careers):
     """Index open dates against team seasons, player histories and observed games.
 
@@ -95,6 +111,7 @@ def discover(db, inputs, views, careers):
         if day:
             for c in (a,b):
                 if c:matches[str(c)].append([day,mid,comp])
+    cap_leads=cap_dates(inputs['directories'])
     directory=defaultdict(set)
     for d in inputs['directories']:
         for item in d.get('match_links',[]):
@@ -118,6 +135,11 @@ def discover(db, inputs, views, careers):
                 meta['membership'].append(p)
                 add('management',p,unclear,[p,unclear,x['management']])
             if not periods:continue
+            if not meta['accepted']:
+                for label,dates,token in cap_leads.get(p,()):
+                    hits=[(d,plus(d,1)) for d in dates if any(a<=d<b and c=='FIRST_TEAM'
+                          for a,b,c,*_ in x['periods'])]
+                    add('calendar','career:'+label,hits,[p,token,hits])
             if p not in verified:
                 meta['identity'].append(p)
                 add('history',p,periods,[p,'identity',x.get('name')])
@@ -316,7 +338,12 @@ def read_directories(db,inputs,fields,removed,leads,decisions):
         try:
             decoder=cap_fields if r['route']=='caps' else directory_fields
             links=fields.read('directory',t,decoder,r['subject'])['links']
-            inputs['directories'].append(dict(team=r['subject'],url=url,sha256=t,match_links=links))
+            page=dict(team=r['subject'],url=url,sha256=t,match_links=links)
+            # Only the captured player's own, still anchored page may reopen dates.
+            if (r['route']=='caps' and r.get('player') and r.get('parent') in fields.paths
+                    and r.get('url')==url and r.get('status')=='CAPTURED'):
+                page['cap_player']=str(r['player'])
+            inputs['directories'].append(page)
         except (ValueError,KeyError,TypeError):continue
     for u,url,cid,season in directories(db,inputs):
         kind=directory_type(url)

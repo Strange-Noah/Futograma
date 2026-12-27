@@ -33,12 +33,15 @@ def player_links(index,fields):
             if len(by_url)==1 and owners[next(iter(by_url))]=={key}}
 
 
-def needs_sheet(index,match,sides,person,view,day,kind):
+def needs_sheet(index,match,sides,person,view,day,kind,aliases=None):
     """Check the target's field before consulting either side's coverage."""
-    stage=view.get('stages',{}).get(match)
-    if stage in ('PLAYED','NOT_PLAYED'):return None
-    if kind=='minutes' or stage=='MINUTES':return 'minutes'
-    if stage in ('LISTED','APPEARANCE_REVIEW'):return 'participation'
+    # Views retain source IDs, while the sheet index uses physical representatives.
+    aliases=aliases or {}
+    stages={stage for mid,stage in view.get('stages',{}).items() if aliases.get(mid,mid)==match}
+    if 'MINUTES' in stages:return 'minutes'
+    if stages & {'LISTED','APPEARANCE_REVIEW'}:return 'participation'
+    if stages & {'PLAYED','NOT_PLAYED'}:return None
+    if kind=='minutes':return 'minutes'
     expected={k for k,a,b,*_ in view.get('links',()) if k in sides and a<=day and (not b or day<b)}
     if len(expected)!=1:return 'side'
     rows=index.get((match,next(iter(expected))),())
@@ -49,7 +52,7 @@ def needs_sheet(index,match,sides,person,view,day,kind):
     if not any(r.get('closed_side') for r in rows):
         # An incomplete clock is important for someone who actually played.
         # It is a poor reason to seek the same absent name in another XI.
-        if stage=='NOT_SEEN' and substantial_lineup(rows,person):return 'unseen'
+        if 'NOT_SEEN' in stages and substantial_lineup(rows,person):return 'unseen'
         return 'events'
     # A closed participation timeline does not establish an unused player's
     # identity. It only stops another general XI request for an unseen name.
@@ -68,6 +71,32 @@ def substantial_lineup(rows,person):
         if row.get('role')=='STARTER':starters[source].add(str(native))
         if row.get('role')=='LISTED':bench.add(source)
     return any(len(starters[source])==11 for source in bench)
+
+
+def reverse_hint(link,by_day,aliases,context,senior):
+    """Only a scheduling hint. Never create a binding from a date-only directory."""
+    from datetime import date
+    from .identity import competition,team
+    from squad_pipeline.international_discovery import level
+    pair=tuple(map(team,link['teams']))
+    score=str(link.get('score') or '').replace(' ','').replace(':','-').split('-')
+    if (len(pair)!=2 or not all(pair) or pair[0]==pair[1] or len(score)!=2 or not all(v.isdigit() for v in score)
+            or any(level(name)!='SENIOR' for name in link['teams'])):return
+    nearby=set()
+    try:
+        day=date.fromisoformat(link['day'])
+        for order in (pair,pair[::-1]):
+            for d,mid,result in by_day.get(order,()):
+                if abs((date.fromisoformat(d)-day).days)<=1:
+                    nearby.add((order,aliases.get(mid,mid),result))
+    except (KeyError,ValueError,TypeError):return
+    if len(nearby)!=1:return
+    order,mid,result=nearby.pop()
+    if mid not in senior or order!=pair[::-1] or result!='-'.join(score[::-1]):return
+    prior=context['N',mid]
+    if (prior.get('duration')==90 and prior.get('kickoff') and
+            competition(prior.get('competition'),prior['day']) in ('SENIOR_FRIENDLY','114')):
+        return mid
 
 
 def likely_coverage(link,by_anchor,aliases):
@@ -243,7 +272,7 @@ def peer_calendar(db,views, calendar, labels, pairs, aliases, context, snapshots
             k=person_key(context,p,'N',m)
             # A sole confirmed player proves a hole in the calendar.
             # Never reopen that player's own participation, even via an alias.
-            need=None if p in players or k in known else needs_sheet(sheets,m,pairs[m],p,x,day,'lineup')
+            need=None if p in players or k in known else needs_sheet(sheets,m,pairs[m],p,x,day,'lineup',aliases)
             targets[u,p]=dict(unit=u,player=p,primary=primary,need=need,question=name,
                               key=k,peers=sorted(players-{p}),self_witness=p in players)
         if targets:
