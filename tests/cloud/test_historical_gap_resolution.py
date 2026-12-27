@@ -125,6 +125,20 @@ class GapResolution(unittest.TestCase):
         spell['startDate']='2025-09-22'
         self.assertEqual(evaluate(),[])
         spell['startDate']='2025-07-01'
+        # A closed internal overlap still requires this very game's anchor.
+        spell.update(team='Bayern München',active=False)
+        reserve=dict(spell,teamId=777,team='Bayern München II')
+        rows=data['careerHistory']['careerItems']['senior']['teamEntries']
+        rows.append(reserve)
+        self.assertEqual(evaluate()[0][0][2:4],['2025-09-11','2025-09-12'])
+        claim['match']='different'
+        self.assertEqual(evaluate(),[])
+        claim['match']='g'
+        reserve['team']='Unrelated United'
+        self.assertEqual(evaluate(),[])
+        reserve.update(team='Bayern München II',isLoan=True)
+        self.assertEqual(evaluate(),[])
+        rows.pop()
         data['name']='Other Name'
         self.assertEqual(evaluate(),[])
         self.assertEqual(db.execute('select count(*) from verified_identity_links').fetchone()[0],0)

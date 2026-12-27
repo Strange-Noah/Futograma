@@ -555,6 +555,8 @@ def refresh_days(db,inputs,fields):
             if str(data['id'])!=native or data['isCoach'] or data['gender']!='male':continue
             rows=data['careerHistory']['careerItems']['senior']['teamEntries']
             known=periods(data,native,observed,CLUBS)
+            primary=data.get('primaryTeam') or {}
+            days=senior_days(rows,native,observed,anchors[p],national[p],primary)
             if not verified[native]:
                 # A match-specific cross-source identity is valid only on
                 # the corroborated day, inside a dated senior registration.
@@ -564,6 +566,11 @@ def refresh_days(db,inputs,fields):
                     c,d=claim['club'],claim['day']
                     if not data.get('name') or exact(data['name'])!=exact(claim['label']):continue
                     status={s for club,a,b,s in known if c==club and a<=d<b}
+                    # A documented internal overlap can prove this exact
+                    # first-team game, never an intervening national date.
+                    if not status and any(c==club and a==d and claim['match'] in games
+                                          for club,a,_,games in days):
+                        status.add('FIRST_TEAM')
                     if len(status)!=1 or not missing(c,d):continue
                     row=[c,int(p),d,plus(d,1),t,status.pop()]
                     spells.append(row)
@@ -572,8 +579,6 @@ def refresh_days(db,inputs,fields):
                     if 'anchor' in claim:refs.append(claim['anchor'])
                     changed.append([row,refs])
                 continue
-            primary=data['primaryTeam'] or {}
-            days=senior_days(rows,native,observed,anchors[p],national[p],primary)
         except (KeyError,ValueError,TypeError,AttributeError):continue
         for c,a,b,status in known:
             if a>='2026-07-01' or b<='2024-07-01':continue
