@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-27T09:20:23+08:00",
+  "updated_at": "2026-12-27T14:31:00+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -312,7 +312,7 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "保留原自然日历及到期核销，公网按 CUR-20261226-003 独立验收。tasks.CUR-20261227-003 等待新决定，不按原绑定继续。"
+      "next_action": "原生产工程 Agent 立即接续 tasks.CUR-20261227-004，在已结算第 40 代上重验、绑定并受控上线。保留本任务原授权日历、到期退出和 CUR-20261226-003 公网独立验收。不得重跑首窗、提前执行日更或手动派发 Pages。"
     },
     "CUR-20261226-003": {
       "version": 1,
@@ -406,7 +406,7 @@
       "version": 1,
       "instruction": "instructions/CUR-20261227-003.md",
       "instruction_commit": "12aaf405ce7d210745e1206b71d3d45c3dbe51f6",
-      "status": "WAITING_DECISION",
+      "status": "SUPERSEDED",
       "supersedes": "CUR-20261227-002",
       "latest_receipt": "receipts/CUR-20261227-003-v1-005.md",
       "decision": "decisions/20261227-approved-cutover.md",
@@ -414,7 +414,22 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "需决策端重新核定父版与专项授权。维持原作业，不重跑日更或扩采。"
+      "next_action": "第 39 代绑定停止适用。保留 003 同树应用、CI 和审核证据，由 CUR-20261227-004 在第 40 代重新验证并接续。",
+      "superseded_by": "CUR-20261227-004"
+    },
+    "CUR-20261227-004": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261227-004.md",
+      "instruction_commit": "7b6bc46edac0e40e32d2683c25b2ed536361a26d",
+      "status": "READY",
+      "supersedes": "CUR-20261227-003",
+      "latest_receipt": null,
+      "decision": "decisions/20261227-generation40-rebind.md",
+      "authority": [
+        "CURRENT",
+        "INSTALL-2"
+      ],
+      "next_action": "独立验证第 40 代及今早 20 条新增，核对绑定和下一窗接续。通过后按本轮批准执行一次正式 supplement、晋升、站点交付及验收。原自然日更与 Pages 调度不变。"
     }
   },
   "latest_receipt": "receipts/CUR-20261227-003-v1-005.md",
