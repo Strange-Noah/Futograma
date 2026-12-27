@@ -115,11 +115,11 @@ def choose(items,limit,requests=60,seconds=500):
             rank=(defer,-round(score,2),-first,item['key'])
             option=(rank,item,host,calls,delay,remaining,value)
             if best is None or rank<best[0]:best=option
-            if (probes and item.get('explore') and item['route']!=probes[0]['route']
+            if (probes and item.get('explore') and channel(item)!=channel(probes[0])
                     and item.get('basis',{}).get('calls')==0 and (cold is None or rank<cold[0])):
                 cold=option
         if not best:break
-        if (cold and best[1].get('explore') and best[1]['route']==probes[0]['route']
+        if (cold and best[1].get('explore') and channel(best[1])==channel(probes[0])
                 and cold[0][0]==best[0][0]):
             best=cold
         rank,item,host,calls,delay,targets,value=best
@@ -376,6 +376,47 @@ def union(db,inp,views,*,keys=None):
     return result
 
 
+def channel(item):
+    """Keep the wire protocol unchanged, even for older attempts."""
+    if item.get('explore'):
+        if item['route']=='directory':return 'opponent'
+        if item['route']=='team':return 'national-team'
+    return item['route']
+
+
+def credit_sources(book,owners):
+    for key,row in book.get('credited',{}).items():
+        sources=book.get('origin',{}).get(key,{}).get('sources',())
+        yield key,row,[owners[t] for t in sources if t in owners]
+
+
+def calendar_yields(ledger):
+    """Rebuild calendar costs and realized downstream credit, including old books."""
+    stats={name:dict(calls=0,seconds=0,minutes=0,downstream=0)
+           for name in ('directory','opponent','caps','team','national-team')}
+    attempts=ledger.get('attempts',{})
+    history=ledger.get('history',{})
+    owners={};parents={}
+    for key in sorted(set(attempts)|set(history)):
+        for item in history.get(key) or ([attempts[key]] if key in attempts else []):
+            group=channel(item)
+            if item.get('status')=='CAPTURED':
+                owners[item['sha256']]=item
+                if group in stats:parents[item['url']]=group
+            if group in stats:
+                calls,seconds=item.get('cost',[0,0])
+                stats[group]['calls']+=calls
+                stats[group]['seconds']+=seconds
+    seen=set()
+    for book in [ledger,*ledger.get('books',{}).values()]:
+        for key,row,sources in credit_sources(book,owners):
+            if key in seen or not sources:continue
+            seen.add(key)
+            parent=parents.get(sources[0].get('directory'))
+            if parent:stats[parent]['downstream']+=row[5]
+    return stats
+
+
 def exploration_cooldown(ledger):
     """Cool only repeated low-yield probes for the same target and route.
     A verified change in its evidence, or downstream credit, reopens the question.
@@ -384,9 +425,8 @@ def exploration_cooldown(ledger):
     owners={x['sha256']:x for x in attempts.values() if x.get('sha256')}
     winners=set()
     for book in [ledger,*ledger.get('books',{}).values()]:
-        for key in book.get('credited',{}):
-            for t in book.get('origin',{}).get(key,{}).get('sources',[]):
-                src=owners.get(t,{})
+        for _,_,sources in credit_sources(book,owners):
+            for src in sources:
                 winners.update([src.get('url'),src.get('directory')])
     cold=defaultdict(set)
     for item in attempts.values():
@@ -408,9 +448,9 @@ def discovered_yield(stats):
 def route_yield(ledger,owners):
     for stats in ledger.get('yields',{}).values():
         stats.update(minutes=0,downstream=0)
-    for k,value in ledger.get('credited',{}).items():
-        source=next((owners[t] for t in ledger.get('origin',{}).get(k,{}).get('sources',[]) if t in owners),None)
-        if not source:continue
+    for _,value,sources in credit_sources(ledger,owners):
+        if not sources:continue
+        source=sources[0]
         route=source['route']
         if route in ledger.get('yields',{}):ledger['yields'][route]['minutes']+=value[5]
         parent=source.get('directory')
@@ -449,7 +489,7 @@ def account(ledger,before,after,receipt,views=None):
         stat['calls']+=count;stat['seconds']+=sec
         earned={k for k in fresh if k not in restored and r.get('sha256') in origin[k]['sources']}
         for k in r['marginal']:
-            loc=digest([r['route'],k,r['dependency']])
+            loc=digest([channel(r),k,r['dependency']])
             prior_stat=ledger.setdefault('outcomes',{}).setdefault(loc,dict(dry=0))
             hit=k in earned or any(r.get('people',{}).get(k)==fresh[z][1] for z in earned)
             prior_stat['dry']=0 if hit else prior_stat['dry']+1

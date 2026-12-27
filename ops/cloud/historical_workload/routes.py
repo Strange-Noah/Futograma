@@ -284,7 +284,9 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
     from .engine import resume
     from .physical import nearby
     from ..historical_discovery import clock_relation
-    from .coverage import side_index, needs_sheet
+    from .coverage import side_index, needs_sheet, likely_coverage, management_summary
+    from .discovery import dated_id,senior_ids,team_horizon,peer_offers
+    bindings=senior_ids(db)
     packets=resume(db,'sheet-records') if db.execute(
         "SELECT 1 FROM sqlite_master WHERE name='historical_workload_state'").fetchone() else {}
     sheets=side_index(packets,physical['N'],set(inp.get('withdrawn',())))
@@ -292,6 +294,13 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
         'SELECT match_id,home_team_key,away_team_key FROM international_matches')
         if a in labels and b in labels}
     senior={m:(labels[a],labels[b]) for m,(a,b) in team_keys.items()}
+    by_anchor=defaultdict(list)
+    for m,names in senior.items():
+        fixture=context.get(('N',m),{})
+        if not fixture.get('score'):continue
+        pair=tuple(map(team,names))
+        for i,side in enumerate(pair):
+            by_anchor[i,side,fixture['score']].append((fixture.get('day'),m,pair[1-i]))
     from .coverage import player_links
     caps=player_links(sheets,inp.get('_fields'))
     disclosed=defaultdict(list)
@@ -299,6 +308,9 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
         for link in directory.get('match_links',[]):
             disclosed[tuple(map(team,link['teams']))].append((link,directory['url']))
     calendar=defaultdict(list)
+    unlikely=set();supported_targets=set();covered=set();closed=set()
+    first_day=team_horizon(inp['calendar_index'].get('national',{}))
+    fotmob_games={physical['N'].get(m,m) for m in by_native.values()}
     for _,_,(kind,m),req in queue:
         name=kind+':'+m
         for u,p,rank,_,periods,dep,*claim in req:
@@ -339,26 +351,42 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
             rep=physical['N'].get(match,match)
             need=needs_sheet(sheets,rep,team_keys.get(rep,()),p,x,day,kind)
             if not need:continue
+            personal=bool(claim and claim[0].get('kind')!='calendar')
+            if personal or need=='minutes':supported_targets.add(k)
+            if need=='unseen':unlikely.add(k)
             if rep in senior:
-                for side in team_keys[rep]:
-                    candidate=caps.get((p,side))
-                    if not candidate:continue
-                    url,token,label=candidate
-                    add(url,'caps',name+':'+p,k,50,.08,primary,[dep,p,side,token],
-                        parent=token,player=p,subject=label,explore=True)
-            if rep in senior and not claim:
                 fixture=context['N',rep]
                 pair=tuple(map(team,senior[rep]))
                 links=[(link,src) for link,src in disclosed[pair]
                        if nearby(fixture,link) and
                        str(link.get('score','')).replace(' ','').replace(':','-')==fixture['score']]
+                # A personal directory can reveal a report, not new evidence
+                # for a report already disclosed by another directory.
                 if not links:
+                    for side in team_keys[rep]:
+                        candidate=caps.get((p,side))
+                        if not candidate:continue
+                        url,token,label=candidate
+                        add(url,'caps',name+':'+p,k,50,.08,primary,[dep,p,side,token],
+                            parent=token,player=p,subject=label,explore=True)
+                if not claim and rep not in fotmob_games and need in ('minutes','participation'):
+                    # A different provider may disclose a timeline unavailable
+                    # from the known sheet. Both sides compete for ONE target.
+                    for label in pair:
+                        native=dated_id(bindings,label,day)
+                        if not native:continue
+                        chance=.20 if need=='minutes' else .06
+                        if first_day and day<first_day:chance*=.05
+                        add(online.FM+'teams/'+native+'/fixtures','team',name+':'+p,k,
+                            65,chance,primary,[dep,rep,pair,day,need,native,first_day],
+                            subject=native,explore=True,beneficiary=p)
+                if not links and not claim:
                     year=int(day[:4])+int(day[5:]>'06-30')
                     for label in map(directory_label,senior[rep]):
                         for url in season_urls(label,year):
                             add(url,'directory',name+':'+p,k,50,.08,primary,[dep,rep,pair,day],
                                 subject=label,year=year)
-                elif len({link['url'] for link,src in links})==1:
+                elif not claim and len({link['url'] for link,src in links})==1:
                     link,src=links[0]
                     if online.resource(link['url'])=='eleven':
                         add(link['url'],'eleven',name+':'+p,k,50,.2,primary,[dep,rep,day],directory=src,beneficiary=p)
@@ -366,7 +394,9 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
                 route=online.resource(url)
                 if route not in ('report','sky','eleven'):continue
                 if route=='report' and m.startswith('fotmob:') and url!=native_url(m[7:]):continue
-                add(url,route,name+':'+p,k,65,.6 if kind=='minutes' or claim else .18,primary,[dep,day,match],
+                # A team fixture alone says nothing about a player's participation.
+                supported=need=='minutes' or personal
+                add(url,route,name+':'+p,k,65,.6 if supported else .18,primary,[dep,day,match],
                     directory=claim[0]['url'] if claim and claim[0].get('kind')=='calendar' else None,beneficiary=p)
     for directory in inp['directories']:
         for link in directory.get('match_links',[]):
@@ -376,13 +406,33 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
                         score==str(link.get('score','')).replace(' ','').replace(':','-')}
             if len(candidates)>1:continue
             m=next(iter(candidates),online.key(url))
+            likely=None if candidates else likely_coverage(link,by_anchor,physical['N'])
+            if candidates:day=context['N',m].get('day') or day
             for side in sides:
                 for u,p,periods,primary,name,dep in calendar[side]:
                     if not any(a<=day<b for a,b in periods):continue
                     if not any(a<=day<b and c=='FIRST_TEAM' for a,b,c,*_ in views[u][p]['periods']):continue
                     k=online.person_key(context,p,'N',m)
                     if k in known or mapped[k]:continue
+                    if likely:
+                        prior=online.person_key(context,p,'N',likely)
+                        if side in context['N',likely]['sides'] and (prior in known or mapped[prior]):
+                            covered.add((online.key(url),prior))
+                            continue
+                    if candidates:
+                        need=needs_sheet(sheets,m,team_keys.get(m,()),p,views[u][p],day,'lineup')
+                        if not need:
+                            if online.key(url) not in existing:closed.add((online.key(url),k))
+                            continue
+                        if need=='unseen':unlikely.add(k)
                     add(url,'eleven',name+':'+p+':'+m,k,50,.19,primary,[side,m,day,dep],directory=directory['url'],beneficiary=p)
-    from .discovery import peer_offers
-    peer_offers(db,calendar,views,senior,context,add)
-    return materials,dict(held),dict(spans=spans,held=low,official=inp['calendar_index'].get('official_gaps',[]),reverse={k:sorted(v)for k,v in reverse.items()})
+    peer_offers(db,calendar,views,senior,context,add,bindings)
+    if closed:held['closed_sheet']=len(closed)
+    if covered:held['probable_coverage']=len(covered)
+    unlikely.difference_update(supported_targets)
+    for item in materials.values():
+        for k in unlikely.intersection(item['targets']):
+            item['targets'][k]['unseen']=True
+    low.sort(key=lambda r:(r['unit'],r['player'],r['day'],r['key']))
+    summary=management_summary(views,keys,known,active,spans,low)
+    return materials,dict(held),dict(spans=spans,held=low,management=summary,official=inp['calendar_index'].get('official_gaps',[]),reverse={k:sorted(v)for k,v in reverse.items()})

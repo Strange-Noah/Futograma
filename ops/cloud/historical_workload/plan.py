@@ -157,37 +157,53 @@ def batch_plan(db,matrix,views,careers,records,reviews=None,*,inputs=None,scope=
     return queue,catalogue
 
 
+def price_targets(item,factor,group,outcomes):
+    """Score independent gaps, sharing the speculative value of one page."""
+    targets=item['targets']
+    broad={k for k in targets if k.startswith('scope:')} if group in ('opponent','directory','national-team') else set()
+    unseen={k for k,t in targets.items() if t.get('unseen')}
+    # A team page already priced against exact games gets no season bonus.
+    if broad and len(broad)<len(targets):
+        for k in broad:del targets[k]
+    for k,z in targets.items():
+        if k in broad:z['probability']/=len(broad)
+        if k in unseen:z['probability']/=len(unseen)
+        z['probability']=min(1,z['probability']*factor)
+        prior=outcomes.get(digest([group,k,item['dependency']]),{})
+        # A targeted season calendar can also uncover other missing games.
+        weak=k in unseen and group!='directory'
+        if weak or (prior.get('dry',0)>=2 and item['state']=='OPEN'):z['probability']*=.05
+        if item['state']=='RETRY':z['probability']*=.7
+
+
 def material_plan(db,inputs,views,queue,catalogue,edges,careers,ledger,priority,now):
     from . import online,routes
     pool,holds,coverage=routes.opportunities(db,inputs,views,queue,catalogue,edges,careers,ledger,priority)
     items=[]
     cooldown=online.exploration_cooldown(ledger)
+    learned=online.calendar_yields(ledger)
     for key,m in sorted(pool.items()):
         m['questions']=sorted(m['questions'])
         m['dependencies']=sorted(m['dependencies'])
         m.update(dependency=digest(m['dependencies']),number=len(ledger.get('history',{}).get(key,[]))+1)
         state=m['state']=online.eligibility(m,ledger,now)
-        group=m['route']
+        group=online.channel(m)
         if m.get('explore'):
             m['target_versions']={k:digest(sorted(ds)) for k,ds in m.pop('target_proofs',{}).items()}
             if state=='OPEN':
                 for k,stamp in m['target_versions'].items():
-                    if (group,k,stamp) in cooldown:m['targets'].pop(k,None)
+                    if (m['route'],k,stamp) in cooldown:m['targets'].pop(k,None)
                 if not m['targets']:state=m['state']='EXPLORATION_PAUSE'
         else:m.pop('target_proofs',None)
-        stats=ledger.get('yields',{}).get(group,{})
+        stats=learned.get(group,ledger.get('yields',{}).get(group,{}))
         seconds=stats.get('seconds',0)/max(1,stats.get('calls',0))
-        steps=2 if group in ('team','profile','club','competition','report') else 1
+        steps=2 if m['route'] in ('team','profile','club','competition','report') else 1
         m['cost']=[steps,round(steps*(max(2,seconds)+2),2)]
         factor=online.discovered_yield(stats)
         m['basis']=dict(downstream=stats.get('downstream',0),factor=round(factor,4),route=group,calls=stats.get('calls',0),seconds_per_call=round(seconds,2),
                         minutes=stats.get('minutes',0),policy='conditional direct or downstream minutes')
         if state not in ('OPEN','RETRY','DEPENDENCY','NEW_VERSION'):holds[state]=holds.get(state,0)+1
-        for k,z in m['targets'].items():
-            z['probability']=min(1,z['probability']*factor)
-            prior=ledger.get('outcomes',{}).get(digest([group,k,m['dependency']]),{})
-            if prior.get('dry',0)>=2 and state=='OPEN':z['probability']*=.05
-            if state=='RETRY':z['probability']*=.7
+        price_targets(m,factor,group,ledger.get('outcomes',{}))
         items.append(m)
     return dict(items=items,holds=holds,coverage=coverage,queue=digest(queue),ledger=digest(ledger),
                 sources=digest([inputs.get('captures',{}),inputs.get('bodies',{}),inputs.get('withdrawn',[])]))

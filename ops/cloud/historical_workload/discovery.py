@@ -23,11 +23,28 @@ def senior_ids(db):
     return out
 
 
+def dated_id(bindings,label,day):
+    eligible={n for n,a,b in bindings.get(label,()) if a<=day<b}
+    return next(iter(eligible)) if len(eligible)==1 else None
+
+
+def team_horizon(index):
+    """Seasonless team pages may show only recent fixtures. Never exclude older games."""
+    starts={}
+    for entries in index.values():
+        for row in entries:
+            if row.get('url') and row.get('day'):
+                url=row['url']
+                starts[url]=min(starts.get(url,row['day']),row['day'])
+    return min(starts.values()) if len(starts)>=2 else None
+
+
 def national_index(db,inputs,fields,removed):
     from .demand import team_fields
     bindings=senior_ids(db)
     index=defaultdict(list)
-    for label,items in bindings.items():
+    seen=set()
+    for label,items in sorted(bindings.items()):
         for native,start,end in items:
             url='https://www.fotmob.com/teams/'+native+'/fixtures'
             token=inputs.get('captures',{}).get(url)
@@ -45,9 +62,19 @@ def national_index(db,inputs,fields,removed):
                 if (not start<=day<end or ids.count(native)!=1 or
                         team(names[ids.index(native)])!=label or
                         len({n for n,a,b in items if a<=day<b})!=1):continue
-                index[label].append(dict(kind='calendar',day=day,ids=ids,teams=names,
+                claim=dict(kind='calendar',day=day,ids=ids,teams=names,
                     competition=str(f['competition_key']),kickoff=f['kickoff'],native=str(f['provider_match_id']),
-                    sha256=token,url=url,path=f['source_path'],score=f.get('score')))
+                    sha256=token,url=url,path=f['source_path'],score=f.get('score'))
+                # A certified opponent calendar can also disclose our match.
+                # Require its own dated ID on each side before reverse indexing.
+                if len(set(ids))!=2:continue
+                for name,n in zip(names,ids):
+                    target=team(name)
+                    if dated_id(bindings,target,day)!=n:continue
+                    key=(target,digest(claim))
+                    if key not in seen:
+                        index[target].append(claim)
+                        seen.add(key)
     return dict(index)
 
 
@@ -92,11 +119,11 @@ def official_gaps(official,leads):
     return missing
 
 
-def peer_offers(db,calendar,views,senior,context,add):
+def peer_offers(db,calendar,views,senior,context,add,bindings=None):
     """One hop from an evidenced match. Never recurse into the opponent's fixtures."""
     from .collect import directory_label
     from ..historical_national import routes
-    ids=senior_ids(db)
+    ids=bindings if bindings is not None else senior_ids(db)
     # Require a verified participation anchor on the corresponding side.
     anchors=defaultdict(set)
     for row in db.execute("""SELECT a.match_id,a.represented_team_key,a.player_id
