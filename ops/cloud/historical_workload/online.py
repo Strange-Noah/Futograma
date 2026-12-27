@@ -94,6 +94,7 @@ def choose(items,limit,requests=60,seconds=500):
     """Convert actionable evidence first, then alternate gaps and wider discovery."""
     selected=[];covered=set();hosts=set();picked=set()
     lanes=Counter();channels=Counter();surveyed=set()
+    sampled_absence=False
     while len(selected)<limit and min(requests,seconds)>0:
         best=None
         for item in items:
@@ -121,7 +122,8 @@ def choose(items,limit,requests=60,seconds=500):
                 # and spread personal probes across teams before repeating one.
                 side=team(item.get('subject',''))
                 repeat=not focused and group=='caps' and side and side in surveyed
-                rank=(2,not fresh,lanes[lane],not focused,bool(repeat),channels[lane,group],
+                hole=group=='directory' and any(k.startswith('calendar:') for k in (fresh or remaining))
+                rank=(2,not fresh,lanes[lane],not focused,not hole,bool(repeat),channels[lane,group],
                       group!='directory',not first,
                       item.get('basis',{}).get('calls',0),calls,item['key'])
             else:
@@ -129,11 +131,16 @@ def choose(items,limit,requests=60,seconds=500):
                 value=sum(item['targets'][k]['minutes']*item['targets'][k]['probability']
                           for k in sorted(remaining))
                 expected=round(value,4)
-                rank=(int(calendar),-value,not first,calls,item['key'])
+                # A second XI solely for names absent from a substantial
+                # lineup is a fallback sample. Re-evaluate after each pick.
+                absence=not calendar and all(item['targets'][k].get('unseen') for k in remaining)
+                if absence and sampled_absence:continue
+                rank=(3 if absence else int(calendar),-value,not first,calls,item['key'])
             if best is None or rank<best[0]:
                 best=rank,item,host,calls,delay,remaining,lane,expected
         if not best:break
-        _,item,host,calls,delay,targets,lane,expected=best
+        rank,item,host,calls,delay,targets,lane,expected=best
+        if rank[0]==3:sampled_absence=True
         if lane:
             lanes[lane]+=1
             if item['route'] in ('caps','directory'):surveyed.add(team(item.get('subject','')))

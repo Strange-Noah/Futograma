@@ -864,10 +864,91 @@ def dated_side(db,day,mid):
 retain_detail = nt.detail_fields
 
 
+def awaiting_clock(row):
+    return not row.get('match') and (row.get('status')=='DETAIL_CLOCK' or
+                                      (row.get('status') or '').startswith('VENUE_ZONE:'))
+
+
+def review_clocks(db,material,fields,registry,links,careers,permit,removed):
+    """Revisit only held reports after other sources have supplied new fixtures.
+    A local date is not a Madrid date. No synthetic match ID enters the fact index.
+    """
+    pending=[]
+    for token,packet in sorted(material.items()):
+        if token in removed or token not in fields.paths:continue
+        out=packet['output']
+        rows=out.get('fixtures',())
+        if len(rows)!=1 or not awaiting_clock(rows[0]):continue
+        row=rows[0]
+        item=row['item']
+        try:
+            detail=fields.read('11v11:head',token,retain_detail)
+            native,_,competition,score,_=nt.detail_context(detail,item)
+            if native!=row['native'] or row['url']!=item['url']:continue
+            trial=dict(row,detail=detail)
+            recover_detail(db,trial)
+            if trial.get('binding_issue')=='NOT_FINAL':
+                row['binding_issue']='NOT_FINAL'
+                continue
+            data=fields.sheet(token)
+        except (ValueError,KeyError,IndexError,TypeError):
+            continue
+        heads=[parties.score_header(h) for h in data['headings'] if re.match(r'^\d+\s',h)]
+        teams=list(map(parties.team,item['teams']))
+        if (len(set(teams))!=2 or [parties.team(h[2]) for h in heads]!=teams or
+                '-'.join(str(h[0]) for h in heads)!=score or
+                any(h[1] is not None for h in heads) and not row.get('shootout',{}).get('checked')):
+            continue
+        trial['detail'].pop('text',None)
+        row.update(trial)
+        if row.get('match'):
+            row.pop('binding_issue',None)
+            resolved=[]
+            appearances(db,row,data,registry['names'],dated_side(db,row['day'],row['match']),
+                        resolved,careers,links,permit)
+            out['observations']=resolved
+            continue
+        review=dict(sha256=token,source='11v11',native=native,local_day=item['day'],teams=item['teams'],
+                    competition=competition,score=score,kickoff=row.get('kickoff'),reason=row['status'],
+                    binding=row.get('binding_issue'),players=[])
+        pending.append(review)
+        for side,sections in data['teams'].items():
+            if parties.team(side) not in teams:continue
+            indices,players=sheet_side(row,side,sections)
+            counts=Counter(parties.person(n,side) for labels in indices.values() for n,_ in labels)
+            for key,labels in indices.items():
+                if len(labels)!=1:continue
+                name=labels[0][0]
+                options=set(map(str,parties.candidates(registry['names'],name,side)))
+                number=key.rsplit('-',1)[-1]
+                stable=set(registry['verified'].get(('11v11',number),()))
+                anchors=[a for a in links if a['source']=='11v11' and a['number']==number
+                         and parties.team(a['side'])==parties.team(side)
+                         and a.get('lo','')<=item['day']<a.get('hi','9999-12-31')
+                         and not parties.withdrawn(a,removed|{token})]
+                stable.update(str(a['player']) for a in anchors)
+                if not (stable or options):continue
+                known=(len(stable)==1 and (not options or options==stable) and
+                       counts[parties.person(name,side)]==1 and not any(a.get('revoked') for a in anchors))
+                player=next(iter(stable)) if known else None
+                if permit is not None and not (stable|options)&set(permit):continue
+                role,minutes,events=players[key]
+                review['players'].append(dict(side=side,location='players/'+key,player=player,
+                    candidates=sorted(stable|options),identity='VERIFIED' if known else 'REVIEW',
+                    role=role,minutes=minutes,events=events,anchors=[digest(a) for a in anchors]))
+    return pending
+
+
 def recover_detail(db,row):
     """A missing format does not erase an independently attested fixture."""
     item,detail = row['item'],row['detail']
     day = item['day']
+    if awaiting_clock(row):
+        if re.search(r'\b(?:abandoned|postponed)\b',detail['text'],re.I):
+            row['binding_issue']='NOT_FINAL'
+            return
+        _,_,competition,_,_=nt.detail_context(detail,item)
+        row.update(local_day=day,competition=competition)
     expected = ' v '.join(item['teams'])+datetime.fromisoformat(day).strftime(', %d %B %Y')
     if detail['headings']!=[expected]:
         return
@@ -909,8 +990,14 @@ def recover_detail(db,row):
         elif len(options)>1:options=[min(options,key=lambda m:m['match_id'])]
     if len(options)==1 and (not bound or bound=={options[0]['match_id']}):
         m = options[0]
+        if awaiting_clock(row) and not row.get('kickoff'):
+            if (m['match_state'] not in ('FINISHED','COMPLETED') or not m['kickoff_utc'] or
+                    parties.competition(m['competition_key'],day)!=parties.competition(row['competition'],day)):
+                row['binding_issue']='UNCONFIRMED_OCCURRENCE'
+                return
         if m['madrid_date']!=day and not bound and not row.get('kickoff'):
             return
+        row.pop('binding_issue',None)
         row.update(match=m['match_id'],teams=[m['home_team_key'],m['away_team_key']],day=parties.madrid(m['kickoff_utc']) if m['kickoff_utc'] else m['madrid_date'],kickoff=m['kickoff_utc'],
                    scope='INDEPENDENT_OCCURRENCE',clock_source='canonical' if m['duration_minutes'] else None,
                    duration=m['duration_minutes'])

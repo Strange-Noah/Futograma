@@ -88,3 +88,30 @@ class PeerCalendar(unittest.TestCase):
         self.assertEqual(online.choose(pages,1)[0]['lane'],'discovery')
         pages[0]['state']='HELD'
         self.assertEqual(online.choose(pages,1)[0]['key'],'y')
+
+    def test_sole_played_witness_opens_only_the_missing_season(self):
+        self.player.update(self.witness)
+        self.db.execute("UPDATE international_appearances SET player_id=1")
+        before=deepcopy(self.player)
+        gap,=self.gaps()
+        target,=gap['targets']
+        self.assertEqual((target['self_witness'],target['peers'],target['need']),(True,[],None))
+        self.assertEqual(self.player,before)
+        self.assertFalse(self.gaps(directories=[self.partial,dict(url=self.url,sha256='raw')]))
+        self.player['stages']['second']='MINUTES'
+        self.assertFalse(self.gaps())
+
+    def test_direct_evidence_then_missing_seasons_before_absence_resample(self):
+        def offer(k,route,**targets):
+            return dict(key=k,state='OPEN',route=route,cost=[1,2],url='https://www.11v11.com/'+k,
+                        explore=route!='eleven',targets=targets)
+        direct=dict(primary=True,minutes=45,probability=1)
+        absent=dict(direct,unseen=True)
+        probe=dict(primary=True)
+        pages=[offer(str(i),'directory',**{'calendar:'+str(i):probe}) for i in range(4)]
+        pages+=[offer('a','caps',broad=probe),offer('real','eleven',p=dict(direct,minutes=100)),
+                offer('mixed','eleven',p=direct,q=absent),offer('other','eleven',r=absent)]
+        self.assertEqual([x['key'] for x in online.choose(pages,6)],['real','0','1','2','3','a'])
+        fallback=online.choose(pages,12)[6:]
+        self.assertEqual([x['marginal'] for x in fallback],[['q']])
+        self.assertEqual(online.choose(pages[-2:],1)[0]['key'],'mixed')

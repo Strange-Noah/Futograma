@@ -235,15 +235,17 @@ def peer_calendar(db,views, calendar, labels, pairs, aliases, context, snapshots
         if any(observed[team(labels[k])] & dates for k in pairs[m]):continue
         targets={}
         for u,p,spans,primary,name,_ in calendar.get(team(label),()):
-            if not (players-{p}) or not any(a<=day<b for a,b in spans):continue
+            if not any(a<=day<b for a,b in spans):continue
             x=views[u][p]
-            if not any(a<=day<b and c=='FIRST_TEAM' for a,b,c,*_ in x['periods']):continue
-            linked={k for k,a,b,*_ in x['links'] if k in pairs[m] and a<=day and (not b or day<b)}
+            if not any(a<=day<b and c=='FIRST_TEAM' for a,b,c,*_ in x.get('periods',())):continue
+            linked={k for k,a,b,*_ in x.get('links',()) if k in pairs[m] and a<=day and (not b or day<b)}
             if linked!={side}:continue
             k=person_key(context,p,'N',m)
-            need=None if k in known else needs_sheet(sheets,m,pairs[m],p,x,day,'lineup')
+            # A sole confirmed player proves a hole in the calendar.
+            # Never reopen that player's own participation, even via an alias.
+            need=None if p in players or k in known else needs_sheet(sheets,m,pairs[m],p,x,day,'lineup')
             targets[u,p]=dict(unit=u,player=p,primary=primary,need=need,question=name,
-                              key=k,peers=sorted(players-{p}))
+                              key=k,peers=sorted(players-{p}),self_witness=p in players)
         if targets:
             result.append(dict(day=day,match=m,side=side,subject=label,year=year,url=url,
                                targets=[targets[k] for k in sorted(targets)]))

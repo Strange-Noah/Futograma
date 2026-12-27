@@ -1610,8 +1610,8 @@ def detail_fields(raw):
                 labels=dict(labels),text=flatten(raw))
 
 
-def historical_detail(raw,item,zones):
-    fields=detail_fields(raw) if isinstance(raw,bytes) else raw
+def detail_context(fields,item):
+    """Check the ordered match, date, competition and score independently of the clock."""
     item=dict(item,score=normal_score(item['score']))
     native=re.fullmatch(r'https://www\.11v11\.com/matches/[a-z0-9-]+-(\d+)/',item['url'])
     day=datetime.fromisoformat(item['day'])
@@ -1649,7 +1649,13 @@ def historical_detail(raw,item,zones):
         require(score==item['score'],'DETAIL_DRAW')
     else:
         require(score==str(max(a,b))+'-'+str(min(a,b))+' to '+item['teams'][int(b>a)],'DETAIL_SCORE')
-    venue=rows['Venue'].split(', ')[-1]
+    return native[1],day,competition,item['score'],shootout
+
+
+def historical_detail(raw,item,zones):
+    fields=detail_fields(raw) if isinstance(raw,bytes) else raw
+    native,day,competition,score,shootout=detail_context(fields,item)
+    venue=fields['labels']['Venue'][0].split(', ')[-1]
     zone=zones.get(venue)
     if competition=='OFFICIAL_COMPETITION:FIFA_WORLD_CUP' and venue in WORLD_CUP_2026_ZONES:
         official=WORLD_CUP_2026_ZONES[venue]
@@ -1679,9 +1685,9 @@ def historical_detail(raw,item,zones):
         exc=ValueError('DETAIL_CLOCK')
         exc.witness=dict(kickoff=kick,day=madrid(kick),competition=competition,zone=zone)
         raise exc
-    return dict(native=native[1],provider='11v11',teams=item['teams'],level='SENIOR',day=madrid(kick),
+    return dict(native=native,provider='11v11',teams=item['teams'],level='SENIOR',day=madrid(kick),
                 kickoff=kick,competition=competition,
-                duration=120 if extra else 90,score=item['score'],local_zone=zone,shootout=shootout,clock=dict(planned=planned,actual=actual,local=times[0]))
+                duration=120 if extra else 90,score=score,local_zone=zone,shootout=shootout,clock=dict(planned=planned,actual=actual,local=times[0]))
 
 
 def frozen_witness(db,candidates,keys,day):

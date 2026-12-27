@@ -540,6 +540,7 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         if delivery_run:
             import time
             material=plan.material_plan(db,inputs,view,after,catalogue,next_rules,careers,ledger,fixed,time.time())
+            material['coverage']['clock_reviews']=output['clock_reviews']
             persist(db,'material-plan',material)
         next_jobs,_,next_steps=plan.dispatch(after,history,{},next_rules,inputs.get('offline'))
         history['next_dispatch']=next_steps

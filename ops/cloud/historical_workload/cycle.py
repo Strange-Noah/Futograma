@@ -251,6 +251,7 @@ def run(db,folder,inputs,current,queue,previous,careers,fetch,catalogue):
     history['dispatch']=dispatch
     for token,out in selected.items():
         material[token]=dict(output=out)
+    pending=facts.review_clocks(db,material,fields,registry,links,careers,permit,removed)
     output={key:list(sheet_rows(material,removed,[key])) for key in ('fixtures','panels','clubs','observations')}
     observations,fixtures=output['observations'],output['fixtures']
     aliases=physical_keys(occurrence_context(db,inputs['snapshots'])[0])
@@ -310,7 +311,7 @@ def run(db,folder,inputs,current,queue,previous,careers,fetch,catalogue):
     from .collect import refresh_days
     history['refreshed_spells']=inputs.get('_retained_spells',[])+refresh_days(db,inputs,fields)
     identities['anchors']=links
-    output.update(reopened=reopened,resolved=changed_rows,rounds=1+bool(changed_rows),withdrawn=sorted(removed),
+    output.update(clock_reviews=pending,reopened=reopened,resolved=changed_rows,rounds=1+bool(changed_rows),withdrawn=sorted(removed),
         bridge_count=len(fresh),report_reads=sorted(u for u in chosen if '/match/' in u or 'skysports.com/' in u),
         parsed=sorted(fields.decoded),hits=sorted(fields.hits-fields.decoded),assessed=sorted(selected),
         physical_ids=aliases,personal=season_index(db,observations,fixtures,paths,fields=fields))
