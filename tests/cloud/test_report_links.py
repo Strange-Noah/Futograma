@@ -129,3 +129,21 @@ class JumpTests(unittest.TestCase):
         extend_index(result,inputs,Source(),set(),bindings,lookup)
         self.assertEqual(set(result),{'alpha'})
         self.assertEqual(result['alpha'][0]['required_match'],'one')
+
+    def test_legacy_missing_gender_requires_an_existing_fixture(self):
+        row, = self.extract()
+        g=dict(finished=True,homeTeamIsNationalTeam=True,awayTeamIsNationalTeam=True,
+               homeTeam=self.form['home'],awayTeam=self.form['away'],leagueId=91,matchTimeUTCDate=self.time)
+        h=dict(teams=[dict(id=1,score=2),dict(id=2,score=1)],status=dict(finished=True,utcTime=self.time))
+        panel=dict(native='93',general=g,header=h)
+        with self.assertRaisesRegex(ValueError,'NATIONAL_SCOPE'):
+            match_context(panel,[row])
+        row['required_match']='existing'
+        self.assertEqual(match_context(panel,[row])['score'],'2-1')
+        g['gender']='female'
+        with self.assertRaises(ValueError):
+            match_context(panel,[row])
+        del g['gender']
+        g['awayTeamIsNationalTeam']=False
+        with self.assertRaises(ValueError):
+            match_context(panel,[row])

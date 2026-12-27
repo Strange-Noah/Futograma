@@ -1036,8 +1036,13 @@ def match_context(panel,claims,*,bound=False):
     for c in claims:
         require(panel['native']==c['native'] and c['ids']==ids,'ORDERED_TEAMS')
         if c.get('kind')=='calendar':
+            # Older panels omit gender. They may corroborate a specific
+            # existing fixture, never establish a new one. personal_fixture
+            # rechecks the SQL binding before any observation is emitted.
+            anchored = (c.get('via')=='report' and c.get('required_match') and c.get('score')
+                        and 'gender' not in g)
             require(all(g.get(s+'TeamIsNationalTeam') is True for s in ('home','away'))
-                    and tiers[0]=='SENIOR' and g.get('gender')=='male','NATIONAL_SCOPE')
+                    and tiers[0]=='SENIOR' and (g.get('gender')=='male' or anchored),'NATIONAL_SCOPE')
             if c.get('score'):
                 require(re.sub(r'\s+','',c['score']).replace(':','-')==
                         '-'.join(str(t['score']) for t in h['teams']),'CALENDAR_SCORE')

@@ -112,11 +112,12 @@ def extend_index(index, inputs, fields, removed, bindings, existing=None):
             if any(nid != n for name,n in zip(names,claim['ids'])
                    for nid,a,b in bindings.get(name,()) if a <= claim['day'] < b):
                 continue
-            candidates = {mid for mid,kick in (existing or {}).get((*names, claim['score']), ())
-                          if clock_relation(kick, claim['kickoff']) == 'COMPATIBLE'}
-            if len(candidates) != 1:
-                continue
+        candidates = {mid for mid,kick in (existing or {}).get((*names, claim['score']), ())
+                      if clock_relation(kick, claim['kickoff']) == 'COMPATIBLE'}
+        if len(candidates) == 1:
             claim = dict(claim, required_match=next(iter(candidates)))
+        elif len(verified) < 2 or candidates:
+            continue
         for name in verified:
             index[name].append(claim)
 
