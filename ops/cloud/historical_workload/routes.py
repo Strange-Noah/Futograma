@@ -526,4 +526,6 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
     summary=management_summary(views,keys,known,active,spans,low)
     from .coverage import minute_reviews
     reviews=minute_reviews(db,views,keys,active,ledger,packets,set(inp.get('withdrawn',())))
+    from .report_links import route_backwards
+    route_backwards(reviews,context,inp,ledger,materials,add)
     return materials,dict(held),dict(peer_calendar=peer_gaps,calendar_windows=dict(windows),minute_reviews=reviews,verification=sorted(verify),unresolved=sorted(unresolved),spans=spans,held=low,management=summary,official=inp['calendar_index'].get('official_gaps',[]),reverse={k:sorted(v)for k,v in reverse.items()})

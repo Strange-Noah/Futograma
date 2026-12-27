@@ -222,7 +222,15 @@ def national_index(db,inputs,fields,removed):
                         index[target].append(claim)
                         seen.add(key)
     from .report_links import extend_index
-    extend_index(index,inputs,fields,removed,bindings)
+    games=defaultdict(list)
+    if bindings and db.execute("SELECT 1 FROM sqlite_master WHERE name='international_matches'").fetchone():
+        for mid,stamp,score,home,away in db.execute("""SELECT i.match_id,i.kickoff_utc,i.score,h.display_name,a.display_name
+                FROM international_matches i JOIN football_teams h ON i.home_team_key=h.team_key
+                JOIN football_teams a ON i.away_team_key=a.team_key
+                WHERE i.match_state IN ('COMPLETED','FINISHED') AND h.level='SENIOR' AND a.level='SENIOR'
+                  AND h.team_type='NATIONAL' AND a.team_type='NATIONAL'"""):
+            games[team(home),team(away),re.sub(r'\s+', '',score or '').replace(':','-')].append((mid,stamp))
+    extend_index(index,inputs,fields,removed,bindings,games)
     return dict(index)
 
 

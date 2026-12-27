@@ -105,8 +105,9 @@ def choose(items,limit,requests=60,seconds=500):
             calls,delay=item['cost']
             if host not in hosts:calls+=1;delay+=item.get('rules_seconds',4)
             if calls>requests or delay>seconds or calls<=0 or delay<=0:continue
+            bridges={g['target'] for g in item.get('backtrack',())}
             remaining={k for k,t in item['targets'].items() if k not in covered
-                       and (probe or (t['minutes']>0 and t['probability']>0))}
+                       and (probe or k in bridges or (t['minutes']>0 and t['probability']>0))}
             if not remaining:continue
             first=any(item['targets'][k]['primary'] for k in remaining)
             lane=None
@@ -123,7 +124,8 @@ def choose(items,limit,requests=60,seconds=500):
                 side=team(item.get('subject',''))
                 repeat=not focused and group=='caps' and side and side in surveyed
                 hole=group=='directory' and any(k.startswith('calendar:') for k in (fresh or remaining))
-                rank=(2,not fresh,lanes[lane],not focused,not hole,bool(repeat),channels[lane,group],
+                transit=bool(bridges & fresh)
+                rank=(1 if transit else 4,not fresh,lanes[lane],not focused,not hole,bool(repeat),channels[lane,group],
                       group!='directory',not first,
                       item.get('basis',{}).get('calls',0),calls,item['key'])
             else:
@@ -136,12 +138,16 @@ def choose(items,limit,requests=60,seconds=500):
                 absence=not calendar and all(item['targets'][k].get('unseen') for k in remaining)
                 if absence and sampled_absence:continue
                 focused=bool(remaining.intersection(item.get('focus',())))
-                rank=(3 if absence else int(calendar),not focused,-value,not first,calls,item['key'])
+                if absence:tier=5
+                elif calendar:tier=3
+                elif focused:tier=0 if remaining.intersection(item['focus'])-bridges else 1
+                else:tier=2
+                rank=(tier,False,-value,not first,calls,item['key'])
             if best is None or rank<best[0]:
                 best=rank,item,host,calls,delay,remaining,lane,expected
         if not best:break
         rank,item,host,calls,delay,targets,lane,expected=best
-        if rank[0]==3:sampled_absence=True
+        if rank[0]==5:sampled_absence=True
         if lane:
             lanes[lane]+=1
             if item['route'] in ('caps','directory'):surveyed.add(team(item.get('subject','')))

@@ -160,7 +160,9 @@ def minute_reviews(db,views,keys,active,ledger,packets,removed):
         t=row.get('sha256')
         if (row.get('status')!='CAPTURED' or row.get('route') not in ('report','sky','eleven')
                 or t in removed or t not in packets):continue
+        transit={goal['target'] for goal in row.get('backtrack',())}
         for k in row.get('marginal',()):
+            if k in transit:continue
             targeted[k].append(t)
     cases=[]
     for u in sorted(views):

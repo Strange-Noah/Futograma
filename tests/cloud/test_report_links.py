@@ -18,7 +18,7 @@ class JumpTests(unittest.TestCase):
             home=dict(id=1, name='Alpha', isOurTeam=True), away=dict(id=2, name='Beta', isOurTeam=False),
             date=dict(utcTime=self.time), score='2 - 1', tooltipText=dict(
                 utcTime=self.time, homeTeamId=1, awayTeamId=2, homeScore=2, awayScore=1))
-        self.page = dict(general=dict(matchId=94, homeTeam=dict(id=1), awayTeam=dict(id=3),
+        self.page = dict(general=dict(matchId=94, matchTimeUTCDate='2025-04-09T12:00:00Z', homeTeam=dict(id=1), awayTeam=dict(id=3),
                          homeTeamIsNationalTeam=True, awayTeamIsNationalTeam=True, finished=True),
                          header=dict(status=dict(finished=True), teams=[dict(id=1), dict(id=3)]),
                          content=dict(matchFacts=dict(teamForm=[[self.form], []])))
@@ -87,3 +87,45 @@ class JumpTests(unittest.TestCase):
         page=b'<tr><td>22 Mar 2025</td><td><a href="/matches/alpha-v-beta-22-march-2025-93/">Alpha v Beta</a></td><td>1-1 (3-4)</td></tr>'
         self.assertEqual(cap_fields(page,'Alpha')['links'][0]['score'],'1-1')
         self.assertFalse(cap_fields(page.replace(b'(3-4)', b'3-4'),'Alpha')['links'])
+
+    def test_shorten_or_stop_and_prefer_direct(self):
+        from ops.cloud.historical_workload.report_links import route_backwards
+        from ops.cloud.historical_workload.online import key
+        game = {('N','m'):dict(sides=['alpha','delta'],day='2025-03-01')}
+        case = dict(scope='MANAGED',domain='N',role='STARTER',level='SENIOR',conflict=False,
+                    key='unknown',match='m',player='player')
+        row, = self.extract()
+        row.update(sha256='a',url='https://www.fotmob.com/match/94')
+        pool={}
+        def add(url,route,q,k,amount,chance,first,dependency,**kwargs):
+            self.assertEqual(amount,0)
+            pool[key(url)]=dict(targets={k:None},explore=True)
+        def plan(reached):
+            inputs={'_backlinks':{'alpha':[row,dict(row,native='98',day='2025-04-03')]}}
+            ledger={'attempts':{'a':dict(backtrack=[dict(target='unknown',via_day=reached)])}}
+            route_backwards([case],game,inputs,ledger,pool,add)
+        plan('2025-04-01')
+        self.assertEqual(list(pool),['report:93'])
+        pool.clear()
+        plan('2025-03-22')
+        self.assertFalse(pool)
+        pool['direct'] = dict(targets={'unknown':None},explore=False)
+        plan('2025-04-01')
+        self.assertEqual(list(pool),['direct'])
+
+    def test_missing_opponent_needs_unique_existing_game(self):
+        row, = self.extract()
+        class Source:
+            paths={'a'}
+            def read(self,*args):
+                return [row]
+        inputs={'captures':{'https://www.fotmob.com/match/94':'a'}}
+        bindings={'alpha':[('1','','9999')]}
+        result=defaultdict(list)
+        lookup={('alpha','beta','2-1'):[('one',self.time),('two',self.time)]}
+        extend_index(result,inputs,Source(),set(),bindings,lookup)
+        self.assertFalse(result)
+        lookup['alpha','beta','2-1'].pop()
+        extend_index(result,inputs,Source(),set(),bindings,lookup)
+        self.assertEqual(set(result),{'alpha'})
+        self.assertEqual(result['alpha'][0]['required_match'],'one')

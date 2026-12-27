@@ -59,13 +59,13 @@ def report_rows(raw, native):
                     continue
                 result.append(dict(kind='calendar', via='report', day=day, ids=ids, teams=names,
                                    competition=competition, kickoff=stamp, native=ref[1],
-                                   path='content.' + path + '.' + str(i), score=re.sub(r'\s+', '', score)))
+                                   parent_day=madrid(g['matchTimeUTCDate']), path='content.' + path + '.' + str(i), score=re.sub(r'\s+', '', score)))
             except (ValueError, KeyError, TypeError, AttributeError, IndexError):
                 continue
     return result
 
 
-def extend_index(index, inputs, fields, removed, bindings):
+def extend_index(index, inputs, fields, removed, bindings, existing=None):
     """One hop per committed inventory. Reject contradictory parents before dispatch."""
     from .discovery import dated_id
     from squad_pipeline.international_discovery import level
@@ -83,7 +83,7 @@ def extend_index(index, inputs, fields, removed, bindings):
         except (ValueError, KeyError, TypeError, AttributeError, IndexError):
             continue
         for row in rows:
-            if row['native'] in known or any(level(name) != 'SENIOR' for name in row['teams']):
+            if any(level(name) != 'SENIOR' for name in row['teams']):
                 continue
             offers[row['native']].append(dict(row, sha256=token, url=url))
     for native, rows in sorted(offers.items()):
@@ -99,8 +99,64 @@ def extend_index(index, inputs, fields, removed, bindings):
         if len(leagues) > 1:
             continue
         claim = next((r for r in rows if r['competition']), first)
-        # A form row has no competition. Require both verified national IDs.
-        if not all(dated_id(bindings, name, claim['day']) == n for name, n in zip(names, claim['ids'])):
+        # A single bound side can direct a search. It cannot supply the
+        # opponent's identity, or create a new game on its own.
+        verified = [name for name, n in zip(names, claim['ids'])
+                    if dated_id(bindings, name, claim['day']) == n]
+        for name in verified:
+            inputs.setdefault('_backlinks', {}).setdefault(name, []).append(claim)
+        if not verified or native in known:
             continue
-        for name in names:
+        if len(verified) < 2:
+            # An unbound opponent may only lead back to an existing unique match.
+            if any(nid != n for name,n in zip(names,claim['ids'])
+                   for nid,a,b in bindings.get(name,()) if a <= claim['day'] < b):
+                continue
+            candidates = {mid for mid,kick in (existing or {}).get((*names, claim['score']), ())
+                          if clock_relation(kick, claim['kickoff']) == 'COMPATIBLE'}
+            if len(candidates) != 1:
+                continue
+            claim = dict(claim, required_match=next(iter(candidates)))
+        for name in verified:
             index[name].append(claim)
+
+
+def route_backwards(reviews, context, inputs, ledger, materials, add):
+    """Search towards an unpaid date. Never credit or adjudicate an intermediate game as the target."""
+    from .online import key
+    from .routes import native_url
+    stock = {**inputs.get('bodies', {}), **inputs.get('captures', {})}
+    for case in reviews:
+        if (case['scope'] != 'MANAGED' or case['level'] != 'SENIOR' or case['domain'] != 'N'
+                or case['conflict'] or case['role'] not in ('STARTER', 'SUBSTITUTE_USED')):
+            continue
+        target = case['key']
+        if any(target in m['targets'] and not m.get('explore') for m in materials.values()):
+            continue
+        game = context.get(('N', case['match']), {})
+        day = game.get('day')
+        if not day or len(game.get('sides', [])) != 2:
+            continue
+        # Every subsequent hop must shorten the remaining interval. If the
+        # previous page did not expose a closer match, the route stops.
+        reached = [goal['via_day'] for item in ledger.get('attempts', {}).values()
+                   for goal in item.get('backtrack', []) if goal['target'] == target]
+        bound = min(reached, default='9999')
+        alternatives = []
+        for name in game['sides']:
+            for row in inputs.get('_backlinks', {}).get(name, ()):
+                url = native_url(row['native'])
+                if (not day < row['day'] < bound or url in stock or key(url) in ledger.get('history', {})
+                        or row['day'] >= row['parent_day']):
+                    continue
+                alternatives.append((row['day'], url, name, row))
+        if not alternatives:
+            continue
+        _, url, name, row = min(alternatives, key=lambda r: r[:3])
+        trace = dict(target=target, match=case['match'], day=day, side=name, via_day=row['day'],
+                     parent=row['url'], sha256=row['sha256'], path=row['path'])
+        add(url,'report','backtrack:'+case['match']+':'+case['player'],target,
+            0,0,False,trace,explore=True)
+        item=materials.get(key(url))
+        if item and target in item['targets']:
+            item.setdefault('backtrack', []).append(trace)

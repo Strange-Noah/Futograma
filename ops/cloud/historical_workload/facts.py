@@ -1138,6 +1138,9 @@ def personal_fixture(db,ctx,native,proof):
         if str(m['competition_key']).isdigit():
             require(str(m['competition_key']) in ctx.get('competitions',[ctx['competition']]),'COMPETITION_CONFLICT')
         candidates.append((m['match_id'],pair,m['duration_minutes'] or ctx['duration']))
+    required={c['required_match'] for c in proof.get('career',[]) if c.get('required_match')}
+    if required:
+        require(len(candidates)==1 and required=={candidates[0][0]},'BACKLINK_BINDING')
     if candidates:
         require(len(candidates)==1 and not unresolved and (not prior or prior[0]==candidates[0][0]),'PROVIDER_CONFLICT')
         if scoped:
