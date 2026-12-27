@@ -108,6 +108,22 @@ def disposition(finding, group):
     return 'MATCHDAY_EVIDENCE'
 
 
+def sheet_inventory(db):
+    """A complete-squad flag prioritizes re-use, never proves a particular absence."""
+    result = defaultdict(set)
+    for cid, mid, raw in db.execute(
+            'SELECT club_id,match_id,payload_json FROM validation_match_sheets'):
+        sheet = json.loads(raw)
+        if sheet.get('complete_squad') is True and not sheet.get('issues'):
+            result[str(cid),mid].add('VALIDATION_SHEET')
+    for cid, mid, raw in db.execute("""SELECT DISTINCT p.club_id,m.match_id,m.metadata_json
+            FROM matches m JOIN player_match_minutes p USING(match_id)"""):
+        data = json.loads(raw or '{}')
+        if any(s.get('complete_squad') is True for s in data.get('source_evidence', [])):
+            result[str(cid),mid].add('FIXTURE_METADATA')
+    return result
+
+
 def summarize(db, matrix, summary, output):
     from .historical_workload.completion import assessment, reconcile_official, assignment_evidence
     views = resume(db, 'views')
@@ -127,6 +143,7 @@ def summarize(db, matrix, summary, output):
     review['original_management'] = cov['management']
     review['issuer'] = 'CANDIDATE_AUDIT_NO_PROMOTION'
     review['audit_snapshot'] = {k:summary[k] for k in ('database','input','calendar')}
+    available = sheet_inventory(db)
     for unit, record in review['units'].items():
         row = summary['units'][unit]
         path = output/row['file']
@@ -136,12 +153,35 @@ def summarize(db, matrix, summary, output):
             result = json.load(stream)
         counts = Counter()
         work = defaultdict(lambda:defaultdict(list))
+        packets = {}
+        coverage = row['coverage']
+        record['club_inputs'] = coverage.get('accepted_club_fixtures', 0)
+        record['club_scope_check'] = ('SNAPSHOT_ONLY' if not record['club_inputs'] and
+                                      record['club_days'] else 'COMPARE_DISTINCT_EVENTS')
         for finding in result['resolutions']:
             label = disposition(finding, views[unit])
             counts[label] += 1
             if label == 'RETAINED_RESOLUTION':
                 continue
             work[label][finding['player']].append(finding['claim_key'])
+            if label == 'MATCHDAY_EVIDENCE' and finding['domain'] == 'CLUB':
+                mid = finding['canonical']
+                markers = sorted(available[unit.split(':')[0],mid])
+                packet = packets.setdefault(mid, dict(day=finding['on'], indicators=markers,
+                    action='VERIFY_RETAINED_ROSTER' if markers else 'LOCATE_XI_AND_BENCH',
+                    players=[]))
+                packet['players'].append(finding['player'])
+        for mid, packet in packets.items():
+            statuses = dict(db.execute('''SELECT participation_status,count(*)
+                FROM player_match_minutes WHERE club_id=? AND match_id=?
+                GROUP BY participation_status''', (int(unit.split(':')[0]),mid)))
+            packet['starters'] = statuses.get('STARTER', 0)
+            packet['unused'] = statuses.get('UNUSED_SUBSTITUTE', 0)
+            packet['players'] = sorted(set(packet['players']))
+            if not packet['indicators'] and packet['starters'] == 11:
+                packet['action'] = ('RECONCILE_BENCH_SCOPE' if packet['unused']
+                                    else 'CHECK_BENCH_COVERAGE')
+        record['matchday_packets'] = packets
         record.update(finding_counts=dict(counts), audit_file=row['file'],
                       official_windows=row['windows'], by_player=dict(work),
                       final_gaps=len(result['final_gaps']), r6=dict(Counter(
@@ -151,6 +191,7 @@ def summarize(db, matrix, summary, output):
                 record['open_issues'].append('R6_REVIEW')
             record['review'] = ('EVIDENCE_REQUIRED' if record['open_issues']
                                 else 'INDEPENDENT_ACCEPTANCE_REQUIRED')
+    review['workload_fingerprint'] = review.pop('fingerprint')
     review['audit_fingerprint'] = digest(review)
     store_json(output/'closeout.json.gz', review)
 
