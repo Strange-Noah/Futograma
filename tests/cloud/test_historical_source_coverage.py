@@ -124,6 +124,10 @@ class SourceCoverage(unittest.TestCase):
         self.assertEqual(lookup('Saputo Stadium, Montreal'),{'Montreal':'America/Toronto'})
         self.assertEqual(lookup('St Jakob Park, Basel'),{'Basel':'Europe/Zurich'})
         self.assertFalse(lookup('Other Stadium, Chorzów'))
+        label="Grand Stade d'Al Hoceima, Al Hoceima"
+        self.assertEqual(lookup(label),{'Al Hoceima':'Africa/Casablanca'})
+        self.assertFalse(lookup('Other Stadium, Al Hoceima'))
+        self.assertIsNone(lookup(label,{'Al Hoceima':'UTC'})['Al Hoceima'])
         self.assertIsNone(lookup('Saputo Stadium, Montréal',{'Montréal':'Europe/Paris'})['Montréal'])
 
     def test_personal_calendar_must_have_one_owner_and_a_live_anchor(self):

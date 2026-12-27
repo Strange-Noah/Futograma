@@ -719,6 +719,7 @@ def detail_zones(detail,zones):
               "Ben M'Hamed El Abdi Stadium, El Jadida":'Africa/Casablanca',
               'Hammadi Agrebi Stadium, Radès':'Africa/Tunis',
               'Stade El Bachir, Mohammédia':'Africa/Casablanca',
+              "Grand Stade d'Al Hoceima, Al Hoceima":'Africa/Casablanca',
               'Karaiskakis Stadium, Piraeus':'Europe/Athens',
               'Fuladshahr Stadium, Fuladshahr':'Asia/Tehran',
               'Hazza bin Zayed Stadium, Al Ain':'Asia/Dubai'}
