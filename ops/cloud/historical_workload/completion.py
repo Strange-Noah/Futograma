@@ -133,7 +133,7 @@ def evidence_routes(case, items, ledger, held):
         next_step = 'CHECK_DATED_REGISTRATION'
     if usable or bridges:
         next_step = 'CHECK_SOURCE' if usable else 'FOLLOW_DISCLOSURE'
-    return dict(attempts=sorted(tried), usable=sorted(usable), via=sorted(bridges),
+    return dict(attempts=[list(r) for r in sorted(tried)], usable=sorted(usable), via=sorted(bridges),
                 blocked=sorted(blocked), next_step=next_step,
                 independence='VERIFY_UNDERLYING_PUBLISHER')
 
