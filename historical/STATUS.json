@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T16:06:00+08:00",
+  "updated_at": "2026-12-27T16:30:54+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261227-007",
   "next_task": null,
@@ -387,13 +387,14 @@
       "version": 1,
       "instruction": "instructions/HIST-20261227-007.md",
       "instruction_commit": "486b45d36043a0bafab9bb8ae353754e19b8ecbd",
-      "status": "RUNNING",
+      "status": "COMPLETED",
       "supersedes": "HIST-20261227-006",
       "latest_receipt": null,
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "决策端直接执行并跟踪，其他 Agent 不领取。"
+      "next_action": "第 41 步直接执行已停止。首次计入 434 分钟，其中联网 239，另恢复 141，净增 575。独立复核待办，无 Agent 派单或晋升。",
+      "decision": "decisions/20261227-direct-trace.md"
     }
   },
   "latest_receipt": "receipts/HIST-20261227-006-v1-002.md"
