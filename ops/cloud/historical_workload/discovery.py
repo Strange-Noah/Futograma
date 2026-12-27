@@ -28,6 +28,72 @@ def dated_id(bindings,label,day):
     return next(iter(eligible)) if len(eligible)==1 else None
 
 
+def club_identity_routes(db,inputs,fields):
+    """Disclosed reports for players without a FotMob key. Never infer tenure from a lineup."""
+    from .physical import catalogue,locate,clock_relation
+    from .identity import exact
+    from squad_pipeline.minute_policy import PLAYED
+    leads=inputs['calendar_index'].get('leads',{})
+    if not leads:return {}
+    verified=defaultdict(set)
+    for n,p in db.execute("SELECT provider_player_id,player_id FROM verified_identity_links WHERE provider='FotMob'"):
+        verified[str(n)].add(str(p))
+    for obj in inputs.get('snapshots',{}).values():
+        for r in obj.get('profiles',()):
+            if r.get('provider')=='FotMob':verified[str(r['provider_player_id'])].add(str(r['player_id']))
+    bound={p for ids in verified.values() for p in ids}
+    index=catalogue(db)
+    by_day=defaultdict(list)
+    for url,rows in leads.items():
+        f=rows[0]['fixture']
+        n=str(f['provider_match_id'])
+        if not n.isdigit() or url!='https://www.fotmob.com/match/'+n:continue
+        if len({digest(r['fixture']) for r in rows})!=1:continue
+        for unit in {r['unit'] for r in rows}:
+            by_day[unit.split(':')[0],madrid(f['kickoff'])].append((url,f))
+    pending={};owners=defaultdict(set);natives=defaultdict(set)
+    for mid,p,cid,day,n,role,name in db.execute("""
+        SELECT a.match_id,a.player_id,a.club_id,m.local_date,a.minutes,a.participation_status,p.display_name
+        FROM player_match_minutes a JOIN matches m USING(match_id) JOIN players p USING(player_id)
+        WHERE m.match_state='COMPLETED' AND a.minutes>0 AND a.club_id IN(m.home_id,m.away_id)"""):
+        p=str(p)
+        if p in bound or role not in PLAYED or not name:continue
+        links=[(url,f) for url,f in by_day[str(cid),day] if locate(f,index)==({mid},False)]
+        if len(links)!=1:continue
+        url,f=links[0]
+        token=inputs.get('captures',{}).get(url)
+        item=pending[p,mid]=dict(url=url,day=day,club=cid,player=p,match=mid,token=token)
+        if not token or token not in fields.paths:continue
+        try:
+            panel=fields.panel(token,str(f['provider_match_id']))
+            g,h=panel['general'],panel['header']
+            ids=[str(f[s]['id']) for s in ('home','away')]
+            score='-'.join(str(s['score']) for s in h['teams'])
+            if (not g.get('finished') or not h['status']['finished'] or g.get('gender')!='male'
+                    or any(g.get(s+'TeamIsNationalTeam') for s in ('home','away'))
+                    or str(g['matchId'])!=str(f['provider_match_id'])
+                    or str(f['competition_key']) not in {str(g.get(k)) for k in ('parentLeagueId','leagueId')}
+                    or ids!=[str(g[s+'Team']['id']) for s in ('home','away')]
+                    or ids!=[str(s['id']) for s in h['teams']] or score!=index[mid]['score']
+                    or clock_relation(g['matchTimeUTCDate'],index[mid])!='COMPATIBLE'
+                    or clock_relation(h['status']['utcTime'],index[mid])!='COMPATIBLE'):continue
+            candidates=[r for r in panel['players'] if str(r['club'])==str(cid)
+                        and r['name'] and exact(r['name'])==exact(name)]
+            if len(candidates)!=1 or len(exact(name))<2:continue
+            row,=candidates
+            native=str(row['native'])
+            if (not native.isdigit() or native in verified or row['state']!='EXACT_STAT'
+                    or row['role']!=role or not row['minutes'] or abs(n-row['minutes'])>5
+                    or sum(str(r['native'])==native for r in panel['players'])!=1):continue
+            owners[native].add(p);natives[p].add(native)
+            item.update(candidate=native,label=name,locator=row['path'])
+        except (ValueError,TypeError,AttributeError,KeyError,IndexError):continue
+    for (p,mid),row in pending.items():
+        native=row.pop('candidate',None)
+        if native and owners[native]=={p} and natives[p]=={native}:row['native']=native
+    return pending
+
+
 def team_horizon(index):
     """Seasonless team pages may show only recent fixtures. Never exclude older games."""
     starts={}

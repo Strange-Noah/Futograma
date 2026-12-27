@@ -505,7 +505,9 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
                     if r['status']=='CAPTURED' and r['run'].startswith(ledger['task']+'-')}
             proofs={}
             before=online.union(db,inputs,origin)
-            after=online.union(db,inputs,view)
+            current_keys=online.PersonKeys.context(db,inputs,view)
+            after=online.union(db,inputs,view,keys=current_keys)
+            online.mirror_exclusions(ledger,view,current_keys)
             held={(p,t,m,n) for group in origin.values() for p,x in group.items()
                   for day,t,m,n,role in x['unattributed'] if n}
             sources=defaultdict(set)

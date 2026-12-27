@@ -75,6 +75,8 @@ def prepare(db,folder,inputs):
     paths={t:folder/(t+'.response') for t in tokens-removed if t and (folder/(t+'.response')).is_file()}
     fields=inputs['_fields']=Fields(paths,resume(db,'parse-v4'))
     inputs['calendar_index']=demand.calendars(db,inputs,fields,removed)
+    from .discovery import club_identity_routes
+    inputs['_club_identity']=club_identity_routes(db,inputs,fields)
     # Rebuild dated evidence from the current, non-withdrawn inventory before
     # the first view. A later pass handles fixtures added during this batch.
     from .collect import refresh_days

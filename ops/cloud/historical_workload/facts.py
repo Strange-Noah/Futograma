@@ -508,8 +508,8 @@ def eleven(raw):
     for title,body in pairs:
         name = nt.flatten(title).rstrip(':')
         headings.append(name)
-        if name not in ('Starting lineup','Substitutions','Cards','On the bench'):
-            if name not in ('Goals','Comments','Penalties','Penalty shoot-out'):
+        if name not in ('Starting lineup','Substitutions','Cards','On the bench','Goals'):
+            if name not in ('Comments','Penalties','Penalty shoot-out'):
                 label = parties.score_header(name)[2]
             continue
         def anchors(chunk):
@@ -520,7 +520,7 @@ def eleven(raw):
                     out.append([nt.flatten(raw_label),hit[1].decode()])
             return out
         lines = re.findall(rb'(?is)<(?:tr|li|p)\b[^>]*>(.*?)</(?:tr|li|p)>',body)
-        if name in ('Substitutions','Cards'):
+        if name in ('Substitutions','Cards','Goals'):
             # The player columns can be plain text in this section.
             lines = re.findall(rb'(?is)<tr\b[^>]*>(.*?)</tr>',body) or lines
             cells = []
@@ -659,7 +659,7 @@ def exits(indices,cards,duration):
     for line in cards or []:
         if not line.strip():continue
         m=re.fullmatch(r'(.+?)\s+(\d{1,3})(?:\+\d+)?\s+(Y|R|YR|2Y|Y/R)',line.strip())
-        if not m or int(m[2])>duration or len(by_name[identity(m[1])])!=1:
+        if not m or len(by_name[identity(m[1])])!=1:
             return None
         native=by_name[identity(m[1])][0]
         if native in sent:
@@ -671,6 +671,8 @@ def exits(indices,cards,duration):
         if m[3]=='Y':
             cautions[native]+=1
             if cautions[native]<2:continue
+        # A lone caution in added time cannot close a playing interval.
+        if int(m[2])>duration:return None
         sent[native]=int(m[2])
     return sent if cards is not None else None
 
@@ -712,19 +714,28 @@ def sheet_side(row,header,sections):
     explicit = swaps_from_text(row['timelines'].get(header,{}).get('Substitutions',[]),indices,duration or 90)
     swaps = sorted(set(swaps+explicit))
     row.setdefault('timed_changes',{})[header] = len(swaps)
-    closed = duration in (90,120) and closed_side(indices,row['timelines'].get(header,{}),swaps,duration)
+    timeline=row['timelines'].get(header,{})
+    closed = duration in (90,120) and closed_side(indices,timeline,swaps,duration)
+    provisional=(not closed and duration in (90,120) and 'Cards' not in timeline and
+                 closed_side(indices,dict(timeline,Cards=[]),swaps,duration))
     row.setdefault('ledger_verified',{})[header] = closed
+    sent=exits(indices,row['timelines'].get(header,{}).get('Cards'),duration or 90)
     for native,values in indices.items():
         name,group = values[0]
         xi = group=='Starting lineup'
         events = [['sub-off' if j==native else 'sub-on',dict(base=n)] for i,j,n in swaps if native in (i,j)]
-        sent=exits(indices,row['timelines'].get(header,{}).get('Cards'),duration or 90)
+        if len(values)==1 and sum(v[0][0]==name for v in indices.values())==1:
+            for line in row['timelines'].get(header,{}).get('Goals',[]):
+                goal=re.fullmatch(re.escape(name)+r'\s+(\d{1,3})(?:\+\d+)?',line.strip())
+                if goal and 0<int(goal[1])<=(duration or 90):
+                    events.append(['goal',dict(base=int(goal[1]))])
         if sent and native in sent:events.append(['red',dict(base=sent[native])])
         role,mins = played(xi,events,row.get('duration'))
-        if closed and mins is None and role!='LISTED' and not any(k in ('red','sub-off') for k,_ in events):
+        if (closed or provisional) and mins is None and role!='LISTED' and not any(k in ('red','sub-off') for k,_ in events):
             start = 0 if xi else next(n for i,j,n in swaps if i==native)
             if start<duration:
-                mins = duration-start
+                if closed:mins = duration-start
+                else:row.setdefault('conditional',{}).setdefault(header,{})[native]=duration-start
         players[native] = role,mins,events
     return indices,players
 
@@ -767,6 +778,8 @@ def appearances(db, row, data, names, affiliation, records, careers=None, links=
                           native=native,candidates=sorted(map(str,parties.candidates(names,name,header))),
                           role=role,minutes=mins,events=events,sha256=row['sha256'],
                           player=None,outcome='MATCH_PENDING' if not row.get('match') else 'TEAM_LABEL',source='11v11')
+            estimate=row.get('conditional',{}).get(header,{}).get(native)
+            if estimate:result['conditional']=estimate
             records.append(result)
             if len(side)!=1 or not row.get('match') or len(values)!=1:
                 continue
@@ -980,6 +993,7 @@ def personal_fixture(db,ctx,native,proof):
         require(not fixed or fixed in options,'TEAM_PROVIDER_CONFLICT')
         sides.append(({fixed} if fixed else options,options))
     candidates = []
+    scoped={}
     unresolved=set()
     for m in db.execute("SELECT * FROM international_matches WHERE abs(julianday(madrid_date)-julianday(?))<=1",(ctx['day'],)):
         pair = [m['home_team_key'],m['away_team_key']]
@@ -993,7 +1007,23 @@ def personal_fixture(db,ctx,native,proof):
                 unresolved.add('TIME_CONFLICT')
             continue
         if not ordered:
-            unresolved.add('ORDER_OR_TEAM_CONFLICT')
+            from .physical import friendly_orientation
+            # Never rebind teams or admit new appearances from a scoped match.
+            labels=[db.execute("SELECT display_name FROM football_teams WHERE team_key=? "
+                "AND level='SENIOR' AND team_type='NATIONAL'",(k,)).fetchone() for k in pair]
+            orientation=None
+            if (tier=='SENIOR' and all(labels) and m['match_state'] in ('FINISHED','COMPLETED')
+                    and all(len(choices)==1 for choices,_ in sides)):
+                orientation=friendly_orientation(dict(ctx,sides=list(map(parties.team,ctx['teams']))),
+                    dict(sides=[parties.team(x[0]) for x in labels],duration=m['duration_minutes'],
+                         kickoff=m['kickoff_utc'],competition=m['competition_key'],
+                         score=re.sub(r'\s+','',m['score'] or '').replace(':','-')))
+            aligned=pair[::-1] if orientation=='REVERSED' else pair
+            if not orientation or not all(k in options for k,(_,options) in zip(aligned,sides)):
+                unresolved.add('ORDER_OR_TEAM_CONFLICT')
+                continue
+            scoped[m['match_id']]=orientation
+            candidates.append((m['match_id'],aligned,m['duration_minutes']))
             continue
         require(m['match_state'] in ('FINISHED','COMPLETED') and
                 re.sub(r'\s+','',m['score'] or '').replace(':','-')==ctx['score'],'SCORE_CONFLICT')
@@ -1003,6 +1033,8 @@ def personal_fixture(db,ctx,native,proof):
         candidates.append((m['match_id'],pair,m['duration_minutes'] or ctx['duration']))
     if candidates:
         require(len(candidates)==1 and not unresolved and (not prior or prior[0]==candidates[0][0]),'PROVIDER_CONFLICT')
+        if scoped:
+            proof.update(scope='EXISTING_PLAYER_ONLY',orientation=scoped[candidates[0][0]])
         return candidates[0]
     if unresolved:raise ValueError(sorted(unresolved)[0])
     require(tier=='SENIOR' and not prior and ctx['duration'] and all(len(options)<=1 for options,_ in sides),'NEW_FIXTURE_REVIEW')
@@ -1056,6 +1088,8 @@ def personal_sheet(db,panel,source,record,observations,registry=None,permit=None
     mid,teams,duration = atomic(db,lambda:personal_fixture(db,ctx,panel['native'],proof))
     record.update(match=mid,teams=teams,day=ctx['day'],duration=duration,
                   status='PARSED' if panel['players'] else 'NO_LINEUP')
+    if proof.get('orientation'):
+        record.update(scope=proof['scope'],orientation=proof['orientation'])
     counts = Counter(r['native'] for r in panel['players'])
     for row in panel['players']:
         native = row['native']
@@ -1079,6 +1113,11 @@ def personal_sheet(db,panel,source,record,observations,registry=None,permit=None
         personal = [c for c in claims if c.get('provider_player')==native]
         if any(c['represented']!=str(row['club']) or c['pid']!=str(pid) for c in personal):
             entry['outcome'] = 'IDENTITY_CONFLICT'
+            continue
+        if proof.get('orientation') and not db.execute(
+                "SELECT 1 FROM international_appearances WHERE player_id=? AND match_id=? AND represented_team_key=?",
+                (pid,mid,own)).fetchone():
+            entry['outcome']='OCCURRENCE_REVIEW'
             continue
         if db.execute("SELECT 1 FROM international_appearances WHERE player_id=? AND match_id=? "
                       "AND represented_team_key<>?",(pid,mid,own)).fetchone():

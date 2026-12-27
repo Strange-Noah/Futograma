@@ -95,6 +95,7 @@ def choose(items,limit,requests=60,seconds=500):
         probes=[z for z in selected if z.get('explore')]
         for item in items:
             if item.get('explore') and len(probes)>=2:continue
+            if item.get('older') and any(x.get('older') for x in probes):continue
             if item['key'] in picked or item['state'] not in ('OPEN','RETRY','DEPENDENCY','NEW_VERSION'):continue
             host=urlsplit(item['url']).netloc
             calls,delay=item['cost']
@@ -458,6 +459,19 @@ def route_yield(ledger,owners):
             group=resource(parent)
             if group in ledger.get('yields',{}):
                 ledger['yields'][group]['downstream']+=value[5]
+
+
+def mirror_exclusions(ledger,views,keys):
+    """Carry the first-use exclusion across a scoped reversal without merging team IDs."""
+    paid=set(ledger.get('paid_before',()))
+    prior=paid|set(ledger.get('credited',{}))|set(ledger.get('origin',{}))
+    for group in views.values():
+        for p,x in group.items():
+            for review in x.get('overlaps',()):
+                if review['reason']!='REVERSED_ORDER':continue
+                new,old=(keys.key(p,r[1],r[2]) for r in (review['retained'],review['other']))
+                if old in prior and new not in prior:paid.add(new)
+    ledger['paid_before']=sorted(paid)
 
 
 def account(ledger,before,after,receipt,views=None):

@@ -521,7 +521,7 @@ def dated_anchors(db):
 def senior_fields(raw):
     from squad_pipeline.identity_sources import next_data
     data=next_data(raw.decode())['data']
-    return {k:data.get(k) for k in ('id','gender','isCoach','primaryTeam','careerHistory')}
+    return {k:data.get(k) for k in ('id','name','gender','isCoach','primaryTeam','careerHistory')}
 
 
 def refresh_days(db,inputs,fields):
@@ -543,7 +543,9 @@ def refresh_days(db,inputs,fields):
         if (not re.fullmatch(r'https://www\.fotmob\.com/players/[1-9]\d*',url)
                 or not observed or t not in fields.paths or inputs['captures'].get(url)!=t):continue
         native=url.rsplit('/',1)[1]
-        if verified[native]!={p}:continue
+        scoped=[r for r in inputs.get('_club_identity',{}).values()
+                if r['player']==p and r.get('native')==native]
+        if verified[native]!={p} and (verified[native] or not scoped):continue
         def missing(cid,day):
             return not any(c==cid and a<=day<b for c,a,b in covered[p])
         if not (any(missing(c,d) for d,c,m in anchors[p]) or
@@ -553,6 +555,21 @@ def refresh_days(db,inputs,fields):
             if str(data['id'])!=native or data['isCoach'] or data['gender']!='male':continue
             rows=data['careerHistory']['careerItems']['senior']['teamEntries']
             known=periods(data,native,observed,CLUBS)
+            if not verified[native]:
+                # A match-specific cross-source identity is valid only on
+                # the corroborated day, inside a dated senior registration.
+                from .identity import exact
+                from .view import plus
+                for claim in scoped:
+                    c,d=claim['club'],claim['day']
+                    if not data.get('name') or exact(data['name'])!=exact(claim['label']):continue
+                    status={s for club,a,b,s in known if c==club and a<=d<b}
+                    if len(status)!=1 or not missing(c,d):continue
+                    row=[c,int(p),d,plus(d,1),t,status.pop()]
+                    spells.append(row)
+                    covered[p].append((c,d,plus(d,1)))
+                    changed.append([row,[claim['match'],claim['token'],claim['locator']]])
+                continue
             primary=data['primaryTeam'] or {}
             days=senior_days(rows,native,observed,anchors[p],national[p],primary)
         except (KeyError,ValueError,TypeError,AttributeError):continue

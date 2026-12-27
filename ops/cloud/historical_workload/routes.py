@@ -14,7 +14,8 @@ def native_url(native):
 
 def enumerate_routes(db,inp,queue,careers,prior,removed):
     from .history import verified_games
-    from .adjudicate import reconcile
+    from .adjudicate import reconcile,event_clock,goal_clock
+    from .physical import friendly_orientation
     context,_=occurrence_context(db,inp['snapshots'])
     aliases=physical_keys(context)
     urls={**inp.get('bodies',{}),**inp.get('captures',{})}
@@ -50,9 +51,9 @@ def enumerate_routes(db,inp,queue,careers,prior,removed):
         for r in obj.get('profiles',[]):
             if r.get('provider')=='FotMob':ids[str(r['player_id'])].add(str(r['provider_player_id']))
     from . import history,identity
-    version=dict(sheet=revision(facts.appearances),sky=[revision(facts.sky_rows),revision(facts.sky_occurrence),revision(facts.unpack_sky)],panel=[revision(fn) for fn in (
-            facts.personal_sheet,facts.personal_fixture,facts.match_context,facts.reported_role,identity.national_label)],
-        identity=revision(identity.candidates),clock=revision(reconcile),history=revision(verified_games),profile=revision(history.walk))
+    version=dict(sheet=[revision(fn) for fn in (facts.appearances,facts.eleven,facts.sheet_side,facts.exits)],sky=[revision(facts.sky_rows),revision(facts.sky_occurrence),revision(facts.unpack_sky)],panel=[revision(fn) for fn in (
+            facts.personal_sheet,facts.personal_fixture,friendly_orientation,facts.match_context,facts.reported_role,identity.national_label)],
+        identity=revision(identity.candidates),clock=[revision(fn) for fn in (reconcile,event_clock,goal_clock)],history=revision(verified_games),profile=revision(history.walk))
     reports=report_leads(inp,urls,labels,queue,context) if inp.get('offline') and '_fields' in inp else {}
     by_owner=defaultdict(list)
     for token,r in reports.items():
@@ -185,7 +186,9 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
     from urllib.parse import urlsplit
     context,squads=occurrence_context(db,inp['snapshots'])
     physical={'C':club_keys(context,squads),'N':physical_keys(context)}
-    known=set(ledger.get('paid_before',[]))|set(ledger.get('credited',{}))
+    paid=set(ledger.get('paid_before',[]))|set(ledger.get('credited',{}))
+    unresolved=set();mirrors=set()
+    active={str(r['club_id'])+':'+r['unit'] for r in inp['matrix']['units'] if not r['data_accepted']}
     keys={};mapped=defaultdict(set)
     for u,g in views.items():
         for p,x in g.items():
@@ -193,13 +196,24 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
                 key=online.person_key(context,p,t,physical[t].get(m,m))
                 keys[p,t,m]=key
                 if n is not None:mapped[key].add(n)
+                elif u in active and x.get('stages',{}).get(m)=='MINUTES':unresolved.add(key)
+            for review in x.get('overlaps',()):
+                if review['reason']=='REVERSED_ORDER':
+                    _,t,m,*_=review['other']
+                    mirrors.add(online.person_key(context,p,t,physical[t].get(m,m)))
+                if u in active and review['reason']=='MINUTES_CONFLICT' and not review.get('retained'):
+                    _,t,m,*_=review['other']
+                    unresolved.add(online.person_key(context,p,t,physical[t].get(m,m)))
+    # A prior payment forbids a second credit, not a targeted verification.
+    unresolved.difference_update(mapped)
+    verify=paid & unresolved
+    known=(paid-verify)|mirrors
     ids=defaultdict(set)
     for p,n in db.execute("SELECT player_id,provider_player_id FROM verified_identity_links WHERE provider='FotMob'"):
         ids[str(p)].add(str(n))
     for obj in inp.get('snapshots',{}).values():
         for r in obj.get('profiles',[]):
             if r.get('provider')=='FotMob':ids[str(r['player_id'])].add(str(r['provider_player_id']))
-    active={str(r['club_id'])+':'+r['unit'] for r in inp['matrix']['units'] if not r['data_accepted']}
     labels={k:t for k,t in db.execute("SELECT team_key,display_name FROM football_teams WHERE team_type='NATIONAL' AND level='SENIOR'")}
     inventory={**inp['bodies'],**inp['captures']}
     held=Counter()
@@ -224,10 +238,13 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
             return
         if route=='sky' and version==key and any(x.get('code')==404 and x['url']==url for x in ledger.get('history',{}).get(key,[])):return
         if route=='profile':detail['native']=url.split('/')[-1]
+        historical=detail.pop('historical',False)
         explore=detail.pop('explore',False)
         person=detail.pop('beneficiary',None)
         item=materials.setdefault(key,dict(key=key,url=url,route=route,version=version,
                          questions=set(),targets={},dependencies=set(),**detail))
+        if historical and k not in item.setdefault('older',[]):
+            item['older'].append(k)
         item['explore']=item.get('explore',True) and explore
         if detail.get('directory'):item['directory']=detail['directory']
         if person:item.setdefault('people',{})[k]=person
@@ -235,6 +252,8 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
         item['dependencies'].add(digest(dependency))
         if explore:item.setdefault('target_proofs',{}).setdefault(k,set()).add(digest(dependency))
         value=dict(minutes=estimate,probability=chance,primary=bool(primary))
+        if k in verify:
+            value['verification']=True
         old=item['targets'].get(k)
         if not old or estimate*chance>old['minutes']*old['probability']:item['targets'][k]=value
     spans,low=demand.management_targets(views,inp.get('external',{}),inp.get('spells',[]),known,keys)
@@ -247,6 +266,14 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
             r['required']='DATED_REGISTRATION_OR_LOAN'
             if len(ids[p])!=1:
                 r['reason']='IDENTITY_REQUIRED'
+                link=inp.get('_club_identity',{}).get((p,r['match'])) if not ids[p] and r['domain']=='C' else None
+                if link:
+                    if not link.get('token'):
+                        add(link['url'],'club',name,r['key'],r['minutes'],.12,
+                            p in priority[u],[r['dependency'],link],beneficiary=p,explore=True)
+                    elif link.get('native'):
+                        add(online.FM+'players/'+link['native'],'profile',name,r['key'],r['minutes'],.32,
+                            p in priority[u],[r['dependency'],link],player=p)
                 continue
             if online.FM+'players/'+next(iter(ids[p])) in inventory:
                 r['reason']='DATED_CLUB_EVIDENCE_REQUIRED'
@@ -293,6 +320,12 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
     team_keys={m:(a,b) for m,a,b in db.execute(
         'SELECT match_id,home_team_key,away_team_key FROM international_matches')
         if a in labels and b in labels}
+    # The representative may be a frozen key with no live SQL row.
+    # Project only unambiguous ordered team bindings onto that key.
+    bindings_by_game=defaultdict(set)
+    for mid,pair in team_keys.items():bindings_by_game[physical['N'].get(mid,mid)].add(pair)
+    for mid,pairs in bindings_by_game.items():
+        if len(pairs)==1:team_keys.setdefault(mid,next(iter(pairs)))
     senior={m:(labels[a],labels[b]) for m,(a,b) in team_keys.items()}
     by_anchor=defaultdict(list)
     for m,names in senior.items():
@@ -376,10 +409,14 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
                         native=dated_id(bindings,label,day)
                         if not native:continue
                         chance=.20 if need=='minutes' else .06
-                        if first_day and day<first_day:chance*=.05
+                        if first_day and day<first_day:
+                            # An explicit appearance warrants one discounted
+                            # historical probe. Speculative rows stay cold.
+                            chance*=.25 if need=='minutes' else .05
                         add(online.FM+'teams/'+native+'/fixtures','team',name+':'+p,k,
                             65,chance,primary,[dep,rep,pair,day,need,native,first_day],
-                            subject=native,explore=True,beneficiary=p)
+                            subject=native,explore=True,beneficiary=p,
+                            historical=bool(first_day and day<first_day and need=='minutes'))
                 if not links and not claim:
                     year=int(day[:4])+int(day[5:]>'06-30')
                     for label in map(directory_label,senior[rep]):
@@ -435,4 +472,4 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
             item['targets'][k]['unseen']=True
     low.sort(key=lambda r:(r['unit'],r['player'],r['day'],r['key']))
     summary=management_summary(views,keys,known,active,spans,low)
-    return materials,dict(held),dict(spans=spans,held=low,management=summary,official=inp['calendar_index'].get('official_gaps',[]),reverse={k:sorted(v)for k,v in reverse.items()})
+    return materials,dict(held),dict(verification=sorted(verify),unresolved=sorted(unresolved),spans=spans,held=low,management=summary,official=inp['calendar_index'].get('official_gaps',[]),reverse={k:sorted(v)for k,v in reverse.items()})

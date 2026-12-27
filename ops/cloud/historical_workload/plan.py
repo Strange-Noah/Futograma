@@ -18,6 +18,12 @@ def schedule(views, careers=None, records=(),reviews=None,*,extra=None,trim=None
             for day,domain,mid,*_ in x['included']+x['unattributed']:
                 if (domain,mid) in missing and x.get('stages',{}).get(mid)!='NOT_PLAYED':
                     refs['minutes',str(mid)].add((day,plus(day,1)))
+            # A collision may remove both rows from the final projection.
+            # Preserve the original date even though neither row is included.
+            for review in x.get('overlaps',()):
+                if review['reason']=='MINUTES_CONFLICT' and not review.get('retained'):
+                    day,domain,mid,*_=review['other']
+                    refs['minutes',str(mid)].add((day,plus(day,1)))
             for day,mid,t in x['possible']+x.get('explore',[]):
                 if not any(a<=day<b for a,b in periods):
                     continue
@@ -168,6 +174,8 @@ def price_targets(item,factor,group,outcomes):
     for k,z in targets.items():
         if k in broad:z['probability']/=len(broad)
         if k in unseen:z['probability']/=len(unseen)
+        # Prefer an actual first addition over a recovery of comparable cost.
+        if z.get('verification'):z['probability']*=.25
         z['probability']=min(1,z['probability']*factor)
         prior=outcomes.get(digest([group,k,item['dependency']]),{})
         # A targeted season calendar can also uncover other missing games.
@@ -204,6 +212,24 @@ def material_plan(db,inputs,views,queue,catalogue,edges,careers,ledger,priority,
                         minutes=stats.get('minutes',0),policy='conditional direct or downstream minutes')
         if state not in ('OPEN','RETRY','DEPENDENCY','NEW_VERSION'):holds[state]=holds.get(state,0)+1
         price_targets(m,factor,group,ledger.get('outcomes',{}))
+        if m.get('older'):
+            m['older']=sorted(set(m['older']).intersection(m['targets']))
         items.append(m)
+    # Record why a concrete gap did not lead to transport. An open edge
+    # and an executable request are different things.
+    candidates=defaultdict(list)
+    for m in items:
+        for k in m['targets']:candidates[k].append(m)
+    def disposition(k):
+        options=candidates[k]
+        if not options:return 'NEED_NEW_EVIDENCE'
+        if online.choose(options,1):return 'ELIGIBLE'
+        if any(m['state'] in ('OPEN','RETRY','DEPENDENCY','NEW_VERSION') for m in options):
+            return 'LOW_YIELD'
+        return 'HELD'
+    coverage['resolution']={k:disposition(k) for k in coverage.pop('unresolved',())}
+    for group in coverage.get('spans',()):
+        for row in group:
+            if row.get('reason'):row['transport']=disposition(row['key'])
     return dict(items=items,holds=holds,coverage=coverage,queue=digest(queue),ledger=digest(ledger),
                 sources=digest([inputs.get('captures',{}),inputs.get('bodies',{}),inputs.get('withdrawn',[])]))

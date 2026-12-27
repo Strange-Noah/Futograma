@@ -22,6 +22,19 @@ def stable(x):
                    *[x.get(k) for k in ('edition','round','leg','fixture_number')]])
 
 
+def friendly_orientation(left,right):
+    """Check the score by team without changing either source order."""
+    for r in (left,right):
+        if (r.get('level','SENIOR')!='SENIOR' or not r.get('kickoff') or r.get('duration')!=90
+                or competition(r.get('competition'),r['kickoff']) not in ('SENIOR_FRIENDLY','114')
+                or not re.fullmatch(r'\d+-\d+',r.get('score') or '')):return
+    if clock_relation(left,right)!='COMPATIBLE':return
+    a,b=left['sides'],right['sides']
+    if len(a)!=2 or not all(a) or len(set(a))!=2 or len(b)!=2 or set(a)!=set(b):return
+    if dict(zip(a,left['score'].split('-')))!=dict(zip(b,right['score'].split('-'))):return
+    return 'ORDERED' if list(a)==list(b) else 'REVERSED'
+
+
 def club_pair(a,b,roles=(),ma=None,mb=None):
     left,right=a['teams'][:],b['teams'][:]
     common=[x for x,y in zip(left,right) if x and x==y]

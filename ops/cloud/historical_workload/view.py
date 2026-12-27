@@ -155,6 +155,8 @@ def occurrence_context(db,frozen):
                               day=day or r.get('local_date'),kickoff=r.get('kickoff_utc') or r.get('kickoff'),
                               names=[json.loads(r.get('metadata_json') or '{}').get(s+'_team') for s in ('home','away')],
                               duration=r.get('duration_minutes'))
+        if kind=='N' and r.get('match_state') in ('FINISHED','COMPLETED'):
+            info[kind,mid]['team_keys']=[r.get(k) for k in native]
     def observe(kind,r):
         roles[kind,r['match_id'],str(r.get('club_id',''))][str(r['player_id'])] = r.get('participation_status')
     labels = {r['team_key']:r['display_name'] for r in rows(db,'football_teams')}
@@ -192,15 +194,60 @@ def separate_overlaps(facts,frozen,info,roles,club=None,*,club_aliases=None):
     groups = defaultdict(list)
     links={'C':club_aliases or {},'N':physical_keys({(x[1],x[2]):info[x[1],x[2]] for x in facts
            if x[1]=='N' and (x[1],x[2]) in info and info[x[1],x[2]].get('sides')})}
+    # Align unambiguous mirror pairs before grouping by kickoff. Never
+    # chain the time tolerance through a third fixture.
+    from .physical import friendly_orientation
+    mirrored=defaultdict(list)
+    for x in facts:
+        meta=info.get((x[1],x[2]),{})
+        if x[1]=='N' and meta.get('team_keys') and all(meta['team_keys']):
+            mirrored[tuple(sorted(meta['team_keys']))].append((x[2],meta))
+    stamps={}
+    for matches in mirrored.values():
+        for mid,a in matches:
+            near=[(key,b) for key,b in matches if friendly_orientation(a,b)]
+            if len(near)!=2:continue
+            for key,b in near:
+                if a['team_keys'][::-1]!=b['team_keys']:continue
+                if sum(bool(friendly_orientation(b,c)) for _,c in matches)!=2:continue
+                stamps[mid]=info['N',min(mid,key)].get('time') or info['N',min(mid,key)]['kickoff']
     for x in facts:
         rep=links[x[1]].get(x[2],x[2])
         stamp=info.get((x[1],rep),{}).get('time') or info.get((x[1],x[2]),{}).get('time')
-        groups[stamp or x[0],x[1]].append(x)
+        groups[stamps.get(x[2],stamp) or x[0],x[1]].append(x)
     keep,review = [],[]
     for (_,kind),items in groups.items():
         if len(items)==1:
             keep.extend(items)
             continue
+        # Scope the reversed order to this player. Do not redirect global
+        # provider IDs or transfer the original evidence between matches.
+        if kind=='N' and len(items)==2:
+            from squad_pipeline.minute_policy import select,PLAYED
+            x,y=items
+            a,b=[info.get((kind,r[2]),{}) for r in items]
+            if (x[2] in stamps and y[2] in stamps and x[4]==y[4] and x[4] in PLAYED and all(r[3] is None or 0<r[3]<=90 for r in items) and a.get('team_keys') and all(a['team_keys'])
+                    and a['team_keys'][::-1]==b.get('team_keys')
+                    and friendly_orientation(a,b)=='REVERSED'):
+                decision=select([dict(status=r[4],minutes=r[3],match=r[2],
+                    provider='RETAINED_ACCEPTED' if (kind,r[2]) in frozen else 'DERIVED_CLOCK') for r in items])
+                if decision['reason'] in ('MATERIAL_MINUTE_SOURCE_CONFLICT','NO_VALID_NUMERICAL_MINUTES'):
+                    # The two appearances agree. Retain that fact while
+                    # reopening the disputed clock, including both witnesses.
+                    preferred=min(items,key=lambda r:((kind,r[2]) not in frozen,r[2]))
+                    pending=[*preferred[:3],None,preferred[4]]
+                    keep.append(pending)
+                    for r in items:
+                        review.append(dict(retained=pending,other=r,reason='MINUTES_CONFLICT',
+                                           first=info[kind,r[2]],second=None,common_roles=1,clock=decision))
+                    continue
+                if decision['accepted']:
+                    saved,other=sorted(items,key=lambda r:r[2]!=decision['selected_source']['match'])
+                    keep.append(saved)
+                    review.append(dict(retained=saved,other=other,reason='REVERSED_ORDER',
+                                       first=info[kind,saved[2]],second=info[kind,other[2]],
+                                       common_roles=1,clock=decision))
+                    continue
         choices = []
         clocks={x[3] for x in items if x[3] is not None}
         disputed=len(clocks)>1 and len({info.get((kind,x[2]),{}).get('time') for x in items})==1
@@ -429,6 +476,10 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
             if not obs:
                 obs = [[x[0],x[2]] for x in facts if x[1]=='C']
             unique,overlaps_review = separate_overlaps(facts,{(r[1],r[2]) for r in original[p]},context,squads,cid,club_aliases=club_aliases)
+            for review in overlaps_review:
+                if review['reason']=='MINUTES_CONFLICT':
+                    target=review['retained'] or review['other']
+                    stages[target[2]]='MINUTES'
             args = [cid,p,lo,hi,events[p],elig[k]+extras[p],obs,unique,possible,refs+leads[k]]
             name = names.get(p) or labels.get(p)
             dep = digest(['dated-v5',stages,decisions,overlaps_review,obj.get('facts_sha256'),obj.get('frozen_roster',{}).get('freeze_sha256'),

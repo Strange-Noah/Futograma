@@ -16,7 +16,7 @@ def index(observations, aliases):
         if not row.get('player') or row['outcome'] in ('OUTSIDE_SCOPE','OCCURRENCE_REVIEW'):
             continue
         group[str(row['player'])].append({k:row.get(k) for k in
-            ('match','source','team','role','minutes','events','sha256','outcome')})
+            ('match','source','team','role','minutes','events','sha256','outcome','conditional')})
     return {mid:dict(group) for mid,group in sheets.items()}
 
 
@@ -44,9 +44,34 @@ def event_clock(rows,clocks):
         e=c.get('events')
         if not (c['provider']=='FotMob' and c['status']==expected and isinstance(e,dict)
                 and e.get('swap') and e.get('stat')==c['minutes'] and e.get('role')==expected):continue
+        # Multiple copies of the same incomplete Sky lineup are one
+        # derivation, not independent corroboration of a full match.
+        others=[x for x in clocks[1:] if not (x['provider']=='Sky' and x['status']==old['status']
+                and x['minutes']==old['minutes'] and x.get('events')==[])]
         if all(x['status'] in (expected,'PLAYED_ROLE_UNKNOWN') and
-               (x['minutes'] is None or abs(x['minutes']-c['minutes'])<=5) for x in clocks[1:]):
+               (x['minutes'] is None or abs(x['minutes']-c['minutes'])<=5) for x in others):
             return c
+
+
+def goal_clock(clocks):
+    """Reject an impossible exit only when two independent sheets agree on a later goal."""
+    if not all(c['status']=='STARTER' for c in clocks):return
+    def times(c,kind):
+        events=c.get('events')
+        if not isinstance(events,list):return set()
+        return {e['base'] for key,e in events if key==kind and isinstance(e,dict) and type(e.get('base')) is int}
+    for bad in clocks:
+        if bad['provider']!='DERIVED_CLOCK' or not bad.get('minutes') or times(bad,'sub-off')!={bad['minutes']}:continue
+        for good in clocks:
+            end=good['minutes']
+            if (good['provider']!='Sky' or not end or good.get('token')==bad.get('token')
+                    or times(good,'sub-off')!={end} or times(good,'red')):continue
+            shared=times(bad,'goal') & times(good,'goal')
+            if not any(bad['minutes']<minute<=end for minute in shared):continue
+            if times(bad,'red') or any(n>end for n in times(good,'goal')|times(bad,'goal')):continue
+            rest=[c for c in clocks if c!=bad]
+            if select(rest)['accepted'] and all(c['minutes'] in (end,None) for c in rest):
+                return good
 
 
 def reconcile(facts, aliases, pid, sheets, conflicts, precision, *, club_aliases=None):
@@ -73,9 +98,29 @@ def reconcile(facts, aliases, pid, sheets, conflicts, precision, *, club_aliases
                 continue
             clocks.append(dict(status=x['role'],minutes=x['minutes'],provider={'FotMobHistory':'FotMob','11v11':'DERIVED_CLOCK'}.get(x['source'],x['source']),
                                token=x['sha256'],match=x['match'],events=x['events']))
+        # A sheet without a disciplinary section supplies a cross-check,
+        # never an independent numerical vote or a default full match.
+        tentative={x['conditional'] for x in proof if x.get('conditional') and x['source']=='11v11'
+                   and x['role']==rows[0][4] and x['outcome'] in ('EXISTING','ADD','FILL','PARTIAL','RECONCILED')}
+        if len(tentative)==1 and len(rows)==1 and rows[0][3] is None and rows[0][4] in PLAYED:
+            estimate=next(iter(tentative))
+            independent=[c for c in clocks if not c.get('retained') and c['provider'] in ('Sky','FotMob')
+                         and c['minutes'] and c['status'] in (rows[0][4],'PLAYED_ROLE_UNKNOWN')]
+            if (independent and all(c['status'] in (rows[0][4],'PLAYED_ROLE_UNKNOWN') and
+                    (c['minutes'] is None or (c['minutes']>0 and abs(c['minutes']-estimate)<=5)) for c in clocks)):
+                choice=select([dict(c,status=rows[0][4]) for c in independent])
+                if choice['accepted']:
+                    decisions.append(dict(choice,match=mid,domain=domain,conditional=estimate,
+                                          observations=clocks,reason='CORROBORATED_END'))
+                    result.append([*rows[0][:3],choice['minutes'],rows[0][4]])
+                    continue
         clock=event_clock(rows,clocks)
+        reason='SKY_DERIVATION_REPLACED'
+        if not clock and len(rows)==1:
+            clock=goal_clock(clocks)
+            reason='EXIT_BEFORE_CONFIRMED_GOAL'
         if clock:
-            decisions.append(dict(match=mid,domain=domain,observations=clocks,accepted=True,reason='SKY_DERIVATION_REPLACED',
+            decisions.append(dict(match=mid,domain=domain,observations=clocks,accepted=True,reason=reason,
                                   selected_source=clock,minutes=clock['minutes']))
             result.append([*rows[0][:3],clock['minutes'],clock['status']])
             continue
