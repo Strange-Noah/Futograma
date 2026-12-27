@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T18:57:40+08:00",
+  "updated_at": "2026-12-27T22:31:40+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261227-009",
+  "business_task": "HIST-20261227-010",
   "next_task": null,
   "tasks": {
     "HIST-20261218-001": {
@@ -421,6 +421,18 @@
       ],
       "next_action": "第 70 步直接诊断已停止。首次与净增 91 分钟，库存 90、实采 1。交付及后续开发版分开记录，待独立复核，无 Agent 派单、续采或晋升。",
       "decision": "decisions/20261227-coverage-trial.md"
+    },
+    "HIST-20261227-010": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261227-010.md",
+      "instruction_commit": "cd2ec0358ea80b120505bd12175340ea6281656c",
+      "status": "RUNNING",
+      "supersedes": null,
+      "latest_receipt": null,
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "所有者授权决策端小批实采和离线观测。接续第 70 步，最多两批，不派 Agent，不晋升。"
     }
   },
   "latest_receipt": "receipts/HIST-20261227-008-v1-002.md"
