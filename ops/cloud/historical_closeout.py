@@ -81,7 +81,7 @@ def audit_units(candidate, expected, calendar, archives, output):
     bound = dict(database=expected, calendar=record['sha256'], input=sha(path), units=summary)
     store_json(output/'audit.json', bound)
     with closing(sqlite3.connect(candidate.resolve().as_uri()+'?mode=ro&immutable=1', uri=True)) as db:
-        summarize(db,inputs['matrix'],bound,output)
+        summarize(db,inputs['matrix'],bound,output,archives)
 
 
 def disposition(finding, group):
@@ -124,7 +124,59 @@ def sheet_inventory(db):
     return result
 
 
-def summarize(db, matrix, summary, output):
+def review_bench(db, cid, mid, packet, archives):
+    """Use the player evidence reference when match metadata only points at a calendar."""
+    from .historical_workload.facts import club_detail
+    ids = {str(r[0]) for r in db.execute("""SELECT provider_match_id FROM canonical_fixture_sources
+          WHERE domain='CLUB' AND provider='FotMob' AND match_id=?""", (mid,))}
+    if len(ids) != 1:
+        return
+    native = ids.pop()
+    refs = set()
+    for raw, in db.execute("""SELECT evidence_json FROM player_match_minutes
+            WHERE club_id=? AND match_id=?""", (int(cid),mid)):
+        src = json.loads(raw or '{}').get('source') or {}
+        token = src.get('sha256')
+        if (src.get('url') == 'https://www.fotmob.com/match/'+native
+                and token and re.fullmatch('[a-f0-9]{64}', token)):
+            refs.add(token)
+    evidence = []
+    for token in sorted(refs):
+        found = next((path for root in archives for path in (root/token,root/(token+'.response'))
+                      if path.is_file() and not path.is_symlink()), None)
+        if not found:
+            continue
+        raw = found.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != token:
+            raise ValueError('BENCH_HASH_MISMATCH')
+        try:
+            panel = club_detail(raw,native)
+        except (KeyError, ValueError, TypeError, AttributeError, RuntimeError):
+            continue
+        own = [q for q in panel['players'] if str(q.get('club'))==cid]
+        if (sum(q['group']=='starters' for q in own)!=11
+                or len({q['native'] for q in own})!=len(own)
+                or any(q['state']=='IDENTITY_REVIEW' for q in own)):
+            continue
+        bench = [q for q in own if q['group'] in ('subs','bench')]
+        if not bench:
+            continue
+        hits = []
+        for player in bench:
+            people = {str(x[0]) for x in db.execute("""SELECT player_id FROM verified_identity_links
+                WHERE provider='FotMob' AND provider_player_id=?""", (player['native'],))}
+            if len(people)!=1 or not people.intersection(packet['players']):
+                continue
+            sub = player['role']=='SUBSTITUTE_USED'
+            swap = any(player['native'] in s['players'] for s in panel['swaps'])
+            hits.append(dict(player=people.pop(), locator=player['path'],
+                             signal='CHECK_APPEARANCE' if sub or swap else 'LISTED_ONLY'))
+        evidence.append(dict(sha256=token, bench_rows=len(bench), hits=hits))
+    if evidence:
+        packet.update(bench_sources=evidence, action='VERIFY_RETAINED_BENCH')
+
+
+def summarize(db, matrix, summary, output, archives):
     from .historical_workload.completion import assessment, reconcile_official, assignment_evidence
     views = resume(db, 'views')
     plan = resume(db, 'material-plan')
@@ -181,6 +233,8 @@ def summarize(db, matrix, summary, output):
             if not packet['indicators'] and packet['starters'] == 11:
                 packet['action'] = ('RECONCILE_BENCH_SCOPE' if packet['unused']
                                     else 'CHECK_BENCH_COVERAGE')
+            if packet['action'] == 'CHECK_BENCH_COVERAGE':
+                review_bench(db,unit.split(':')[0],mid,packet,archives)
         record['matchday_packets'] = packets
         record.update(finding_counts=dict(counts), audit_file=row['file'],
                       official_windows=row['windows'], by_player=dict(work),
