@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T22:43:28+08:00",
+  "updated_at": "2026-12-27T22:43:57+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261227-010",
+  "business_task": "HIST-20261227-011",
   "next_task": null,
   "tasks": {
     "HIST-20261218-001": {
@@ -434,6 +434,18 @@
       ],
       "next_action": "第 73 步直接观测已停。补回 4 份赛历，净增 0。3 场新线索已进计划，待独立复核，未晋升。",
       "decision": "decisions/20261227-peer-trial.md"
+    },
+    "HIST-20261227-011": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261227-011.md",
+      "instruction_commit": "5f673e9a305d9eea3454bc5c40e4a0f013ddea43",
+      "status": "RUNNING",
+      "supersedes": null,
+      "latest_receipt": null,
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "仅决策端核实第 73 步的三个新比赛目标，沿用同版，不派 Agent，不扩采或晋升。"
     }
   },
   "latest_receipt": "receipts/HIST-20261227-008-v1-002.md"
