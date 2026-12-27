@@ -84,6 +84,15 @@ def exhausted(record,dependency,route=None):
             or (record.get('status')=='UNAVAILABLE' and record.get('reason') in ('HTTP_404','HTTP_410')))
 
 
+def retained_leads(previous, current):
+    """A later original cannot attest links seen only in a legacy extract."""
+    for old in previous:
+        new=current.get(old['url'])
+        if old.get('sha256') or not new or not new.get('sha256'):continue
+        links=[x for x in old.get('match_links',()) if x not in new.get('match_links',())]
+        if links:yield dict(old,retained_extract=True,sha256=None,match_links=links)
+
+
 def collect(db, base, history, refs, stock, work, prior, queue, careers, previous, *, catalogue=None, fetch=None, consume=None, evidence=None, aliases=None, registry=None, routing=None):
     from ops.cloud import historical_national as national
     from squad_pipeline.international_store import digest
@@ -352,7 +361,9 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
     for url,directory in directories.items():
         if url not in targets:
             expand(directory)
-    base['directories'] = list(directories.values())
+    fragments=list(retained_leads(base['directories'],directories))
+    for fragment in fragments:expand(fragment)
+    base['directories'] = list(directories.values())+fragments
     for url in sorted(routes,key=order):
         visit(url)
     base['club'] = list(candidates.values())

@@ -1276,7 +1276,7 @@ def replay(db, baseline, refs, fields, zones, careers, *, links, permit, registr
                     event = nt.historical_detail(row['detail'],item,local)
                     row.update(duration=event['duration'],local_day=item['day'],zone=event.get('local_zone'),competition=event['competition'],clock=event.get('clock'))
                     event['source'] = dict(url=url, sha256=token, directory=directory['url'],
-                                           directory_sha256=refs.get(directory['url'], {}).get('sha256'),
+                                           directory_sha256=None if directory.get('retained_extract') else refs.get(directory['url'], {}).get('sha256'),
                                            scope='FIXTURE_ONLY')
                     delay=re.search(r'kick[- ]?off (?:was )?delayed by (\d+|ten) minutes',row['detail']['text'],re.I)
                     if delay and event.get('clock',{}).get('actual'):

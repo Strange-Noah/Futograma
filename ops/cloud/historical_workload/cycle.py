@@ -239,7 +239,7 @@ def run(db,folder,inputs,current,queue,previous,careers,fetch,catalogue):
     group=dict(directories=dirs,personal={u:r for u,r in base['personal'].items() if u in chosen},
                club=[x for x in base['club'] if x['url'] in chosen])
     if chosen:
-        sources={d['url']:dict(sha256=d.get('sha256')) for d in dirs}
+        sources={d['url']:dict(sha256=d.get('sha256')) for d in dirs if not d.get('retained_extract')}
         evaluate(group,{**sources,**chosen})
     history['report_leads']=rules['reports']
     for token,r in rules['reports'].items():

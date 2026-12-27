@@ -172,3 +172,79 @@ def minute_disposition(case,resolution):
             and case['level'] in {'U'+str(i) for i in range(15,24)}):
         return 'YOUTH_SOURCE_LIMIT'
     return 'SOURCE_LIMIT'
+
+
+def peer_calendar(db,views, calendar, labels, pairs, aliases, context, snapshots, sheets,
+                  directories, windows, known):
+    """R4-style witnesses for calendar coverage only. No new fixture or status."""
+    from .identity import team
+    from .online import person_key, resource
+    from .collect import directory_label
+    from .view import plus
+    from ..historical_national import routes
+    # A former one-day extraction is not a season page. Require explicit
+    # extraction windows and compare against ALL other directories first.
+    bounds=defaultdict(list)
+    for url,a,b in windows or ():
+        bounds[url].append((a,b))
+    fragments=set()
+    originals=set()
+    observed=defaultdict(set)
+    for row in directories:
+        url=row['url']
+        if row.get('sha256'):originals.add(url)
+        if (url in bounds and resource(url)=='directory' and row.get('match_links')
+                and not row.get('sha256')):
+            fragments.add(url)
+        for link in row.get('match_links',()):
+            if resource(link['url'])=='eleven':
+                for name in link['teams']:observed[team(name)].add(link['day'])
+    fragments.difference_update(originals)
+    if not fragments:return []
+    # Join the represented side by match ID, never by citizenship or spelling.
+    # The view already excludes withdrawn, pending and out-of-management rows.
+    sides=defaultdict(set)
+    for obj in snapshots.values():
+        for r in obj['facts'].get('national_appearances',()):
+            sides[str(r['player_id']),r['match_id']].add(r['represented_team_key'])
+    for p,mid,key in db.execute('SELECT player_id,match_id,represented_team_key FROM international_appearances'):
+        sides[str(p),mid].add(key)
+    witnesses=defaultdict(set)
+    for group in views.values():
+        for p,x in group.items():
+            for day,domain,mid,_,role in x['included']:
+                if domain!='N' or role not in ('STARTER','SUBSTITUTE_USED'):continue
+                if x.get('stages',{}).get(mid)!='PLAYED':continue
+                m=aliases.get(mid,mid)
+                if m not in pairs or len(sides[p,mid])!=1:continue
+                side=next(iter(sides[p,mid]))
+                if side not in pairs[m] or context['N',m].get('day')!=day:continue
+                witnesses[side,m].add(p)
+    result=[]
+    for (side,m),players in sorted(witnesses.items()):
+        day=context['N',m]['day']
+        year=int(day[:4])+int(day[5:]>'06-30')
+        label=directory_label(labels[side])
+        urls=routes(label,year)
+        if len(urls)!=1 or urls[0] not in fragments:continue
+        url=urls[0]
+        if any(a<=day<b for a,b in bounds[url]):continue
+        # Even a reversed or adjacent-day lead is enough to defer a broad
+        # repeat probe. This does not merge games or close a player question.
+        dates={plus(day,n) for n in (-1,0,1)}
+        if any(observed[team(labels[k])] & dates for k in pairs[m]):continue
+        targets={}
+        for u,p,spans,primary,name,_ in calendar.get(team(label),()):
+            if not (players-{p}) or not any(a<=day<b for a,b in spans):continue
+            x=views[u][p]
+            if not any(a<=day<b and c=='FIRST_TEAM' for a,b,c,*_ in x['periods']):continue
+            linked={k for k,a,b,*_ in x['links'] if k in pairs[m] and a<=day and (not b or day<b)}
+            if linked!={side}:continue
+            k=person_key(context,p,'N',m)
+            need=None if k in known else needs_sheet(sheets,m,pairs[m],p,x,day,'lineup')
+            targets[u,p]=dict(unit=u,player=p,primary=primary,need=need,question=name,
+                              key=k,peers=sorted(players-{p}))
+        if targets:
+            result.append(dict(day=day,match=m,side=side,subject=label,year=year,url=url,
+                               targets=[targets[k] for k in sorted(targets)]))
+    return result

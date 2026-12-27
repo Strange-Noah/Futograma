@@ -190,6 +190,9 @@ def material_plan(db,inputs,views,queue,catalogue,edges,careers,ledger,priority,
     items=[]
     focus=set(coverage['unresolved'])
     focus.update(r['key'] for group in coverage['spans'] for r in group if r.get('reason'))
+    for gap in coverage.get('peer_calendar',()):
+        if any(t['need'] not in (None,'unseen') for t in gap['targets']):
+            focus.add('calendar:'+gap['match'])
     cooldown=online.exploration_cooldown(ledger)
     learned=online.calendar_yields(ledger)
     for key,m in sorted(pool.items()):
@@ -235,6 +238,8 @@ def material_plan(db,inputs,views,queue,catalogue,edges,careers,ledger,priority,
             return 'NO_FEASIBLE_BUDGET'
         return 'HELD'
     coverage['resolution']={k:disposition(k) for k in coverage.pop('unresolved',())}
+    for gap in coverage.get('peer_calendar',()):
+        gap['transport']=disposition('calendar:'+gap['match'])
     from .coverage import minute_disposition
     for case in coverage.get('minute_reviews',()):
         case['disposition']=minute_disposition(case,coverage['resolution'].get(case['key']))

@@ -93,7 +93,7 @@ DISPATCHABLE=('OPEN','RETRY','DEPENDENCY','NEW_VERSION')
 def choose(items,limit,requests=60,seconds=500):
     """Convert actionable evidence first, then alternate gaps and wider discovery."""
     selected=[];covered=set();hosts=set();picked=set()
-    lanes=Counter();channels=Counter()
+    lanes=Counter();channels=Counter();surveyed=set()
     while len(selected)<limit and min(requests,seconds)>0:
         best=None
         for item in items:
@@ -117,7 +117,12 @@ def choose(items,limit,requests=60,seconds=500):
                 focused=bool((fresh or remaining).intersection(item.get('focus',()) or item.get('older',())))
                 lane='gap' if focused else 'discovery'
                 group=channel(item)
-                rank=(2,not fresh,lanes[lane],not focused,channels[lane,group],not first,
+                # Within broad discovery prefer a demonstrated calendar hole
+                # and spread personal probes across teams before repeating one.
+                side=team(item.get('subject',''))
+                repeat=not focused and group=='caps' and side and side in surveyed
+                rank=(2,not fresh,lanes[lane],not focused,bool(repeat),channels[lane,group],
+                      group!='directory',not first,
                       item.get('basis',{}).get('calls',0),calls,item['key'])
             else:
                 calendar=item['route'] in ('directory','team','competition','official','caps')
@@ -131,6 +136,7 @@ def choose(items,limit,requests=60,seconds=500):
         _,item,host,calls,delay,targets,lane,expected=best
         if lane:
             lanes[lane]+=1
+            if item['route'] in ('caps','directory'):surveyed.add(team(item.get('subject','')))
             channels[lane,channel(item)]+=1
         marginal=sorted(targets)
         selected.append(dict(item,reserved=[calls,delay],expected=expected,lane=lane,marginal=marginal))
@@ -389,7 +395,8 @@ def union(db,inp,views,*,keys=None):
 def channel(item):
     """Keep the wire protocol unchanged, even for older attempts."""
     if item.get('explore'):
-        if item['route']=='directory':return 'opponent'
+        if item['route']=='directory':
+            return 'directory' if any(k.startswith('calendar:') for k in item.get('targets',())) else 'opponent'
         if item['route']=='team':return 'national-team'
     return item['route']
 

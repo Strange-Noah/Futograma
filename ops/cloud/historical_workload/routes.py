@@ -222,6 +222,8 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
     inventory={**inp['bodies'],**inp['captures']}
     held=Counter()
     existing={online.key(u) for u in inventory}
+    originals=existing | {online.key(z['url']) for z in inp['directories'] if z.get('sha256')}
+    originals.update(online.key(u) for u in inp.get('index',{}).get('urls',{}))
     existing.update(online.key(z['url']) for z in inp['directories'] if z.get('match_links') or z.get('sha256'))
     existing.update(online.key(z['url'])for z in inp['calendar_index']['decisions'].values())
     materials={};reverse=defaultdict(set)
@@ -234,10 +236,13 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
         # A new question alone never authorizes a re-fetch.
         version=inp.get('source_versions',{}).get(key,key)
         prior=ledger.get('history',{}).get(key,[])
-        if route=='directory' and (team(detail['subject']),str(detail['year'])) in indexed and version==key:
+        # Only a witnessed omission outside a retained extraction window
+        # may request the absent original. Never fabricate a version change.
+        fragment=detail.pop('fragment',False) and route=='directory' and key not in originals
+        if route=='directory' and not fragment and (team(detail['subject']),str(detail['year'])) in indexed and version==key:
             held['stock']+=1
             return
-        if key in existing and (not prior or version==key or prior[-1]['version']==version):
+        if key in existing and not fragment and (not prior or version==key or prior[-1]['version']==version):
             held['stock']+=1
             return
         if route=='sky' and version==key and any(x.get('code')==404 and x['url']==url for x in ledger.get('history',{}).get(key,[])):return
@@ -483,6 +488,19 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
                         if need=='unseen':unlikely.add(k)
                     add(url,'eleven',name+':'+p+':'+m,k,50,.19,primary,[side,m,day,dep],directory=directory['url'],beneficiary=p)
     peer_offers(db,calendar,views,senior,context,add,bindings)
+    from .coverage import peer_calendar
+    peer_gaps=peer_calendar(db,views,calendar,labels,
+        {m:pair for m,pair in team_keys.items() if len(bindings_by_game[m])==1},
+        physical['N'],context,inp['snapshots'],sheets,inp['directories'],inp.get('windows'),
+        known|{k for k,values in mapped.items() if values})
+    for gap in peer_gaps:
+        # One calendar question per physical fixture, independent of player
+        # count and shared by competing pages. Never credit an appearance.
+        target='calendar:'+gap['match']
+        for t in gap['targets']:
+            add(gap['url'],'directory',t['question'],target,0,0,bool(t['need'] and t['primary']),
+                [gap['side'],gap['day'],gap['match'],t],subject=gap['subject'],
+                year=gap['year'],fragment=True,explore=True)
     if closed:held['closed_sheet']=len(closed)
     if covered:held['probable_coverage']=len(covered)
     unlikely.difference_update(supported_targets)
@@ -493,4 +511,4 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
     summary=management_summary(views,keys,known,active,spans,low)
     from .coverage import minute_reviews
     reviews=minute_reviews(db,views,keys,active,ledger,packets,set(inp.get('withdrawn',())))
-    return materials,dict(held),dict(calendar_windows=dict(windows),minute_reviews=reviews,verification=sorted(verify),unresolved=sorted(unresolved),spans=spans,held=low,management=summary,official=inp['calendar_index'].get('official_gaps',[]),reverse={k:sorted(v)for k,v in reverse.items()})
+    return materials,dict(held),dict(peer_calendar=peer_gaps,calendar_windows=dict(windows),minute_reviews=reviews,verification=sorted(verify),unresolved=sorted(unresolved),spans=spans,held=low,management=summary,official=inp['calendar_index'].get('official_gaps',[]),reverse={k:sorted(v)for k,v in reverse.items()})
