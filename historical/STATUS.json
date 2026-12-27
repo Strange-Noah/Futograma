@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T05:58:01+08:00",
+  "updated_at": "2026-12-27T13:31:24+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261227-006",
   "next_task": "HIST-20261227-006",
@@ -374,15 +374,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261227-006.md",
       "instruction_commit": "823dfccafae0de868dc114f8b807a48a1a71a6bd",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "HIST-20261227-005",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/HIST-20261227-006-v1-001.md",
       "decision": "decisions/20261227-discovery-followthrough.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "由 005 执行者核验并登记指定版，接续第 30 步，提交离线计划并重开，直接实采。先至多四批，逐批满足条件才可追加至六批，低收益提前停。"
+      "next_action": "先核验并单独登记指定修复版，按普通入口续接第 30 步，离线提交和重开后实采。前四批按收益提前停，后两批逐批判定资格。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261227-005-v1-002.md"
+  "latest_receipt": "receipts/HIST-20261227-006-v1-001.md"
 }
