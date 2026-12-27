@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T18:43:45+08:00",
+  "updated_at": "2026-12-27T18:57:40+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261227-009",
   "next_task": null,
@@ -413,13 +413,14 @@
       "version": 1,
       "instruction": "instructions/HIST-20261227-009.md",
       "instruction_commit": "9bf082fb91cc8dd95bf694dc3a1c345910ba87d1",
-      "status": "RUNNING",
+      "status": "COMPLETED",
       "supersedes": "HIST-20261227-008",
       "latest_receipt": null,
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "历史决策端按所有者授权直接隔离验证，非 Agent 派单，不得并发领取。"
+      "next_action": "第 70 步直接诊断已停止。首次与净增 91 分钟，库存 90、实采 1。交付及后续开发版分开记录，待独立复核，无 Agent 派单、续采或晋升。",
+      "decision": "decisions/20261227-coverage-trial.md"
     }
   },
   "latest_receipt": "receipts/HIST-20261227-008-v1-002.md"
