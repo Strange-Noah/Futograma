@@ -179,10 +179,78 @@ def choose(items,limit,requests=60,seconds=500):
     return selected
 
 
+def dry_windows(ledger):
+    """Only complete observed network windows count. Offline processing is not a miss."""
+    dates = {}
+    for history in ledger.get('history', {}).values():
+        for row in history:
+            if row.get('at') and row.get('run'):
+                run = row['run']
+                dates[run] = max(dates.get(run, ''), row['at'])
+    dry = []
+    for run in sorted(dates, key=lambda k: (dates[k], k), reverse=True):
+        data = ledger.get('runs', {}).get(run, {})
+        if (data.get('first') != 0 or not data.get('requests')
+                or set(data.get('statuses', {})) != {'CAPTURED'}):
+            break
+        dry.append(run)
+    return dry
+
+
+def search_class(item):
+    if item.get('focus') or item.get('backtrack') or item['state'] in ('RETRY','NEW_VERSION','DEPENDENCY'):
+        return 'DIRECTED'
+    fresh = set(item['targets']).difference(item.get('deferred', ()))
+    if any(q.startswith('management:') for q in item.get('questions', ())):
+        return 'DIRECTED'
+    # Fresh calendar directions can pay off a batch later. Keep them and
+    # player probes tied to a concrete fixture, even after several dry batches.
+    if item.get('explore') and fresh and (
+            item['route'] in ('directory','official','competition','team') or
+            any(not k.startswith('scope:') for k in fresh)):
+        return 'FOLLOW_THROUGH'
+    targets = list(item['targets'].values())
+    if any(t.get('verification') or t.get('evidence',{}).get('direct') for t in targets):
+        return 'DIRECTED'
+    if targets and all(t.get('unseen') for t in targets):
+        return 'ABSENCE_CHECK'
+    if item.get('explore') or (targets and all(t.get('covered_elsewhere') for t in targets)):
+        return 'DISCOVERY'
+    return 'FOLLOW_THROUGH'
+
+
+def control(items, ledger):
+    """Do not convert a low-yield stop into a negative football fact."""
+    dry = dry_windows(ledger)
+    active = [m for m in items if m['state'] in DISPATCHABLE]
+    groups = Counter(search_class(m) for m in active)
+    dry_routes = defaultdict(set)
+    for history in ledger.get('history', {}).values():
+        for row in history:
+            if row.get('run') in dry:
+                dry_routes[row['route']].add(row['run'])
+    hold = sorted(m['key'] for m in active if len(dry) >= 2 and
+                  search_class(m) in ('DISCOVERY','ABSENCE_CHECK') and
+                  (len(dry_routes[m['route']]) >= 2 or
+                   set(m['targets']).issubset(m.get('deferred', ()))))
+    eligible = [m for m in active if m['key'] not in hold]
+    action = ('CONTINUE' if choose(eligible, 12) else
+              'CHANGE_EVIDENCE' if hold else 'NO_FEASIBLE_ROUTE')
+    return dict(action=action, classes=dict(groups), dry=dry, held=hold,
+                reopen='NEW_DIRECTION_OR_SOURCE_VERSION_OR_PRODUCTIVE_WINDOW')
+
+
+def planned(plan, ledger, limit):
+    # Recompute on legacy checkpoints too. The broker and receipt verifier share this gate.
+    policy = control(plan['items'], ledger)
+    hold = set(policy['held'])
+    return choose([x for x in plan['items'] if x['key'] not in hold], limit)
+
+
 def receive(folder,ledger,receipt,plan):
     if receipt['run'] in ledger.get('runs',{}):raise ValueError('DUPLICATE_RECEIPT')
     if receipt.get('origin')!=digest(plan) or not 1<=receipt['limit']<=12:raise ValueError('PLAN_CHANGED')
-    chosen=choose(plan['items'],receipt['limit'])
+    chosen=planned(plan,ledger,receipt['limit'])
     if chosen!=receipt['plan']:raise ValueError('UNPLANNED_SELECTION')
     allowed={x['key']:x for x in chosen}
     seen=ledger.setdefault('attempts',{})

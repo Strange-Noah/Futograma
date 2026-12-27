@@ -136,7 +136,7 @@ def management_summary(views,keys,known,active,spans,held):
                 k=keys[p,domain,m]
                 if k in known:record('PREVIOUSLY_ACCOUNTED',n)
                 else:pending[k].append((u,n))
-    priority={'PROFILE':0,'DATED_CLUB_EVIDENCE_REQUIRED':1,'IDENTITY_REQUIRED':2,
+    priority={'PROFILE':0,'DATED_CLUB_EVIDENCE_REQUIRED':1,'IDENTITY_REQUIRED':2,'CROSS_PROVIDER_LINK_REQUIRED':2,
               'EXTERNAL':3,'INACTIVE':4}
     for k,rows in pending.items():
         if len({n for u,n in rows})!=1:

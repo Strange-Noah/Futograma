@@ -484,6 +484,8 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         if delivery_run and callable(getattr(fetch,'acquire',None)):
             require(inputs.get('offline') and previous_views and 'inventory' in inputs,'BOUND_STOCK_REQUIRED')
             receipt=fetch.acquire(initial)
+            if 'stop' in receipt:
+                raise ValueError('COLLECTION_STOP:'+receipt['stop']['action'])
             online.receive(folder,ledger,receipt,resume(db,'material-plan'))
         if ledger:inputs=online.overlay(folder,inputs,ledger)
         inputs=cycle.prepare(db,folder,inputs)
@@ -556,6 +558,8 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
             import time
             material=plan.material_plan(db,inputs,view,after,catalogue,next_rules,careers,ledger,fixed,time.time())
             material['coverage']['clock_reviews']=output['clock_reviews']
+            from .completion import assessment
+            material['completion']=assessment(view,matrix,after,material['coverage'],material['items'],ledger)
             persist(db,'material-plan',material)
         next_jobs,_,next_steps=plan.dispatch(after,history,{},next_rules,inputs.get('offline'))
         history['next_dispatch']=next_steps
@@ -626,6 +630,8 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
     if receipt:
         files['transport']=receipt
     report['gain']=gain
+    if material and 'completion' in material:
+        report['completion']=material['completion']
     report['planning']=digest(material)
     files.update(packages(output['observations']))
     current_files={k:digest(z) for k,z in files.items()}

@@ -202,11 +202,14 @@ def broker():
         require(plan and plan['ledger']==digest(previous) and plan['queue']==digest(resume(db,'queue'))
                 and sha(folder/'candidate.sqlite')==request['database'],'PLAN_BINDING')
         items,holds=plan['items'],plan['holds']
-    chosen=online.choose(items,request['limit'])
+    chosen=online.planned(plan,previous,request['limit'])
+    if not chosen:
+        print(json.dumps({'stop':online.control(items,previous)}),flush=True)
+        return
     cap=dict(mode='GET',limits=LIMITS,run_id=request['run'],request=request,plan=digest(chosen))
     result=collect(folder,chosen,cap,previous)
     print(json.dumps(dict(result,origin=digest(plan),limit=request['limit'],holds=holds,
-                          eligible=len(online.choose(items,LIMITS['details'])))),flush=True)
+                          eligible=len(online.planned(plan,previous,LIMITS['details'])))),flush=True)
 
 
 class Feed:

@@ -744,6 +744,15 @@ def offline_worker(args,root,binding):
         if args.acquire:
             from .historical_feed import Feed
             require(args.batch.startswith(binding['task']+'-') and state['batches'],'COMMITTED_BASE_REQUIRED')
+            from .historical_workload import online
+            with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True)) as snapshot:
+                plan=engine.resume(snapshot,'material-plan')
+                ledger=engine.resume(snapshot,'online')
+                require(plan and plan['ledger']==digest(ledger) and
+                        plan['queue']==digest(engine.resume(snapshot,'queue')),'PLAN_BINDING')
+                if not online.planned(plan,ledger,args.acquire):
+                    print('COLLECTION_STOP',online.control(plan['items'],ledger)['action'],state['position'])
+                    return
             pipe=Feed(folder,session,args.batch,args.acquire)
         else:
             pipe=Channel(cap,folder)

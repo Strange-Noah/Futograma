@@ -193,6 +193,17 @@ def claim_matches(context,aliases,fixtures,claim):
     return matches
 
 
+def possible_duplicate(claim, by_day, aliases, included):
+    # A planning hint only. Keep time disagreement for formal adjudication.
+    pair=tuple(map(team,claim.get('teams',())))
+    score=str(claim.get('score') or '').replace(' ','').replace(':','-')
+    if len(pair)!=2 or not score:return False
+    matches={aliases.get(mid,mid) for day,mid,s in by_day.get(pair,())
+             if day==claim.get('day') and s==score}
+    return len(matches)==1 and any(t=='N' and n is not None and aliases.get(m,m) in matches
+                                   for _,t,m,n,_ in included)
+
+
 def report_evidence(db,context,aliases,labels,ledger,packets,removed):
     """Ordering only. Neither a teammate nor an earlier season proves participation."""
     from .identity import competition
@@ -376,7 +387,10 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
                 amount=800 if field in ('sheet','starters') else 100 if field=='bench' else 55
                 add(url,'club','lineup:'+mid+':'+cid+':'+field,target,amount,.8 if amount==800 else .35,
                     str(p) in priority[u],r['source'],subject=cid)
-    for gap in inp['calendar_index'].get('official_gaps',[]):
+    from .completion import reconcile_official, assignment_evidence
+    assignment_evidence(db,spans)
+    covered_official, official = reconcile_official(db,inp['calendar_index'].get('official_gaps',[]),views)
+    for gap in official:
         u=gap['unit'];cid=u.split(':')[0]
         if u in active:
             add(online.FM+'teams/'+cid+'/fixtures','team','calendar:'+u+':official',
@@ -538,6 +552,9 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
                         for field in ('direct','teammate','same_competition'):
                             if old.get(field):proof[field]=True
                         target['evidence']=proof
+                        if claim and not personal and not proof['direct'] and possible_duplicate(
+                                claim[0],by_day,physical['N'],x['included']):
+                            target['covered_elsewhere']=True
     for directory in inp['directories']:
         for link in directory.get('match_links',[]):
             day=link['day'];url=link['url'];sides=tuple(map(team,link['teams']))
@@ -597,4 +614,4 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
     reviews=minute_reviews(db,views,keys,active,ledger,packets,set(inp.get('withdrawn',())))
     from .report_links import route_backwards
     route_backwards(reviews,context,inp,ledger,materials,add)
-    return materials,dict(held),dict(peer_calendar=peer_gaps,calendar_windows=dict(windows),minute_reviews=reviews,verification=sorted(verify),unresolved=sorted(unresolved),spans=spans,held=low,management=summary,official=inp['calendar_index'].get('official_gaps',[]),reverse={k:sorted(v)for k,v in reverse.items()})
+    return materials,dict(held),dict(peer_calendar=peer_gaps,calendar_windows=dict(windows),minute_reviews=reviews,verification=sorted(verify),unresolved=sorted(unresolved),spans=spans,held=low,management=summary,official=official,official_unmatched=official,official_covered=covered_official,reverse={k:sorted(v)for k,v in reverse.items()})
