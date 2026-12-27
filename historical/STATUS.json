@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T16:30:54+08:00",
+  "updated_at": "2026-12-27T17:43:17+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261227-007",
-  "next_task": null,
+  "business_task": "HIST-20261227-008",
+  "next_task": "HIST-20261227-008",
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -395,6 +395,19 @@
       ],
       "next_action": "第 41 步直接执行已停止。首次计入 434 分钟，其中联网 239，另恢复 141，净增 575。独立复核待办，无 Agent 派单或晋升。",
       "decision": "decisions/20261227-direct-trace.md"
+    },
+    "HIST-20261227-008": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261227-008.md",
+      "instruction_commit": "136add0acea8741371225ae9f8aacaa5f44a52a0",
+      "status": "READY",
+      "supersedes": "HIST-20261227-007",
+      "latest_receipt": null,
+      "decision": "decisions/20261227-live-coverage.md",
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "历史建设 Agent 按 v1 核验并领取。从 007 第 41 步隔离恢复，指定版离线重建并重开后直接实采，按计划覆盖具体缺口与宽泛赛历，交付后停止待验。"
     }
   },
   "latest_receipt": "receipts/HIST-20261227-006-v1-002.md"
