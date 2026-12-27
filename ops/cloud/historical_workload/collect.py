@@ -568,7 +568,9 @@ def refresh_days(db,inputs,fields):
                     row=[c,int(p),d,plus(d,1),t,status.pop()]
                     spells.append(row)
                     covered[p].append((c,d,plus(d,1)))
-                    changed.append([row,[claim['match'],claim['token'],claim['locator']]])
+                    refs=[claim['match'],claim['token'],claim['locator']]
+                    if 'anchor' in claim:refs.append(claim['anchor'])
+                    changed.append([row,refs])
                 continue
             primary=data['primaryTeam'] or {}
             days=senior_days(rows,native,observed,anchors[p],national[p],primary)

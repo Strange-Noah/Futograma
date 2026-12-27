@@ -28,6 +28,37 @@ def dated_id(bindings,label,day):
     return next(iter(eligible)) if len(eligible)==1 else None
 
 
+def profile_appearances(raw):
+    from squad_pipeline.identity_sources import next_data
+    data=next_data(raw.decode())['data']
+    return dict(id=data['id'],rows=data['initialMatchesPage']['matches'])
+
+
+def corroborated_game(rows,fixture,event,club,minutes,role):
+    """One explicit appearance must agree with the existing club fact and calendar."""
+    from .physical import clock_relation
+    try:
+        (i,r),=[(i,r) for i,r in enumerate(rows)
+                if str(r.get('id'))==str(fixture['provider_match_id'])]
+        home=r['isHomeTeam']
+        teams=[str(fixture[k]['id']) for k in ('home','away')]
+        value=r['minutesPlayed']
+        if (type(home) is not bool or str(r['teamId'])!=str(club)
+                or [str(r['teamId']),str(r['opponentTeamId'])]!=(teams if home else teams[::-1])
+                or str(r['leagueId'])!=str(fixture['competition_key'])
+                or str(r['homeScore'])+'-'+str(r['awayScore'])!=event['score']
+                or clock_relation(r['matchDate']['utcTime'],event)!='COMPATIBLE'
+                or r['playedInMatch'] is not True or r['onBench'] is not False
+                or type(value) is not int or value<=0 or abs(value-minutes)>5):
+            return
+        if role=='STARTER':
+            if r.get('subbedIn') or not r.get('lineupPositionId'):return
+        elif role!='SUBSTITUTE_USED' or r.get('subbedIn') is not True:return
+        return 'initialMatchesPage.matches[%d]'%i
+    except (KeyError,AttributeError,TypeError,ValueError):
+        return
+
+
 def club_identity_routes(db,inputs,fields):
     """Disclosed reports for players without a FotMob key. Never infer tenure from a lineup."""
     from .physical import catalogue,locate,clock_relation
@@ -51,7 +82,7 @@ def club_identity_routes(db,inputs,fields):
         if len({digest(r['fixture']) for r in rows})!=1:continue
         for unit in {r['unit'] for r in rows}:
             by_day[unit.split(':')[0],madrid(f['kickoff'])].append((url,f))
-    pending={};owners=defaultdict(set);natives=defaultdict(set)
+    pending={};missing={};owners=defaultdict(set);natives=defaultdict(set)
     for mid,p,cid,day,n,role,name in db.execute("""
         SELECT a.match_id,a.player_id,a.club_id,m.local_date,a.minutes,a.participation_status,p.display_name
         FROM player_match_minutes a JOIN matches m USING(match_id) JOIN players p USING(player_id)
@@ -63,7 +94,10 @@ def club_identity_routes(db,inputs,fields):
         url,f=links[0]
         token=inputs.get('captures',{}).get(url)
         item=pending[p,mid]=dict(url=url,day=day,club=cid,player=p,match=mid,token=token)
-        if not token or token not in fields.paths:continue
+        if not token:
+            missing[p,mid]=(f,n,role,name)
+            continue
+        if token not in fields.paths:continue
         try:
             panel=fields.panel(token,str(f['provider_match_id']))
             g,h=panel['general'],panel['header']
@@ -91,6 +125,24 @@ def club_identity_routes(db,inputs,fields):
     for (p,mid),row in pending.items():
         native=row.pop('candidate',None)
         if native and owners[native]=={p} and natives[p]=={native}:row['native']=native
+    # Seed only from a unique match report. A profile cannot seed itself
+    # or turn one verified appearance into an unrestricted identity link.
+    seeds={(r['player'],r['club']):r for _,r in sorted(pending.items()) if r.get('native')}
+    for (p,mid),(fixture,n,role,name) in missing.items():
+        item=pending[p,mid]
+        seed=seeds.get((p,item['club']))
+        if not seed or exact(name)!=exact(seed['label']):continue
+        native=seed['native']
+        url='https://www.fotmob.com/players/'+native
+        token=inputs.get('captures',{}).get(url)
+        if not token or token not in fields.paths:continue
+        try:profile=fields.read('club-games',token,profile_appearances)
+        except ValueError:continue
+        if str(profile.get('id'))!=native:continue
+        path=corroborated_game(profile.get('rows'),fixture,index[mid],item['club'],n,role)
+        if path:
+            item.update(native=native,label=name,locator=path,token=token,url=url,report_url=item['url'],
+                        anchor=[seed['match'],seed['token'],seed['locator']])
     return pending
 
 

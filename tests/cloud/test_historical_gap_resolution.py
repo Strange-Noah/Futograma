@@ -167,3 +167,23 @@ class GapResolution(unittest.TestCase):
         doc['players'].pop()
         db.execute("INSERT INTO verified_identity_links VALUES('FotMob','99',8)")
         self.assertNotIn('native',route())
+
+    def test_existing_fixture_needs_an_explicit_unique_profile_appearance(self):
+        fixture=dict(home=dict(id=123),away=dict(id=9823),competition_key=4,provider_match_id=900)
+        event=dict(score='2-1',kickoff='2025-10-01T19:00:00Z')
+        row=dict(id=900,isHomeTeam=False,teamId=9823,opponentTeamId=123,leagueId=4,
+                 homeScore=2,awayScore=1,matchDate={'utcTime':'2025-10-01T18:30:00Z'},
+                 playedInMatch=True,onBench=False,minutesPlayed=46,lineupPositionId=34)
+        def locate(rows,role='STARTER'):
+            return discovery.corroborated_game(rows,fixture,event,9823,41,role)
+        self.assertEqual(locate([dict(row,id=999),row]),'initialMatchesPage.matches[1]')
+        self.assertEqual(locate([dict(row,subbedIn=True)],'SUBSTITUTE_USED'),'initialMatchesPage.matches[0]')
+        for bad in [dict(id=888),dict(teamId=123),dict(opponentTeamId=124),dict(isHomeTeam=True),
+                    dict(leagueId=7),dict(homeScore=0),dict(minutesPlayed=47),dict(onBench=True),
+                    dict(playedInMatch=False),dict(lineupPositionId=None),dict(subbedIn=True),
+                    dict(matchDate={'utcTime':'2025-10-01T18:29:59Z'})]:
+            with self.subTest(bad=bad):
+                self.assertIsNone(locate([dict(row,**bad)]))
+        self.assertIsNone(locate([row,row]))
+        self.assertIsNone(locate([row],'SUBSTITUTE_USED'))
+        self.assertIsNone(locate([row],'UNUSED_SUBSTITUTE'))
