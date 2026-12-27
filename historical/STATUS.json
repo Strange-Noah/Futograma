@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T22:43:57+08:00",
+  "updated_at": "2026-12-27T22:53:18+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261227-011",
   "next_task": null,
@@ -439,13 +439,14 @@
       "version": 1,
       "instruction": "instructions/HIST-20261227-011.md",
       "instruction_commit": "5f673e9a305d9eea3454bc5c40e4a0f013ddea43",
-      "status": "RUNNING",
+      "status": "COMPLETED",
       "supersedes": null,
       "latest_receipt": null,
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "仅决策端核实第 73 步的三个新比赛目标，沿用同版，不派 Agent，不扩采或晋升。"
+      "next_action": "第 75 步定向验证停止。新增 2 场、首次计入 131 分钟，第三场分钟未核定。已私仓回读恢复，待独立复核，未晋升。",
+      "decision": "decisions/20261227-peer-follow.md"
     }
   },
   "latest_receipt": "receipts/HIST-20261227-008-v1-002.md"
