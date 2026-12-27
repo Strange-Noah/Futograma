@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T13:59:26+08:00",
+  "updated_at": "2026-12-27T16:06:00+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261227-006",
+  "business_task": "HIST-20261227-007",
   "next_task": null,
   "tasks": {
     "HIST-20261218-001": {
@@ -382,6 +382,18 @@
         "HISTORICAL_HANDOFF"
       ],
       "next_action": "第 35 步小批交付已验收，首次新增和净增均为 87 分钟，本轮新发现贡献 0。见 decisions/20261227-discovery-followthrough-review.md。保留第 143 代，已停止，未授权继续实采或晋升。"
+    },
+    "HIST-20261227-007": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261227-007.md",
+      "instruction_commit": "486b45d36043a0bafab9bb8ae353754e19b8ecbd",
+      "status": "RUNNING",
+      "supersedes": "HIST-20261227-006",
+      "latest_receipt": null,
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "决策端直接执行并跟踪，其他 Agent 不领取。"
     }
   },
   "latest_receipt": "receipts/HIST-20261227-006-v1-002.md"
