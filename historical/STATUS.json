@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T22:31:40+08:00",
+  "updated_at": "2026-12-27T22:43:28+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261227-010",
   "next_task": null,
@@ -426,13 +426,14 @@
       "version": 1,
       "instruction": "instructions/HIST-20261227-010.md",
       "instruction_commit": "cd2ec0358ea80b120505bd12175340ea6281656c",
-      "status": "RUNNING",
+      "status": "COMPLETED",
       "supersedes": null,
       "latest_receipt": null,
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "所有者授权决策端小批实采和离线观测。接续第 70 步，最多两批，不派 Agent，不晋升。"
+      "next_action": "第 73 步直接观测已停。补回 4 份赛历，净增 0。3 场新线索已进计划，待独立复核，未晋升。",
+      "decision": "decisions/20261227-peer-trial.md"
     }
   },
   "latest_receipt": "receipts/HIST-20261227-008-v1-002.md"
