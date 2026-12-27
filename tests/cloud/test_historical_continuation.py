@@ -143,3 +143,81 @@ class Continuations(unittest.TestCase):
         self.build(1)
         save(self.tip, dict(json.loads(self.tip.read_bytes()), base='other'))
         self.rejected('ANCESTOR_BASE')
+
+
+class SealedBaseline(unittest.TestCase):
+    def setUp(self):
+        self.fixture = Continuations()
+        self.addCleanup(self.fixture.doCleanups)
+        t = self.fixture
+        t.build(3)
+        self.steps = json.loads((t.root/'prior/progress.json').read_bytes())
+        self.policy = json.loads((t.root/'versions').read_bytes())
+        self.layers = []
+        origin = t.binding['database']
+        for step in self.steps['batches']:
+            b = step['execution_binding']
+            self.layers.append(dict(task=b['task'], binding=b.copy(), base=origin,
+                                    result=step['after'], position=step['position']))
+            origin = step['after']
+
+    def check_lineage(self):
+        from ops.cloud.historical_checkpoint import verify_lineage
+        verify_lineage({'layers':self.layers}, self.steps, self.policy['versions'], self.fixture.binding)
+
+    def test_compact_lineage(self):
+        self.check_lineage()
+        self.layers.pop(1)
+        with self.assertRaisesRegex(ValueError, 'POINT_LINEAGE'):
+            self.check_lineage()
+
+    def test_retired_version_is_still_checked(self):
+        self.policy['versions']['1']['state'] = 'revoked'
+        with self.assertRaisesRegex(ValueError, 'POINT_VERSION'):
+            self.check_lineage()
+
+    def test_registered_anchor_needs_no_old_database(self):
+        t = self.fixture
+        t.files['historical-software.json'] = t.root/'historical-software.json'
+        source = 'a'*40
+        entry = t.args.continuation
+        self.layers[-1].update(index=checksum(t.tip), journal=checksum(t.root/'prior/progress.json'))
+        t.files['point.json'] = t.root/'point.json'
+        digest = save(t.files['point.json'],dict(schema=1, path=entry, source=source,
+                                                layers=self.layers, responses=[]))
+        self.policy['recovery_points'] = {entry:dict(manifest='point.json',sha256=digest)}
+        save(t.files['historical-software.json'],self.policy)
+        def blob(p):
+            data = p.read_bytes()
+            return hashlib.sha1(b'blob %d\0'%len(data)+data).hexdigest()
+        t.history[source,entry] = blob(t.tip)
+        t.history[t.args.parent,'historical-software.json'] = blob(t.files['historical-software.json'])
+        (t.root/'old').rename(t.root/'unused')
+        (t.root/'ancestors').rename(t.root/'unused2')
+        t.restore()
+        self.assertEqual(checksum(t.folder/'candidate.sqlite'), t.after)
+        t.files['point.json'].write_text('{}')
+        t.rejected('POINT_DIGEST')
+
+    def test_unpack_rejects_substitution_traversal_and_missing(self):
+        from ops.cloud.historical_checkpoint import unpack
+        import io,tarfile
+        for n,(name,body,error) in enumerate([('candidate.sqlite',b'ok',None),
+                ('candidate.sqlite',b'bad','POINT_CONTENT'),('../escape',b'ok','POINT_MEMBER'),
+                (None,None,'POINT_MISSING')]):
+            root = self.fixture.root
+            stage = root/f'stage{n}'
+            stage.mkdir()
+            with tarfile.open(root/'pack','w:gz') as archive:
+                if name:
+                    item = tarfile.TarInfo(name)
+                    item.size = len(body)
+                    archive.addfile(item,io.BytesIO(body))
+            args = root/'pack',stage,dict(files={},result=hashlib.sha256(b'ok').hexdigest())
+            if error:
+                with self.assertRaisesRegex(ValueError,error):
+                    unpack(*args)
+            else:
+                unpack(*args)
+                self.assertEqual((stage/'candidate.sqlite').read_bytes(),b'ok')
+            self.assertFalse((root/'escape').exists())

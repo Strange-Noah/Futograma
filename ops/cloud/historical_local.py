@@ -494,7 +494,9 @@ def continuation_chain(store, root, binding, args):
 
     key = args.continuation
     cache = safe(root, root/('inputs-'+args.parent))
-    versions = read(store.inputs(cache, args.parent, 'historical-software.json'))['versions']
+    from . import historical_checkpoint as snapshots
+    policy = read(store.inputs(cache, args.parent, 'historical-software.json'))
+    versions = policy['versions']
     seen = set()
     child = historical = None
     head = args.parent
@@ -513,6 +515,9 @@ def continuation_chain(store, root, binding, args):
         location = ('prior' if len(seen) == 1 else 'old' if len(seen) == 2
                     else 'ancestors/'+task)
         directory = safe(root, root/location)
+        point = snapshots.registered_point(store, cache, args.parent, key, policy, path, ancestor)
+        if point:
+            snapshots.hydrate(store, root, directory, point, layer, len(seen) == 1)
         checkpoint = safe(directory, directory/'progress.json')
         require(sha(checkpoint) == layer['files']['progress.json'], 'ANCESTOR_JOURNAL')
         state = read(checkpoint)
@@ -545,6 +550,14 @@ def continuation_chain(store, root, binding, args):
             require(child['origin'] == layer['result'] and child['inherited'] == actual
                     and end < child['position'] and child['batches'][:end] == steps,
                     'ANCESTOR_LINK')
+        if point:
+            require(layer['files']['progress.json'] == point['layers'][-1]['journal'], 'POINT_JOURNAL')
+            snapshots.verify_lineage(point, state, versions, binding)
+            if len(seen) == 1:
+                for token in point['responses']:
+                    require(re.fullmatch('[a-f0-9]{64}',token) and
+                            sha(safe(directory,directory/(token+'.response'))) == token,'POINT_RESPONSE')
+            return tip
         if layer['base'] == binding['database']:
             require(not layer.get('base_path') and not layer.get('base_parent')
                     and state.get('origin', binding['database']) == binding['database']
