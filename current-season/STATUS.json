@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-27T14:31:00+08:00",
+  "updated_at": "2026-12-27T14:35:26+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -421,18 +421,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261227-004.md",
       "instruction_commit": "7b6bc46edac0e40e32d2683c25b2ed536361a26d",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "CUR-20261227-003",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/CUR-20261227-004-v1-001.md",
       "decision": "decisions/20261227-generation40-rebind.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "独立验证第 40 代及今早 20 条新增，核对绑定和下一窗接续。通过后按本轮批准执行一次正式 supplement、晋升、站点交付及验收。原自然日更与 Pages 调度不变。"
+      "next_action": "复核已批归档、机械绑定和真实父版重放，核验跨窗接续后受控执行一次专项。禁止重复采集。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261227-003-v1-005.md",
+  "latest_receipt": "receipts/CUR-20261227-004-v1-001.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
