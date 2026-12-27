@@ -97,7 +97,8 @@ class DiscoveryPaths(unittest.TestCase):
         candidates=[dict(cost=[1,2],route='directory',url='https://www.11v11.com/',
             key=str(i),state='OPEN',explore=i<5,
             targets={str(i):dict(minutes=40,probability=.5,primary=False)}) for i in range(6)]
-        self.assertEqual([x['key'] for x in online.choose(candidates,6)],['0','1','5'])
+        self.assertEqual([x['key'] for x in online.choose(candidates,6)],['5','0','1','2','3','4'])
+        self.assertEqual(online.choose(candidates,1)[0]['key'],'5')
         self.assertGreater(online.discovered_yield(dict(calls=8,downstream=150)),
                            online.discovered_yield(dict(calls=8,downstream=0)))
 

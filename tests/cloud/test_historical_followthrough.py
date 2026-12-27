@@ -70,17 +70,19 @@ class ExplorationTests(unittest.TestCase):
                     route=route,explore=route!='eleven',basis=dict(calls=calls),
                     targets={key:dict(minutes=value,probability=1,primary=False)})
 
-    def test_untried_route_can_take_second_probe_only(self):
+    def test_probe_rotation_converts_reports_and_keeps_independent_sources(self):
         pool = [self.offer('d1','directory',90,4),self.offer('d2','directory',80,4),
                 self.offer('c','caps',21),self.offer('e','eleven',45)]
         for offers in [pool,pool[::-1]]:
             chosen=online.choose(offers,12)
-            self.assertEqual([r['key'] for r in chosen],['d1','c','e'])
-        for change in [dict(state='RESTRICTED'),dict(basis=dict(calls=1)),
-                       dict(targets={'d1':pool[2]['targets']['c']}),dict(cost=[99,99])]:
+            self.assertEqual([r['key'] for r in chosen],['e','c','d1','d2'])
+        for change in [dict(state='RESTRICTED'),dict(cost=[99,99])]:
             offers=pool[:2]+[dict(pool[2],**change)]+pool[3:]
-            self.assertEqual([r['key'] for r in online.choose(offers,12)],['d1','d2','e'])
-        self.assertNotIn('c',[r['key'] for r in online.choose(pool,1)])
+            self.assertEqual([r['key'] for r in online.choose(offers,12)],['e','d1','d2'])
+        overlap=dict(pool[2],targets={'d1':pool[2]['targets']['c']})
+        result=online.choose([pool[0],overlap],12)
+        self.assertEqual([r['marginal'] for r in result],[['d1']])
+        self.assertEqual(online.choose(pool,1)[0]['key'],'e')
 
     def test_archived_downstream_win_survives_task_change(self):
         attempts={k:dict(explore=True,route='directory',url=k,status='CAPTURED',

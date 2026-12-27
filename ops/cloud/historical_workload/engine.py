@@ -525,7 +525,8 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
                 evidence={t for a,b,t in spans[u.split(':')[0],p] if a<=day<b}
                 if (p,domain,m,n) not in held:evidence.update(sources[p,m])
                 if evidence:proofs[k]=sorted(evidence)
-            gain=online.account(ledger,before,after,dict(envelope,proofs=proofs),view)
+            gain=online.account(ledger,before,after,dict(envelope,proofs=proofs),view,
+                                spells=history.get('refreshed_spells',()))
             gain['receipt']=digest(envelope)
             persist(db,'online',ledger)
         low=[]

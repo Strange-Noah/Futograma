@@ -472,4 +472,6 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
             item['targets'][k]['unseen']=True
     low.sort(key=lambda r:(r['unit'],r['player'],r['day'],r['key']))
     summary=management_summary(views,keys,known,active,spans,low)
-    return materials,dict(held),dict(verification=sorted(verify),unresolved=sorted(unresolved),spans=spans,held=low,management=summary,official=inp['calendar_index'].get('official_gaps',[]),reverse={k:sorted(v)for k,v in reverse.items()})
+    from .coverage import minute_reviews
+    reviews=minute_reviews(db,views,keys,active,ledger,packets,set(inp.get('withdrawn',())))
+    return materials,dict(held),dict(minute_reviews=reviews,verification=sorted(verify),unresolved=sorted(unresolved),spans=spans,held=low,management=summary,official=inp['calendar_index'].get('official_gaps',[]),reverse={k:sorted(v)for k,v in reverse.items()})

@@ -94,7 +94,7 @@ class GapResolution(unittest.TestCase):
                         explore=old,older=[k] if old else [],state='OPEN',cost=[2,8],
                         targets={k:dict(minutes=70,primary=True,probability=.12)})
         chosen=online.choose([offer('1',True),offer('2',True),offer('3',False)],12)
-        self.assertEqual(sum(bool(x['older']) for x in chosen),1)
+        self.assertEqual(sum(bool(x['older']) for x in chosen),2)
         self.assertIn('3',[x['key'] for x in chosen])
 
     def test_scoped_tenure_requires_independent_dated_record(self):

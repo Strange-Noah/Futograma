@@ -86,45 +86,54 @@ def eligibility(item,ledger,now):
     return 'HELD'
 
 
+MAX_PROBES=6
+DISPATCHABLE=('OPEN','RETRY','DEPENDENCY','NEW_VERSION')
+
+
 def choose(items,limit,requests=60,seconds=500):
-    """Reserve only marginal targets and share robots policy costs per host."""
+    """Convert actionable evidence first, then alternate gaps and wider discovery."""
     selected=[];covered=set();hosts=set();picked=set()
+    lanes=Counter();channels=Counter()
     while len(selected)<limit and min(requests,seconds)>0:
         best=None
-        cold=None
-        probes=[z for z in selected if z.get('explore')]
         for item in items:
-            if item.get('explore') and len(probes)>=2:continue
-            if item.get('older') and any(x.get('older') for x in probes):continue
-            if item['key'] in picked or item['state'] not in ('OPEN','RETRY','DEPENDENCY','NEW_VERSION'):continue
+            probe=item.get('explore',False)
+            if probe and sum(lanes.values())>=MAX_PROBES:continue
+            if item['key'] in picked or item['state'] not in DISPATCHABLE:continue
             host=urlsplit(item['url']).netloc
             calls,delay=item['cost']
             if host not in hosts:calls+=1;delay+=item.get('rules_seconds',4)
             if calls>requests or delay>seconds or calls<=0 or delay<=0:continue
-            remaining=set(item['targets'])-covered
-            value=sum(item['targets'][p]['minutes']*item['targets'][p]['probability'] for p in sorted(remaining))
-            if value<=0 or value/calls<0.5:continue
-            score=value/max(calls/requests,delay/seconds)
-            first=sum(item['targets'][p]['primary'] for p in remaining)
-            # When the previous probe exposed actionable reports, convert them
-            # before spending most of the next batch on another directory wave.
-            discovery={'directory','team','competition','official','caps'}
-            already=sum(r['route'] in discovery for r in selected)
-            defer=item['route'] in discovery and already>=limit//3
-            # For the second exploratory slot, let an untried route compete
-            # before repeating a probe. Keep the normal viability and cost gates.
-            rank=(defer,-round(score,2),-first,item['key'])
-            option=(rank,item,host,calls,delay,remaining,value)
-            if best is None or rank<best[0]:best=option
-            if (probes and item.get('explore') and channel(item)!=channel(probes[0])
-                    and item.get('basis',{}).get('calls')==0 and (cold is None or rank<cold[0])):
-                cold=option
+            remaining={k for k,t in item['targets'].items() if k not in covered
+                       and (probe or (t['minutes']>0 and t['probability']>0))}
+            if not remaining:continue
+            first=any(item['targets'][k]['primary'] for k in remaining)
+            lane=None
+            expected=None
+            if probe:
+                # Neither candidate count nor a speculative conversion rate can
+                # crowd out a known gap. Rotate source families within each lane.
+                fresh=remaining.difference(item.get('deferred',()))
+                focused=bool((fresh or remaining).intersection(item.get('focus',()) or item.get('older',())))
+                lane='gap' if focused else 'discovery'
+                group=channel(item)
+                rank=(2,not fresh,lanes[lane],not focused,channels[lane,group],not first,
+                      item.get('basis',{}).get('calls',0),calls,item['key'])
+            else:
+                calendar=item['route'] in ('directory','team','competition','official','caps')
+                value=sum(item['targets'][k]['minutes']*item['targets'][k]['probability']
+                          for k in sorted(remaining))
+                expected=round(value,4)
+                rank=(int(calendar),-value,not first,calls,item['key'])
+            if best is None or rank<best[0]:
+                best=rank,item,host,calls,delay,remaining,lane,expected
         if not best:break
-        if (cold and best[1].get('explore') and channel(best[1])==channel(probes[0])
-                and cold[0][0]==best[0][0]):
-            best=cold
-        rank,item,host,calls,delay,targets,value=best
-        selected.append(dict(item,reserved=[calls,delay],expected=round(value,4),marginal=sorted(targets)))
+        _,item,host,calls,delay,targets,lane,expected=best
+        if lane:
+            lanes[lane]+=1
+            channels[lane,channel(item)]+=1
+        marginal=sorted(targets)
+        selected.append(dict(item,reserved=[calls,delay],expected=expected,lane=lane,marginal=marginal))
         covered.update(targets);hosts.add(host);picked.add(item['key'])
         requests-=calls;seconds-=delay
     return selected
@@ -342,14 +351,12 @@ def restate(db,ledger,legacy,registry,keys):
     paid.update(keys.normalize(legacy,trans,known))
     credit={k:r for k,r in earned.items() if k not in paid and k in active}
     origins={trans.get(k,k):z for k,z in raw['origin'].items() if trans.get(k,k) not in paid}
-    stats={k:dict(v,minutes=0,downstream=0) for k,v in raw['yields'].items()}
+    stats={k:dict(v) for k,v in raw['yields'].items()}
     outcomes=dict(raw['outcomes'])
     for record in ledger.get('attempts',{}).values():
         route=record['route']
         if route not in stats:continue
         value=sum(r[5] for k,r in credit.items() if origins.get(k,{}).get('sources',[])[:1]==[record.get('sha256')])
-        stats[route]['minutes']+=value
-        if record.get('directory') and 'directory' in stats:stats['directory']['downstream']+=value
         for k in record.get('marginal',[]):
             if 'dependency' in record:
                 loc=digest([route,trans.get(k,k),record['dependency']])
@@ -357,6 +364,8 @@ def restate(db,ledger,legacy,registry,keys):
     persist(db,'event-restatement',dict(original=raw,remap=trans,removed=removed))
     ledger.update(baseline=baseline,credited=credit,changes=changes,origin=origins,runs=runs,
                   paid_before=sorted(paid),yields=stats,outcomes=outcomes)
+    ledger['profile_parents']={trans.get(k,k):v for k,v in ledger.get('profile_parents',{}).items()}
+    route_yield(ledger,capture_owners(ledger))
     return sorted(paid)
 
 
@@ -385,10 +394,50 @@ def channel(item):
     return item['route']
 
 
-def credit_sources(book,owners):
-    for key,row in book.get('credited',{}).items():
-        sources=book.get('origin',{}).get(key,{}).get('sources',())
-        yield key,row,[owners[t] for t in sources if t in owners]
+def capture_owners(ledger):
+    return {r['sha256']:r for r in ledger.get('attempts',{}).values() if r.get('status')=='CAPTURED'}
+
+
+def profile_parents(spells,after,owners):
+    """The current dated projection is the proof, not a shared target or a player name."""
+    links=defaultdict(set)
+    for spell,refs in spells:
+        if not isinstance(refs,(list,tuple)) or len(refs) not in (3,4):continue
+        club,p,start,end,token,*_=spell
+        profile=owners.get(token,{})
+        if profile.get('route')!='profile' or str(profile.get('player'))!=str(p):continue
+        # A second match on the profile carries the original report as a nested anchor.
+        anchor=refs[3] if len(refs)==4 else refs
+        if not isinstance(anchor,(tuple,list)) or len(anchor)!=3 or not isinstance(refs[0],(str,int)):continue
+        parent=anchor[1]
+        if not isinstance(parent,str) or owners.get(parent,{}).get('route')!='club':continue
+        links[str(club),str(p),refs[0]].add((start,end,token,parent))
+    result={}
+    for k,(unit,p,day,domain,match,n,role) in after.items():
+        if domain!='C' or not n:continue
+        candidates={(t,h) for a,b,t,h in links.get((unit.split(':')[0],str(p),match),()) if a<=day<b}
+        if len(candidates)==1:
+            t,h=candidates.pop()
+            result[k]=dict(profile=t,report=h)
+    return result
+
+
+def contributions(ledger,owners):
+    """Exactly one direct source and at most one upstream URL per credited person-game."""
+    seen=set()
+    for book in [ledger,*ledger.get('books',{}).values()]:
+        for key,row in book.get('credited',{}).items():
+            if key in seen:continue
+            tokens=book.get('origin',{}).get(key,{}).get('sources',())
+            token=next((t for t in tokens if t in owners),None)
+            if token is None:continue
+            seen.add(key)
+            source=owners[token]
+            parent=source.get('directory')
+            link=ledger.get('profile_parents',{}).get(key)
+            if link and link['profile']==token:
+                parent=owners.get(link['report'],{}).get('url')
+            yield book,key,row,source,parent
 
 
 def calendar_yields(ledger):
@@ -408,13 +457,9 @@ def calendar_yields(ledger):
                 calls,seconds=item.get('cost',[0,0])
                 stats[group]['calls']+=calls
                 stats[group]['seconds']+=seconds
-    seen=set()
-    for book in [ledger,*ledger.get('books',{}).values()]:
-        for key,row,sources in credit_sources(book,owners):
-            if key in seen or not sources:continue
-            seen.add(key)
-            parent=parents.get(sources[0].get('directory'))
-            if parent:stats[parent]['downstream']+=row[5]
+    for _,_,row,_,url in contributions(ledger,owners):
+        parent=parents.get(url)
+        if parent:stats[parent]['downstream']+=row[5]
     return stats
 
 
@@ -425,10 +470,8 @@ def exploration_cooldown(ledger):
     attempts=ledger.get('attempts',{})
     owners={x['sha256']:x for x in attempts.values() if x.get('sha256')}
     winners=set()
-    for book in [ledger,*ledger.get('books',{}).values()]:
-        for _,_,sources in credit_sources(book,owners):
-            for src in sources:
-                winners.update([src.get('url'),src.get('directory')])
+    for _,_,_,src,parent in contributions(ledger,owners):
+        winners.update([src.get('url'),parent])
     cold=defaultdict(set)
     for item in attempts.values():
         if not item.get('explore') or item.get('status')!='CAPTURED' or item['url'] in winners:continue
@@ -447,18 +490,24 @@ def discovered_yield(stats):
 
 
 def route_yield(ledger,owners):
-    for stats in ledger.get('yields',{}).values():
-        stats.update(minutes=0,downstream=0)
-    for _,value,sources in credit_sources(ledger,owners):
-        if not sources:continue
-        source=sources[0]
+    by_url={r['url']:r['route'] for r in owners.values() if 'url' in r}
+    for book in [ledger,*ledger.get('books',{}).values()]:
+        for stats in book.get('yields',{}).values():
+            stats.update(minutes=0,downstream=0)
+    for book,_,value,source,parent in contributions(ledger,owners):
         route=source['route']
-        if route in ledger.get('yields',{}):ledger['yields'][route]['minutes']+=value[5]
-        parent=source.get('directory')
-        if parent:
-            group=resource(parent)
-            if group in ledger.get('yields',{}):
-                ledger['yields'][group]['downstream']+=value[5]
+        upstream=by_url.get(parent)
+        stats=book.get('yields',{})
+        if route in stats:stats[route]['minutes']+=value[5]
+        if upstream and upstream!=route and upstream in stats:
+            stats[upstream]['downstream']+=value[5]
+    for task,book in ledger.get('books',{}).items():
+        if not book.get('yields'):continue
+        book['runs']={k:v for k,v in book.get('runs',{}).items() if k.startswith(task+'-')}
+        for route,stats in book['yields'].items():
+            if route in ledger.get('yields',{}):
+                for field in ('minutes','downstream'):
+                    ledger['yields'][route][field]+=stats[field]
 
 
 def mirror_exclusions(ledger,views,keys):
@@ -474,7 +523,7 @@ def mirror_exclusions(ledger,views,keys):
     ledger['paid_before']=sorted(paid)
 
 
-def account(ledger,before,after,receipt,views=None):
+def account(ledger,before,after,receipt,views=None,*,spells=()):
     corrected={(p,d['match']) for g in (views or {}).values() for p,x in g.items()
                for d in x['clock_review'] if d.get('reason')=='SKY_DERIVATION_REPLACED'}
     denied=set(ledger.setdefault('paid_before',sorted(k for k,v in before.items()if v[5] is not None)))
@@ -508,19 +557,12 @@ def account(ledger,before,after,receipt,views=None):
             hit=k in earned or any(r.get('people',{}).get(k)==fresh[z][1] for z in earned)
             prior_stat['dry']=0 if hit else prior_stat['dry']+1
     # Reconcile yield even when a prior capture pays off in a later offline transaction.
-    owners={r['sha256']:r for r in ledger.get('attempts',{}).values() if r.get('status')=='CAPTURED'}
+    owners=capture_owners(ledger)
     # A migrated book can predate isolation of the statistics dictionaries.
     # Reconstruct its final yield from evidence ownership, including offline
     # benefits. The planner uses all historical costs and corrected returns.
+    ledger['profile_parents']=profile_parents(spells,after,owners)
     route_yield(ledger,owners)
-    for task,book in ledger.get('books',{}).items():
-        if not book.get('yields'):continue
-        book['runs']={k:v for k,v in book.get('runs',{}).items() if k.startswith(task+'-')}
-        route_yield(book,owners)
-        for route,stats in book['yields'].items():
-            if route in ledger.get('yields',{}):
-                for field in ('minutes','downstream'):
-                    ledger['yields'][route][field]+=stats[field]
     changes=[]
     for k in sorted(before.keys()|after.keys()):
         a,b=before.get(k),after.get(k)

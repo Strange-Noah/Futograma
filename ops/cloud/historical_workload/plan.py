@@ -188,6 +188,8 @@ def material_plan(db,inputs,views,queue,catalogue,edges,careers,ledger,priority,
     from . import online,routes
     pool,holds,coverage=routes.opportunities(db,inputs,views,queue,catalogue,edges,careers,ledger,priority)
     items=[]
+    focus=set(coverage['unresolved'])
+    focus.update(r['key'] for group in coverage['spans'] for r in group if r.get('reason'))
     cooldown=online.exploration_cooldown(ledger)
     learned=online.calendar_yields(ledger)
     for key,m in sorted(pool.items()):
@@ -199,19 +201,24 @@ def material_plan(db,inputs,views,queue,catalogue,edges,careers,ledger,priority,
         if m.get('explore'):
             m['target_versions']={k:digest(sorted(ds)) for k,ds in m.pop('target_proofs',{}).items()}
             if state=='OPEN':
-                for k,stamp in m['target_versions'].items():
-                    if (m['route'],k,stamp) in cooldown:m['targets'].pop(k,None)
-                if not m['targets']:state=m['state']='EXPLORATION_PAUSE'
+                # The same question may still have a distinct, unvisited source.
+                # Postpone it behind fresh questions without losing the URL.
+                m['deferred']=sorted(k for k,stamp in m['target_versions'].items()
+                                     if (m['route'],k,stamp) in cooldown)
         else:m.pop('target_proofs',None)
         stats=learned.get(group,ledger.get('yields',{}).get(group,{}))
         seconds=stats.get('seconds',0)/max(1,stats.get('calls',0))
         steps=2 if m['route'] in ('team','profile','club','competition','report') else 1
         m['cost']=[steps,round(steps*(max(2,seconds)+2),2)]
-        factor=online.discovered_yield(stats)
+        probe=m.get('explore',False)
+        factor=1.0 if probe else online.discovered_yield(stats)
         m['basis']=dict(downstream=stats.get('downstream',0),factor=round(factor,4),route=group,calls=stats.get('calls',0),seconds_per_call=round(seconds,2),
-                        minutes=stats.get('minutes',0),policy='conditional direct or downstream minutes')
-        if state not in ('OPEN','RETRY','DEPENDENCY','NEW_VERSION'):holds[state]=holds.get(state,0)+1
-        price_targets(m,factor,group,ledger.get('outcomes',{}))
+                        minutes=stats.get('minutes',0),policy='coverage rotation' if probe else 'conditional direct or downstream minutes')
+        if state not in online.DISPATCHABLE:holds[state]=holds.get(state,0)+1
+        if probe:
+            m['focus']=sorted(focus.intersection(m['targets']))
+        else:
+            price_targets(m,factor,group,ledger.get('outcomes',{}))
         if m.get('older'):
             m['older']=sorted(set(m['older']).intersection(m['targets']))
         items.append(m)
@@ -224,10 +231,13 @@ def material_plan(db,inputs,views,queue,catalogue,edges,careers,ledger,priority,
         options=candidates[k]
         if not options:return 'NEED_NEW_EVIDENCE'
         if online.choose(options,1):return 'ELIGIBLE'
-        if any(m['state'] in ('OPEN','RETRY','DEPENDENCY','NEW_VERSION') for m in options):
-            return 'LOW_YIELD'
+        if any(m['state'] in online.DISPATCHABLE for m in options):
+            return 'NO_FEASIBLE_BUDGET'
         return 'HELD'
     coverage['resolution']={k:disposition(k) for k in coverage.pop('unresolved',())}
+    from .coverage import minute_disposition
+    for case in coverage.get('minute_reviews',()):
+        case['disposition']=minute_disposition(case,coverage['resolution'].get(case['key']))
     for group in coverage.get('spans',()):
         for row in group:
             if row.get('reason'):row['transport']=disposition(row['key'])

@@ -15,6 +15,18 @@ from .historical_workload.engine import verify_snapshot,resume
 from .historical_catalogue import season_scope
 
 
+def minute_status(people,key,plan):
+    from .historical_workload.coverage import minute_disposition
+    coverage=plan.get('coverage',{})
+    advisory={(c['player'],c['domain'],c['match'],c['role'])
+              for c in coverage.get('minute_reviews',()) if c['unit']==key
+              and minute_disposition(c,coverage['resolution'].get(c['key']))=='YOUTH_SOURCE_LIMIT'}
+    missing=[(p,*r) for p,x in people.items() for r in x['missing_minutes']]
+    allowed=[r for r in missing if r in advisory]
+    return dict(missing_minutes=len(missing),youth_source_limits=allowed,
+                blocking_minutes=len(missing)-len(allowed))
+
+
 def inspect_unit(db,candidate,row,people,catalogue):
     from .historical_batch import unit_window
     current=deepcopy(row)
@@ -30,13 +42,22 @@ def inspect_unit(db,candidate,row,people,catalogue):
     ready=bool(populated and not missing and current['canonical_matches']==fixtures and
                not current['unknown_minutes'] and (complete or (row['source_ready'] and
                row['canonical_matches']==fixtures and row['canonical_player_rows']==current['canonical_player_rows'])))
+    key=str(row['club_id'])+':'+row['unit']
+    plan={}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='historical_workload_state'").fetchone():
+        saved=resume(db,'material-plan')
+        if (any(c['unit']==key and c.get('disposition')=='YOUTH_SOURCE_LIMIT'
+                for c in saved.get('coverage',{}).get('minute_reviews',()))
+                and saved.get('ledger')==digest(resume(db,'online'))
+                and resume(db,'views').get(key)==people):
+            plan=saved
     return dict(source_ready=ready,inherited_source=bool(row['source_ready']),catalogue_complete=complete,
                 required_editions=expected,held=held,compared_missing=catalogue.get('missing'),
                 club_missing=missing,fixtures=fixtures,minutes_pending=current['unknown_minutes'],
                 management=dict(Counter(x['status'] for x in people.values())),
                 unresolved_dates=sum(len(x['unattributed']) for x in people.values()),
                 possible=sum(len(x['possible']) for x in people.values()),
-                missing_minutes=sum(len(x['missing_minutes']) for x in people.values()),
+                **minute_status(people,key,plan),
                 data_accepted=False,static_delivered=False)
 
 
@@ -76,7 +97,7 @@ def promote(candidate,matrix,previous,key,dependencies,code,work,expected):
             return dict(status,reason='MISSING_FREEZE')
         row.update(source_ready=status['source_ready'],unknown_minutes=status['minutes_pending'])
         scope=deepcopy(dependencies['scope'])
-        if not status['catalogue_complete'] or status['missing_minutes'] or status['unresolved_dates']:
+        if not status['catalogue_complete'] or status['blocking_minutes'] or status['unresolved_dates']:
             scope['pending']=True
         record=rules.assess(db,row,freeze,scope,dependencies['config'],code,dependencies['approved'],
                             dependencies['database'])

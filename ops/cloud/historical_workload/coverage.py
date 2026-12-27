@@ -114,3 +114,58 @@ def management_summary(views,keys,known,active,spans,held):
         record(min(labels,key=lambda label:priority.get(label,1)),rows[0][1])
         for _,n in rows[1:]:record('DUPLICATE',n)
     return dict(counts)
+
+
+def minute_reviews(db,views,keys,active,ledger,packets,removed):
+    """Separate a parsed youth sheet lacking a clock from an unverified source."""
+    levels={m:h for m,h,a in db.execute("""
+        SELECT m.match_id,h.level,a.level FROM international_matches m
+        JOIN football_teams h ON h.team_key=m.home_team_key
+        JOIN football_teams a ON a.team_key=m.away_team_key
+        WHERE h.team_type='NATIONAL' AND a.team_type='NATIONAL'""") if h==a}
+    targeted=defaultdict(list)
+    for row in ledger.get('attempts',{}).values():
+        t=row.get('sha256')
+        if (row.get('status')!='CAPTURED' or row.get('route') not in ('report','sky','eleven')
+                or t in removed or t not in packets):continue
+        for k in row.get('marginal',()):
+            targeted[k].append(t)
+    cases=[]
+    for u in sorted(views):
+        for p,x in sorted(views.get(u,{}).items()):
+            rows=[('MANAGED',row) for row in x.get('included',())]
+            rows.extend(('PENDING_ASSIGNMENT',row) for row in x.get('unattributed',()) if u in active)
+            for scope,(_,domain,m,n,role) in rows:
+                if n is not None or x.get('stages',{}).get(m)!='MINUTES':continue
+                k=keys[p,domain,m]
+                case=dict(unit=u,player=p,match=m,domain=domain,key=k,role=role,
+                          scope=scope if u in active else 'ACCEPTED_UNIT',
+                          level=levels.get(m,'UNKNOWN') if domain=='N' else 'CLUB',
+                          parsed=[],unverified=[],conflict=any(
+                              z.get('match')==m and not z.get('accepted')
+                              for z in x.get('clock_review',())))
+                for t in sorted(set(targeted[k])):
+                    out=packets[t]['output']
+                    bound=any(z.get('sha256')==t and z.get('status') in ('PARSED','NO_LINEUP')
+                              and not z.get('issues') and (z.get('match')==m or m in (z.get('bound') or []))
+                              for z in out.get('panels',()))
+                    if not bound:
+                        case['unverified'].append(t)
+                        continue
+                    if not any(str(r.get('player'))==p and r.get('match')==m and r.get('minutes') is not None
+                               for r in out.get('observations',())):
+                        case['parsed'].append(t)
+                cases.append(case)
+    return cases
+
+
+def minute_disposition(case,resolution):
+    """Only a source shortfall is advisory. Other acceptance checks stay independent."""
+    if case['scope']!='MANAGED':return case['scope']
+    if case['conflict']:return 'CONFLICT'
+    if resolution!='NEED_NEW_EVIDENCE':return 'FOLLOW_UP'
+    if case['unverified'] or not case['parsed']:return 'UNVERIFIED'
+    if (case['domain']=='N' and case['role'] in ('STARTER','SUBSTITUTE_USED')
+            and case['level'] in {'U'+str(i) for i in range(15,24)}):
+        return 'YOUTH_SOURCE_LIMIT'
+    return 'SOURCE_LIMIT'
