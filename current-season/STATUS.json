@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-27T14:35:26+08:00",
+  "updated_at": "2026-12-27T14:57:58+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -421,18 +421,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261227-004.md",
       "instruction_commit": "7b6bc46edac0e40e32d2683c25b2ed536361a26d",
-      "status": "RUNNING",
+      "status": "CHECKPOINT",
       "supersedes": "CUR-20261227-003",
-      "latest_receipt": "receipts/CUR-20261227-004-v1-001.md",
+      "latest_receipt": "receipts/CUR-20261227-004-v1-002.md",
       "decision": "decisions/20261227-generation40-rebind.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "复核已批归档、机械绑定和真实父版重放，核验跨窗接续后受控执行一次专项。禁止重复采集。"
+      "next_action": "仅按原分工续验自然 Pages、target.json 与五文件。若后继先行核对父链、今早比赛、专项差集与管理区间。不得重跑专项、日更或手动派发。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261227-004-v1-001.md",
+  "latest_receipt": "receipts/CUR-20261227-004-v1-002.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
