@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T13:31:24+08:00",
+  "updated_at": "2026-12-27T13:48:42+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261227-006",
-  "next_task": "HIST-20261227-006",
+  "next_task": null,
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -374,15 +374,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261227-006.md",
       "instruction_commit": "823dfccafae0de868dc114f8b807a48a1a71a6bd",
-      "status": "RUNNING",
+      "status": "COMPLETED",
       "supersedes": "HIST-20261227-005",
-      "latest_receipt": "receipts/HIST-20261227-006-v1-001.md",
+      "latest_receipt": "receipts/HIST-20261227-006-v1-002.md",
       "decision": "decisions/20261227-discovery-followthrough.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "先核验并单独登记指定修复版，按普通入口续接第 30 步，离线提交和重开后实采。前四批按收益提前停，后两批逐批判定资格。"
+      "next_action": "已按条件停止，等待历史建设决策 Chat 独立验收。后续实采或业务规则变更另行授权。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261227-006-v1-001.md"
+  "latest_receipt": "receipts/HIST-20261227-006-v1-002.md"
 }
