@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T17:43:17+08:00",
+  "updated_at": "2026-12-27T17:47:27+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261227-008",
   "next_task": "HIST-20261227-008",
@@ -400,15 +400,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261227-008.md",
       "instruction_commit": "136add0acea8741371225ae9f8aacaa5f44a52a0",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "HIST-20261227-007",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/HIST-20261227-008-v1-001.md",
       "decision": "decisions/20261227-live-coverage.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "历史建设 Agent 按 v1 核验并领取。从 007 第 41 步隔离恢复，指定版离线重建并重开后直接实采，按计划覆盖具体缺口与宽泛赛历，交付后停止待验。"
+      "next_action": "登记并回读同版证明，递归恢复和离线重判后依提交计划实取，保留冻结及既有计功。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261227-006-v1-002.md"
+  "latest_receipt": "receipts/HIST-20261227-008-v1-001.md"
 }
