@@ -100,9 +100,18 @@ def reuse_index(db,inp):
     # Invalidate only affected fixture decisions, not every cached sheet.
     reviews=inp['_binding_reviews']=set()
     venue_reviews=inp['_venue_reviews']={}
+    clocks=inp['_clock_reviews']=set()
     from .collect import detail_zones
     for token,item in sheets.items():
         if token in inp['withdrawn']:continue
+        for obs in item['output'].get('observations',()):
+            if (obs.get('outcome')!='CONFLICT' or not obs.get('player') or
+                    not obs.get('match') or obs.get('minutes') is None):continue
+            retained=db.execute('SELECT represented_team_key,participation_status,minutes FROM '
+                           'international_appearances WHERE match_id=? AND player_id=?',
+                           (obs['match'],obs['player'])).fetchone()
+            if (retained and retained[1]!=obs.get('role') and retained[2] is not None and
+                    facts.clock_role(retained,obs.get('team'),obs.get('role'))):clocks.add(token)
         for row in item['output'].get('fixtures',()):
             status=row.get('status') or ''
             if status.startswith('VENUE_ZONE:'):

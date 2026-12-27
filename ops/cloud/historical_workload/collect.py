@@ -723,6 +723,7 @@ def detail_zones(detail,zones):
         'Estadio de la Cerámica, Villarreal':'Europe/Madrid','Estadio Riazor, La Coruña':'Europe/Madrid',
         'Estadio Nuevo Arcángel, Córdoba':'Europe/Madrid','Heliodoro Rodriguez Lopez, Santa Cruz':'Atlantic/Canary',
         'Pankritio Stadium, Heraklion':'Europe/Athens','Ramaz Shengelia Stadium, Kutaisi':'Asia/Tbilisi',
+        'Huntington Bank Field, Cleveland OH':'America/New_York',
         'Camping World Stadium, Orlando':'America/New_York','Snapdragon Stadium, San Diego CA':'America/Los_Angeles',
         'Oakland-Alameda County Coliseum, Oakland':'America/Los_Angeles','Toyota Field, San Antonio':'America/Chicago',
         'South Field, Provo, Utah':'America/Denver','ScottsMiracle-Gro Field, Columbus':'America/New_York',

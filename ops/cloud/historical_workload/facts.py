@@ -43,12 +43,21 @@ def bind(label, names, side, opposed, counts, country=None):
     return next(iter(candidates))
 
 
+def clock_role(previous,own,role):
+    from squad_pipeline.minute_policy import PLAYED
+    if not previous or previous[0]!=own:return None
+    old=previous[1]
+    if old==role:return role
+    if old=='PLAYED_ROLE_UNKNOWN' and role in PLAYED:return role
+    if role=='PLAYED_ROLE_UNKNOWN' and old in PLAYED:return old
+    return None
+
+
 def decision(previous, own, role, minutes):
     if not previous:
         return 'ADD' if minutes is not None else 'PARTIAL'
     team, old, value = previous
-    if team != own or (old != role and not (
-            old == 'PLAYED_ROLE_UNKNOWN' and role in ('STARTER', 'SUBSTITUTE_USED'))):
+    if not clock_role(previous,own,role) or (old!=role and role=='PLAYED_ROLE_UNKNOWN' and value is None):
         return 'CONFLICT'
     if value is None:
         return 'FILL' if minutes is not None else 'PARTIAL'
@@ -67,10 +76,13 @@ def promote(db, mid, pid, team, day, role, minutes, proof):
     action = decision(old, team, role, minutes)
     if action=='PARTIAL' and old is None and (unknown or role in ('STARTER','SUBSTITUTE_USED')):
         action='ADD'
-    if action=='CONFLICT' and proof.get('url') and proof.get('sha256') and old[0]==team and old[1]==role and minutes is not None:
+    compatible=clock_role(old,team,role)
+    if (action=='CONFLICT' and compatible and proof.get('url') and proof.get('sha256')
+            and minutes is not None and old[2] is not None):
         from squad_pipeline.minute_policy import audit, select
-        check=select([dict(status=role,minutes=old[2],provider='RETAINED_ACCEPTED'),
-                      dict(status=role,minutes=minutes,provider=proof['provider'],source_url=proof['url'],
+        # Normalize for clock comparison only. Do not relabel the stored fact.
+        check=select([dict(status=compatible,observed_status=old[1],minutes=old[2],provider='RETAINED_ACCEPTED'),
+                      dict(status=compatible,observed_status=role,minutes=minutes,provider=proof['provider'],source_url=proof['url'],
                            sha256=proof['sha256'],events=proof.get('events'))])
         audit(db,'NATIONAL',mid,pid,check)
         if check['accepted'] and check['minutes']==old[2]:

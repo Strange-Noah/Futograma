@@ -115,6 +115,8 @@ def enumerate_routes(db,inp,queue,careers,prior,removed):
                               revision(facts.nt.check_fixture_columns)])
             if adapter=='sheet' and token in inp.get('_venue_reviews',{}):
                 stamp=digest([stamp,'venue',inp['_venue_reviews'][token]])
+            if token in inp.get('_clock_reviews',()):
+                stamp=digest([stamp,revision(facts.clock_role),revision(facts.promote)])
             edge[url]=[stamp,state,token]
             if token:reverse[token].add(name)
             for t in variants:reverse[t].add(name)

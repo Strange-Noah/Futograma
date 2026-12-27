@@ -136,3 +136,27 @@ class SourceCoverage(unittest.TestCase):
         self.assertFalse(coverage.player_links(index,SimpleNamespace(paths={})))
         index['h','national-a']=[dict(source,player='7')]
         self.assertFalse(coverage.player_links(index,fields))
+
+    def test_participation_without_role_does_not_override_clock_tolerance(self):
+        from ops.cloud.historical_workload.facts import promote
+        import json
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""
+        CREATE TABLE international_appearances(match_id,player_id,represented_team_key,participation_status,minutes);
+        INSERT INTO international_appearances VALUES('m',9,'a','PLAYED_ROLE_UNKNOWN',84);
+        """)
+        def report(team,role,minutes):
+            proof=dict(url='https://www.example.org/m',sha256='e',provider='11v11')
+            return promote(db,'m',9,team,'2026-01-01',role,minutes,proof)
+        self.assertEqual(report('a','STARTER',89),'RECONCILED')
+        verdict=json.loads(db.execute('SELECT payload_json FROM minute_policy_decisions').fetchone()[0])
+        self.assertEqual(verdict['minutes'],84)
+        self.assertEqual([x['observed_status']for x in verdict['observations']],['PLAYED_ROLE_UNKNOWN','STARTER'])
+        self.assertEqual(report('a','STARTER',90),'CONFLICT')
+        self.assertEqual(report('b','STARTER',84),'CONFLICT')
+        self.assertEqual(report('a','UNUSED_SUBSTITUTE',0),'CONFLICT')
+        self.assertEqual(db.execute('SELECT participation_status,minutes FROM international_appearances').fetchone(),
+                         ('PLAYED_ROLE_UNKNOWN',84))
+        db.execute("UPDATE international_appearances SET participation_status='STARTER'")
+        self.assertEqual(report('a','SUBSTITUTE_USED',84),'CONFLICT')
