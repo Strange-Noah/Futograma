@@ -113,6 +113,8 @@ def enumerate_routes(db,inp,queue,careers,prior,removed):
             if adapter=='sheet' and token in inp.get('_binding_reviews',()):
                 stamp=digest([stamp,revision(facts.occurrence_label),revision(facts.label_pair),
                               revision(facts.nt.check_fixture_columns)])
+            if adapter=='sheet' and token in inp.get('_venue_reviews',{}):
+                stamp=digest([stamp,'venue',inp['_venue_reviews'][token]])
             edge[url]=[stamp,state,token]
             if token:reverse[token].add(name)
             for t in variants:reverse[t].add(name)
@@ -342,7 +344,14 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
             disclosed[tuple(map(team,link['teams']))].append((link,directory['url']))
     calendar=defaultdict(list)
     unlikely=set();supported_targets=set();covered=set();closed=set()
-    first_day=team_horizon(inp['calendar_index'].get('national',{}))
+    from .discovery import calendar_ranges,window_status
+    national=inp['calendar_index'].get('national',{})
+    first_day=team_horizon(national)
+    ranges=calendar_ranges(national)
+    windows=defaultdict(dict)
+    personal_routes=defaultdict(list)
+    for (person,side),candidate in caps.items():
+        if side in labels:personal_routes[person,team(labels[side])].append(candidate)
     fotmob_games={physical['N'].get(m,m) for m in by_native.values()}
     for _,_,(kind,m),req in queue:
         name=kind+':'+m
@@ -361,6 +370,14 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
                 calendar[team(label)].append((u,p,periods,primary,name,dep))
                 year=int(u.split(':')[1][:4])+1
                 if not any(a<hi and lo<b and c=='FIRST_TEAM' for lo,hi,c,*_ in x['periods'] for a,b in periods):continue
+                # A dated report can disclose a player directory across seasons.
+                # The directory provides links only, never minutes or non-participation.
+                personal_links=personal_routes[p,team(label)]
+                if len(personal_links)==1:
+                    url,token,subject=personal_links[0]
+                    add(url,'caps',name+':'+p,'scope:'+team(label)+':'+str(year)+':'+p,
+                        0,0,primary,[u,p,periods,label,token],parent=token,player=p,
+                        subject=subject,explore=True)
                 for url in season_urls(label,year):
                     add(url,'directory',name,'scope:'+team(label)+':'+str(year)+':'+p,125,.12,primary,
                         [u,p,periods,label],subject=label,year=year)
@@ -408,15 +425,15 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
                     for label in pair:
                         native=dated_id(bindings,label,day)
                         if not native:continue
-                        chance=.20 if need=='minutes' else .06
-                        if first_day and day<first_day:
-                            # An explicit appearance warrants one discounted
-                            # historical probe. Speculative rows stay cold.
-                            chance*=.25 if need=='minutes' else .05
-                        add(online.FM+'teams/'+native+'/fixtures','team',name+':'+p,k,
-                            65,chance,primary,[dep,rep,pair,day,need,native,first_day],
+                        url=online.FM+'teams/'+native+'/fixtures'
+                        if url in inventory:
+                            windows[k][online.key(url)]=dict(day=day,bounds=ranges.get(url),
+                                status=window_status(ranges.get(url),day))
+                        # Undated rolling pages remain possible, but after dated alternatives.
+                        add(url,'team',name+':'+p,k,0,0,primary,
+                            [dep,rep,pair,day,need,native,first_day],
                             subject=native,explore=True,beneficiary=p,
-                            historical=bool(first_day and day<first_day and need=='minutes'))
+                            historical=bool(first_day and day<first_day))
                 if not links and not claim:
                     year=int(day[:4])+int(day[5:]>'06-30')
                     for label in map(directory_label,senior[rep]):
@@ -474,4 +491,4 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
     summary=management_summary(views,keys,known,active,spans,low)
     from .coverage import minute_reviews
     reviews=minute_reviews(db,views,keys,active,ledger,packets,set(inp.get('withdrawn',())))
-    return materials,dict(held),dict(minute_reviews=reviews,verification=sorted(verify),unresolved=sorted(unresolved),spans=spans,held=low,management=summary,official=inp['calendar_index'].get('official_gaps',[]),reverse={k:sorted(v)for k,v in reverse.items()})
+    return materials,dict(held),dict(calendar_windows=dict(windows),minute_reviews=reviews,verification=sorted(verify),unresolved=sorted(unresolved),spans=spans,held=low,management=summary,official=inp['calendar_index'].get('official_gaps',[]),reverse={k:sorted(v)for k,v in reverse.items()})

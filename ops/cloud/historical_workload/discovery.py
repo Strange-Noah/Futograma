@@ -59,6 +59,21 @@ def corroborated_game(rows,fixture,event,club,minutes,role):
         return
 
 
+def verified_labels(db):
+    """Resolve exact, evidenced spellings only. Never expand a short name by similarity."""
+    from .identity import exact
+    labels=defaultdict(set)
+    for p,name in db.execute("SELECT player_id,display_name FROM players"):
+        if name:labels[exact(name)].add(str(p))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='verified_name_aliases'").fetchone():
+        for p,name in db.execute("SELECT player_id,source_name FROM verified_name_aliases"):
+            if name:labels[exact(name)].add(str(p))
+    by_player=defaultdict(set)
+    for label,owners in labels.items():
+        if len(label)>1 and len(owners)==1:by_player[next(iter(owners))].add(label)
+    return by_player
+
+
 def club_identity_routes(db,inputs,fields):
     """Disclosed reports for players without a FotMob key. Never infer tenure from a lineup."""
     from .physical import catalogue,locate,clock_relation
@@ -73,6 +88,7 @@ def club_identity_routes(db,inputs,fields):
         for r in obj.get('profiles',()):
             if r.get('provider')=='FotMob':verified[str(r['provider_player_id'])].add(str(r['player_id']))
     bound={p for ids in verified.values() for p in ids}
+    spellings=verified_labels(db)
     index=catalogue(db)
     by_day=defaultdict(list)
     for url,rows in leads.items():
@@ -112,7 +128,7 @@ def club_identity_routes(db,inputs,fields):
                     or clock_relation(g['matchTimeUTCDate'],index[mid])!='COMPATIBLE'
                     or clock_relation(h['status']['utcTime'],index[mid])!='COMPATIBLE'):continue
             candidates=[r for r in panel['players'] if str(r['club'])==str(cid)
-                        and r['name'] and exact(r['name'])==exact(name)]
+                        and r['name'] and exact(r['name']) in spellings[p]]
             if len(candidates)!=1 or len(exact(name))<2:continue
             row,=candidates
             native=str(row['native'])
@@ -120,7 +136,8 @@ def club_identity_routes(db,inputs,fields):
                     or row['role']!=role or not row['minutes'] or abs(n-row['minutes'])>5
                     or sum(str(r['native'])==native for r in panel['players'])!=1):continue
             owners[native].add(p);natives[p].add(native)
-            item.update(candidate=native,label=name,locator=row['path'])
+            item.update(candidate=native,label=name,locator=row['path'],
+                        spellings=sorted(spellings[p]))
         except (ValueError,TypeError,AttributeError,KeyError,IndexError):continue
     for (p,mid),row in pending.items():
         native=row.pop('candidate',None)
@@ -141,20 +158,30 @@ def club_identity_routes(db,inputs,fields):
         if str(profile.get('id'))!=native:continue
         path=corroborated_game(profile.get('rows'),fixture,index[mid],item['club'],n,role)
         if path:
-            item.update(native=native,label=name,locator=path,token=token,url=url,report_url=item['url'],
+            item.update(native=native,label=name,spellings=seed['spellings'],locator=path,token=token,url=url,report_url=item['url'],
                         anchor=[seed['match'],seed['token'],seed['locator']])
     return pending
 
 
 def team_horizon(index):
     """Seasonless team pages may show only recent fixtures. Never exclude older games."""
-    starts={}
+    ranges=calendar_ranges(index)
+    return min(a for a,b in ranges.values()) if len(ranges)>=2 else None
+
+
+def calendar_ranges(index):
+    """Actual observed bounds are not proof of a complete season."""
+    days=defaultdict(set)
     for entries in index.values():
         for row in entries:
-            if row.get('url') and row.get('day'):
-                url=row['url']
-                starts[url]=min(starts.get(url,row['day']),row['day'])
-    return min(starts.values()) if len(starts)>=2 else None
+            if row.get('url') and row.get('day'):days[row['url']].add(row['day'])
+    return {u:(min(ds),max(ds)) for u,ds in days.items()}
+
+
+def window_status(bounds,day):
+    if not bounds:return 'NO_DATED_ROWS'
+    if day<bounds[0] or day>bounds[1]:return 'OUTSIDE_WINDOW'
+    return 'IN_RANGE_ONLY'
 
 
 def national_index(db,inputs,fields,removed):

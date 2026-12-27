@@ -99,9 +99,15 @@ def reuse_index(db,inp):
     sheets=resume(db,'sheet-records')
     # Invalidate only affected fixture decisions, not every cached sheet.
     reviews=inp['_binding_reviews']=set()
+    venue_reviews=inp['_venue_reviews']={}
+    from .collect import detail_zones
     for token,item in sheets.items():
         if token in inp['withdrawn']:continue
         for row in item['output'].get('fixtures',()):
+            status=row.get('status') or ''
+            if status.startswith('VENUE_ZONE:'):
+                zone=detail_zones(row.get('detail') or {},{}).get(status.partition(':')[2])
+                if zone:venue_reviews[token]=zone
             diff=row.get('differences') or row.get('competition_alias') or {}
             if diff.get('fields')==['competition_key'] and facts.label_pair(
                     diff.get('existing_competition'),diff.get('incoming_competition')):

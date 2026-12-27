@@ -105,3 +105,34 @@ class SourceCoverage(unittest.TestCase):
         self.assertEqual(blockers(),1)
         db.execute("UPDATE football_teams SET level='SENIOR'")
         self.assertEqual(blockers(),1)
+
+    def test_observed_bounds_are_not_a_complete_calendar(self):
+        from ops.cloud.historical_workload.discovery import calendar_ranges,window_status
+        row={'url':'team1','day':'2026-03-01'}
+        r=calendar_ranges({'a':[row,dict(row,day='2026-04-02')],'b':[row]})
+        self.assertEqual(r,{'team1':('2026-03-01','2026-04-02')})
+        self.assertEqual(window_status(None,'2026-04-02'),'NO_DATED_ROWS')
+        self.assertEqual(window_status(r['team1'],'2025-03-01'),'OUTSIDE_WINDOW')
+        self.assertEqual(window_status(r['team1'],'2026-04-03'),'OUTSIDE_WINDOW')
+        self.assertEqual(window_status(r['team1'],'2026-03-05'),'IN_RANGE_ONLY')
+
+    def test_scoped_venue_spellings_and_conflicting_zone(self):
+        from ops.cloud.historical_workload.collect import detail_zones
+        def lookup(label,zones=None):
+            return detail_zones(dict(labels={'Venue':[label]}),zones or {})
+        self.assertEqual(lookup('Stadion Śląski, Chorzow'),{'Chorzow':'Europe/Warsaw'})
+        self.assertEqual(lookup('Saputo Stadium, Montreal'),{'Montreal':'America/Toronto'})
+        self.assertEqual(lookup('St Jakob Park, Basel'),{'Basel':'Europe/Zurich'})
+        self.assertFalse(lookup('Other Stadium, Chorzów'))
+        self.assertIsNone(lookup('Saputo Stadium, Montréal',{'Montréal':'Europe/Paris'})['Montréal'])
+
+    def test_personal_calendar_must_have_one_owner_and_a_live_anchor(self):
+        from types import SimpleNamespace
+        source=dict(source='11v11',player='9',side='Example',sha256='s',outcome='EXISTING',
+                    unambiguous=True,location='/players/test-person-1234/')
+        index={('g','national-a'):[source]}
+        fields=SimpleNamespace(paths={'s':True})
+        self.assertEqual(set(coverage.player_links(index,fields)),{('9','national-a')})
+        self.assertFalse(coverage.player_links(index,SimpleNamespace(paths={})))
+        index['h','national-a']=[dict(source,player='7')]
+        self.assertFalse(coverage.player_links(index,fields))

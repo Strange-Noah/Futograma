@@ -204,7 +204,7 @@ def material_plan(db,inputs,views,queue,catalogue,edges,careers,ledger,priority,
                 # The same question may still have a distinct, unvisited source.
                 # Postpone it behind fresh questions without losing the URL.
                 m['deferred']=sorted(k for k,stamp in m['target_versions'].items()
-                                     if (m['route'],k,stamp) in cooldown)
+                                     if (m['route'],k,stamp) in cooldown or k in m.get('older',()))
         else:m.pop('target_proofs',None)
         stats=learned.get(group,ledger.get('yields',{}).get(group,{}))
         seconds=stats.get('seconds',0)/max(1,stats.get('calls',0))

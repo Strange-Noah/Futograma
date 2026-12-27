@@ -173,6 +173,17 @@ class GapResolution(unittest.TestCase):
         self.assertNotIn('native',route())
         data['captures'][url]='verified'
         self.assertEqual(route()['native'],'99')
+        db.executescript('''
+            CREATE TABLE verified_name_aliases(player_id,source_name);
+            INSERT INTO verified_name_aliases VALUES(7,'Short Name');
+        ''')
+        player['name']='Short Name'
+        self.assertEqual(route()['native'],'99')
+        db.execute("INSERT INTO verified_name_aliases VALUES(8,'Short Name')")
+        self.assertNotIn('native',route())
+        player['name']='Shorter Name'
+        self.assertNotIn('native',route())
+        player['name']='One Name'
         doc['general']['leagueId']=13
         self.assertNotIn('native',route())
         doc['general']['leagueId']=12

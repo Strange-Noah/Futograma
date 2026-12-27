@@ -564,7 +564,9 @@ def refresh_days(db,inputs,fields):
                 from .view import plus
                 for claim in scoped:
                     c,d=claim['club'],claim['day']
-                    if not data.get('name') or exact(data['name'])!=exact(claim['label']):continue
+                    if not data.get('name'):continue
+                    allowed=claim.get('spellings',[exact(claim['label'])])
+                    if exact(data['name']) not in {tuple(label) for label in allowed}:continue
                     status={s for club,a,b,s in known if c==club and a<=d<b}
                     # A documented internal overlap can prove this exact
                     # first-team game, never an intervening national date.
@@ -709,10 +711,34 @@ def detail_zones(detail,zones):
               'Karaiskakis Stadium, Piraeus':'Europe/Athens',
               'Fuladshahr Stadium, Fuladshahr':'Asia/Tehran',
               'Hazza bin Zayed Stadium, Al Ain':'Asia/Dubai'}
-    name = names[0]
-    if name not in scoped:
-        return zones
-    city,zone = name.split(', ')[-1],scoped[name]
+    # A full stadium label identifies the venue, including when city spellings
+    # vary. Do not add ambiguous bare city names to the global timezone table.
+    scoped.update({
+        'Stadion Śląski, Chorzów':'Europe/Warsaw','Stadion Poznań, Poznań':'Europe/Warsaw',
+        'St Jakob Park, Basel':'Europe/Zurich','Kybunpark, St Gallen':'Europe/Zurich',
+        'Saputo Stadium, Montréal':'America/Toronto','Swansea.com Stadium':'Europe/London',
+        'Stadium MK, Milton Keynes':'Europe/London','Volksparkstadion, Hamburg':'Europe/Berlin',
+        'Europa-Park Stadion, Freiburg':'Europe/Berlin','Deutsche Bank Park, Frankfurt':'Europe/Berlin',
+        'Rhein-Neckar-Arena, Sinsheim':'Europe/Berlin','Estadio Mestalla, Valencia':'Europe/Madrid',
+        'Estadio de la Cerámica, Villarreal':'Europe/Madrid','Estadio Riazor, La Coruña':'Europe/Madrid',
+        'Estadio Nuevo Arcángel, Córdoba':'Europe/Madrid','Heliodoro Rodriguez Lopez, Santa Cruz':'Atlantic/Canary',
+        'Pankritio Stadium, Heraklion':'Europe/Athens','Ramaz Shengelia Stadium, Kutaisi':'Asia/Tbilisi',
+        'Camping World Stadium, Orlando':'America/New_York','Snapdragon Stadium, San Diego CA':'America/Los_Angeles',
+        'Oakland-Alameda County Coliseum, Oakland':'America/Los_Angeles','Toyota Field, San Antonio':'America/Chicago',
+        'South Field, Provo, Utah':'America/Denver','ScottsMiracle-Gro Field, Columbus':'America/New_York',
+        'Estadio Corona, Torreón':'America/Monterrey',
+        'Arena Fonte Nova, Salvador':'America/Bahia','Estádio Couto Pereira, Curitiba':'America/Sao_Paulo',
+        'Hocine Aït Ahmed Stadium, Tizi Ouzou':'Africa/Algiers','Mohamed Hamlaoui Stadium, Constantine':'Africa/Algiers',
+        'Levy Mwanawasa Stadium, Ndola':'Africa/Lusaka','Obed Itani Chilume Stadium, Francistown':'Africa/Gaborone'})
+    import unicodedata
+    def folded(s):
+        return ' '.join(''.join(c for c in unicodedata.normalize('NFD',s.casefold())
+                                 if not unicodedata.combining(c)).split())
+    name=names[0]
+    if not isinstance(name,str):return zones
+    matches={z for label,z in scoped.items() if folded(label)==folded(name)}
+    if len(matches)!=1:return zones
+    city,zone=name.split(', ')[-1],matches.pop()
     return {**zones,city:zone if zones.get(city,zone)==zone else None}
 
 

@@ -18,6 +18,7 @@ def player_links(index,fields):
     """Only stable original anchors. Feed rechecks the actual href before any GET."""
     from .online import resource
     candidates=defaultdict(dict)
+    owners=defaultdict(set)
     if fields is None:return {}
     for (_,side),rows in index.items():
         for row in rows:
@@ -26,8 +27,10 @@ def player_links(index,fields):
                     or not row.get('unambiguous') or row.get('sha256') not in fields.paths):continue
             url='https://www.11v11.com/'+(row.get('location') or '').strip('/')+'/'
             if resource(url)!='caps':continue
+            owners[url].add((str(row['player']),side))
             candidates[str(row['player']),side][url]=(url,row['sha256'],row['side'])
-    return {key:next(iter(by_url.values())) for key,by_url in candidates.items() if len(by_url)==1}
+    return {key:next(iter(by_url.values())) for key,by_url in candidates.items()
+            if len(by_url)==1 and owners[next(iter(by_url))]=={key}}
 
 
 def needs_sheet(index,match,sides,person,view,day,kind):
