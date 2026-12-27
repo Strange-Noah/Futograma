@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T17:47:27+08:00",
+  "updated_at": "2026-12-27T18:22:45+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "HIST-20261227-008",
-  "next_task": "HIST-20261227-008",
+  "next_task": null,
   "tasks": {
     "HIST-20261218-001": {
       "version": 1,
@@ -400,15 +400,15 @@
       "version": 1,
       "instruction": "instructions/HIST-20261227-008.md",
       "instruction_commit": "136add0acea8741371225ae9f8aacaa5f44a52a0",
-      "status": "RUNNING",
+      "status": "COMPLETED",
       "supersedes": "HIST-20261227-007",
-      "latest_receipt": "receipts/HIST-20261227-008-v1-001.md",
+      "latest_receipt": "receipts/HIST-20261227-008-v1-002.md",
       "decision": "decisions/20261227-live-coverage.md",
       "authority": [
         "HISTORICAL_HANDOFF"
       ],
-      "next_action": "登记并回读同版证明，递归恢复和离线重判后依提交计划实取，保留冻结及既有计功。"
+      "next_action": "历史建设 Agent 已停止，清空本轮 next_task，等待历史建设决策 Chat 独立验收。"
     }
   },
-  "latest_receipt": "receipts/HIST-20261227-008-v1-001.md"
+  "latest_receipt": "receipts/HIST-20261227-008-v1-002.md"
 }
