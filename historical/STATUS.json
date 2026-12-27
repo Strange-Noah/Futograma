@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
   "channel": "historical",
-  "updated_at": "2026-12-27T18:30:35+08:00",
+  "updated_at": "2026-12-27T18:43:45+08:00",
   "onboarding": "ACCEPTED",
-  "business_task": "HIST-20261227-008",
+  "business_task": "HIST-20261227-009",
   "next_task": null,
   "tasks": {
     "HIST-20261218-001": {
@@ -408,6 +408,18 @@
         "HISTORICAL_HANDOFF"
       ],
       "next_action": "第 67 步隔离实采已验收，首次和净增均为 218 分钟。见 decisions/20261227-live-coverage-review.md。已停，未授权续采或晋升。"
+    },
+    "HIST-20261227-009": {
+      "version": 1,
+      "instruction": "instructions/HIST-20261227-009.md",
+      "instruction_commit": "9bf082fb91cc8dd95bf694dc3a1c345910ba87d1",
+      "status": "RUNNING",
+      "supersedes": "HIST-20261227-008",
+      "latest_receipt": null,
+      "authority": [
+        "HISTORICAL_HANDOFF"
+      ],
+      "next_action": "历史决策端按所有者授权直接隔离验证，非 Agent 派单，不得并发领取。"
     }
   },
   "latest_receipt": "receipts/HIST-20261227-008-v1-002.md"
