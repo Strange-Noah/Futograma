@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-27T09:00:25+08:00",
+  "updated_at": "2026-12-27T09:20:23+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -306,13 +306,13 @@
       "instruction_commit": "b133207deadb019d3fdd257eaba67b503f280c6b",
       "status": "CHECKPOINT",
       "supersedes": "CUR-20261226-001",
-      "latest_receipt": "receipts/CUR-20261226-002-v1-004.md",
+      "latest_receipt": "receipts/CUR-20261226-002-v1-005.md",
       "decision": "decisions/20261226-ordinary-daily-redeployment.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "原生产工程 Agent 立即接续 tasks.CUR-20261227-003，按精确批准受控上线，保留本任务日更绑定及原日历。若保护期前无法完成则保留旧组合。等待 12 月 27 日 08:17 自然日更，按本任务单独核验真实首窗采集、结算、回执与站点传输，CUR-20261226-003 续验公网。12 月 30 日零点后核销退出。"
+      "next_action": "保留原自然日历及到期核销，公网按 CUR-20261226-003 独立验收。tasks.CUR-20261227-003 等待新决定，不按原绑定继续。"
     },
     "CUR-20261226-003": {
       "version": 1,
@@ -406,18 +406,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261227-003.md",
       "instruction_commit": "12aaf405ce7d210745e1206b71d3d45c3dbe51f6",
-      "status": "CHECKPOINT",
+      "status": "WAITING_DECISION",
       "supersedes": "CUR-20261227-002",
-      "latest_receipt": "receipts/CUR-20261227-003-v1-004.md",
+      "latest_receipt": "receipts/CUR-20261227-003-v1-005.md",
       "decision": "decisions/20261227-approved-cutover.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "待所有者确认专项命令，按本指令第四节复核接续条件。保留 CUR-20261226-002 自然日更及原验收分工。"
+      "next_action": "需决策端重新核定父版与专项授权。维持原作业，不重跑日更或扩采。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261227-003-v1-004.md",
+  "latest_receipt": "receipts/CUR-20261227-003-v1-005.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
