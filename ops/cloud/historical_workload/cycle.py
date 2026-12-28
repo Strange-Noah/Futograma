@@ -80,7 +80,9 @@ def prepare(db,folder,inputs):
     # Rebuild dated evidence from the current, non-withdrawn inventory before
     # the first view. A later pass handles fixtures added during this batch.
     from .collect import refresh_days
+    from .matchday import official_days
     inputs['_retained_spells']=refresh_days(db,inputs,fields)
+    inputs['_retained_spells']+=official_days(db,inputs,fields,folder,removed)
     return inputs
 
 

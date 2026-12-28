@@ -194,7 +194,26 @@ def reciprocal(db,row,f,side,key,label,fixtures,scope,sources,*,routing=False):
                 name=label,short=short)
 
 
-def fixture_bridge(db,row,f,proof,extra=(),body=None,fixtures=(),scope=(),*,routing=False):
+def route_witness(row,side,f,labels):
+    """Use a displayed opponent label only inside an already corroborated fixture."""
+    printed=json.loads(row.get('metadata_json') or '{}').get(side+'_team') or ''
+    listed=f[side]['name']
+    if not printed or not listed:
+        return
+    label=name_key(printed.replace('&',' and '))
+    if not label:
+        return
+    if label==name_key(listed.replace('&',' and ')):
+        return dict(label=printed,basis='ORDERED_FIXTURE_LABEL')
+    aliases=labels.get(label,{})
+    native=str(f[side]['id'])
+    if set(aliases)=={native}:
+        support=sorted(set(aliases[native])-{row['match_id']})
+        if support:
+            return dict(label=printed,basis='OTHER_VERIFIED_FIXTURE',matches=support)
+
+
+def fixture_bridge(db,row,f,proof,extra=(),body=None,fixtures=(),scope=(),*,routing=False,route_labels=None):
     """No same-day inference. Require the managed side, full UTC, result and a second retained provider."""
     if not row['result'] or not f['score'] or row['match_state']!='COMPLETED':return None
     if instant(row['kickoff'])!=instant(f['kickoff']) or score_fields(row['result'])!=score_fields(f['score']):return None
@@ -227,15 +246,22 @@ def fixture_bridge(db,row,f,proof,extra=(),body=None,fixtures=(),scope=(),*,rout
         if provider in {'UEFA','Sky','PSG','LALIGA','Mancity','DFB','BUNDESLIGA'} and mid and item:
             sources.append([provider,str(mid),digest(item)])
     if not sources:return None
-    bulletin=pair=None
+    bulletin=pair=witness=None
     if not equivalent(name[0],f[s]['name']):
         bulletin=report_binding(row,f,s,name[0],sources,extra,body) or dfl_binding(row,f,s,name[0],sources,extra,body)
         if not bulletin:
             pair=reciprocal(db,row,f,s,label=name[0],key=key,fixtures=fixtures,scope=scope,sources=sources,routing=routing)
-            if not pair:return None
+            if not pair:
+                if not routing or route_labels is None:return None
+                if db.execute("SELECT 1 FROM canonical_provider_entities WHERE kind='TEAM' "
+                              "AND provider='FotMob' AND entity_id=? AND provider_id<>?",
+                              (key,str(f[s]['id']))).fetchone():return None
+                witness=route_witness(row,s,f,route_labels)
+                if not witness:return None
     data=dict(provider='FotMob',native=str(f[s]['id']),canonical=key,side=s,kickoff=instant(f['kickoff']),
               competition=row['competition_id'],fixture=f['provider_match_id'],match=row['match_id'],
               directory=proof['sha256'],corroboration=sorted(sources))
+    if witness:data['route_witness']=witness
     if pair:data['reciprocal']=pair
     if registry:data['registry']=registry
     if bulletin:data['report']=bulletin

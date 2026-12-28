@@ -245,6 +245,23 @@ def repair(db,inp,views,ledger):
 
 
 def calendar_bindings(db, leads):
+    """Build a non-recursive label index from independently bound matches."""
+    from ops.cloud.historical_official import name_key
+    result=_calendar_pass(db,leads)
+    if not result:
+        return result
+    labels=defaultdict(lambda:defaultdict(set))
+    for proof in result.values():
+        mid=proof['match']
+        raw=db.execute('SELECT metadata_json FROM matches WHERE match_id=?',(mid,)).fetchone()
+        printed=json.loads(raw[0] or '{}').get(proof['side']+'_team') or ''
+        if printed:
+            labels[name_key(printed.replace('&',' and '))][proof['native']].add(mid)
+    result.update(_calendar_pass(db,leads,labels,result))
+    return result
+
+
+def _calendar_pass(db, leads, labels=None, skip=()):
     """Use the official cross-provider bridge for routing, never as a fact writer.
 
     Scope each proof to its own directory edition and canonical match. A
@@ -282,7 +299,7 @@ def calendar_bindings(db, leads):
             editions[stamp][url] = f
     result = {}
     for url, group in leads.items():
-        if len({digest(r['fixture']) for r in group})!=1:
+        if url in skip or len({digest(r['fixture']) for r in group})!=1:
             continue
         proofs = []
         for r in group:
@@ -312,7 +329,7 @@ def calendar_bindings(db, leads):
                 (str(f['provider_match_id']),))
             if any(x[0]!=row['match_id'] for x in others):
                 break
-            proof = fixture_bridge(db,row,f,source,fixtures=fixtures,scope=scope[club],routing=True)
+            proof = fixture_bridge(db,row,f,source,fixtures=fixtures,scope=scope[club],routing=True,route_labels=labels)
             if not proof:
                 break
             proofs.append(proof)

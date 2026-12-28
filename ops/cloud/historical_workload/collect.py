@@ -569,6 +569,33 @@ def senior_fields(raw):
     return {k:data.get(k) for k in ('id','name','gender','isCoach','primaryTeam','careerHistory')}
 
 
+def return_days(rows, native, national, anchors, known):
+    """Only the explicitly dated first day back, after a contiguous confirmed loan."""
+    from .view import plus
+    for r in rows:
+        if (transfer_kind(r) != 'RETURN' or str(r.get('participantId')) != native
+                or r.get('hasUncertainData') is not False or r.get('teamGender')!='male'):
+            continue
+        day=(r.get('startDate') or '')[:10]
+        club=r.get('teamId')
+        if day not in national or not any(c==club and lo==plus(day,1) and role=='FIRST_TEAM'
+                                         for c,lo,hi,role in known):
+            continue
+        prior=[x for x in rows if x.get('endDate') and x['endDate'][:10]==plus(day,-1)]
+        if len(prior)!=1:
+            continue
+        loan=prior[0]
+        if (not loan.get('teamId') or loan['teamId']==club or transfer_kind(loan)!='LOAN_IN'
+                or loan.get('teamGender')!='male' or str(loan.get('participantId'))!=native
+                or loan.get('hasUncertainData') is not False or not loan.get('startDate')
+                or loan['startDate'][:10]>=day or any(d==day and c!=club for d,c,_ in anchors)):
+            continue
+        if any(x is not r and (x.get('startDate') or '')[:10]<=day
+               <=(x.get('endDate') or '9999-12-31')[:10] for x in rows):
+            continue
+        yield [club,day,plus(day,1),[]]
+
+
 def restate_returns(inputs, player, token, rows, known, *, native):
     """Replace only exact legacy loan-in projections of documented returns.
 
@@ -651,6 +678,8 @@ def refresh_days(db,inputs,fields):
             known=periods(data,native,observed,CLUBS,anchors=anchors[p] if verified[native] else ())
             primary=data.get('primaryTeam') or {}
             days=senior_days(rows,native,observed,anchors[p],national[p],primary)
+            if verified[native]:
+                days.extend(return_days(rows,native,national[p],anchors[p],known))
             if not verified[native]:
                 # A match-specific cross-source identity is valid only on
                 # the corroborated day, inside a dated senior registration.
