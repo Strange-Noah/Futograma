@@ -22,7 +22,7 @@ def panels(doc):
 def sheet(cells,home):
     rows=defaultdict(list)
     numbers=[(y,s.split()[0]) for x,y,s in cells if 230<=y<500 and (30<=x<=47 if home else 438<=x<=460) and re.match(r'^\d{1,2}(?:\s|$)',s)]
-    require(any(re.match(r'^Coach:(?:\s|$)',s) and 480<=y<=510 and (x<50 if home else x>420) for x,y,s in cells),'TEAM_SHEET_END')
+    require(any(re.match(r'^(?:Assistant )?Coach:(?:\s|$)',s) and 480<=y<=510 and (x<50 if home else x>420) for x,y,s in cells),'TEAM_SHEET_END')
     require(len({y for y,_ in numbers})==len(numbers),'AMBIGUOUS_SHIRT_ROWS')
     for x,y,s in cells:
         if 229<=y<501 and (20<=x<180 if home else 425<=x<586):
@@ -72,7 +72,8 @@ def image_rosters(page):
     """Extract only the text layer. The central graphic contains the event ledger."""
     cells = page['text']
     coaches = sorted((x,y) for x,y,s in cells if s == 'Coach:' and 480 <= y <= 510)
-    layouts = {506: (172,230,41,529,249,[478,742]),
+    layouts = {495: (172,230,41,529,249,[478,742]),
+               506: (172,230,41,529,249,[478,742]),
                483: (188,243,35,534,257,[465,712])}
     end = coaches[0][1]
     require(end in layouts and coaches == [(44,end),(447,end)], 'TEAM_SHEET_END')
