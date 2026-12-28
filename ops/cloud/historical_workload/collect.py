@@ -385,7 +385,34 @@ def collect(db, base, history, refs, stock, work, prior, queue, careers, previou
                 profile_records=history.get('profile_records',{}),pages=history.get('pages',{}),prior_actions=history.get('actions',{}).get('tasks',{}))
 
 
-def periods(data,native,observed,targets):
+def transfer_kind(entry):
+    label = ' '.join(str(entry.get('transferType') or '').lower().replace('_', ' ').split())
+    returned = any(x in label for x in ('back from loan', 'return from loan', 'end of loan'))
+    flag = any(entry.get(k) is True for k in ('onLoan', 'isLoan', 'loan', 'isOnLoan'))
+    if returned:
+        return 'CONFLICT' if flag else 'RETURN'
+    return 'LOAN_IN' if flag or 'loan' in label else 'FIRST_TEAM'
+
+
+def internal_reserve(parent, alternate, club):
+    """A named reserve can coexist with its independently dated first team."""
+    from ops.cloud.historical_membership import internal_spell
+    from squad_pipeline.six_club_validation import CLUBS
+    def normalize(row):
+        if not row.get('teamName') and not row.get('name') and isinstance(row.get('team'),str):
+            return dict(row,teamName=row['team'])
+        return row
+    a,b = normalize(parent),normalize(alternate)
+    # A return describes how a player joined the parent, not a loan
+    # to its reserve side. Keep this normalization local to this comparison.
+    if transfer_kind(a) == 'RETURN':
+        a = dict(a,transferType=None)
+    return (club in CLUBS and bool(a.get('teamName') or a.get('name'))
+            and transfer_kind(a) == transfer_kind(b) == 'FIRST_TEAM'
+            and internal_spell(a,b,club))
+
+
+def periods(data,native,observed,targets,*,anchors=()):
     """Use interior days of senior spells. Never infer a return after a loan."""
     from datetime import date
     from .view import plus
@@ -411,12 +438,18 @@ def periods(data,native,observed,targets):
             primary = data.get('primaryTeam') or {}
             if not r.get('active') or str(primary.get('teamId',primary.get('id')))!=str(cid):
                 continue
-        transfer=str(r.get('transferType') or '').lower().replace('_',' ')
-        loan=any(r.get(k) is True for k in ('onLoan','isLoan','loan','isOnLoan')) or (
-            'loan' in transfer and not any(x in transfer for x in ('back from loan','return from loan','end of loan')))
+        transfer = transfer_kind(r)
+        if transfer == 'CONFLICT':
+            continue
+        loan = transfer == 'LOAN_IN'
         lo,hi = plus(a,1),b
-        for s,e,other,_ in spells:
+        # A first-team anchor verifies the side, never the endpoints.
+        anchored = any(c == cid and a < d < b for d,c,_ in anchors)
+        for s,e,other,alternate in spells:
             if other!=cid and e>=lo and s<hi and not loan:
+                if (anchored and internal_reserve(r,alternate,cid)
+                        and not any(c != cid and max(a,s)<d<min(b,e) for d,c,_ in anchors)):
+                    continue
                 if s<=a:
                     lo = max(lo,plus(e,1))
                 else:
@@ -536,6 +569,51 @@ def senior_fields(raw):
     return {k:data.get(k) for k in ('id','name','gender','isCoach','primaryTeam','careerHistory')}
 
 
+def restate_returns(inputs, player, token, rows, known, *, native):
+    """Replace only exact legacy loan-in projections of documented returns.
+
+    An external loan can end the parent interval early. No return date is
+    inferred at the end of that loan. Preserve other origins and day anchors.
+    """
+    from .view import plus
+    changes = []
+    for row in rows:
+        if (transfer_kind(row) != 'RETURN' or not row.get('startDate')
+                or not row.get('endDate') or row.get('hasUncertainData') is not False
+                or str(row.get('participantId')) != str(native)):
+            continue
+        try:
+            club = int(row['teamId'])
+            start, end = plus(row['startDate'],1), row['endDate'][:10]
+        except (KeyError, ValueError, TypeError):
+            continue
+        valid = [x for x in known if x[0] == club and x[1] == start and x[2] <= end
+                 and x[3] == 'FIRST_TEAM']
+        if len(valid) != 1:
+            continue
+        old = [club,start,end,'LOAN_IN',token]
+        new = [*valid[0],token]
+        touched = False
+        for key in ('management','external'):
+            group = inputs.get(key,{}).get(player,[])
+            if old in group:
+                group[:] = [x for x in group if x != old]
+                if new not in group:
+                    group.append(new)
+                touched = True
+        stale = [club,int(player),start,end,token,'LOAN_IN']
+        group = inputs.get('spells',[])
+        if stale in group:
+            group[:] = [x for x in group if x != stale]
+            amended = [club,int(player),start,new[2],token,new[3]]
+            if amended not in group:
+                group.append(amended)
+            touched = True
+        if touched:
+            changes.append([player,old,new])
+    return changes
+
+
 def refresh_days(db,inputs,fields):
     """Re-evaluate senior evidence after new fixtures. An appearance alone cannot grant a period."""
     from squad_pipeline.six_club_validation import CLUBS
@@ -560,13 +638,17 @@ def refresh_days(db,inputs,fields):
         if verified[native]!={p} and (verified[native] or not scoped):continue
         def missing(cid,day):
             return not any(c==cid and a<=day<b for c,a,b in covered[p])
-        if not (any(missing(c,d) for d,c,m in anchors[p]) or
-                any(not any(a<=d<b for c,a,b in covered[p]) for d in national[p])):continue
+        unresolved = (any(missing(c,d) for d,c,m in anchors[p]) or
+                      any(not any(a<=d<b for c,a,b in covered[p]) for d in national[p]))
+        retained_loan = any(str(pid) == p and token == t and status == ['LOAN_IN']
+                            for _,pid,_,_,token,*status in spells)
+        if not unresolved and not (verified[native] and (anchors[p] or retained_loan)):
+            continue
         try:
             data=fields.read('senior-fields',t,senior_fields)
             if str(data['id'])!=native or data['isCoach'] or data['gender']!='male':continue
             rows=data['careerHistory']['careerItems']['senior']['teamEntries']
-            known=periods(data,native,observed,CLUBS)
+            known=periods(data,native,observed,CLUBS,anchors=anchors[p] if verified[native] else ())
             primary=data.get('primaryTeam') or {}
             days=senior_days(rows,native,observed,anchors[p],national[p],primary)
             if not verified[native]:
@@ -594,9 +676,18 @@ def refresh_days(db,inputs,fields):
                     changed.append([row,refs])
                 continue
         except (KeyError,ValueError,TypeError,AttributeError):continue
+        amended = restate_returns(inputs,p,t,rows,known,native=native)
+        if amended:
+            inputs.setdefault('_return_restatements',[]).extend(amended)
+            covered[p]=[(c,a,b) for c,pid,a,b,*_ in spells if str(pid)==p]
         for c,a,b,status in known:
             if a>='2026-07-01' or b<='2024-07-01':continue
-            if not any(a<=day<b and missing(c,day) for day in national[p]|{d for d,cid,m in anchors[p] if c==cid}):continue
+            inside = {d for d,cid,m in anchors[p] if c==cid and a<=d<b}
+            # Earlier projections can consist of isolated match days even
+            # when the same edition explicitly contains a continuous spell.
+            wider = (len(inside)>=2 and not any(cid==c and lo<=a and b<=hi
+                                                for cid,lo,hi in covered[p]))
+            if not wider and not any(a<=day<b and missing(c,day) for day in national[p]|inside):continue
             row=[c,int(p),a,b,t,status]
             if row in spells:continue
             spells.append(row)

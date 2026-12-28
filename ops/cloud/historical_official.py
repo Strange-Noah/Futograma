@@ -143,17 +143,22 @@ def dfl_binding(row,f,side,label,sources,extra,body):
     except (KeyError,TypeError,IndexError,ValueError,AttributeError):return
 
 
-def reciprocal(db,row,f,side,key,label,fixtures,scope,sources):
+def reciprocal(db,row,f,side,key,label,fixtures,scope,sources,*,routing=False):
     """Two league legs, exact independent ordered tuples and one unique short label."""
     issuers={p for p,_,_ in sources if p in {'LALIGA','BUNDESLIGA','PSG','UEFA','Mancity'}}
     if not issuers:return
     short=f[side]['name']
     terms=[name_key(w) for w in label.split() if name_key(w)]
     token=name_key(short)
-    if (len(terms)<2 or len(token)<5 or terms.count(token)!=1 or
-            token in {'united','athletic','racing','sporting','borussia','olympique','real','dynamo'}):return
-    if 'LALIGA' in issuers and terms[0]==token and ' de ' in label.lower():pass
-    elif not all(x==token or x.isdigit() or x in {'tsg','vfl','fsv','ud','cd','rcd','sport','bayer'} for x in terms):return
+    if routing:
+        # For scheduling only, let a verified reverse leg establish the link
+        # across translations. Both fixtures must have independent IDs.
+        if not token or not terms or not f[side].get('id'):return
+    else:
+        if (len(terms)<2 or len(token)<5 or terms.count(token)!=1 or
+                token in {'united','athletic','racing','sporting','borussia','olympique','real','dynamo'}):return
+        if 'LALIGA' in issuers and terms[0]==token and ' de ' in label.lower():pass
+        elif not all(x==token or x.isdigit() or x in {'tsg','vfl','fsv','ud','cd','rcd','sport','bayer'} for x in terms):return
     native=str(f[side]['id'])
     if {str(x[s]['id']) for x in fixtures for s in ('home','away')
         if name_key(x[s]['name'])==name_key(short)}!={native}:return
@@ -170,6 +175,11 @@ def reciprocal(db,row,f,side,key,label,fixtures,scope,sources):
               x['local_date']==other['kickoff'][:10]]
     if len(matches)!=1:return
     partner=matches[0]
+    if routing:
+        if partner[opp+'_id'] is not None and str(partner[opp+'_id'])!=native:return
+        if db.execute("""SELECT 1 FROM canonical_fixture_sources
+                WHERE provider='FotMob' AND domain='CLUB' AND provider_match_id=? AND match_id<>?""",
+                (str(other['provider_match_id']),partner['match_id'])).fetchone():return
     if (partner['match_state']!='COMPLETED' or not partner['result'] or not partner['kickoff']
         or partner[opp+'_key']!=key or partner[side+'_key']!=row[opp+'_key']
         or instant(partner['kickoff'])!=instant(other['kickoff'])
@@ -184,7 +194,7 @@ def reciprocal(db,row,f,side,key,label,fixtures,scope,sources):
                 name=label,short=short)
 
 
-def fixture_bridge(db,row,f,proof,extra=(),body=None,fixtures=(),scope=()):
+def fixture_bridge(db,row,f,proof,extra=(),body=None,fixtures=(),scope=(),*,routing=False):
     """No same-day inference. Require the managed side, full UTC, result and a second retained provider."""
     if not row['result'] or not f['score'] or row['match_state']!='COMPLETED':return None
     if instant(row['kickoff'])!=instant(f['kickoff']) or score_fields(row['result'])!=score_fields(f['score']):return None
@@ -221,7 +231,7 @@ def fixture_bridge(db,row,f,proof,extra=(),body=None,fixtures=(),scope=()):
     if not equivalent(name[0],f[s]['name']):
         bulletin=report_binding(row,f,s,name[0],sources,extra,body) or dfl_binding(row,f,s,name[0],sources,extra,body)
         if not bulletin:
-            pair=reciprocal(db,row,f,s,label=name[0],key=key,fixtures=fixtures,scope=scope,sources=sources)
+            pair=reciprocal(db,row,f,s,label=name[0],key=key,fixtures=fixtures,scope=scope,sources=sources,routing=routing)
             if not pair:return None
     data=dict(provider='FotMob',native=str(f[s]['id']),canonical=key,side=s,kickoff=instant(f['kickoff']),
               competition=row['competition_id'],fixture=f['provider_match_id'],match=row['match_id'],

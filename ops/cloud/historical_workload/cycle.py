@@ -314,6 +314,7 @@ def run(db,folder,inputs,current,queue,previous,careers,fetch,catalogue):
     unresolved={r['sha256']:True for r in observations if r['outcome']=='DATED_EVIDENCE_REQUIRED'}
     from .collect import refresh_days
     history['refreshed_spells']=inputs.get('_retained_spells',[])+refresh_days(db,inputs,fields)
+    history['return_restatements']=inputs.get('_return_restatements',[])
     identities['anchors']=links
     output.update(clock_reviews=pending,reopened=reopened,resolved=changed_rows,rounds=1+bool(changed_rows),withdrawn=sorted(removed),
         bridge_count=len(fresh),report_reads=sorted(u for u in chosen if '/match/' in u or 'skysports.com/' in u),

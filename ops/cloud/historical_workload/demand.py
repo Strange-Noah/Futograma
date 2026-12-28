@@ -228,8 +228,9 @@ def calendars(db,inputs,fields,removed):
                 unit=str(row['club_id'])+':'+row['unit']
                 f=dict(home=dict(id=cid),away=dict(id=opp),kickoff=k,competition_key=str(comp),provider_match_id=str(n),url=url)
                 leads[url].append(dict(unit=unit,fixture=f,source=dict(url=url,sha256=digest([m,n]),match=m)))
+    from .physical import calendar_bindings
     from .discovery import national_index, official_gaps
-    return dict(leads=dict(leads),decisions=decisions,national=national_index(db,inputs,fields,removed),
+    return dict(leads=dict(leads),bindings=calendar_bindings(db,leads),decisions=decisions,national=national_index(db,inputs,fields,removed),
                 official_gaps=official_gaps(official,leads),missing=[list(k) for k in jobs if not any(
         (d['competition'],d['season'])==k for d in decisions.values())])
 
@@ -239,12 +240,12 @@ def club_routes(db,inputs,active):
     from squad_pipeline.canonical_fixture import instant
     data=inputs.get('calendar_index',{})
     leads=data.get('leads',{});routes={};review={}
-    from .physical import catalogue,locate
+    from .physical import catalogue,calendar_locate
     index=catalogue(db)
     gaps=sheet_gaps(db)
     for url,rows in leads.items():
         f=rows[0]['fixture']
-        m,ambiguous=locate(f,index)
+        m,ambiguous=calendar_locate(f,index,data.get('bindings',{}))
         native=str(f['provider_match_id'])
         if url!='https://www.fotmob.com/match/'+native or not native.isdigit():continue
         sides=[str(f[side]['id']) for side in ('home','away')]

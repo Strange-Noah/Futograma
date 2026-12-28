@@ -32,13 +32,30 @@ def store_json(path, obj):
         stream.write(gzip.compress(raw, mtime=0) if path.suffix == '.gz' else raw)
 
 
-def audit_units(candidate, expected, calendar, archives, output):
+def audit_units(candidate, expected, calendar, archives, output, *, projection=None):
     if not re.fullmatch('[a-f0-9]{64}', expected) or sha(candidate) != expected:
         raise ValueError('CANDIDATE_MISMATCH')
     path = candidate.parent / 'input.json'
     progress = json.loads((candidate.parent / 'progress.json').read_bytes())
     if progress['database'] != expected or progress['binding']['input'] != sha(path):
         raise ValueError('INPUT_MISMATCH')
+    provenance = {}
+    if projection is not None:
+        # Validate the original journal first. A review projection is separate
+        # from a committed batch and cannot become a new recovery pointer.
+        from .historical_workload.engine import replay_checkpoint
+        target, report = projection
+        reopen = target.parent/'reopen.json'
+        if (target.resolve() == candidate.resolve() or target.samefile(candidate)
+                or report['input_sha256'] != expected or report['source_requests'] != 0
+                or report['resume'] != 'PASS' or report['replay'] != 'PASS'
+                or report['output_sha256'] != sha(target)
+                or sha(target.parent/'input.json') != sha(path)
+                or json.loads(reopen.read_bytes())['candidate'] != str(target.resolve())):
+            raise ValueError('PROJECTION_MISMATCH')
+        replay_checkpoint(reopen)
+        provenance = dict(review_only=True, parent_database=expected)
+        candidate, expected = target, report['output_sha256']
     inputs = json.loads(path.read_bytes())
     record = json.loads(calendar.read_bytes())
     body = base64.b64decode(record['body_base64'], validate=True)
@@ -82,7 +99,7 @@ def audit_units(candidate, expected, calendar, archives, output):
                   Counter(r['state'] for r in result['resolutions']), flush=True)
     if sha(candidate) != expected:
         raise ValueError('CANDIDATE_CHANGED')
-    bound = dict(database=expected, calendar=record['sha256'], input=sha(path), units=summary)
+    bound = dict(database=expected, calendar=record['sha256'], input=sha(path), units=summary, **provenance)
     store_json(output/'audit.json', bound)
     with closing(sqlite3.connect(candidate.resolve().as_uri()+'?mode=ro&immutable=1', uri=True)) as db:
         summarize(db,inputs['matrix'],bound,output,archives)

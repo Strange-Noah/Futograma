@@ -242,3 +242,91 @@ def repair(db,inp,views,ledger):
         persist(db,'sheet-index',index(observations,resume(db,'physical-aliases')))
     persist(db,'event-registry',registry)
     return registry
+
+
+def calendar_bindings(db, leads):
+    """Use the official cross-provider bridge for routing, never as a fact writer.
+
+    Scope each proof to its own directory edition and canonical match. A
+    different score, opponent ID, or competing physical hit remains open.
+    """
+    from ops.cloud.historical_official import fixture_bridge
+    from ops.cloud.historical_scope import describe
+    from ops.cloud.historical_batch import unit_window
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if not {'canonical_fixture_sources','canonical_entities','canonical_fixtures',
+            'canonical_provider_entities'} <= tables:
+        return {}
+    rows = db.execute("""SELECT m.*,f.home_key,f.away_key FROM matches m
+        JOIN canonical_fixtures f USING(match_id) WHERE f.domain='CLUB'""")
+    scope = defaultdict(list)
+    for data in rows:
+        row = dict(zip([x[0] for x in rows.description], data))
+        for side in ('home','away'):
+            if row[side+'_id'] is not None:
+                scope[str(row[side+'_id'])].append(row)
+    editions = defaultdict(dict)
+    rejected = set()
+    for url, group in leads.items():
+        for r in group:
+            source, f = r.get('source',{}), r['fixture']
+            if not source.get('edition') or not source.get('sha256') or not f.get('score'):
+                continue
+            if not all(f.get(k,{}).get('name') for k in ('home','away')):
+                continue
+            if url != 'https://www.fotmob.com/match/'+str(f['provider_match_id']):
+                continue
+            stamp = (source['sha256'],str(f['competition_key']),source['edition'])
+            if url in editions[stamp] and editions[stamp][url]!=f:
+                rejected.add(stamp)
+            editions[stamp][url] = f
+    result = {}
+    for url, group in leads.items():
+        if len({digest(r['fixture']) for r in group})!=1:
+            continue
+        proofs = []
+        for r in group:
+            source, f = r.get('source',{}),r['fixture']
+            stamp = (source.get('sha256'),str(f.get('competition_key')),source.get('edition'))
+            if stamp in rejected or url not in editions.get(stamp,{}):
+                break
+            club, period = r['unit'].split(':')
+            w = unit_window(dict(club_id=int(club),unit=period))
+            fixtures = list(editions[stamp].values())
+            try:
+                meta = describe(stamp[1:],period[:-3],fixtures,w)
+                date = madrid(f['kickoff'])
+            except (ValueError,TypeError,KeyError):
+                break
+            if not w['start']<=date<w['end_exclusive']:
+                break
+            matches = [row for row in scope[club] if row['local_date']==date
+                       and row['competition_id']==meta['canonical_id']]
+            if len(matches)!=1:
+                break
+            row = matches[0]
+            if not row.get('kickoff') or not row.get('home_key') or not row.get('away_key'):
+                break
+            others = db.execute("""SELECT DISTINCT match_id FROM canonical_fixture_sources
+                WHERE domain='CLUB' AND provider='FotMob' AND provider_match_id=?""",
+                (str(f['provider_match_id']),))
+            if any(x[0]!=row['match_id'] for x in others):
+                break
+            proof = fixture_bridge(db,row,f,source,fixtures=fixtures,scope=scope[club],routing=True)
+            if not proof:
+                break
+            proofs.append(proof)
+        else:
+            if len({p['match'] for p in proofs})==1:
+                result[url]=dict(proofs[0], observation=digest(group[0]['fixture']))
+    return result
+
+
+def calendar_locate(f, index, bindings):
+    hits, ambiguous = locate(f,index)
+    proof = bindings.get(f.get('url'))
+    if (ambiguous and proof and proof.get('observation') == digest(f)
+            and hits == {proof['match']}
+            and str(proof['fixture']) == str(f['provider_match_id'])):
+        return hits, False
+    return hits, ambiguous

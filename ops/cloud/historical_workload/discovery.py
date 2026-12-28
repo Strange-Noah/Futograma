@@ -76,7 +76,7 @@ def verified_labels(db):
 
 def club_identity_routes(db,inputs,fields):
     """Disclosed reports for players without a FotMob key. Never infer tenure from a lineup."""
-    from .physical import catalogue,locate,clock_relation
+    from .physical import catalogue,calendar_locate,clock_relation
     from .identity import exact
     from squad_pipeline.minute_policy import PLAYED
     leads=inputs['calendar_index'].get('leads',{})
@@ -105,7 +105,7 @@ def club_identity_routes(db,inputs,fields):
         WHERE m.match_state='COMPLETED' AND a.minutes>0 AND a.club_id IN(m.home_id,m.away_id)"""):
         p=str(p)
         if p in bound or role not in PLAYED or not name:continue
-        links=[(url,f) for url,f in by_day[str(cid),day] if locate(f,index)==({mid},False)]
+        links=[(url,f) for url,f in by_day[str(cid),day] if calendar_locate(f,index,inputs.get('calendar_index',{}).get('bindings',{}))==({mid},False)]
         if len(links)!=1:continue
         url,f=links[0]
         token=inputs.get('captures',{}).get(url)
