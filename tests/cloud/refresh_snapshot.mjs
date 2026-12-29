@@ -11,7 +11,8 @@ class Element {
   replaceChildren(...items) { this.children=items; this.value=''; }
   append(...items) { this.children.push(...items); }
   add(item) { this.value ||= item.value; }
-  addEventListener() {}
+  events = {};
+  addEventListener(type,fn) { this.events[type] = fn; }
   setAttribute() {}
 }
 const nodes=new Map();
@@ -31,6 +32,16 @@ const data={
   clubs:[{club_id:'7',name:'Sample',players:[{player_id:'1',management:{included:true,state:'INCLUDED'}}]}],
   workload:[{club_id:'7',period:'H1',players:{}}]
 };
+for (const [id,name,state,status] of [
+  ['2','Youth','YOUTH','CLUB_MANAGED_DEVELOPMENT'],
+  ['3','Former','EXCLUDED','FIRST_TEAM_INJURED'],
+  ['4','Pending','UNKNOWN','CLUB_MANAGED_DEVELOPMENT'],
+  ['5','Loan','EXCLUDED','LOAN_IN']
+]) {
+  data.players[id] = {name};
+  data.clubs[0].players.push({player_id:id,management:{included:false,state}});
+  data.workload[0].players[id] = {intervals:[{status}]};
+}
 let body,manifest,reads=0,poll,broken=false;
 function project() {
   body=Buffer.from(JSON.stringify(data));
@@ -55,6 +66,21 @@ const read=await new evaluate('document','location','history','fetch','Option','
     document,{hash:'#club=7&player=1'},{},fetch,class {constructor(_,val){this.value=val;}},
     (fn,ms)=>{assert.equal(ms,900000);poll=fn;},webcrypto);
 assert.deepEqual(read(),['2026-12-29','1','1 CLUBS','','H1']);
+const names=()=>document.getElementById('teams').children[0].children[1].children
+  .flatMap(li=>li.children.map(b=>b.textContent));
+function setFilter(id,checked){
+  const control=document.getElementById(id);
+  control.checked=checked;
+  control.events.change();
+}
+assert.deepEqual(names(),['One']);
+setFilter('youth',true);
+assert.deepEqual(names(),['One','Youth']);
+setFilter('youth',false);
+setFilter('history',true);
+assert.deepEqual(names(),['Former','Loan','One','Pending']);
+setFilter('history',false);
+assert.deepEqual(names(),['One']);
 await poll();
 assert.equal(reads,1);
 data.as_of='2026-12-30';
@@ -84,3 +110,12 @@ project();
 await poll();
 assert.deepEqual(read(),['2027-01-01','1','1 CLUBS','','H2']);
 assert.ok(requests.every(x=>['data/manifest.json','data/browser.json'].includes(x)));
+
+// The same membership must be evaluated in the selected earlier period.
+const selector=document.getElementById('period');
+selector.value='H1';
+selector.events.change();
+assert.deepEqual(names(),['Former','Loan']);
+selector.value='H2';
+selector.events.change();
+assert.deepEqual(names(),['One']);

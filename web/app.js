@@ -27,7 +27,67 @@ function renderLoad(){
   if(p.opportunities)line('近期主力 · 已核 '+p.opportunities.checked+' / 已发现机会 '+p.opportunities.observed_opportunities);
   line('合计仅覆盖管理期内已知分钟。下表同时保留归属待核的记录。');
 }
-function renderTeams(){const nav=el('teams');nav.replaceChildren();for(const club of data.clubs){const details=document.createElement('details');details.className='team';details.open=selectedClub?.club_id===club.club_id;const summary=document.createElement('summary');summary.textContent=club.name;details.append(summary);const list=document.createElement('ul');const entries=club.players.filter(p=>(periodFor(club)?.players[p.player_id]?.intervals.length??p.management.included)||(p.management.state==='YOUTH'?el('youth').checked:el('history').checked)).sort((a,b)=>data.players[a.player_id].name.localeCompare(data.players[b.player_id].name));for(const p of entries){const li=document.createElement('li');const button=document.createElement('button');button.type='button';button.textContent=data.players[p.player_id].name;if(!p.management.included){const tag=document.createElement('small');tag.textContent=p.management.state==='YOUTH'?'YOUTH':p.management.state==='EXCLUDED'?'历史关联':'待核实';button.append(tag);}if(selectedClub?.club_id===club.club_id&&selectedPlayer?.player_id===p.player_id){button.classList.add('active');button.setAttribute('aria-current','true');}button.addEventListener('click',()=>navigate(club,p));li.append(button);list.append(li);}if(!entries.length){const li=document.createElement('li');li.className='hint';li.textContent='尚无可确认的当前管理球员';list.append(li);}details.append(list);const note=document.createElement('p');note.className='hint roster-note';note.textContent=`一线队 ${club.managed_count} 人 · YOUTH ${club.youth_count||0} 人 · 待核实 ${club.unknown_count} 人`;details.append(note);nav.append(details);}}
+// A dated interval alone cannot establish current first-team membership.
+function rosterGroup(club, player) {
+  const period = periodFor(club);
+  if (!period || period.period === data.workload[0].period) {
+    if (player.management.included) return 'first';
+    return player.management.state === 'YOUTH' ? 'youth' : 'history';
+  }
+  const spans = period.players[player.player_id]?.intervals || [];
+  if (spans.some(s => ['FIRST_TEAM','FIRST_TEAM_INJURED','LOAN_IN'].includes(s.status))) return 'first';
+  if (spans.some(s => s.status === 'CLUB_MANAGED_DEVELOPMENT')) return 'youth';
+  return 'history';
+}
+function renderTeams() {
+  const nav = el('teams');
+  nav.replaceChildren();
+  for (const club of data.clubs) {
+    const details = document.createElement('details');
+    details.className = 'team';
+    details.open = selectedClub?.club_id === club.club_id;
+    const summary = document.createElement('summary');
+    summary.textContent = club.name;
+    details.append(summary);
+    const list = document.createElement('ul');
+    const roster = club.players.map(player => ({player,group:rosterGroup(club,player)}));
+    const entries = roster.filter(({group}) => group === 'first' || el(group).checked);
+    const name = p => data.players[p.player_id].name;
+    entries.sort((a,b) => name(a.player).localeCompare(name(b.player)));
+    for (const {player,group} of entries) {
+      const li = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = name(player);
+      if (group !== 'first') {
+        const tag = document.createElement('small');
+        tag.textContent = group === 'youth' ? 'YOUTH' :
+          player.management.state === 'UNKNOWN' ? '待核实' : '历史关联';
+        button.append(tag);
+      }
+      if (details.open && selectedPlayer?.player_id === player.player_id) {
+        button.classList.add('active');
+        button.setAttribute('aria-current','true');
+      }
+      button.addEventListener('click', () => navigate(club,player));
+      li.append(button);
+      list.append(li);
+    }
+    if (!entries.length) {
+      const li = document.createElement('li');
+      li.className = 'hint';
+      li.textContent = '本期筛选范围内暂无可显示的球员';
+      list.append(li);
+    }
+    details.append(list);
+    const note = document.createElement('p');
+    note.className = 'hint roster-note';
+    const count = group => roster.filter(p => p.group === group).length;
+    note.textContent = `一线队 ${count('first')} 人 · YOUTH ${count('youth')} 人 · 历史关联与待核实 ${count('history')} 人`;
+    details.append(note);
+    nav.append(details);
+  }
+}
 function renderSourceIssues(){const list=el('source-issues-list');list.replaceChildren();for(const issue of data.source_issues||[]){if(selectedPlayer&&issue.player_id!=null&&String(issue.player_id)!==selectedPlayer.player_id)continue;if(selectedClub&&issue.club_id!=null&&String(issue.club_id)!==selectedClub.club_id)continue;const li=document.createElement('li');li.textContent=`${issue.failure_classification||'来源待核实'} · ${issue.state||'UNKNOWN'} · ${issue.canonical_match_id||issue.scope||'尚未关联比赛'}`;const href=safeLink(issue.url||issue.source_url);if(href){const a=document.createElement('a');a.href=href;a.rel='noopener noreferrer';a.target='_blank';a.textContent=' 查看来源';li.append(a);}list.append(li);}}
 function renderMain(){renderSourceIssues();if(!selectedPlayer)return;const p=data.players[selectedPlayer.player_id];el('breadcrumb').textContent=`${selectedClub.name} / ${p.name} / 比赛记录`;el('player-name').textContent=p.name;el('player-context').textContent=`${selectedClub.name} · ${labels[selectedPlayer.management.state]} · 参考日 ${data.as_of}`;el('message').textContent=selectedPlayer.management.included?'':`此球员不计入该俱乐部当前管理名单。以下历史比赛记录完整保留。`;const tbody=el('records');tbody.replaceChildren();renderLoad();const slice=periodFor(selectedClub);const rows=(data.records[selectedPlayer.player_id]||[]).filter(r=>!slice||!r.date||(r.date>=slice.start&&r.date<=slice.through));el('caption').textContent=`${p.name} · 俱乐部与国家队比赛记录（已记录的实际比赛）`;if(selectedPlayer.management.state==='YOUTH')el('message').textContent='YOUTH：保留俱乐部比赛及既有历史，默认不计入一线队负荷，不主动采集青年球员国际比赛。';
 for(const row of rows){const tr=document.createElement('tr');tr.dataset.matchId=row.match_id;tr.dataset.recordKind=row.record_kind||'APPEARANCE_FACT';for(const value of [row.date,row.competition,row.opponent,row.represented_team||row.club]){const td=document.createElement('td');td.textContent=value||'—';tr.append(td);}const score=document.createElement('td');score.textContent=row.score_state==='SOURCE_CONFLICT'?'比分有冲突':Number.isInteger(row.home_score)&&Number.isInteger(row.away_score)?`${row.home_score}–${row.away_score}${row.duration_minutes===120?'（加时）':''}`:'—';tr.append(score);const minutes=document.createElement('td');minutes.className='minutes';minutes.textContent=row.minute_state==='CONFIRMED_ZERO'?'0':row.minute_state==='RECORDED_MINUTES'?String(row.minutes):row.minute_state==='PENDING_SOURCE'?'待来源':'—';tr.append(minutes);const status=document.createElement('td');const label=document.createElement('span');label.className='status '+(row.pending?'waiting':'recorded');label.textContent=row.pending?(row.queue_state==='PENDING'?'待补数据 · 未确认是否入选':'需人工核查 · 未入库'):row.minute_state==='UNKNOWN'?'分钟未核实':row.minute_state==='CONFIRMED_ZERO'?'已记录：确认零分钟':'比赛分钟已记录';const role={STARTER:'首发',SUBSTITUTE_USED:'替补登场',APPEARED:'登场已核，首发或替补待核',UNUSED_SUBSTITUTE:'未用替补',NOT_IN_MATCHDAY_SQUAD:'未列入比赛名单'}[row.participation_status];if(role)label.textContent+=' · '+role;const relation=row.workload_scope?.[selectedClub.club_id];if(relation)label.textContent+=' · '+({managed:'管理期内',outside:'管理范围外',pending:'归属待核'}[relation]);status.append(label);const detail=document.createElement('small');detail.textContent=row.pending?row.verification_status:row.match_type==='NATIONAL'?`国家队 ${row.team_level} · ${row.verification_status} · ${row.evidence_scope}`:row.new_source_warning?`新来源待核查：${row.new_source_warning}`:'球员独立身份核验未全覆盖';const choice=row.minute_source_decisions?.find(d=>d.accepted&&d.minutes===row.minutes&&d.selected_source);if(choice)detail.textContent+=` · 分钟来源：${choice.selected_source.provider==='RETAINED_ACCEPTED'?'保留已接受来源':choice.selected_source.provider}（差异≤5分钟）`;status.append(detail);const href=safeLink(row.source_url);if(href){const link=document.createElement('a');link.href=href;link.target='_blank';link.rel='noopener noreferrer';link.textContent='查看来源 ↗';status.append(link);}tr.append(status);tbody.append(tr);}if(!rows.length){const tr=document.createElement('tr');const td=document.createElement('td');td.colSpan=7;td.className='empty';td.textContent='暂无已记录比赛；不能据此推断零出场或伤病。';tr.append(td);tbody.append(tr);}}
@@ -73,8 +133,10 @@ function display(next) {
   const params = new URLSearchParams(location.hash.slice(1));
   selectedClub = data.clubs.find(c => c.club_id === params.get('club'));
   selectedPlayer = selectedClub?.players.find(p => p.player_id === params.get('player'));
-  if (selectedPlayer && !selectedPlayer.management.included)
-    el(selectedPlayer.management.state === 'YOUTH' ? 'youth' : 'history').checked = true;
+  if (selectedPlayer) {
+    const group = rosterGroup(selectedClub,selectedPlayer);
+    if (group !== 'first') el(group).checked = true;
+  }
   if (!selectedPlayer) {
     el('player-name').textContent = '从一名球员开始';
     el('player-context').textContent = '在左侧展开球队，查看球员的原始比赛记录。';
