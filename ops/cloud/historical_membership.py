@@ -184,6 +184,12 @@ def profile_label(db,pid,native,label,canonical):
     # A shorter published name must also have a verified ID in both directions
     # and positive club appearances. Ambiguous surnames alone never qualify.
     if retained_name(db,pid,native,label,canonical):return True
+    # A reversed full name still needs the original provider ID and a unique person.
+    tokens=lambda s:sorted(key(x) for x in s.replace('-',' ').split())
+    if (len(tokens(label))>=2 and tokens(label)==tokens(canonical) and
+        {str(x[0]) for x in db.execute("SELECT provider_player_id FROM verified_identity_links WHERE player_id=? AND provider='FotMob'",(pid,))}=={native}
+        and not any(i!=pid and n and tokens(n)==tokens(label) for i,n in db.execute('SELECT player_id,display_name FROM players'))):
+        return True
     short=label.split()
     full=canonical.split()
     if len(short)!=2 or len(full)<3 or min(map(len,short))<3:return False
@@ -219,9 +225,9 @@ def reserve_name(row,other,cid):
     labels={main}
     if main=='barcelona':labels.add('barca')
     if main=='inter milan':labels.add('inter')
-    name=norm(row.get('teamName') or row.get('name') or '')
+    name=norm(row.get('teamName') or row.get('team') or row.get('name') or '')
     if name and name not in labels:return False
-    squad=norm(other.get('teamName') or other.get('name') or '')
+    squad=norm(other.get('teamName') or other.get('team') or other.get('name') or '')
     return any(squad==label+' '+suffix for label in labels
                for suffix in ('b','ii','u17','u18','u19','u20','u21','u23','reserves','athletic','atletic'))
 
@@ -258,6 +264,17 @@ def bracketed_day(db,pid,cid,day,start,end,periods,row):
         if other is row or a>right or (b is not None and b<left):continue
         if not internal_spell(row,other,cid):return False
     return True
+
+
+def continuous_club(periods,row,start):
+    """Prove a same-club transition without guessing a return to the parent club."""
+    yesterday=start-datetime.timedelta(days=1)
+    prior=[r for a,b,r in periods if b==yesterday and a<b and
+           r.get('teamId')==row.get('teamId') and r.get('participantId')==row.get('participantId')
+           and r.get('hasUncertainData') is False and str(r.get('appearances','')).isdigit()
+           and int(r['appearances'])>0 and r.get('active') is False]
+    return len(prior)==1 and not any(r is not row and a<=start and (not b or b>=start)
+                                     for a,b,r in periods)
 
 
 def senior_periods(db,record,cid,days=None):
@@ -299,7 +316,8 @@ def senior_periods(db,record,cid,days=None):
         if row.get('teamId')!=cid:continue
         # Filter only the tenure being proved. Every competing interval below
         # still participates, including open loans and the two boundary days.
-        if targets is not None and not any(start<d and (end is None or d<end) for d in targets):
+        extension = bool(targets and start in targets and continuous_club(periods,row,start))
+        if targets is not None and not extension and not any(start<d and (end is None or d<end) for d in targets):
             continue
         current=end is None
         if current:
@@ -317,11 +335,16 @@ def senior_periods(db,record,cid,days=None):
         # A different club's end cannot restart the original tenure. A new
         # independent spell can still qualify on its own evidence.
         step=datetime.timedelta(days=1)
-        spans=[(start+step,end)] if start+step<end else []
+        floor=start if extension else start+step
+        spans=[(floor,end)] if floor<end else []
         for a,b,other in periods:
             if other is row:continue
             require(b is None or b>=a,'AMBIGUOUS_SENIOR_PERIOD')
             if targets and internal_spell(row,other,cid):
+                if b and all(b<day for day in targets) and reserve_name(row,other,cid):
+                    # A past development-team overlap cannot truncate an ongoing
+                    # evidenced senior spell. The transition day remains open.
+                    continue
                 # This only resolves the requested date, not an implied return or a whole contract.
                 anchored=set()
                 for day in targets:
@@ -576,3 +599,81 @@ def apply_scoped_profiles(db, profiles, requests):
         finally:
             db.execute('RELEASE dated_profile')
     return dict(added=added,held=held)
+
+
+def other_club_day(db,record,cid,pid,day,events):
+    """Require provider-bound evidence for exactly one *other* senior club that day."""
+    import base64,gzip
+    from squad_pipeline.identity_sources import next_data
+    from .historical_workload.view import active
+    from .historical_national import survey
+    if not record or not survey(db,pid,record,day,day):
+        return None
+    current=active(events,day)
+    if cid in current or 'CONFLICT' in current.values():
+        return None
+    managed=[c for c,s in current.items() if s in ('FIRST_TEAM','LOAN_IN')]
+    if len(managed)!=1:
+        return None
+    other,=managed
+    data=next_data(gzip.decompress(base64.b64decode(record['body'])).decode())['data']
+    rows=data['careerHistory']['careerItems']['senior']['teamEntries']
+    spans=[]
+    for r in rows:
+        lo=(r.get('startDate') or '')[:10]
+        end=(r.get('endDate') or '')[:10]
+        if not lo or (end and end<lo) or day in (lo,end):
+            return None
+        if lo<day and (not end or day<end):
+            spans.append(r)
+    if len(spans)==2 and current[other]=='LOAN_IN':
+        # A concurrent ownership record with no appearances is not a second
+        # destination. Only an explicit active borrowing spell is decisive.
+        loans=[x for x in spans if x.get('teamId')==other and
+               (x.get('transferType') or {}).get('localizationKey')=='on_loan']
+        owners=[x for x in spans if x.get('teamId')==cid and x.get('appearances') in (None,0,'0')
+                and x.get('hasUncertainData') is False and str(x.get('participantId'))==str(data['id'])]
+        if len(loans)==len(owners)==1:
+            spans=loans
+    if len(spans)!=1:
+        return None
+    r,=spans
+    if (r.get('teamId')!=other or str(r.get('participantId'))!=str(data['id'])
+        or r.get('hasUncertainData') is not False or r.get('teamGender') not in (None,'male')
+        or not r.get('endDate') and (not r.get('active') or
+            str((data.get('primaryTeam') or {}).get('teamId',(data.get('primaryTeam') or {}).get('id')))!=str(other))):
+        return None
+    if not any(c==other and lo<=day and (not hi or day<hi) and status==current[other]
+               and proof==record['sha256'] for c,lo,hi,status,proof in events):
+        return None
+    if db.execute("""SELECT 1 FROM squad_observations s JOIN matches m USING(match_id)
+        WHERE s.player_id=? AND s.club_id=? AND m.local_date=?""",(pid,cid,day)).fetchone():
+        return None
+    return dict(day=day,club=cid,player=pid,other=other,kind=current[other],url=record['url'],
+                sha256=record['sha256'],native=record['task']['native'])
+
+
+def day_key(cid,pid,day):
+    return f'outside/{cid}/{pid}/{day}'
+
+
+def confirm_outside(db,cid,pid,day,withdrawn=None):
+    from .historical_workload.engine import resume
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='historical_workload_state'").fetchone():
+        return None
+    k=day_key(cid,pid,day)
+    if not db.execute("SELECT 1 FROM historical_workload_state WHERE name=?",(k,)).fetchone():
+        return None
+    r=resume(db,k)
+    if withdrawn is None:
+        withdrawn=resume(db,'withdrawn-proofs')
+    if (r['day']!=day or r['club']!=cid or r['player']!=pid or r['other']==cid
+        or r['kind'] not in ('LOAN_IN','FIRST_TEAM') or r['sha256'] in withdrawn):
+        return None
+    if db.execute("""SELECT 1 FROM club_management_events WHERE player_id=?
+        AND verification_status='VERIFIED' AND club_id!=? AND status IN
+        ('FIRST_TEAM','LOAN_IN','FIRST_TEAM_INJURED','CLUB_MANAGED_DEVELOPMENT')
+        AND coalesce(effective_from,observed_on)<=? AND (end_exclusive IS NULL OR end_exclusive>?)""",
+        (pid,r['other'],day,day)).fetchone():
+        return None
+    return r

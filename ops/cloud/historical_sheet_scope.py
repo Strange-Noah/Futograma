@@ -10,7 +10,7 @@ from .historical_workload.identity import team
 from .historical_national import exclusion_check, normal_score
 
 
-def roster_review(panel, names, handles, observations, player):
+def roster_review(panel, names, handles, observations, player, *, owners=None, repeated=False):
     """Verify the specific question against a complete side and an independently bound player."""
     if (len(handles)!=1 or not names or len(panel)<12 or len({r[0] for r in panel.values()})!=len(panel)
             or sum(r[1]=='STARTER' for r in panel.values())!=11
@@ -29,9 +29,30 @@ def roster_review(panel, names, handles, observations, player):
                 and r.get('source')=='11v11' and r.get('closed_side') for r in same):
             return 'VERIFIED_LISTING_AND_SUBSTITUTIONS'
         return None
-    if (any(r['role']=='LISTED' for r in same) or
-        any(exclusion_check(n,[dict(name=x[0]) for x in panel.values()])!='NO_NAME_HIT' for n in names)):
+    if any(r['role']=='LISTED' for r in same):
         return None
+    # Spelling alone cannot clear a possible alias. On repeat observations
+    # compare stable player IDs and account for competing names individually.
+    from .historical_workload.identity import exact
+    for name in names:
+        if exclusion_check(name,[dict(name=x[0]) for x in panel.values()])=='NO_NAME_HIT':
+            continue
+        bits=exact(name)
+        if not (bits and owners and repeated and owners.get(native)=={str(player)} and
+                re.search(r'-[1-9][0-9]*$',native)):
+            return None
+        for handle,(display,_) in panel.items():
+            other=exact(display)
+            if (not other or not re.search(r'-[1-9][0-9]*$',handle)
+                or handle.rsplit('-',1)[1]==native.rsplit('-',1)[1] or bits==other):
+                return None
+            if bits[-1] in other:
+                if str(player) in owners.get(handle,()):
+                    return None
+                distinct=(len(bits)>1 and len(other)>1 and len(other[0])>=3 and
+                          len(bits[0])>=3 and bits[0]!=other[0] and bits[0] not in other)
+                if not distinct and len(owners.get(handle,()))!=1:
+                    return None
     return 'VERIFIED_SHEET_NOT_LISTED'
 
 
@@ -106,6 +127,7 @@ class PanelReplay:
         if len(handles)!=1:
             return None
         witness=None
+        observed=set()
         for native,other,t in sorted(links):
             date=self.db.execute('SELECT madrid_date FROM international_matches WHERE match_id=?',(other,)).fetchone()
             if not date or day==date[0]:
@@ -113,8 +135,11 @@ class PanelReplay:
             panel=self.get(t,own,other,date[0])
             if panel and native in panel and any(r.get('native')==native and r.get('sha256')==t and
                     str(r.get('player'))==str(pid) and panel[native][0]==r.get('name') for r in self.entries[other,own]):
-                witness=[t,other,native,panel[native][0]]
-                break
+                observed.add(date[0])
+                if not witness:
+                    witness=[t,other,native,panel[native][0]]
+                if len(observed)>1:
+                    break
         if not witness:
             return None
         tokens={r['sha256'] for r in rows if r.get('closed_side') and r.get('source')=='11v11'}
@@ -123,7 +148,7 @@ class PanelReplay:
             panel=self.get(token,own,mid,day)
             if not panel:
                 continue
-            grade=roster_review(panel,{name[0],witness[-1]},handles,rows,pid)
+            grade=roster_review(panel,{name[0],witness[-1]},handles,rows,pid,owners=self.owners,repeated=len(observed)>1)
             if not grade:
                 return None
             reviews.append([key,grade,token,witness,digest(panel)])

@@ -33,11 +33,27 @@ def inspect_unit(db,candidate,row,people,catalogue):
     populated=recount(candidate,current)
     w=unit_window(row)
     expected,league=season_scope(db,row)
-    held=catalogue.get('held',[])
+    from .historical_secondary import confirm_cup
+    held=[]
+    resolved=[]
+    for native,edition,reason in catalogue.get('held',[]):
+        ref=catalogue.get('replacements',{}).get(str(native)+'/'+edition)
+        if (not ref or reason not in ('EMPTY','EDITION_DRIFT') or
+                (str(native),edition) not in expected):
+            held.append([native,edition,reason])
+            continue
+        try:
+            proof=confirm_cup(db,row,native,edition,ref,local_path(ref['path']).read_bytes())
+        except (TypeError,ValueError,KeyError,OSError):
+            held.append([native,edition,reason])
+        else:
+            resolved.append(proof)
     fixtures=db.execute("""SELECT COUNT(DISTINCT match_id) FROM matches WHERE ? IN (home_id,away_id)
         AND local_date>=? AND local_date<? AND match_state='COMPLETED'""",tuple(w.values())).fetchone()[0]
     missing=max(0,fixtures-current['canonical_matches']) if populated else fixtures
-    complete=bool(catalogue.get('season_complete') and not held and league and
+    complete=bool((catalogue.get('season_complete') or
+                  (resolved and catalogue.get('other_checks_complete') is True))
+                  and not held and league and
                   catalogue.get('missing')==0 and catalogue.get('bound')==fixtures and fixtures)
     ready=bool(populated and not missing and current['canonical_matches']==fixtures and
                not current['unknown_minutes'] and (complete or (row['source_ready'] and
@@ -52,7 +68,7 @@ def inspect_unit(db,candidate,row,people,catalogue):
                 and resume(db,'views').get(key)==people):
             plan=saved
     return dict(source_ready=ready,inherited_source=bool(row['source_ready']),catalogue_complete=complete,
-                required_editions=expected,held=held,compared_missing=catalogue.get('missing'),
+                required_editions=expected,held=held,cup_proofs=resolved,compared_missing=catalogue.get('missing'),
                 club_missing=missing,fixtures=fixtures,minutes_pending=current['unknown_minutes'],
                 management=dict(Counter(x['status'] for x in people.values())),
                 unresolved_dates=sum(len(x['unattributed']) for x in people.values()),
@@ -98,7 +114,7 @@ def promote(candidate,matrix,previous,key,dependencies,code,work,expected):
         from .historical_frozen_scope import bound_population,verify_scope,international_scope
         try:
             freeze=bound_population(freeze)
-            verify_scope(db,freeze,unit_window(row))
+            verified=verify_scope(db,freeze,unit_window(row))
         except (KeyError,ValueError,TypeError) as exc:
             return dict(status,reason='INVALID_FREEZE',missing=[str(exc)])
         row.update(source_ready=status['source_ready'],unknown_minutes=status['minutes_pending'])
@@ -107,10 +123,33 @@ def promote(candidate,matrix,previous,key,dependencies,code,work,expected):
         observed=international_scope(db,freeze,unit_window(row),dependencies.get('registrations'))
         if observed['pending']:
             scope['pending']=observed['pending']
+        # A verified unused substitute represents the club on that day only.
+        # Require the same day, fixture, role and explicit zero in the verified
+        # union and canonical facts. No contract or international duty follows.
+        only=[]
+        for player,person in dependencies['people'].items():
+            for day,domain,mid,minutes,role in person['unattributed']:
+                if domain!='C' or role!='UNUSED_SUBSTITUTE' or minutes!=0:
+                    continue
+                if str(player) not in verified.get(mid,{}) or person.get('conflicts'):
+                    continue
+                if any(a<=day<b and (kind=='EXCLUDED' or state in ('CONFLICT','RETURN_UNVERIFIED'))
+                       for a,b,kind,state,*_ in person.get('periods',())):
+                    continue
+                if db.execute('''SELECT 1 FROM player_match_minutes p JOIN matches m USING(match_id)
+                       JOIN squad_observations s USING(match_id,club_id,player_id)
+                       WHERE p.club_id=? AND p.match_id=? AND p.player_id=? AND m.local_date=?
+                       AND p.minutes=0 AND p.participation_status='UNUSED_SUBSTITUTE' AND s.role='bench' ''',
+                       (row['club_id'],mid,int(player),day)).fetchone():
+                    only.append([str(player),mid,day])
+        status['matchday_only']=len(only)
+        status['pending_attribution']=status['unresolved_dates']-len(only)
+        scope['verified_matchday_only']=only
+        scope['competition_replay']=status['cup_proofs']
         scope['review_gaps']=[name for name,open_ in [
             ('CLUB_CATALOGUE',not status['catalogue_complete']),
             ('UNRESOLVED_WORKLOAD_MINUTES',status['blocking_minutes']),
-            ('UNATTRIBUTED_WORKLOAD',status['unresolved_dates'])] if open_]
+            ('UNATTRIBUTED_WORKLOAD',status['pending_attribution'])] if open_]
         scope['observed_scope']=observed
         record=rules.assess(db,row,freeze,scope,dependencies['config'],code,dependencies['approved'],
                             dependencies['database'])

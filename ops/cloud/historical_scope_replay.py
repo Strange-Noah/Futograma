@@ -109,6 +109,17 @@ def add_unused(db,cid,match,source,entry,pos):
     check(not db.execute('SELECT 1 FROM player_match_minutes WHERE match_id=? AND player_id=?',(mid,pid)).fetchone(),'BENCH_PREIMAGE')
     proof=next(v for t,v in refs(db,mid,match) if t==source['sha256'])
     proof=dict(proof,player=entry['name'],index=pos,witness=entry['witness'],shirt=entry['shirt'])
+    store_unused(db,cid,match,entry,pos,proof)
+
+
+def store_unused(db,cid,match,entry,pos,proof):
+    pid=int(entry['id'])
+    mid=match['match_id']
+    check(db.in_transaction and entry['role']=='bench' and entry['status']=='UNUSED_SUBSTITUTE'
+          and entry['minutes']==0 and proof.get('sha256') and proof.get('url') and entry.get('witness'),
+          'UNVERIFIED_EXTRA_BENCH')
+    check(not db.execute('SELECT 1 FROM player_match_minutes WHERE match_id=? AND player_id=?',
+                         (mid,pid)).fetchone(),'BENCH_PREIMAGE')
     q=quality_pipeline.verify_participation(db,mid,dict(provider_player_id=str(pid),name=entry['name'],
              minutes=0,participation_status='UNUSED_SUBSTITUTE'),proof,match['local_date'],'BACKFILL')
     check(q['decision']=='ACCEPT','BENCH_QUALITY')
@@ -164,6 +175,9 @@ def rebuild(db,row,events,*,old=None):
         token=valid[0]['sha256']
         meta=next(v for t,v in refs(db,mid,match)if t==token)
         proof=dict(sha256=token,url=meta.get('report_url') or meta['url'])
+        if valid[0].get('secondary'):
+            proof['secondary']=valid[0]['secondary']
+            proof['supplemented_partial']=valid[0].get('primary_partial',False)
         squads.append(dict(match_id=mid,on=d,club_id=cid,source=proof,complete_squad=True,
                   admission='EXISTING_VERIFIED_FIXTURE_AND_SOURCE',players=[
                   dict(canonical_player_id=int(p),role=r[0],provider_key='canonical:'+p)

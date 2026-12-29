@@ -109,6 +109,10 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
     if folder:
         from .historical_sheet_scope import PanelReplay
         panels=PanelReplay(db,folder)
+    secondary=None
+    if panels and investigation.get('independent_panels'):
+        from .historical_secondary import NationalReview
+        secondary=NationalReview(db,investigation['independent_panels'],panels.removed)
     window=freeze['unit']
     cid,start,end=(window[k]for k in ('club_id','start','end_exclusive'))
     people=sorted(set(map(int,freeze['player_ids'])))
@@ -397,6 +401,11 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
                         if reviewed:
                             coverage.setdefault('replayed_sheets',[]).append(reviewed)
                             continue
+                        if secondary:
+                            review=secondary.investigate(key,panels.entries[mid,team])
+                            if review:
+                                coverage.setdefault('independent_sheets',[]).append(review)
+                                continue
                     open_items.append(['CALLUP_OR_COMPLETE_SHEET',key])
                     continue
                 if fact[0]!=team or fact[3]!=day:

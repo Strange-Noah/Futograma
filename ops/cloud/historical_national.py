@@ -1153,6 +1153,14 @@ def management(db,cid,pid,day,dossiers,registrations):
     if (value['cohort']=='UNKNOWN' and value.get('status') not in ('RETURN_UNVERIFIED','LOAN_CONFLICT') and role
         and role['effective_from']<=day<role['end_exclusive']):
         return dict(role,cohort='FIRST_TEAM')
+    if value.get('cohort')=='UNKNOWN' and value.get('status') not in ('RETURN_UNVERIFIED','LOAN_CONFLICT'):
+        from .historical_membership import confirm_outside
+        evidence=confirm_outside(db,cid,pid,day)
+        if evidence:
+            from datetime import date,timedelta
+            return dict(cohort='EXCLUDED',state='EXCLUDED',included=False,status='OTHER_CLUB_ON_DAY',
+                        sources=[evidence],date_precision='VERIFIED_DAY_ONLY',effective_from=day,
+                        end_exclusive=(date.fromisoformat(day)+timedelta(days=1)).isoformat())
     return value
 
 
@@ -1273,7 +1281,10 @@ def local_pair(external,official,zone):
     if utc and madrid(utc)!=day:return False
     bound=day
     if zone and utc:bound=datetime.fromisoformat(utc).astimezone(ZoneInfo(zone)).date().isoformat()
-    return match_tuple(*external)==match_tuple(bound,home,away,score)
+    event=match_tuple(*external)
+    official=match_tuple(bound,home,away,score)
+    return (event[0]==official[0] and event[3]==official[3] and
+            all(team_labels(a)&team_labels(b) for a,b in zip(event[1:3],official[1:3])))
 
 
 def combine_pages(pages):

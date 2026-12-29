@@ -65,6 +65,13 @@ def person(cid, pid, lo, hi, events, eligibility_rows, observed, facts, possible
         if status=='BEFORE_JOIN' and (not day<entry['review']['joined'] or not any(
                 c==cid and k=='FIRST_TEAM' and a>=entry['review']['joined'] for c,a,b,k,t in events)):
             continue
+        if status=='OTHER_CLUB_ON_DAY':
+            x=entry['review']
+            if not any(c==x['other'] and c!=cid and k==x['kind'] and token==x['sha256']
+                       and a<=day and (not b or day<b) for c,a,b,k,token in events):
+                continue
+            if active(events,day).get(x['other'])!=x['kind']:
+                continue
         annotations[day]=status
         boundaries.update((day,plus(day,1)))
     spans = []
@@ -80,7 +87,7 @@ def person(cid, pid, lo, hi, events, eligibility_rows, observed, facts, possible
                 status = 'YOUTH'
         if status=='UNKNOWN' and a in annotations:
             status=annotations[a]
-        cohort = ('FIRST_TEAM' if status in POSITIVE else 'EXCLUDED' if status in NEGATIVE or status=='BEFORE_JOIN'
+        cohort = ('FIRST_TEAM' if status in POSITIVE else 'EXCLUDED' if status in NEGATIVE or status in ('BEFORE_JOIN','OTHER_CLUB_ON_DAY')
                   else 'YOUTH' if status == 'YOUTH' else 'UNKNOWN')
         spans.append([a,b,cohort,status,typ,e.get('eligibility_id')])
     def membership(day):
@@ -501,6 +508,12 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
             args = [cid,p,lo,hi,events[p],elig[k]+extras[p],obs,unique,possible,refs+leads[k]]
             reviewed_days={d:v for d,v in decisions_book.get('scope',{}).get(key,{}).get(str(p),{}).items()
                            if v['token'] not in withdrawn and digest(v['review'])==v['token']}
+            from ..historical_membership import confirm_outside
+            for day in {f[0] for f in unique if f[1]=='N'}-set(reviewed_days):
+                proof=confirm_outside(db,cid,p,day,withdrawn) if has_state else None
+                if proof:
+                    reviewed_days[day]=dict(review=dict(proof,status='OTHER_CLUB_ON_DAY'),
+                                              signals=[r for r in unique if r[0]==day])
             if reviewed_days:
                 args.append(reviewed_days)
             name = names.get(p) or labels.get(p)
