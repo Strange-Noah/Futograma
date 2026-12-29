@@ -276,7 +276,7 @@ def senior_periods(db,record,cid,days=None):
     except (KeyError,ValueError,TypeError) as e:raise Hold('NO_SENIOR_RECORD') from e
     players=db.execute("""SELECT p.player_id,p.display_name FROM verified_identity_links i JOIN players p USING(player_id)
                          WHERE provider='FotMob' AND provider_player_id=?""",(native,)).fetchall()
-    require(len(players)==1 and players[0][0]==pid and str(data.get('id'))==native and data.get('gender')=='male'
+    require(len(players)==1 and players[0][0]==pid and str(data.get('id'))==native and data.get('gender') in ('male',None)
             and not data.get('isCoach') and data.get('name') and profile_label(db,pid,native,data['name'],players[0][1]),'PROFILE_IDENTITY_CONFLICT')
     # The local club ID must also be independently bound in the same provider's canonical fixtures.
     from squad_pipeline.six_club_validation import CLUBS
@@ -309,7 +309,7 @@ def senior_periods(db,record,cid,days=None):
             # Only retrospective dates strictly inside a documented, still active tenure.
             # No end-of-contract event or future management is inferred.
             end=datetime.date.fromisoformat(record['observed'][:10])
-        require(str(row.get('participantId'))==native and row.get('teamGender')=='male' and row.get('hasUncertainData')is False
+        require(str(row.get('participantId'))==native and row.get('teamGender') in ('male',None) and row.get('hasUncertainData')is False
                 and row.get('active') is current and str(row.get('appearances','')).isdigit() and int(row['appearances'])>0
                 and start<end<=datetime.date.fromisoformat(record['observed'][:10]),'AMBIGUOUS_SENIOR_PERIOD')
         # Retain only dates strictly inside the documented spell and outside
@@ -495,3 +495,84 @@ def profile_batches(db,groups,archives,store,work,service,handoff,release_id):
                        verified_responses=sum(v['status']=='FOUND' for v in result.values())))
         if any(v.get('reason')in ('ACCESS_RESTRICTED','ROBOTS_DISALLOWED','RATE_LIMITED','BUDGET_EXHAUSTED')for v in result.values()):break
     return output,receipts
+
+
+def replay_profiles(db, inventory, capture):
+    """Recover existing inputs by exact URL, native identity, timestamp and payload."""
+    import base64, gzip
+    from collections import defaultdict
+    owners=defaultdict(set)
+    for pid,native in db.execute("SELECT player_id,provider_player_id FROM verified_identity_links WHERE provider='FotMob'"):
+        owners[str(native)].add(pid)
+    records=defaultdict(list)
+    for url,(observed,_,canonical,sha) in inventory.items():
+        link=re.fullmatch(r'https://www.fotmob.com/players/([1-9][0-9]*)(?:/[A-Za-z0-9-]+)?/?',url)
+        if not link or not observed:
+            continue
+        native=link[1]
+        if len(owners[native])!=1:
+            continue
+        pid,=owners[native]
+        if str(pid)!=str(canonical):
+            continue
+        raw=capture(sha)
+        if not raw:
+            continue
+        if hashlib.sha256(raw).hexdigest()!=sha:
+            raise ValueError('PROFILE_DIGEST')
+        datetime.date.fromisoformat(observed[:10])
+        records[str(pid)].append(dict(task=dict(native=native,player=pid,provider='FotMob'),url=url,
+            observed=observed,status='FOUND',sha256=sha,
+            body=base64.b64encode(gzip.compress(raw,compresslevel=1,mtime=0)).decode()))
+    return {k:v[0] for k,v in records.items() if len(v)==1}
+
+
+def retained_inventory(db, original):
+    """The inventory stores canonical IDs. Native IDs come only from provider URLs."""
+    from .historical_workload.engine import resume
+    material=resume(db,'http')
+    withdrawn=set(resume(db,'withdrawn-proofs'))
+    inputs={url:row for url,row in original.items() if row[3] not in withdrawn}
+    for pid,entry in material.get('pages',{}).items():
+        for url,ref in entry.get('captures',{}).items():
+            stamp=ref.get('metadata',{}).get('response_timestamp')
+            token=ref.get('content_sha256')
+            if not token or token in withdrawn or not stamp:
+                continue
+            if url in inputs:
+                if str(inputs[url][2])!=pid:
+                    raise ValueError('RETAINED_PROFILE_OWNER')
+                if stamp<=inputs[url][0]:
+                    continue
+            inputs[url]=(stamp,entry.get('binding'),pid,token)
+    return inputs
+
+
+def apply_scoped_profiles(db, profiles, requests):
+    """Isolate each player and date. An unrelated overlap cannot invalidate the entire batch."""
+    from .historical_match_report import Hold
+    if not db.in_transaction:
+        raise ValueError('REQUIRES_SCRATCH_TRANSACTION')
+    added=[]
+    held=[]
+    for pid,unit,day in sorted(set(requests)):
+        record=profiles.get(str(pid))
+        if not record:
+            held.append([pid,unit,day,'MISSING_PROFILE'])
+            continue
+        if record['task']['player']!=pid or record['task']['provider']!='FotMob':
+            raise ValueError('PROFILE_WRONG_PLAYER')
+        db.execute('SAVEPOINT dated_profile')
+        try:
+            result=apply_periods(db,record,[dict(unit=unit,date=day)])
+        except Hold as exc:
+            db.execute('ROLLBACK TO dated_profile')
+            held.append([pid,unit,day,str(exc)])
+        else:
+            if result:
+                added.extend(dict(x,unit=unit) for x in result)
+            else:
+                held.append([pid,unit,day,'NO_ADDITIONAL_COVERAGE'])
+        finally:
+            db.execute('RELEASE dated_profile')
+    return dict(added=added,held=held)

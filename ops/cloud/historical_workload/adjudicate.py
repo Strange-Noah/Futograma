@@ -74,7 +74,45 @@ def goal_clock(clocks):
                 return good
 
 
-def reconcile(facts, aliases, pid, sheets, conflicts, precision, *, club_aliases=None, reviewed=None, withdrawn=()):
+def confirmed_frozen_exit(row, clocks, withdrawn):
+    """An accepted starter and a direct exit outrank a derived estimate.
+
+    Keep both clocks for replay. An amended official or direct report,
+    contradictory role, later play, or withdrawn proof reopens the case.
+    """
+    _, domain, mid, end, role = row
+    if (domain != 'N' or role != 'STARTER' or type(end) not in (int, float)
+            or not 0 < end < 120 or clocks[0]['provider'] != 'RETAINED_ACCEPTED'):
+        return None
+    direct = []
+    for clock in clocks:
+        if clock['status'] != role or clock['match'] != mid:
+            return None
+        n = clock['minutes']
+        if clock['provider'] != 'DERIVED_CLOCK' and n is not None and abs(n-end) > 5:
+            return None
+        events = clock.get('events')
+        if not isinstance(events, list):
+            if events:
+                return None
+            continue
+        exits = []
+        for kind, event in events:
+            minute = event.get('base') if isinstance(event, dict) else None
+            if kind in ('red', 'sub-on') or (kind == 'goal' and (minute is None or minute > end)):
+                return None
+            if kind == 'sub-off':
+                exits.append(minute)
+        if clock['provider'] in ('Sky', 'OFFICIAL_REPORTED'):
+            if exits and exits != [end]:
+                return None
+            if (exits == [end] and n == end and clock.get('token')
+                    and clock['token'] not in withdrawn):
+                direct.append(clock)
+    return min(direct, key=lambda c: (c['provider'], c['token'])) if direct else None
+
+
+def reconcile(facts, aliases, pid, sheets, conflicts, precision, *, club_aliases=None, reviewed=None, withdrawn=(), frozen_rows=()):
     """Keep every clock witness. Never infer a zero from an incomplete report."""
     def physical(kind,mid):
         return (aliases if kind=='N' else club_aliases or {}).get(mid,mid)
@@ -143,6 +181,12 @@ def reconcile(facts, aliases, pid, sheets, conflicts, precision, *, club_aliases
         choice['observations']=clocks
         if 'selected_source' in choice:
             choice['selected_source']=clocks[evidence.index(choice['selected_source'])]
+        if (choice['reason']=='MATERIAL_MINUTE_SOURCE_CONFLICT' and len(rows)==1
+                and rows[0] in frozen_rows and rows[0][2]==mid):
+            witness=confirmed_frozen_exit(rows[0], clocks, withdrawn)
+            if witness:
+                choice.update(accepted=True, minutes=rows[0][3], reason='FROZEN_EXIT_CONFIRMED',
+                              selected_source=witness)
         saved=(reviewed or {}).get(mid)
         if saved and domain=='N' and len(rows)==1 and not choice['accepted']:
             from squad_pipeline.international_store import digest

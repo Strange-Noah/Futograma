@@ -165,3 +165,19 @@ def verified_registrations(db, freeze, cohort, proof):
                 and ev['effective_from'] == unit['start'] and ev['end_exclusive'] == unit['end_exclusive']):
             approved[int(pid)] = ev
     return approved
+
+
+def bound_population(freeze):
+    """Round-tripped numeric IDs can lose precision. Only the original digest is authoritative."""
+    material = {k: v for k, v in freeze.items() if k != 'freeze_sha256'}
+    expected = freeze['freeze_sha256']
+    if digest(material) == expected:
+        return freeze
+    original = sorted(int(k) for k in freeze['players'])
+    if (len(original) != len(freeze['player_ids'])
+            or not all(type(got) is int and (got == pid or
+                       (abs(pid) > 2**53 and float(pid) == float(got)))
+                       for got, pid in zip(freeze['player_ids'], original, strict=True))
+            or digest(dict(material, player_ids=original)) != expected):
+        raise ValueError('FROZEN_SCOPE_UNVERIFIED')
+    return dict(freeze, player_ids=original)

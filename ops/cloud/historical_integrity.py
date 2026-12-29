@@ -124,6 +124,9 @@ def audit_event(db,cid,event,by_match,names,ids,read,history=None,decisions=None
                         continue
                 players=read_panel(body,source,match,cid)
                 rows,missing=compare(players,people,names,ids)
+                if source['provider']=='FotMob':
+                    from .historical_joint_review import native_bench
+                    native_bench(rows,players,ids)
                 if history:
                     recover_bench(rows,players,people,names,ids,history,event['ids'])
             except (ValueError,TypeError,KeyError,IndexError,AttributeError) as exc:

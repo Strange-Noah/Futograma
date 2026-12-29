@@ -284,7 +284,8 @@ def apply(store,handoff,work,root,checkpoint,config,matrix,receipt,parent,fault=
     for fn in (track['foundation_freezes'],audit['recovered_frozen_inputs']):
         for key,freeze in load(root/fn)['units'].items():
             check(freezes.setdefault(key,freeze)==freeze,'AMBIGUOUS_FREEZE')
-    freezes.update(track.get('promoted_freezes',{}))
+    from .historical_frozen_scope import bound_population
+    freezes.update({k: bound_population(v) for k, v in track.get('promoted_freezes', {}).items()})
     registered=proof['unit']
     config=dict(config,scope_work=str(work),dated_registrations={registered:
         dict(cohort=load(ROOT/proof['cohorts']),proof=proof['source'])})

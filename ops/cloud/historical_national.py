@@ -825,8 +825,14 @@ def profile_identity(db,row,person):
     if label==person:return True
     require(row['source'].get('method')=='PUBLIC_RENDERED_FACT_LINES_V1','PROFILE_DISPLAY_NAME')
     record=json.loads(row['raw'])
-    require(bridge(record,person,native)==person and normalized(record['title'])==normalized(label),
-            'PROFILE_FEDERATION_NAME_CONFLICT')
+    require(bridge(record,person,native)==person,'PROFILE_FEDERATION_NAME_CONFLICT')
+    if normalized(record['title']) != normalized(label):
+        # An exact matchday name, unique to the verified player, can also
+        # bind a shorter federation name after ID and birth-date validation.
+        require(normalized(record['title']) == normalized(person)
+                and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='squad_observations'").fetchone()
+                and {r[0] for r in db.execute('SELECT DISTINCT player_id FROM squad_observations WHERE source_name=?',
+                                             (person,))} == {pid}, 'PROFILE_FEDERATION_NAME_CONFLICT')
     return True
 
 
@@ -1243,7 +1249,7 @@ def survey(db,pid,record,start,end):
         data=next_data(raw.decode())['data']
         rows=list(db.execute("""SELECT DISTINCT p.player_id,p.display_name FROM players p JOIN verified_identity_links i USING(player_id)
                     WHERE i.provider='FotMob' AND provider_player_id=?""",(native,)))
-        if (len(rows)!=1 or rows[0][0]!=pid or str(data['id'])!=native or data.get('isCoach') or data.get('gender')!='male'
+        if (len(rows)!=1 or rows[0][0]!=pid or str(data['id'])!=native or data.get('isCoach') or data.get('gender') not in ('male',None)
                 or not profile_label(db,pid,native,data['name'],rows[0][1]) or str(record['observed'])[:10]<end):return None
         history=data['careerHistory']['careerItems']
         if not history['senior']['teamEntries']:return None

@@ -622,6 +622,13 @@ def route_yield(ledger,owners):
 def mirror_exclusions(ledger,views,keys):
     """Carry the first-use exclusion across a scoped reversal without merging team IDs."""
     paid=set(ledger.get('paid_before',()))
+    # A disputed live clock may hide a known snapshot from union().
+    # Restoring that clock never earns first-use credit on a new key.
+    for group in views.values():
+        for p,x in group.items():
+            for _,kind,mid,minutes,_ in x.get('baseline',()):
+                if minutes is not None:
+                    paid.add(keys.key(p,kind,mid))
     prior=paid|set(ledger.get('credited',{}))|set(ledger.get('origin',{}))
     for group in views.values():
         for p,x in group.items():

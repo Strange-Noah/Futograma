@@ -95,14 +95,29 @@ def promote(candidate,matrix,previous,key,dependencies,code,work,expected):
         status=inspect_unit(db,candidate,row,dependencies['people'],dependencies['catalogue'])
         if not freeze:
             return dict(status,reason='MISSING_FREEZE')
+        from .historical_frozen_scope import bound_population,verify_scope,international_scope
+        try:
+            freeze=bound_population(freeze)
+            verify_scope(db,freeze,unit_window(row))
+        except (KeyError,ValueError,TypeError) as exc:
+            return dict(status,reason='INVALID_FREEZE',missing=[str(exc)])
         row.update(source_ready=status['source_ready'],unknown_minutes=status['minutes_pending'])
         scope=deepcopy(dependencies['scope'])
-        if not status['catalogue_complete'] or status['blocking_minutes'] or status['unresolved_dates']:
-            scope['pending']=True
+        # Recompute rather than trusting the caller's pending flag. Preserve all independent gaps.
+        observed=international_scope(db,freeze,unit_window(row),dependencies.get('registrations'))
+        if observed['pending']:
+            scope['pending']=observed['pending']
+        scope['review_gaps']=[name for name,open_ in [
+            ('CLUB_CATALOGUE',not status['catalogue_complete']),
+            ('UNRESOLVED_WORKLOAD_MINUTES',status['blocking_minutes']),
+            ('UNATTRIBUTED_WORKLOAD',status['unresolved_dates'])] if open_]
+        scope['observed_scope']=observed
         record=rules.assess(db,row,freeze,scope,dependencies['config'],code,dependencies['approved'],
                             dependencies['database'])
     if record['status']!='READY_TO_COMPILE':
-        return dict(status,reason=record['status'],missing=record['missing'],dependency=record['dependency'])
+        return dict(status,reason=record['status'],missing=record['missing'],dependency=record['dependency'],
+                    national_digest=record['national']['fingerprint'],national_missing=record['national']['missing'],
+                    national_conflicts=record['national']['conflicts'])
     path=rules.compile_acceptance_plan(record,candidate,freeze,local_path(work))
     _,out,_=runtime_report(candidate,trial,key,dependencies['handoff'],dependencies['config'],
         path.parent/'review.json',dict(dependency=record['dependency']),lambda *a,**k:None,1,
@@ -134,6 +149,10 @@ def acceptance(root,db,inputs,binding,restored,dest):
     audit=h['workstream_checkpoint']['audit']
     freezes={**read(inp/audit['recovered_frozen_inputs'])['units'],
              **read(inp/h['workstream_checkpoint']['foundation_freezes'])['units']}
+    from .historical_frozen_scope import bound_population
+    for unit, entry in h['workstream_checkpoint'].get('promoted_freezes', {}).items():
+        original = bound_population(entry)
+        require(freezes.setdefault(unit, original) == original, 'AMBIGUOUS_FREEZE')
     key=restored['positive']
     meta=h['accepted_snapshots'][key]
     database=root/'restore'/meta['database']

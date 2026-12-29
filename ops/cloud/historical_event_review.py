@@ -27,6 +27,32 @@ def exit_minute(body, fixture, teams, side, name):
     return int(hits[0][0])
 
 
+def dfb_exit(raw, fixture, teams, side, name, native, source):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from .historical_dfb import club_panel, profile, Tree, key
+    root=Tree(raw.decode()).root
+    canonical=[x.attrs.get('href') for x in root.all(tag='link') if x.attrs.get('rel')=='canonical']
+    require(canonical==[source['url']] and source['url'].startswith('https://datencenter.dfb.de/datencenter/'),
+            'DFB_BINDING')
+    labels=source['labels']
+    require(source['teams']==teams and len(labels)==2 and len(set(labels))==2,'DFB_ORDER')
+    title,=[x.txt().strip() for x in root.all(tag='title')]
+    score=fixture['score'].replace('-',':')
+    kickoff=datetime.fromisoformat(fixture['kickoff_utc']).astimezone(ZoneInfo('Europe/Berlin'))
+    month='Januar Februar März April Mai Juni Juli August September Oktober November Dezember'.split()[kickoff.month-1]
+    require(title.startswith(' - '.join(labels)+', '+score+', ') and fixture['duration_minutes']==90
+            and f"{kickoff.day}. {month} {kickoff.year}, {kickoff:%H:%M} Uhr" in text(raw.decode()),
+            'DFB_EVENT')
+    team=('home','away')[side]
+    starters=root.all('m-MatchDetails-lineup-table')[0]
+    players=[profile(a) for x in starters.all('m-MatchDetails-lineup-person--'+team) for a in x.all(tag='a')]
+    require(players.count(('/profil/'+native,key(name)))==1,'DFB_PLAYER')
+    row,=[x for x in club_panel(raw,team) if key(x['name'])==key(name)]
+    require(row['status']=='STARTER' and 0<row['minutes']<90,'DFB_EXIT')
+    return row['minutes']
+
+
 def confirm_exit(db,review,body,views,active):
     unit,mid,p=review['unit'],review['match'],review['player']
     fixture=dict(db.execute('SELECT * FROM international_matches WHERE match_id=?',(mid,)).fetchone())
@@ -43,8 +69,13 @@ def confirm_exit(db,review,body,views,active):
     teams=[db.execute('SELECT display_name FROM football_teams WHERE team_key=?',(key,)).fetchone()[0] for key in ids]
     name=db.execute('SELECT display_name FROM players WHERE player_id=?',(p,)).fetchone()[0]
     ref=review['source']
-    require(ref['provider']=='Sky' and ref['url'].startswith('https://www.skysports.com/football/'),'CLOCK_SOURCE')
-    n=exit_minute(body(ref),fixture,teams,ids.index(old['represented_team_key']),name)
+    side=ids.index(old['represented_team_key'])
+    if ref['provider']=='DFB':
+        native,=[r[0] for r in db.execute("SELECT provider_player_id FROM verified_identity_links WHERE provider='DFB' AND player_id=?",(p,))]
+        n=dfb_exit(body(ref),fixture,teams,side,name,native,ref)
+    else:
+        require(ref['provider']=='Sky' and ref['url'].startswith('https://www.skysports.com/football/'),'CLOCK_SOURCE')
+        n=exit_minute(body(ref),fixture,teams,side,name)
     require(n==old['minutes'] and n==review['minutes'],'CLOCK_DISAGREES')
     return dict(signal=digest(signal),minutes=n,source=ref,day=day,role='STARTER',before=review['before'])
 
@@ -98,6 +129,43 @@ def read_score(row,src,body):
     return outcome(stored,[int(a),int(b)])
 
 
+def bind_scope(db, entry, views, active):
+    """Apply a reviewed non-first-team classification only to named national match days."""
+    from urllib.parse import urlsplit
+    unit,p=entry['unit'],entry['player']
+    cid=int(unit.split(':')[0])
+    person=views[unit][p]
+    lo,hi=active[unit]
+    reason=entry['status']
+    require(reason in ('YOUTH','LOAN_OUT','BEFORE_JOIN') and person['name']==entry['name'],
+            'SCOPE_PLAYER')
+    provider,native=entry['identity']
+    ids=list(db.execute('SELECT player_id FROM verified_identity_links WHERE provider=? AND provider_player_id=?',
+                        (provider,native)))
+    require(len(ids)==1 and str(ids[0][0])==p,'SCOPE_IDENTITY')
+    sources=entry['sources']
+    require(sources and len(set(sources))==len(sources) and all(
+        urlsplit(url).scheme=='https' and urlsplit(url).hostname for url in sources),'SCOPE_EVIDENCE')
+    start,end=entry['interval']
+    require(lo<=start<end<=hi and entry['matches'],'SCOPE_RANGE')
+    if reason=='LOAN_OUT':
+        require(any(owner==entry['borrower'] and owner!=cid and kind=='LOAN_IN' and a<=start and b and end<=b
+                    and token==entry['registration'] for owner,a,b,kind,token in person['management']),
+                'SCOPE_BORROWER')
+    if reason=='YOUTH':
+        require(entry.get('academy')==cid and entry.get('level') in ('U18','U19','U21','ACADEMY')
+                and entry.get('basis')=='REVIEWED_ACADEMY_AND_NATIONAL_ROSTER','SCOPE_ACADEMY')
+    if reason=='BEFORE_JOIN':
+        require(end==entry['joined'] and any(owner==cid and kind=='FIRST_TEAM' and a>=end
+                for owner,a,b,kind,token in person['management']),'SCOPE_SIGNING')
+    days={}
+    for mid,signal in entry['matches'].items():
+        row,=[x for x in person['unattributed'] if x[1:3]==['N',mid]]
+        require(start<=row[0]<end and digest(row)==signal,'SCOPE_DAY')
+        days.setdefault(row[0],[]).append(row)
+    return days
+
+
 def apply_events(db,folder,inputs,removed):
     from .historical_workload.engine import resume,persist
     pack=inputs.get('_reviewed_calendar') or {}
@@ -116,6 +184,14 @@ def apply_events(db,folder,inputs,removed):
             for x in pack['clocks']:
                 entry=confirm_exit(db,x,body,views,active)
                 state['clocks'].setdefault(x['unit'],{}).setdefault(x['player'],{})[x['match']]=entry
+            for entry in pack.get('scope',()):
+                days=bind_scope(db,entry,views,active)
+                book=state.setdefault('scope',{}).setdefault(entry['unit'],{}).setdefault(entry['player'],{})
+                for day,signals in days.items():
+                    previous=book.get(day)
+                    if previous:
+                        require(entry.get('supersedes')==previous['token'],'SCOPE_DUPLICATE')
+                    book[day]=dict(review=entry,signals=signals,token=digest(entry))
             for x in pack['scores']:
                 mid=x['match']
                 row=dict(db.execute('SELECT * FROM matches WHERE match_id=?',(mid,)).fetchone())

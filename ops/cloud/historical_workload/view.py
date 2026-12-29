@@ -45,7 +45,7 @@ def rolling(entries, on):
             for n in (7,14,28)}
 
 
-def person(cid, pid, lo, hi, events, eligibility_rows, observed, facts, possible, links):
+def person(cid, pid, lo, hi, events, eligibility_rows, observed, facts, possible, links, reviewed=None):
     boundaries = {lo,hi}
     for c,start,end,status,ref in events:
         boundaries.update(d for d in (start,end) if d and lo < d < hi)
@@ -53,6 +53,20 @@ def person(cid, pid, lo, hi, events, eligibility_rows, observed, facts, possible
         for d in (r.get('start_date') or r.get('verified_as_of'), plus(r['end_date'],1) if r.get('end_date') else None):
             if d and lo < d < hi:
                 boundaries.add(d)
+    # A decision has day scope. Never create a continuing departure or a youth contract.
+    annotations={}
+    for day,entry in (reviewed or {}).items():
+        if not lo<=day<hi or sorted(entry['signals'])!=sorted(r for r in facts if r[0]==day):
+            continue
+        status=entry['review']['status']
+        if status=='LOAN_OUT' and not any(c==entry['review']['borrower'] and c!=cid and a<=day and b and day<b and k=='LOAN_IN'
+                and token==entry['review']['registration'] for c,a,b,k,token in events):
+            continue
+        if status=='BEFORE_JOIN' and (not day<entry['review']['joined'] or not any(
+                c==cid and k=='FIRST_TEAM' and a>=entry['review']['joined'] for c,a,b,k,t in events)):
+            continue
+        annotations[day]=status
+        boundaries.update((day,plus(day,1)))
     spans = []
     days = sorted(boundaries)
     for a,b in zip(days, days[1:]):
@@ -64,7 +78,9 @@ def person(cid, pid, lo, hi, events, eligibility_rows, observed, facts, possible
                 status = 'CONFLICT' if status in POSITIVE else typ
             elif status == 'UNKNOWN' and typ in ('ACADEMY_NOT_CALLED_UP','ACADEMY_CALLED_UP'):
                 status = 'YOUTH'
-        cohort = ('FIRST_TEAM' if status in POSITIVE else 'EXCLUDED' if status in NEGATIVE
+        if status=='UNKNOWN' and a in annotations:
+            status=annotations[a]
+        cohort = ('FIRST_TEAM' if status in POSITIVE else 'EXCLUDED' if status in NEGATIVE or status=='BEFORE_JOIN'
                   else 'YOUTH' if status == 'YOUTH' else 'UNKNOWN')
         spans.append([a,b,cohort,status,typ,e.get('eligibility_id')])
     def membership(day):
@@ -378,12 +394,11 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
     from .identity import invalidated
     from .adjudicate import demand,reconcile
     aliases=representatives['N']
-    reviewed=resume(db,'event-reviews').get('clocks',{}) if db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='historical_workload_state'").fetchone() else {}
-    sheets=resume(db,'sheet-index') if db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='historical_workload_state'").fetchone() else {}
-    withdrawn=set(resume(db,'withdrawn-proofs')) if db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='historical_workload_state'").fetchone() else set()
+    has_state=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='historical_workload_state'").fetchone()
+    decisions_book=resume(db,'event-reviews') if has_state else {}
+    reviewed=decisions_book.get('clocks',{})
+    sheets=resume(db,'sheet-index') if has_state else {}
+    withdrawn=set(resume(db,'withdrawn-proofs')) if has_state else set()
     for r in db.execute('SELECT a.*,m.madrid_date AS day FROM international_appearances a JOIN international_matches m USING(match_id)'):
         if withdrawn and 'metadata_json' in r.keys():
             meta=json.loads(r['metadata_json'] or '{}')
@@ -460,7 +475,7 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
             signed=[dated(x) for x in original[p] if x[1]=='C']+[x for x in snapshot_rows[k] if lo<=x[0]<hi]
             facts,added,conflicts = combine(signed,[x for x in map(dated,club[k]+national[p]) if x[0] and lo<=x[0]<hi])
             facts,decisions=reconcile(facts,aliases,p,sheets,conflicts,precision,club_aliases=club_aliases,
-                reviewed=reviewed.get(key,{}).get(str(p),{}),withdrawn=withdrawn)
+                reviewed=reviewed.get(key,{}).get(str(p),{}),withdrawn=withdrawn,frozen_rows=signed)
             known = {aliases.get(x[2],x[2]) for x in facts if x[1]=='N'}
             refs = [x for x in teams[p] if overlaps(x[1],x[2])]
             possible = sorted([x for t in sorted({x[0] for x in refs}) for x in fixtures[t]
@@ -484,6 +499,10 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
                     target=review['retained'] or review['other']
                     stages[target[2]]='MINUTES'
             args = [cid,p,lo,hi,events[p],elig[k]+extras[p],obs,unique,possible,refs+leads[k]]
+            reviewed_days={d:v for d,v in decisions_book.get('scope',{}).get(key,{}).get(str(p),{}).items()
+                           if v['token'] not in withdrawn and digest(v['review'])==v['token']}
+            if reviewed_days:
+                args.append(reviewed_days)
             name = names.get(p) or labels.get(p)
             dep = digest(['dated-v5',stages,decisions,overlaps_review,obj.get('facts_sha256'),obj.get('frozen_roster',{}).get('freeze_sha256'),
                           name,args,conflicts,added,explore])

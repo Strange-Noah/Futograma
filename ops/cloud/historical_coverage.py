@@ -66,7 +66,49 @@ def differences(expected,actual):
     return nt.compare(expected,actual)
 
 
+def claim_status(obj, mid, pid, team, role, minutes, *, old_link=False):
+    """Separate incomplete claims from disagreements. Never turn an unknown into a vote."""
+    from squad_pipeline.minute_policy import PLAYED
+    for field, value in [('player_id', pid), ('represented_team_key', team)]:
+        if field in obj and str(obj[field]) != str(value):
+            return 'CONFLICT'
+    if obj.get('match_id', mid) != mid and not old_link:
+        return 'CONFLICT'
+    old = obj.get('participation_status')
+    value = obj.get('minutes')
+    if old == 'BENCH_PARTICIPATION_UNKNOWN' and role in ('UNUSED_SUBSTITUTE', 'SUBSTITUTE_USED') and value is None:
+        return 'INCOMPLETE'
+    if old is not None and old != role:
+        return 'CONFLICT'
+    if value is None:
+        return 'INCOMPLETE' if minutes is not None or old is None else 'MATCH'
+    if type(value) not in (int, float) or not 0 <= value <= 150 or minutes is None:
+        return 'CONFLICT'
+    if value != minutes and not (role in PLAYED and value > 0 and minutes > 0 and abs(minutes-value) <= 5):
+        return 'CONFLICT'
+    return 'MATCH' if old == role else 'INCOMPLETE'
+
+
+def archived_claim(registry, source, mid, pid, eid, claim):
+    """A moved evidence row retains its original ID and exact payload."""
+    if not source or not isinstance(source, str) or source == mid:
+        return False
+    keys = registry.get('keys', {})
+    if (registry.get('links', {}).get(source) != mid or not keys.get(source)
+            or keys[source] != keys.get(mid)):
+        return False
+    old = registry.get('archive', {}).get(source, {}).get('international_fact_evidence', ())
+    return any(x['player_id'] == pid and x['match_id'] == source and x['evidence_id'] == eid
+               and x['accepted'] == 1 and x['claim_json'] == claim for x in old)
+
+
 def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
+    registry = None
+    panels = None
+    folder=(investigation or {}).get('retained_sheets')
+    if folder:
+        from .historical_sheet_scope import PanelReplay
+        panels=PanelReplay(db,folder)
     window=freeze['unit']
     cid,start,end=(window[k]for k in ('club_id','start','end_exclusive'))
     people=sorted(set(map(int,freeze['player_ids'])))
@@ -350,6 +392,11 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
                         else:
                             coverage['friendly_reviews'].append(record)
                             continue
+                    if panels and level=='SENIOR' and cohort=='FIRST_TEAM':
+                        reviewed=panels.review(key)
+                        if reviewed:
+                            coverage.setdefault('replayed_sheets',[]).append(reviewed)
+                            continue
                     open_items.append(['CALLUP_OR_COMPLETE_SHEET',key])
                     continue
                 if fact[0]!=team or fact[3]!=day:
@@ -362,10 +409,20 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
                     obj=json.loads(claim)
                     if not url or urlsplit(url).scheme!='https' or not re.fullmatch('[a-f0-9]{64}',token or ''):continue
                     if not isinstance(obj,dict):continue
-                    if any(k in obj and str(obj[k])!=str(value) for k,value in
-                           [('match_id',mid),('player_id',pid),('represented_team_key',team),
-                            ('participation_status',fact[1]),('minutes',fact[2])]):
+                    old_link = False
+                    if obj.get('match_id',mid) != mid:
+                        if registry is None:
+                            registry = {}
+                            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='historical_workload_state'").fetchone():
+                                row = db.execute("SELECT value FROM historical_workload_state WHERE name='event-registry'").fetchone()
+                                if row:
+                                    registry = json.loads(row[0])
+                        old_link = archived_claim(registry,obj.get('match_id'),mid,pid,eid,claim)
+                    agreement = claim_status(obj,mid,pid,team,fact[1],fact[2],old_link=old_link)
+                    if agreement == 'CONFLICT':
                         conflicts.append(['CLAIM_DIFFERENCE',key,eid])
+                        continue
+                    if agreement == 'INCOMPLETE':
                         continue
                     if (obj.get('minutes') is None and (fact[2] is not None or category!='SUPPLEMENTARY_OBSERVATION')) or obj.get('participation_status')!=fact[1]:continue
                     if fact[2]==0 and fact[1]=='SUBSTITUTE_USED':

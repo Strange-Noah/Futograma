@@ -229,6 +229,8 @@ def summarize(db, matrix, summary, output, archives):
     reverse=reverse_review(db,active,read)
     store_json(output/'reverse.json.gz',reverse)
     review['reverse_sha256']=sha(output/'reverse.json.gz')
+    from .historical_joint_review import joint_review
+    match_days = dict(db.execute('SELECT match_id,local_date FROM matches'))
     available = sheet_inventory(db)
     for unit, record in review['units'].items():
         row = summary['units'][unit]
@@ -275,6 +277,7 @@ def summarize(db, matrix, summary, output, archives):
                       final_gaps=len(result['final_gaps']), r6=dict(Counter(
                           f['state'] for f in result['resolutions'])))
         if not record['inherited_accepted']:
+            record['joint_review'] = joint_review(result['resolutions'], reverse[unit]['events'], match_days)
             result=reverse[unit]
             record['reverse_review']=dict(counts=result['counts'],incomplete=result['incomplete'],
                                           fixtures=len(result['events']),
