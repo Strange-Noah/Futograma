@@ -81,7 +81,7 @@ def cell(facts,sheets,listed):
     return 'SHEET_REVIEW'
 
 
-def build(db,snapshots):
+def build(db,snapshots,*,active=None):
     """Enumerate days before joining players. Never derive the calendar from appearances."""
     groups=resume(db,'views')
     discovery=resume(db,'unit-discovery')
@@ -98,6 +98,7 @@ def build(db,snapshots):
         refs[c,m][str(p)]=sheet_refs(json.loads(ev or '{}'),role)
     output={}
     for u,g in groups.items():
+        if active is not None and u not in active:continue
         cid=int(u.split(':')[0])
         info=discovery[u]
         frozen=u in snapshots

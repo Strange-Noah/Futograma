@@ -192,10 +192,15 @@ def unpack_sky(raw):
 
 
 def played(xi, events, duration):
+    from squad_pipeline.live_parse import field_conflict
     incoming = [c for k, c in events if k == 'sub-on']
     outgoing = [c for k, c in events if k in ('sub-off', 'red', 'yellow-red', 'second-yellow',
                                                'red-card', 'yellow-red-card')]
     role = 'STARTER' if xi else 'SUBSTITUTE_USED' if incoming else 'LISTED'
+    conflict=field_conflict(not xi, incoming[0] if incoming else None,
+                            outgoing[0] if outgoing else None, events)
+    if conflict:
+        return ('STARTER' if xi else 'SUBSTITUTE_USED'), None
     if not duration and xi and not incoming and len(outgoing)==1 and outgoing[0] and all(k!='?' for k,c in events):
         n=outgoing[0].get('base')
         return role,n if isinstance(n,int) and 0<n<=90 else None

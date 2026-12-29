@@ -31,7 +31,8 @@ def read_panel(body,s,row,club):
         except ParseError as exc:
             # A shortened opponent name can invalidate the two-side events.
             # Read only the ordered, separately identified own-side list.
-            if str(exc)!='SKY_ROSTER_SIDE_MISMATCH':
+            if str(exc) not in ('SKY_ROSTER_SIDE_MISMATCH','UNSUPPORTED_COMPETITION:None',
+                                 'PLAY_WITHOUT_ENTRY','PLAY_OUTSIDE_INTERVAL'):
                 raise
             root=Tree(body.decode()).root
             header,=root.all('sdc-site-match-header')
@@ -52,11 +53,34 @@ def read_panel(body,s,row,club):
                 for number,node in zip(numbers,names,strict=True):
                     name=node.one('sdc-site-team-lineup__player-initial').attrs.get('title','')+' '+node.one('sdc-site-team-lineup__player-surname').txt()
                     out.append(dict(name=name.strip(),shirt=number.txt(),role=role,roster_only=True))
-            return out
+            from .historical_workload.facts import unpack_sky,played
+            from squad_pipeline.live_parse import finish
+            observed=[(name,xi,events) for label,name,xi,events in unpack_sky(body)['people']
+                      if canon(label)==CLUBS[club][1]]
+            actions=[]
+            for i,(person,(name,xi,events)) in enumerate(zip(out,observed,strict=True)):
+                require(person['name']==name and (person['role']=='starters')==xi,'ROW_BINDING')
+                role,_=played(xi,events,90)
+                person.update(provider_key=str(i),events=events,status=role)
+                actions.extend(dict(type=t,provider_key=str(i),clock=c) for t,c in events)
+            try:
+                require(all(e['type']!='?' for e in actions),'EVENT_TYPE')
+                return finish([dict(p,roster_only=False) for p in out],actions,s,club,'Sky')['players']
+            except ValueError as reason:
+                return [dict(p,issue=str(reason)) for p in out]
         require(f[side+'_id']==club and same_time(f['kickoff'],row['kickoff']) and
                 list(score_fields(f['score']).values())==score,'SKY_FIXTURE')
         sheet,=[t for t in teams if t['club_id']==club and t['complete_squad']]
         return sheet['players']
+    if provider=='PSG':
+        from squad_pipeline.identity_sources import flight_objects
+        from .historical_official_minutes import paris
+        data,=[v['initialMatchData'] for _,_,_,v in flight_objects(body.decode())
+               if v.get('matchId')==native and isinstance(v.get('initialMatchData'),dict)]
+        return paris(data,dict(provider_match_id=native),row,club,side,separate_unused=True)['players']
+    if provider=='DFB':
+        from .historical_dfb import club_panel
+        return club_panel(body,side)
     if provider=='BUNDESLIGA':
         match,lineup=dfl_payload(body.decode(),native)
         sheet=dfl(match,lineup,dict(s,via='REGISTERED_EVENT',declared=dict(match=native)),row,club,side)
@@ -67,9 +91,8 @@ def read_panel(body,s,row,club):
         require(str(match['id'])==native and match['status']=='FullTime' and
                 same_time(match['date'],row['kickoff']) and
                 [match['home_score'],match['away_score']]==score,'LEAGUE_FIXTURE')
-        team=data['data']['lineups'][side]
-        return [dict(name=p['person']['name'],alias=p['person']['nickname'],shirt=p['shirt_number'],
-                     role=role) for key,role in [('starts','starters'),('subs','bench')] for p in team[key]]
+        from .historical_league_events import league_sheet
+        return league_sheet(data,side,club)
     if provider=='UEFA':
         from pypdf import PdfReader
         pages=panels(PdfReader(BytesIO(body)))
@@ -77,14 +100,22 @@ def read_panel(body,s,row,club):
         from zoneinfo import ZoneInfo
         cells=pages[0]['text']
         stamp=datetime.fromisoformat(row['kickoff']).astimezone(ZoneInfo('Europe/Paris'))
-        require(stamp.strftime('%d %B %Y') in report_heading(cells) and
+        require(re.search(r'(?<!\d)0?'+stamp.strftime('%d %B %Y').lstrip('0')+r'\b',report_heading(cells)) and
                 stamp.strftime('%H:%M')==report_time(cells),'REPORT_DATE')
         try:
             parsed=parse(pages)
         except ValueError:
             # A complete roster can be read without accepting the event ledger.
-            scores=[int(z) for x,y,z in sorted(cells) if 214<=y<=226 and x in (24,547) and z.isdigit()]
-            parsed=dict(score=scores,sides={side:sheet(cells,side=='home')})
+            scores=[int(z) for x,y,z in sorted(cells) if 203<=y<=226 and x in (24,547) and z.isdigit()]
+            from .historical_uefa_sheet import timeline,substitutions,dismissals
+            home=side=='home'
+            roster=sheet(cells,home)
+            if len(pages)==1 and any("90'" in z for x,y,z in cells) and not any("120'" in z for x,y,z in cells):
+                try:
+                    roster=timeline(roster,substitutions(pages,home,roster),90,dismissals(pages,home,roster,90))
+                except ValueError:
+                    pass
+            parsed=dict(score=scores,sides={side:roster})
         require(parsed['score']==score and native and '/'+native+'_FR.pdf' in s['url'],'REPORT_FIXTURE')
         return [dict(name=p['name'],role=p['role'],shirt=k,status=p.get('status'),
                      derived_minutes=p.get('minutes')) for k,p in parsed['sides'][side].items()]
@@ -93,8 +124,13 @@ def read_panel(body,s,row,club):
         general=panel['general']
         require(general.get('finished') and same_time(general['matchTimeUTCDate'],row['kickoff'])
                 and str(general[side+'Team']['id'])==str(club),'NATIVE_FIXTURE')
+        try:
+            unused=set(bench_review(body,native,side=='home')['unused'])
+        except (ValueError,KeyError,TypeError):
+            unused=set()
         return [dict(name=p['name'],role='starters' if p['group']=='starters' else 'bench',
-                     native=p['native'],status=p['role'],derived_minutes=p['minutes'])
+                     native=p['native'],status='UNUSED_SUBSTITUTE' if p['native'] in unused else p['role'],
+                     derived_minutes=0 if p['native'] in unused else p['minutes'])
                 for p in panel['players'] if str(p.get('club'))==str(club) and p['state']!='IDENTITY_REVIEW']
     raise ValueError('UNSUPPORTED')
 
@@ -149,6 +185,8 @@ def bench_review(body,native,home):
     panel=club_detail(body,native)
     status=panel['header']['status']
     duration={'finished':90,'afterextra':120}.get(status['reason']['longKey'])
+    if status['reason']['longKey']=='afterpenalties' and 'firstExtraHalfStarted' in status['halfs']:
+        duration=120 if status['halfs']['firstExtraHalfStarted'] else 90
     require(duration and status['finished'] and not status['cancelled'] and not status['awarded'],'NOT_FINAL')
     data=next_data(body.decode())
     events=data.get('data',data)['content']['matchFacts']['events']['events']

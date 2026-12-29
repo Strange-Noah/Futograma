@@ -61,6 +61,43 @@ def fixture(comp,kick,home,away,score,source):
 def nominal(c):
  if not c:return None
  b=c['base'];return 45 if b==46 and not c.get('added') else min(b,90)
+# A booking may belong to a substitute who never entered. These actions cannot.
+PITCH_ACTIONS = frozenset(('goal', 'own-goal', 'assist', 'penalty-scored',
+                           'penalty-missed', 'shot', 'foul-committed', 'save', 'penalty-goal'))
+
+def field_conflict(bench, entry, exit_, events):
+    """Validate a person's interval independently of paired substitution counts."""
+    for kind, clock_value in events:
+        if kind not in PITCH_ACTIONS:
+            continue
+        if bench and not entry:
+            return 'PLAY_WITHOUT_ENTRY'
+        if not clock_value:
+            continue
+        minute = clock_value['base']
+        if ((entry and minute < entry['base'] - 5) or
+                (exit_ and minute > exit_['base'] + 5)):
+            return 'PLAY_OUTSIDE_INTERVAL'
+    return None
+
+def verify_field_events(players, events, incoming, outgoing, reds):
+    from collections import defaultdict
+    actions = defaultdict(list)
+    for event in events:
+        if event['type'] in PITCH_ACTIONS:
+            actions[event.get('provider_key')].append((event['type'], event.get('clock')))
+    for person in players:
+        key = person['provider_key']
+        bench = person['role']=='bench'
+        reason = field_conflict(bench, incoming.get(key), outgoing.get(key) or reds.get(key),
+                                actions.pop(key, ()))
+        if reason:
+            raise Pending(reason)
+        if bench and key not in incoming and (person.get('reported_minutes') or 0)>0:
+            raise Pending('PLAY_WITHOUT_ENTRY')
+    if actions:
+        raise Pending('UNKNOWN_ACTION_PLAYER')
+
 def finish(ps,events,source,tid,provider):
  if sum(p['role']=='starters' for p in ps)!=11 or not any(p['role']=='bench' for p in ps):raise Pending('XI_OR_FULL_BENCH_UNAVAILABLE')
  keys=[p['provider_key'] for p in ps]
@@ -86,6 +123,7 @@ def finish(ps,events,source,tid,provider):
  if len(incoming)!=len(outgoing):raise ParseError('UNBALANCED_SUBSTITUTIONS')
  in_clocks=sorted((x['base'],x.get('added',0)) for x in incoming.values());out_clocks=sorted((x['base'],x.get('added',0)) for x in outgoing.values())
  if in_clocks!=out_clocks:raise ParseError('SUBSTITUTION_CLOCK_DISAGREEMENT')
+ verify_field_events(ps,events,incoming,outgoing,reds)
  for p in ps:
   k=p['provider_key'];entry=incoming.get(k);exit_=outgoing.get(k) or reds.get(k);start=0 if p['role']=='starters' else nominal(entry);end=nominal(exit_) if exit_ else 90
   if p['role']=='starters' and k in incoming:raise ParseError('STARTER_MARKED_SUB_ON')
@@ -93,7 +131,7 @@ def finish(ps,events,source,tid,provider):
   if k in reds and p['role']=='bench' and k not in incoming:raise ParseError('BENCH_RED_NOT_ON_FIELD;MANUAL_REVIEW')
   if start is not None and end<start:raise ParseError('NEGATIVE_PLAYING_INTERVAL')
   p.update(status='STARTER' if p['role']=='starters' else 'SUBSTITUTE_USED' if entry else 'UNUSED_SUBSTITUTE',derived_minutes=(end-start) if start is not None else 0,entry=entry,exit=exit_)
-  if p.get('reported_minutes') is not None and abs(p['reported_minutes']-p['derived_minutes'])>=5:raise ParseError('REPORTED_DERIVED_CONFLICT')
+  if p.get('reported_minutes') is not None and abs(p['reported_minutes']-p['derived_minutes'])>5:raise ParseError('REPORTED_DERIVED_CONFLICT')
  return dict(club_id=tid,provider=provider,players=ps,events=events,complete_squad=True,complete_events=True,source=source,issues=['SIX_PLUS_SUBSTITUTIONS_AUTHORIZATION_UNVERIFIED'] if len(incoming)>5 else [],minute_convention='NOMINAL_90_EXCLUDES_ADDED_TIME;HALFTIME_46_TO45;LATE_ENTRANT_MAY_ZERO')
 def torly_detail(raw,r):
  js=[json.loads(x) for x in re.findall(r'<script[^>]*type="application/ld\+json"[^>]*>(.*?)</script>',raw,re.S)];e=next((x for x in js if isinstance(x,dict) and x.get('@type')=='SportsEvent'),None)

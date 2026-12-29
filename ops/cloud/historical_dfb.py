@@ -157,3 +157,44 @@ def admit(db,data,unit,retained,freeze,cohort,registration):
     check(selected,'EMPTY_OBSERVED_SCOPE')
     return dict(match=mid,new_matches=int(not prior),new_player_facts=added,known_minutes=len(selected),
                 minutes=total,players=selected)
+
+
+def club_panel(body,side):
+    """Only numbered lineup rows are players. Some names lack a profile link."""
+    from .historical_uefa_sheet import timeline,normalized
+    root=Tree(body.decode()).root
+    roster={}
+    tables=root.all('m-MatchDetails-lineup-table')
+    check(1<=len(tables)<=2,'LINEUP_TABLES')
+    for table,role in zip(tables,('starters','bench')):
+        for row in table.all(tag='tr'):
+            number=row.all('m-MatchDetails-lineup-number--'+side)
+            if len(number)!=1 or not number[0].txt().strip().isdigit():
+                continue
+            name=row.one('m-MatchDetails-lineup-person--'+side).txt().strip().removesuffix(' (T)')
+            pid=normalized(name)
+            check(pid and pid not in roster,'DUPLICATE_PLAYER')
+            roster[pid]=dict(name=name,shirt=number[0].txt().strip(),role=role)
+    parts={s.one('m-MatchDetails-history-title').txt().strip():s for s in root.all('m-MatchDetails-history')}
+    swaps,cards=[],[]
+    for section in ('Wechsel','Karten'):
+        for row in parts[section].all('m-MatchDetails-history-item'):
+            part=row.one('m-MatchDetails-history-event--'+side)
+            names=[x.txt().strip().removesuffix('für').strip()
+                   for x in part.all('m-MatchDetails-history-event-text-segment')]
+            if not names:continue
+            minute=row.one('m-MatchDetails-history-minute').txt().strip()
+            check(re.fullmatch(r"[0-9]{1,2}(?:\+\d+)?'",minute),'TIME')
+            at=int(minute.rstrip("'").split('+')[0])
+            if section=='Karten':
+                if any('red' in icon.attrs.get('class','') for icon in part.all(tag='div')):
+                    check(len(names)==1,'CARD_REVIEW')
+                    cards.append(dict(player=normalized(names[0]),minute=at))
+                continue
+            check(len(names)==2*part.txt().count('für'),'UNPAIRED_CHANGE')
+            for a,b in zip(names[::2],names[1::2]):
+                if len(tables)==1:roster.setdefault(normalized(a),dict(name=a,role='bench'))
+                swaps.append({'in':normalized(a),'out':normalized(b),'minute':at})
+    check(swaps,'NO_CHANGES')
+    return [dict(x,derived_minutes=x['minutes'],partial_bench=len(tables)<2)
+            for x in timeline(roster,swaps,90,cards).values()]

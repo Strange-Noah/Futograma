@@ -1,7 +1,7 @@
 """National match adapter uses verified fixture context, never citizenship or club IDs."""
 from datetime import datetime,timezone
 from zoneinfo import ZoneInfo
-from .live_parse import Tree,ParseError,Pending,uk_datetime,canon
+from .live_parse import Tree,ParseError,Pending,uk_datetime,canon,verify_field_events
 from .six_player_extract import clock
 from .identity_pipeline import variants
 
@@ -34,6 +34,7 @@ def minutes_from_events(players,events,duration):
             if k in reds:raise ParseError('DUPLICATE_RED_CARD')
             reds[k]=c
     if sorted((c['base'],c.get('added',0)) for c in incoming.values())!=sorted((c['base'],c.get('added',0)) for c in outgoing.values()):raise ParseError('SUBSTITUTION_CLOCK_DISAGREEMENT')
+    verify_field_events(players,events,incoming,outgoing,reds)
     for p in players:
         key=p['provider_key'];entry=incoming.get(key);exit_=outgoing.get(key) or reds.get(key)
         if p['role']=='bench' and key not in incoming and (key in outgoing or key in reds):raise ParseError('BENCH_EVENT_WITHOUT_ON_PITCH_PROOF')

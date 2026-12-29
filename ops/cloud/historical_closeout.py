@@ -216,6 +216,18 @@ def summarize(db, matrix, summary, output, archives):
     review['original_management'] = cov['management']
     review['issuer'] = 'CANDIDATE_AUDIT_NO_PROMOTION'
     review['audit_snapshot'] = {k:summary[k] for k in ('database','input','calendar')}
+    from .historical_integrity import review as reverse_review
+    def read(token):
+        for root in archives:
+            for name in (token,token+'.response'):
+                path=root/name
+                if path.is_file() and not path.is_symlink():
+                    return path.read_bytes()
+    db.row_factory=sqlite3.Row
+    active=[u for u,r in review['units'].items() if not r['inherited_accepted']]
+    reverse=reverse_review(db,active,read)
+    store_json(output/'reverse.json.gz',reverse)
+    review['reverse_sha256']=sha(output/'reverse.json.gz')
     available = sheet_inventory(db)
     for unit, record in review['units'].items():
         row = summary['units'][unit]
@@ -262,6 +274,13 @@ def summarize(db, matrix, summary, output, archives):
                       final_gaps=len(result['final_gaps']), r6=dict(Counter(
                           f['state'] for f in result['resolutions'])))
         if not record['inherited_accepted']:
+            result=reverse[unit]
+            record['reverse_review']=dict(counts=result['counts'],incomplete=result['incomplete'],
+                                          fixtures=len(result['events']))
+            if result['incomplete'] or not result['events']:
+                record['open_issues'].append('REVERSE_UNVERIFIED')
+            if result['counts'] or result['outside'] or result['reverse']:
+                record['open_issues'].append('REVERSE_RECONCILIATION')
             if row['coverage'].get('unmatched_national_keys'):
                 record['open_issues'].append('NATIONAL_FACT_RECONCILIATION')
             if row['coverage'].get('unmatched_club_positives'):

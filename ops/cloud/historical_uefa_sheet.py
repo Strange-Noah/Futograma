@@ -21,11 +21,14 @@ def panels(doc):
 
 def sheet(cells,home):
     rows=defaultdict(list)
-    numbers=[(y,s.split()[0]) for x,y,s in cells if 230<=y<500 and (30<=x<=47 if home else 438<=x<=460) and re.match(r'^\d{1,2}(?:\s|$)',s)]
-    require(any(re.match(r'^(?:Assistant )?Coach:(?:\s|$)',s) and 480<=y<=510 and (x<50 if home else x>420) for x,y,s in cells),'TEAM_SHEET_END')
+    compact=any(y in (467,474) and x==30 and s=='Coach:' for x,y,s in cells)
+    top=225 if compact else 230
+    bottom=465 if compact else 500
+    numbers=[(y,s.split()[0]) for x,y,s in cells if top<=y<bottom and (30<=x<=47 if home else 438<=x<=460) and re.match(r'^\d{1,2}(?:\s|$)',s)]
+    require(compact or any(re.match(r'^(?:Assistant )?Coach:(?:\s|$)',s) and 480<=y<=510 and (x<50 if home else x>420) for x,y,s in cells),'TEAM_SHEET_END')
     require(len({y for y,_ in numbers})==len(numbers),'AMBIGUOUS_SHIRT_ROWS')
     for x,y,s in cells:
-        if 229<=y<501 and (20<=x<180 if home else 425<=x<586):
+        if top-1<=y<bottom+1 and (20<=x<180 if home else 425<=x<586):
             anchors=[z for z,_ in numbers if abs(z-y)<=1]
             if re.match(r'^\d{1,2}(?:\s|$)',s) and (30<=x<=49 if home else 435<=x<=463):
                 require(len(anchors)==1,'UNPARSED_SHIRT')
@@ -219,7 +222,9 @@ def separate_statistic(cells,y,parts):
 
 
 def event_name(cells,y,home,roster):
-    parts=sorted((x,s) for x,b,s in cells if abs(b-y)<=1.5 and (141<x<260 if home else 336<x<438))
+    # PDF ligatures often share an x-coordinate with the following glyphs.
+    parts=sorted(((x,s) for x,b,s in cells if abs(b-y)<=1.5 and (141<x<260 if home else 336<x<438)),
+                 key=lambda part:part[0])
     # A standalone statistic in the left margin can share the event baseline.
     # Keep long labels starting at that margin. Never discard a second shirt
     # in the event column, or numbers embedded in a name.
