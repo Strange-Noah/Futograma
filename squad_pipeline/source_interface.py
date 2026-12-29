@@ -249,6 +249,10 @@ class SourceService:
         self.client.catalogue_allowlist.add(url)
         return dict(url=url,parent_artifact_key=parent.key,parent_sha256=parent.content_sha256)
 
+    def _observed_for_history(self, club, pid, observed_players):
+        return (club in {8456,9825,9823,9847,8634,8636}
+                and pid in {str(x) for x in observed_players.get(club,())})
+
     def admit_player_history_link(self, parent, url, observed_players):
         """Exact disclosed cursors for already observed six-club people, opt-in only.
 
@@ -256,7 +260,6 @@ class SourceService:
         This grants acquisition, never identity, membership or completeness acceptance.
         """
         from .identity_sources import next_data
-        clubs={8456,9825,9823,9847,8634,8636}
         origin=urlsplit(parent.request.target_url);target=urlsplit(url)
         match=re.fullmatch(r'/prod/db/api/player/([1-9][0-9]*)/matches',target.path)
         query=parse_qsl(target.query,keep_blank_values=True)
@@ -268,7 +271,7 @@ class SourceService:
             raise ValueError('EXACT_PUBLIC_PLAYER_HISTORY_REQUIRED')
         pid=match[1];before=int(dict(query)['before'])
         club=parent.request.context.get('club_id')
-        if club not in clubs or pid not in {str(x) for x in observed_players.get(club,())}:
+        if not self._observed_for_history(club, pid, observed_players):
             raise ValueError('OBSERVED_SIX_CLUB_PERSON_REQUIRED')
         if before<1719792000:raise ValueError('HISTORICAL_START_REACHED')
         acquired=self.acquire(parent.request,parent)

@@ -1,0 +1,100 @@
+"""Portable tests. No live accounts, project data or requests."""
+import copy
+import hashlib
+from pathlib import Path
+import tempfile
+import unittest
+from ops.cloud.historical_expansion.intake import Intake, data, queue
+from ops.cloud.historical_expansion.verification import compare, directory, reverse
+from ops.cloud.historical_expansion.players import ObservedHistory
+from ops.cloud.historical_expansion.national import claims
+from squad_pipeline.source_interface import SourceService
+
+
+class Expansion(unittest.TestCase):
+    def test_dedup_and_resume(self):
+        items = {'a':dict(units={'11':'x','12':'y'},event={'kickoff':'1'}),
+                 'b':dict(units={'11':'x'},event={'kickoff':'2'}),
+                 'c':dict(units={'12':'y'},event={'kickoff':'3'})}
+        self.assertEqual(list(queue(items,set())),['a','b','c'])
+        self.assertEqual(list(queue(items,{'b','a'})),['c'])
+
+    def test_boundaries(self):
+        job = object.__new__(Intake)
+        job.teams = {'11':dict(tz='Europe/Madrid')}
+        self.assertEqual(job.span('2025-06-30T22:00:00Z','11'),('2025/26','H1','2025-07-01'))
+        self.assertEqual(job.span('2024-12-31T23:00:00Z','11')[1],'H2')
+        with self.assertRaises(ValueError):
+            job.span('2025-06-30T22:00:00','11')
+
+    def test_integrity_and_path(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)/'captures'
+            root.mkdir()
+            (root/'one').write_bytes(b'abc')
+            (root.parent/'other').write_bytes(b'abc')
+            row = dict(size=3,sha256=hashlib.sha256(b'abc').hexdigest(),path='one')
+            self.assertEqual(data(row,root),b'abc')
+            for change in [dict(size=2),dict(sha256='f'*64),dict(path='../other')]:
+                with self.assertRaises(ValueError):
+                    data(dict(row,**change),root)
+
+    def test_historical_observations_do_not_extend_default(self):
+        service = object.__new__(ObservedHistory)
+        normal = object.__new__(SourceService)
+        service.verified_squads = {(101,'9')}
+        links = {101:['9','6'],102:['9']}
+        self.assertTrue(service._observed_for_history(101,'9',links))
+        self.assertFalse(normal._observed_for_history(101,'9',links))
+        self.assertFalse(service._observed_for_history(101,'6',links))
+        self.assertFalse(service._observed_for_history(102,'9',links))
+        self.assertFalse(service._observed_for_history(101,'9',{}))
+
+    def test_directory_uses_order_score_and_competition(self):
+        html = ('<title>Latest North Results</title><tr class="match"><a href="?team_id=2">South</a>'
+                '<span class="hide">2025-04-01 23:00</span><a href="?team_id=3">North</a>'
+                '<em>2</em><em>3</em><a href="?comp_id=11">Cup</a></tr>')
+        team = dict(directory_id=3,directory_label='North')
+        entry, = directory(html,team)
+        self.assertEqual(entry['side'],1)
+        scope = dict(opponent_labels={},competition_bindings={'Cup':['33']})
+        event = dict(kickoff='2025-04-01T22:30:00Z',home={'name':'South'},away={'name':'North'},
+                     score='2 - 3',competition_key='33')
+        self.assertEqual(compare(entry,event,scope),[])
+        for change,reason in [(dict(kickoff='2025-04-01T22:30:01Z'),'TIME'),
+                              (dict(score='3-2'),'SCORE'),(dict(home={'name':'East'}),'OPPONENT'),
+                              (dict(competition_key='22'),'COMPETITION')]:
+            self.assertEqual(compare(entry,dict(event,**change),scope),[reason])
+        with self.assertRaises(ValueError):
+            list(directory(html,dict(team,directory_id=4)))
+
+    def test_reverse_ledger(self):
+        starters = [dict(id=i) for i in range(1,12)]
+        panel = dict(lineup=dict(homeTeam=dict(id=10,starters=starters,subs=[dict(id=12),dict(id=13)])),
+                     matchFacts=dict(events=dict(events=[dict(type='Substitution',isHome=True,swap=[dict(id=12),dict(id=3)])])),
+                     playerStats={})
+        raw = {i:('STARTER',60 if i==3 else 90) for i in range(1,12)}
+        raw.update({12:('SUBSTITUTE_USED',30),13:('UNUSED_SUBSTITUTE',0)})
+        for pid,(role,n) in raw.items():
+            if n:
+                panel['playerStats'][str(pid)]=dict(teamId=10,stats=[dict(stats={'time':dict(key='minutes_played',stat=dict(value=n))})])
+        reverse(panel,'home',10,raw)
+        for wrong in [{**raw,12:('SUBSTITUTE_USED',32)},{**raw,13:('BENCH_PARTICIPATION_UNKNOWN',None)},
+                      {p:v for p,v in raw.items() if p!=13}]:
+            with self.assertRaises(ValueError):
+                reverse(panel,'home',10,wrong)
+        broken = copy.deepcopy(panel)
+        broken['matchFacts']['events']['events']=[]
+        with self.assertRaises(ValueError):
+            reverse(broken,'home',10,raw)
+
+    def test_competing_personal_claims(self):
+        row = dict(provider_match_id='13',opponent='Home',opponent_id='1',home=False,
+                   kickoff='2025-01-01T12:00:00Z',competition='85',minutes=65,played=True,
+                   url='https://example.org/source',page_sha256='a'*64,path='item')
+        spell = dict(team='Away',team_id='2',games=[row,dict(row,conflicts=['minutes'])])
+        result = claims({'12':dict(careers=[spell])})
+        only, = result['13']
+        self.assertEqual(only['ids'],['1','2'])
+        self.assertEqual(only['pid'],'12')
+        self.assertEqual(only['represented'],'2')
