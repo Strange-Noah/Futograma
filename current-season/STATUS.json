@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-29T12:07:45+08:00",
+  "updated_at": "2026-12-29T12:15:15+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -312,7 +312,7 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "原生产工程 Agent 立即接续 tasks.CUR-20261229-001，修复实时证据时钟、全量归档补录、晋升上线及云端优先切换。保留本任务原绑定和到期核销，不重领旧窗口。"
+      "next_action": "原生产工程 Agent 由本入口接续 tasks.CUR-20261229-002 核验自然 Pages 和云端首窗。旧作业于 12 月 30 日零点到期后按原编号核销。严禁注册或运行三天兜底。"
     },
     "CUR-20261226-003": {
       "version": 1,
@@ -435,7 +435,7 @@
       "version": 1,
       "instruction": "instructions/CUR-20261229-001.md",
       "instruction_commit": "7b1717074caf5d62373a96e0784a75704570925f",
-      "status": "CHECKPOINT",
+      "status": "SUPERSEDED",
       "supersedes": null,
       "latest_receipt": "receipts/CUR-20261229-001-v1-006.md",
       "decision": "decisions/20261229-evidence-repair-cloud-first.md",
@@ -443,7 +443,18 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "仅核验自然 Pages 的版本、target、五文件和真实新增，核验迟到任务不重复及首个新云端自然窗口完整交付。后继先行沿链验继承。不得重领、手动派发或安装已跳过的兜底。"
+      "next_action": "第 42 代修复、补录、晋升及私仓交付已验收。三天本机兜底授权取消。由 CUR-20261229-002 仅续办自然验收及收尾，本号不再执行。",
+      "superseded_by": "CUR-20261229-002"
+    },
+    "CUR-20261229-002": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261229-002.md",
+      "instruction_commit": "acd0439d55ef28a2cd1e5ee42ceaebd821141c0d",
+      "status": "READY",
+      "supersedes": "CUR-20261229-001",
+      "latest_receipt": null,
+      "decision": "decisions/20261229-generation42-and-cloud-closeout.md",
+      "next_action": "核对第 42 代自然 Pages、云端新窗口真实采集与交付，按指令核销旧项。生产只读，不重跑、不派发、不启用本机兜底。"
     }
   },
   "latest_receipt": "receipts/CUR-20261229-001-v1-006.md",
