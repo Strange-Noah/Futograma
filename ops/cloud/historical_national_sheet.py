@@ -347,3 +347,59 @@ def panel_witness(roster,other,name):
     if not complete(roster) or not complete(other):return False
     a,b=({normalized(p['name']) for p in row.values()} for row in (roster,other))
     return (normalized(name) in b and national.exclusion_check(name,roster.values())=='NO_NAME_HIT' and len(a&b)>=11)
+
+
+def confirm_late_entry(db, mid, pid, report, raw, panel, ledger, visual=None):
+    """Replay an official event or a transcribed graphic with an independent event log."""
+    import hashlib
+    from io import BytesIO
+    from pypdf import PdfReader
+    from . import historical_secondary as secondary
+    from .historical_uefa_sheet import panels, parse
+    require(db.in_transaction and report.get('status')==200 and report['url']==report['final']
+            and hashlib.sha256(raw).hexdigest()==report['sha256'],'REPORT_DIGEST')
+    cells=panels(PdfReader(BytesIO(raw),strict=True))
+    view=parse(cells)
+    existing=db.execute("""SELECT a.represented_team_key,p.display_name,m.madrid_date
+        FROM international_appearances a JOIN players p USING(player_id) JOIN international_matches m USING(match_id)
+        WHERE a.player_id=? AND a.match_id=? AND a.participation_status='SUBSTITUTE_USED' AND a.minutes=0""",
+        (pid,mid)).fetchone()
+    require(existing,'ENTRY_PREIMAGE')
+    own,label,day=existing
+    stamp=datetime.fromisoformat(day)
+    dates={stamp.strftime('%A %d %B %Y'),stamp.strftime('%A %d %B %Y').replace(' 0',' ')}
+    headings=[s for x,y,s in cells[0]['text'] if any(s.endswith(d) for d in dates)]
+    require(len(headings)==1,'REPORT_STAGE_DATE')
+    src=dict(provider='UEFA',url=report['url'],sha256=report['sha256'],acquired_at=report['observed'])
+    official=national.itinerary(dict(source=src,selection=view,date=day,report_heading=headings[0]))
+    other,duration=secondary.national_panels(db,mid,panel,ledger)
+    cross=secondary.counterpart(other[own],[label],existing=True)
+    require(len(secondary.human(label))>=2 and secondary.role(cross)=='SUBSTITUTE_USED'
+            and secondary.verified_minutes(cross,duration)==0 and cross['subbedIn'] and not cross['subbedOut'],
+            'ENTRY_SUBSTITUTION')
+    number=str(cross['jersey'])
+    if view['status']=='ROSTER_ONLY_IMAGE_EVENTS':
+        require(visual and visual.get('report')==src['sha256'] and visual.get('end')==duration
+                and visual.get('minute')==duration and str(visual.get('in'))==number,'GRAPHIC_CLOCK_REQUIRED')
+        view['duration']=duration
+    side=verify_match(db,own,mid,day,view,official['competition'])
+    team=view['sides'][side]
+    player=team[number]
+    require(player['role']=='bench' and normalized(label)==normalized(player['name'])
+            and sum(normalized(label)==normalized(x['name']) for x in team.values())==1,'ENTRY_PERSON')
+    if view['status']=='ROSTER_ONLY_IMAGE_EVENTS':
+        outgoing=str(visual['out'])
+        require(visual['side']==side and outgoing!=number and team[outgoing]['role']=='starters','GRAPHIC_SIDE')
+        leaving=secondary.counterpart(other[own],[team[outgoing]['name'].removesuffix(' C')],existing=True)
+        require(str(leaving['jersey'])==outgoing and leaving['starter'] and leaving['subbedOut']
+                and secondary.verified_minutes(leaving,duration)==duration,'GRAPHIC_SUBSTITUTION')
+        src['graphic_review']=visual
+        src['method']='MATCHED_GRAPHIC_AND_INDEPENDENT_CLOCK'
+    else:
+        require(view['status']=='VERIFIED_LEDGER' and player['status']=='SUBSTITUTE_USED'
+                and player['minutes']==0 and player['entry_clock']==[duration,duration],'REPORT_ENTRY')
+    src.update(day=day,player=pid,team=own,location=official['native']+'/'+side+'/'+number,
+               entry_clock=[duration,duration],second_sheet=dict(url=panel['url'],sha256=panel['sha256'],
+               native=cross['athlete']['id']))
+    national.write_fact(db,mid,pid,own,day,number,'SUBSTITUTE_USED',0,src,'COMPLETE_MATCHDAY_SQUAD')
+    return src

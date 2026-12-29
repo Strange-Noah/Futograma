@@ -509,7 +509,14 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
             reviewed_days={d:v for d,v in decisions_book.get('scope',{}).get(key,{}).get(str(p),{}).items()
                            if v['token'] not in withdrawn and digest(v['review'])==v['token']}
             from ..historical_membership import confirm_outside
-            for day in {f[0] for f in unique if f[1]=='N'}-set(reviewed_days):
+            for day in {f[0] for f in unique if f[1]=='N'}:
+                # A new observation invalidates the old signal set. Re-evaluate a
+                # separately proven assignment instead of reusing a stale review.
+                current=[r for r in unique if r[0]==day]
+                if day in reviewed_days and sorted(reviewed_days[day]['signals'])==sorted(current):
+                    continue
+                if any(r[1]!='N' for r in current):
+                    continue
                 proof=confirm_outside(db,cid,p,day,withdrawn) if has_state else None
                 if proof:
                     reviewed_days[day]=dict(review=dict(proof,status='OTHER_CLUB_ON_DAY'),

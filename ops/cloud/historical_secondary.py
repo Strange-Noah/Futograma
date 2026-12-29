@@ -393,6 +393,55 @@ def corroborate(db,mid,pid,ref,raw):
     return eid
 
 
+def compatible_listings(key, prior, label):
+    """A unique candidate can corroborate a bound listing, never create it."""
+    pid,team,mid,day=key
+    related=[r for r in prior if str(pid) in {str(r.get('player')),*map(str,r.get('candidates') or [])}]
+    def passive(row):
+        return (row.get('role') in ('DID_NOT_PLAY','LISTED') and row.get('minutes') in (None,0)
+                and not row.get('events') and not str(row.get('outcome','')).startswith(('CONFLICT','REVIEW')))
+    if not all(map(passive,related)):
+        return None
+    bound=[r for r in related if str(r.get('player'))==str(pid)]
+    for row in related:
+        if row in bound:
+            continue
+        if (row.get('player') is not None or row.get('unambiguous') is not True
+                or list(map(str,row.get('candidates',[])))!=[str(pid)]
+                or len(human(label))<2 or human(row.get('name') or '')!=human(label)
+                or (row.get('team'),row.get('match'),row.get('day'))!=(team,mid,day)
+                or not any((r.get('team'),r.get('match'),r.get('day'))==(team,mid,day)
+                           and r.get('source') and row.get('source') and r['source']!=row['source']
+                           and r.get('role')==row.get('role') and human(r.get('name') or '')==human(label)
+                           and r.get('sha256') and row.get('sha256') and r['sha256']!=row['sha256']
+                           for r in bound)):
+            return None
+    return related
+
+
+def verified_spellings(db,pid,label):
+    """Retain exact dual spellings only when the linked source has a unique owner."""
+    names={label}
+    if len(human(label))<2 or not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='verified_identity_links'").fetchone():
+        return names
+    for native,record in db.execute("""SELECT provider_player_id,evidence_json FROM verified_identity_links
+            WHERE player_id=? AND provider='UEFA'""",(pid,)):
+        source=json.loads(record or '{}').get('source_record',{})
+        if (source.get('provider_ids',{}).get('UEFA')!=str(native) or not str(native).isdigit()
+                or {p for p, in db.execute("""SELECT player_id FROM verified_identity_links
+                    WHERE provider='UEFA' AND provider_player_id=?""",(native,))}!={pid}):
+            continue
+        for name in source.get('names',()):
+            if (len(name.split())==len(label.split())==2 and name.split()[1]==label.split()[1]
+                    and name.split()[0][:-1]==label.split()[0][:-1]
+                    and name.split()[0].endswith('ei') and label.split()[0].endswith('ey')
+                    and not db.execute('SELECT 1 FROM players WHERE display_name=? AND player_id<>?',
+                                       (name,pid)).fetchone()):
+                names.add(name)
+    return names
+
+
 class NationalReview:
     """Look for a call-up on a closed team sheet. Never generate a negative appearance."""
     def __init__(self,db,refs,withdrawn):
@@ -423,7 +472,7 @@ class NationalReview:
                 if own not in sides or not label:
                     continue
                 try:
-                    hit=counterpart(sides[own],[label],existing=True)
+                    hit=counterpart(sides[own],verified_spellings(db,pid,label),existing=True)
                 except ValueError:
                     continue
                 if role(hit)!=status:
@@ -449,20 +498,73 @@ class NationalReview:
         if not dates or (len(human(self.labels[pid]))<2 and len(dates)<2):
             return None
         hits=[a for a in side if a['athlete']['id']==native]
-        if any(str(pid) in {str(x.get('player')),*map(str,x.get('candidates') or [])}
-               and (x.get('role') not in ('LISTED','DID_NOT_PLAY') or
-                    str(x.get('player'))!=str(pid) or
-                    (x.get('role')=='LISTED' and not hits)) for x in prior):
+        linked=compatible_listings(key,prior,self.labels[pid])
+        if linked is None or (not hits and any(r['role']=='LISTED' for r in linked)):
             return None
         if hits:
             if role(hits[0])!='UNUSED_SUBSTITUTE':
                 return None
             status='VERIFIED_LISTING_AND_SUBSTITUTIONS'
         else:
-            if any(human(self.labels[pid])==human(row['athlete'][name])
+            labels={human(n) for n in verified_spellings(self.db,pid,self.labels[pid])}
+            if any(human(row['athlete'][name]) in labels
                    for row in side for name in ('displayName','fullName','shortName')
                    if row['athlete'].get(name)):
                 return None
             status='VERIFIED_SHEET_NOT_LISTED'
         return [key,status,self.manifest[mid][0],native,
                 sorted([m,*self.manifest[m]] for m in matches if self.manifest[m][1]!=day)]
+
+
+def reconcile_preview(db,mid,pid,ref,raw,preview,article):
+    """Resolve a single schedule-only clock discrepancy before replaying the full roster."""
+    from datetime import timedelta
+    from . import historical_national as nt
+    from .historical_workload import facts
+    from squad_pipeline.international_store import evidence, encoded
+    from urllib.parse import urlsplit
+    row=db.execute("""SELECT m.kickoff_utc,m.madrid_date,m.metadata_json,h.display_name,a.display_name,
+                  i.represented_team_key,i.participation_status,i.minutes,p.display_name
+                  FROM international_matches m JOIN football_teams h ON h.team_key=m.home_team_key
+                  JOIN football_teams a ON a.team_key=m.away_team_key JOIN international_appearances i USING(match_id)
+                  JOIN players p ON p.player_id=i.player_id WHERE m.match_id=? AND i.player_id=?""",(mid,pid)).fetchone()
+    check(db.in_transaction and row and row[6]=='STARTER' and row[7] is None,'PREVIEW_TARGET')
+    stored=json.loads(row[2])
+    check(stored.get('source',{}).get('provider')=='11v11' and 'clock_review' not in stored,'PREVIEW_ORIGIN')
+    head=response(ref,raw)
+    comp,=head['header']['competitions']
+    stamp,_,_,_=game(comp)
+    day=nt.madrid(stamp.isoformat())
+    original=datetime.fromisoformat(row[0])
+    check(day==row[1] and stamp.date()==original.date() and abs(stamp-original)==timedelta(hours=1)
+          and comp['status']['type']['name']=='STATUS_FULL_TIME','PREVIEW_CLOCK')
+    link=urlsplit(preview['url'])
+    check(preview['status']==200 and link.scheme=='https' and link.hostname=='wiwsport.com'
+          and preview['url']==preview['final'] and hashlib.sha256(article).hexdigest()==preview['sha256']
+          and link.path.startswith((stamp-timedelta(days=1)).strftime('/%Y/%m/%d/')),'PREVIEW_SOURCE')
+    text=nt.flatten(article)
+    venue=head['gameInfo']['venue']['fullName']
+    month='janvier février mars avril mai juin juillet août septembre octobre novembre décembre'.split()[stamp.month-1]
+    clock=f'{stamp.day} {month} à {stamp.hour}h GMT Lieu : {venue},'
+    check(stamp.minute==stamp.second==0 and text.split(' : ',1)[0].count(' - ')==1
+          and [key(t) for t in text.split(' : ',1)[0].split(' - ')]==[key(t) for t in row[3:5]]
+          and text.casefold().count(clock.casefold())==1,'PREVIEW_VENUE')
+    def amend():
+        reviewed=dict(provider='Wiwsport',url=preview['url'],sha256=preview['sha256'],
+                      location='Date et heure',acquired_at=preview['observed'])
+        token=evidence(db,reviewed,'MATCH_PREVIEW_CLOCK','RAW_RESPONSE_VERIFIED')
+        stored['clock_review']=dict(previous=row[0],preview=token,official_day=day,report=ref['sha256'])
+        check(db.execute("""UPDATE international_matches SET kickoff_utc=?,metadata_json=?
+            WHERE match_id=? AND kickoff_utc=? AND madrid_date=?""",
+            (stamp.isoformat(),encoded(stored),mid,row[0],day)).rowcount==1,'PREVIEW_STALE')
+        panel,length=national_panels(db,mid,ref,raw)
+        hit=counterpart(panel[row[5]],[row[8]],existing=True)
+        check(role(hit)==row[6] and len(human(row[8]))>=2 and length==90,'PREVIEW_ROLE')
+        minutes=verified_minutes(hit,length)
+        proof=dict(provider='ESPN',url=ref['url'],sha256=ref['sha256'],acquired_at=ref['observed'],
+                   provider_match_id=comp['id'],player_key='ESPN:'+hit['athlete']['id'],
+                   location='rosters/'+hit['athlete']['id'],label=hit['athlete']['displayName'],
+                   preview=token,events=hit.get('plays',[]))
+        check(facts.promote(db,mid,pid,row[5],day,row[6],minutes,proof)=='FILL','PREVIEW_FILL')
+        return dict(match=mid,day=day,clock=stored['clock_review'],player=pid,minutes=minutes,source=ref['sha256'])
+    return facts.atomic(db,amend)

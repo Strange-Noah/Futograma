@@ -280,12 +280,57 @@ class WindowReview:
                 self.cache[party]=str(exc)[:90]
         return self.cache[party]
 
+    def identity_route(self,pid,ref,provider):
+        """A unique club identity can route a search, never prove a cap."""
+        rows=list(self.db.execute("""SELECT p.display_name,i.provider_player_id,i.evidence_json
+            FROM verified_identity_links i JOIN players p USING(player_id)
+            WHERE i.player_id=? AND i.provider=?""",(pid,provider)))
+        if len(rows)!=1:return None
+        name,native,record=rows[0]
+        source=json.loads(record)['source_record']
+        url=ref['url']
+        if (not name or len(tokens(name))<2 or source['provider_ids'][provider]!=str(native)
+                or source['names']!=[name] or source['source_url']!=url
+                or {i for i, in self.db.execute("""SELECT player_id FROM verified_identity_links
+                    WHERE provider=? AND provider_player_id=?""",(provider,native))}!={pid}):return None
+        raw=content(ref,self.withdrawn)
+        if provider=='FCBarcelonaPlayers':
+            if (not re.fullmatch(r'https://www[.]fcbarcelona[.]com/en/football/first-team/news/[0-9]+',url)
+                    or source['source_sha256']!=ref['sha256']):return None
+            text=nt.flatten(raw)
+            if (text.startswith(name+' makes his Barça debut ') and
+                    text.count('The defender is also a Spain U17 international.')==1):
+                return name,'Spain',ref['sha256']
+            return None
+        if (not re.fullmatch('https://torlytics[.]de/spieler/[a-z0-9-]+',url) or url!=native
+                or ref['final']!=url or ref['status']!=200 or ref['observed'][:10]<self.end):return None
+        items=[json.loads(v) for v in re.findall(r'<script type="application/ld[+]json">(.*?)</script>',
+                                               raw.decode(),re.S)]
+        person,=[x for x in items if isinstance(x,dict) and x.get('@type')=='Person']
+        if (person['name']!=name or person['url']!=url or not source['birth_date']
+                or person['birthDate']!=source['birth_date']):return None
+        country=person.get('nationality')
+        if isinstance(country,str) and country.strip():return name,country,ref['sha256']
+        fed=ref['federation']
+        slug=url.rsplit('/',1)[1]
+        if (fed['final']!=fed['url'] or fed['status']!=200 or fed['observed'][:10]<self.end
+                or fed['url']!='https://datencenter.dfb.de/personen/'+slug+'/spieler'):return None
+        club='FC Bayern München'
+        page=nt.flatten(content(fed,self.withdrawn))
+        if (page.startswith(name+' - Spielerprofil - DFB Datencenter ') and
+                'Name: '+name+' Nation: Deutschland Aktueller Verein: '+club+' ' in page and
+                'Start '+club+' '+name+' ' in nt.flatten(raw)):
+            return name,'Germany',digest([ref['sha256'],fed['sha256']])
+        return None
+
     def roster_route(self,pid):
         """Only suggest search countries from a verified source identity.
         A club sheet does not prove eligibility, participation, or an absence.
         """
         ref=self.refs.get('club_routes',{}).get(str(pid))
         if not ref:return None
+        if ref.get('identity_provider') in ('FCBarcelonaPlayers','Torlytics'):
+            return self.identity_route(pid,ref,ref['identity_provider'])
         url=ref['url']
         hit=re.fullmatch(r'https://www[.]fotmob[.]com/match/([1-9][0-9]*)',url)
         provider='FotMob' if hit else '11v11'
@@ -383,11 +428,10 @@ class WindowReview:
           JOIN football_teams a ON a.team_key=m.away_team_key WHERE m.match_id=? AND m.madrid_date=?
           AND h.level='SENIOR' AND a.level='SENIOR' AND m.match_state IN ('FINISHED','COMPLETED')""",(mid,day)).fetchone()
         if not row or own not in row[4:6]:return None
-        linked=[x for x in prior if str(pid) in {str(x.get('player')),*map(str,x.get('candidates') or [])}]
-        if any(str(x.get('player'))!=str(pid) or x.get('role') not in ('DID_NOT_PLAY','LISTED')
-               or (x.get('outcome') or '').startswith('REVIEW') for x in linked):return None
         name=self.db.execute('SELECT display_name FROM players WHERE player_id=?',(pid,)).fetchone()[0]
         if not tokens(name):return None
+        linked=secondary.compatible_listings(key,prior,name)
+        if linked is None:return None
         party=team(row[row[4:6].index(own)])
         zone=json.loads(row[6] or '{}').get('local_zone')
         try:
@@ -459,6 +503,13 @@ class WindowReview:
             for row in career.get(section,{}).get('teamEntries',[]):
                 label=row.get('team') or row.get('teamName')
                 if not label:return None
+                if (section!='national team youth' and not re.search(r' (?:Under |U)\d{2}$',label)
+                        and row.get('appearances') and int(row['appearances'])>0
+                        and self.start<=str(row.get('startDate') or '')[:10]
+                        <=str(row.get('endDate') or '')[:10]<self.end):
+                    # A positive senior spell inside the window contradicts
+                    # an empty roster search, even if a calendar omits a game.
+                    return None
                 parties.add(team(re.sub(r' (?:Under |U)\d{2}$','',label)))
         reviews=[self.search(pid,names,label) for label in sorted(parties)]
         if not all(reviews):return None

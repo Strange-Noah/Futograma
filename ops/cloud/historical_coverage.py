@@ -23,6 +23,9 @@ def directory(db,team,window,ref):
     """An undated, paginated or current-only directory cannot certify a historical window."""
     path=local_path(ref['path'])
     if sha(path)!=ref['sha256']:raise ValueError('DIRECTORY_DIGEST_MISMATCH')
+    if ref.get('provider')=='ESPN_RESULTS':
+        from .historical_international_results import directory as results_directory
+        return results_directory(db,team,window,ref,path.read_bytes())
     if ref.get('provider')=='11v11':return nt.annual_binding(db,team,window,ref,path.read_bytes())
     ids={str(r[0])for r in db.execute("""SELECT provider_team_id FROM football_team_provider_ids
             WHERE provider='FotMob' AND team_key=? AND evidence_id IS NOT NULL""",(team,))}
@@ -155,6 +158,11 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
             open_items.append(['AFFILIATION_SOURCE',pid,team])
             continue
         links[pid,team].append([begin[:10],until[:10] if until else end,eid,token,level])
+    aliases=nt.calendar_aliases(db,start,end)
+    paired={**aliases,**{v:k for k,v in aliases.items()}}
+    canonical_days={m:d for m,d in db.execute(
+        'SELECT match_id,madrid_date FROM international_matches WHERE madrid_date>=? AND madrid_date<?',
+        (start,end)) if m in paired}
     facts={}
     limited={}
     careers={}
@@ -163,6 +171,8 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
         a.participation_status,a.minutes,m.madrid_date,a.evidence_scope FROM international_appearances a
         JOIN international_matches m USING(match_id) WHERE player_id IN ({keys})
         AND m.madrid_date>=? AND m.madrid_date<? ORDER BY 1,2""",[*people,start,end]):
+        if mid in aliases:
+            day=canonical_days[aliases[mid]]
         facts[mid,pid]=[team,status,minutes,day,scope]
         if scope=='PLAYER_EVENT_TIMELINE':
             meta=db.execute('SELECT metadata_json FROM international_appearances WHERE match_id=? AND player_id=?',(mid,pid)).fetchone()
@@ -334,6 +344,10 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
         matches=list(db.execute("""SELECT match_id,madrid_date,home_team_key,away_team_key,match_state,competition_key
                FROM international_matches WHERE ? IN (home_team_key,away_team_key) AND madrid_date>=? AND madrid_date<?
                ORDER BY madrid_date,match_id""",(team,start,end)))
+        mids={row[0] for row in matches}
+        displaced={m for m in mids if aliases.get(m) in mids}
+        if displaced:
+            coverage.setdefault('calendar_aliases',{})[team]=[[m,aliases[m]] for m in sorted(displaced)]
         ref=(refs or {}).get(team)
         failed=(investigation or {}).get('alternatives',{}).get(team,[])
         if failed:coverage.setdefault('directory_checks',{})[team]=[[x['sha256'],message] for x,message in failed]
@@ -346,7 +360,7 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
             try:
                 external=directory(db,team,window,ref)
                 coverage['investigations'].append([team,ref['sha256'],nt.classify('SENIOR',True,True,len(external),False,False)])
-                delta=differences(external,[x[0]for x in matches])
+                delta=differences(external,[x[0]for x in matches if x[0] not in displaced])
                 if any(delta.values()):open_items.append(['CALENDAR_DIFFERENCE',team,delta])
             except (ValueError,KeyError,TypeError,FileNotFoundError) as exc:
                 open_items.append(['INDEPENDENT_TEAM_CALENDAR',team,str(exc)[:100]])
@@ -376,10 +390,17 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
                 coverage['youth_gaps'].extend(gaps)
                 del open_items[first_open:]
         for mid,day,home,away,state,competition in matches:
-            calendar.append([team,mid,day,home,away,state,competition,ref and ref['sha256']])
+            if mid in displaced:
+                day=canonical_days[aliases[mid]]
+            else:
+                calendar.append([team,mid,day,home,away,state,competition,ref and ref['sha256']])
             if state not in ('COMPLETED','FINISHED') or not competition:open_items.append(['MATCH_SCOPE',mid])
             for (pid,affiliation),periods in sorted(links.items()):
                 if team!=affiliation or not any(lo<=day<hi for lo,hi,*_ in periods):continue
+                # The directory counts the occurrence once. Validate each original
+                # assertion under its own id, including overlapping observations.
+                if (mid,pid) not in facts and (mid in displaced or (paired.get(mid),pid) in facts):
+                    continue
                 key=[pid,team,mid,day]
                 decision=nt.management(db,cid,pid,day,dossiers,registrations)
                 cohort=decision['cohort']

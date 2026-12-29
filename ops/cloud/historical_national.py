@@ -415,25 +415,36 @@ def write_fact(db,mid,pid,own,day,native,role,minutes,proof,scope):
     old=db.execute('SELECT represented_team_key,participation_status,minutes FROM international_appearances '
                    'WHERE match_id=? AND player_id=?',(mid,pid)).fetchone()
     if old:
-        require(old[0]==own and old[1]==role and old[2] is not None and abs(old[2]-minutes)<=5,'EXISTING_FACT_CONFLICT')
-        return None
+        require(old[0]==own and old[1]==role and old[2] is not None and bool(old[2])==bool(minutes)
+                and abs(old[2]-minutes)<=5,'EXISTING_FACT_CONFLICT')
+        if not proof.get('sha256') or not proof.get('url'):
+            return None
+        require(re.fullmatch('[a-f0-9]{64}',proof['sha256']) and proof['url'].startswith('https://')
+                and proof.get('provider') and proof.get('location'),'SOURCE_BINDING')
+        # Retain the original fact, including its revision. A second observation
+        # may supply a missing clock even when the numeric value did not change.
+        if db.execute('''SELECT 1 FROM international_fact_evidence f JOIN persistent_source_evidence e USING(evidence_id)
+                WHERE f.match_id=? AND f.player_id=? AND f.accepted=1 AND e.body_sha256=?
+                AND e.source_url=? AND f.field_name='lineup_and_minutes' ''',(mid,pid,proof['sha256'],proof['url'])).fetchone():
+            return None
     direct=scope=='OFFICIAL_PLAYER_HISTORY'
     claim=dict(match_id=mid,player_id=pid,represented_team_key=own,minutes=minutes,
         participation_status=role,evidence_scope=scope,minutes_precision=('DERIVED_CLOCK' if entered else 'EXPLICIT_NONPARTICIPATION' if minutes==0
                 else 'OFFICIAL_REPORTED' if direct else 'DERIVED_CLOCK'),
         verification_status='VERIFIED_PROVIDER_RECORD' if proof.get('provider') in ('11v11','Sky') else 'VERIFIED_OFFICIAL_RECORD',revision=1,metadata_json=encoded(dict(source=proof,policy=VERSION)))
     if minutes or entered:claim['reported_minutes' if direct else 'derived_minutes']=minutes
-    if role!='PLAYED_ROLE_UNKNOWN':
+    if not old and role!='PLAYED_ROLE_UNKNOWN':
         require(select([dict(status=role,minutes=minutes,provider='OFFICIAL_REPORTED' if direct else 'DERIVED_CLOCK')])['accepted'],
                 'MINUTE_POLICY')
         result=verify_participation(db,mid,dict(claim,provider_player_id=native),proof,day,'BACKFILL')
         require(result['decision']=='ACCEPT','PARTICIPATION_QUALITY')
-    else:
+    elif not old:
         require(direct and proof.get('player_url') and native,'OFFICIAL_MINUTE_SOURCE_REQUIRED')
     eid=evidence(db,proof,scope,'RENDERED_FACT_LINES_VERIFIED' if proof.get('method') else 'RAW_RESPONSE_VERIFIED')
-    require(put_appearance(db,claim),'WRITE_CONFLICT')
+    if not old:require(put_appearance(db,claim),'WRITE_CONFLICT')
     db.execute('INSERT INTO international_fact_evidence VALUES(?,?,?,?,?,?,?)',
                (mid,pid,eid,'lineup_and_minutes',encoded(claim),1,claim['verification_status']))
+    if old:return None
     require(not put_appearance(db,claim),'NON_IDEMPOTENT_FACT')
     return [mid,pid,eid,role,minutes]
 
@@ -987,6 +998,70 @@ def calendar_keys(db,label,links,start,end):
     return supported if set.intersection(*people) else set()
 
 
+def calendar_aliases(db, start, end):
+    """Bind two independent headers to one Madrid fixture, never move a fact.
+
+    Only index a date rollover within the same window. Conflicting appearances,
+    reused provider identities and three-way matches remain open for review.
+    """
+    from collections import defaultdict
+    from .historical_workload.identity import team
+    from .historical_workload.physical import friendly_orientation
+    from .historical_discovery import physical
+    columns={r[1] for r in db.execute('PRAGMA table_info(international_matches)')}
+    if not {'duration_minutes','stage','kickoff_utc','madrid_date'}<=columns:
+        return {}
+    pairs=defaultdict(list)
+    for mid,day,utc,home,away,score,comp,duration,stage,h,a in db.execute("""
+            SELECT m.match_id,m.madrid_date,m.kickoff_utc,h.display_name,a.display_name,
+                   m.score,m.competition_key,m.duration_minutes,m.stage,m.home_team_key,m.away_team_key
+              FROM international_matches m JOIN football_teams h ON h.team_key=m.home_team_key
+              JOIN football_teams a ON a.team_key=m.away_team_key
+             WHERE m.madrid_date>=? AND m.madrid_date<? AND m.kickoff_utc<>''
+               AND m.match_state IN ('FINISHED','COMPLETED') AND h.level='SENIOR' AND a.level='SENIOR'
+               AND h.team_type='NATIONAL' AND a.team_type='NATIONAL'""",(start,end)):
+        try:
+            stamp=datetime.fromisoformat(utc)
+            if stamp.tzinfo is None:continue
+            local=madrid(utc)
+        except (ValueError,TypeError):
+            continue
+        sides=[team(home),team(away)]
+        record=dict(id=mid,day=day,local=local,teams=sides,sides=sides,source_keys=[h,a],
+                    score=re.sub(r'\s+','',score or '').replace(':','-'),kickoff=utc,
+                    domain='N',level='SENIOR',competition=comp,duration=duration,round=stage)
+        pairs[stamp,tuple(sorted(sides))].append(record)
+    result={}
+    for (stamp,sides),pair in pairs.items():
+        if len(pair)!=2 or not all(sides) or sides[0]==sides[1]:
+            continue
+        src,dst=sorted(pair,key=lambda r:r['day']==r['local'])
+        if (src['local']!=dst['day'] or dst['day']!=dst['local'] or src['day']==dst['day']
+                or src['day']!=stamp.astimezone(ZoneInfo('UTC')).date().isoformat()
+                or not src['duration'] or src['duration']!=dst['duration'] or
+                src['round']!=dst['round'] or not re.fullmatch(r'\d+-\d+',src['score'])):
+            continue
+        owners=set(src['source_keys'])&set(dst['source_keys'])
+        if not owners or not (friendly_orientation(src,dst) or physical(src,dst)=='ALIAS'):
+            continue
+        ids=[r['id'] for r in (src,dst)]
+        providers=[{a for a, in db.execute("""SELECT provider FROM international_match_provider_ids
+            WHERE match_id=? AND evidence_id IS NOT NULL""",(mid,))} for mid in ids]
+        if not all(providers) or not providers[0].isdisjoint(providers[1]):
+            continue
+        def facts(mid):
+            return {p:(t,r,n) for p,t,r,n in db.execute("""SELECT player_id,represented_team_key,
+                participation_status,minutes FROM international_appearances WHERE match_id=?""",(mid,))}
+        left,right=map(facts,ids)
+        if any(t not in owners for t,_,_ in [*left.values(),*right.values()]):
+            continue
+        if any(left[p][:2]!=right[p][:2] or left[p][2] is None or right[p][2] is None
+               or abs(left[p][2]-right[p][2])>5 for p in left.keys()&right.keys()):
+            continue
+        result[ids[0]]=ids[1]
+    return result
+
+
 def annual_binding(db,team,window,ref,raw):
     label,level=db.execute('SELECT display_name,level FROM football_teams WHERE team_key=?',(team,)).fetchone()
     require(level=='SENIOR' and ref['url'] in routes(ref['label'],ref['year']),'SEASON_TEAM')
@@ -1028,7 +1103,11 @@ def annual_binding(db,team,window,ref,raw):
              AND m.madrid_date>=? AND m.madrid_date<? AND h.level='SENIOR' AND a.level='SENIOR'""",(member,lo,hi))]
     mapped={}
     owned=set()
+    aliases=calendar_aliases(db,lo,hi)
+    existing={r[0] for r in rows}
     for mid,day,home,away,score,utc,status in rows:
+        if aliases.get(mid) in existing:
+            continue
         require(status in ('FINISHED','COMPLETED') and madrid(utc)==day,'UNVERIFIED_LOCAL_DATE')
         zone=None
         row=db.execute('SELECT metadata_json FROM international_matches WHERE match_id=?',(mid,)).fetchone()
@@ -1324,6 +1403,22 @@ def reviewed_history(entries,native,start,end):
     return True
 
 
+def survey_alias(db,pid,native,data,canonical):
+    """A separately verified native identity and date of birth bind the short label."""
+    label=data['name']
+    parts=label.split()
+    if len(parts)<2 or canonical.split()[:len(parts)]!=parts or len(canonical.split())<=len(parts):
+        return False
+    rows=list(db.execute("""SELECT provider_player_id,evidence_json FROM verified_identity_links
+             WHERE provider='FotMob' AND player_id=?""",(pid,)))
+    if len(rows)!=1 or str(rows[0][0])!=native:return False
+    source=json.loads(rows[0][1])['source_record']
+    return (source['provider_ids']['FotMob']==native and source['names']==[label]
+            and source['birth_date'] and source['birth_date']==data['birthDate']['utcTime'][:10]
+            and not db.execute("SELECT 1 FROM players WHERE display_name=? AND player_id<>?",
+                               (label,pid)).fetchone())
+
+
 def survey(db,pid,record,start,end):
     """Replay a provider's dated career section. Empty/malformed payloads carry no weight."""
     import gzip,base64,hashlib
@@ -1339,7 +1434,9 @@ def survey(db,pid,record,start,end):
         rows=list(db.execute("""SELECT DISTINCT p.player_id,p.display_name FROM players p JOIN verified_identity_links i USING(player_id)
                     WHERE i.provider='FotMob' AND provider_player_id=?""",(native,)))
         if (len(rows)!=1 or rows[0][0]!=pid or str(data['id'])!=native or data.get('isCoach') or data.get('gender') not in ('male',None)
-                or not profile_label(db,pid,native,data['name'],rows[0][1]) or str(record['observed'])[:10]<end):return None
+                or str(record['observed'])[:10]<end or not (
+                    profile_label(db,pid,native,data['name'],rows[0][1])
+                    or survey_alias(db,pid,native,data,rows[0][1]))):return None
         history=data['careerHistory']['careerItems']
         if not history['senior']['teamEntries']:return None
         international=next((history[k] for k in ('national team','nationalTeam','national','international') if k in history),None)
@@ -1889,3 +1986,53 @@ def consume_children(db,directories,refs,capture,zones,freezes,careers=(),requir
                 outcomes.append(hold)
             finally:db.execute('RELEASE calendar_child')
     return outcomes
+
+
+def chan_return_leg(db, item, raw, zones, rules, ref, report):
+    """Article 15, CAF CHAN. Only the qualifying tie goes straight to penalties."""
+    import hashlib
+    from . import historical_secondary as secondary
+    from .historical_workload.identity import team as national
+    rule_hash=hashlib.sha256(rules).hexdigest()
+    # Reviewed English edition of the CAF tournament regulations (articles 12 and 15).
+    require(rule_hash==CHAN_REGULATIONS,'CHAN_EDITION')
+    fields=detail_fields(raw)
+    native,_,competition,score,shootout=detail_context(fields,item)
+    require(competition=='OFFICIAL_COMPETITION:CAF_CHAN_QUALIFYING'
+            and fields['labels']['Competition'][0].endswith('2nd leg') and shootout,'CHAN_TIE')
+    try:
+        historical_detail(fields,item,zones)
+    except ValueError as exc:
+        observed=getattr(exc,'witness',None)
+        require(str(exc)=='DETAIL_CLOCK' and observed,'CHAN_CLOCK')
+    else:
+        raise ValueError('CHAN_UNNECESSARY')
+    data=secondary.response(ref,report)['header']
+    match,=data['competitions']
+    stamp,_,_,result=secondary.game(match)
+    ordered=sorted(match['competitors'],key=lambda x:x['homeAway']!='home')
+    names=list(map(national,item['teams']))
+    require(data['id']==match['id'] and data['league']['slug']=='caf.championship_qual'
+            and ref['url']==secondary.BASE+data['league']['slug']+'/summary?event='+data['id']
+            and [national(r['team']['displayName']) for r in ordered]==names
+            and match['status']['type']['name']=='STATUS_FINAL_PEN' and list(map(int,score.split('-')))==list(result)
+            and stamp==datetime.fromisoformat(observed['kickoff']),'CHAN_RETURN')
+    pens=[int(r['shootoutScore']) for r in ordered]
+    require(sorted(pens,reverse=True)==list(map(int,shootout['score'].split('-')))
+            and item['teams'][int(pens[0]<pens[1])]==shootout['winner'],'CHAN_PENALTIES')
+    ties=[(m,normal_score(s)) for m,h,a,s in db.execute("""
+        SELECT m.match_id,h.display_name,a.display_name,m.score FROM international_matches m
+        JOIN football_teams h ON h.team_key=m.home_team_key JOIN football_teams a ON a.team_key=m.away_team_key
+        WHERE m.competition_key=? AND julianday(?)-julianday(m.madrid_date) BETWEEN 1 AND 21
+        AND m.match_state IN ('COMPLETED','FINISHED') AND m.duration_minutes=90
+        AND h.level='SENIOR' AND a.level='SENIOR'""",(competition,observed['day']))
+        if [national(a),national(h)]==names]
+    require(len(ties)==1 and ties[0][1]==score,'CHAN_FIRST_LEG')
+    return dict(native=native,provider='11v11',teams=item['teams'],level='SENIOR',day=observed['day'],
+                kickoff=observed['kickoff'],competition=competition,duration=90,local_zone=observed['zone'],
+                score=score,shootout=shootout,source=dict(url=item['url'],sha256=hashlib.sha256(raw).hexdigest(),
+                first_leg=ties[0][0],scope='FIXTURE_ONLY',rule=rule_hash,article=15,
+                independent=dict(url=ref['url'],sha256=ref['sha256'])))
+
+
+CHAN_REGULATIONS='c1b2f04856751f1baa436e04d9bc82c55b2ca87063d2bd4e11ea84771eec2e2e'

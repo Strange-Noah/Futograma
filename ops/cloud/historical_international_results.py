@@ -1,0 +1,109 @@
+"""Bind a full all-competitions result list to a dated provider schedule and official reports."""
+from datetime import datetime, timezone
+import hashlib
+import re
+from zoneinfo import ZoneInfo
+
+from . import historical_national as nt
+from . import historical_secondary as sec
+from .historical_scope_replay import check
+from .historical_workload.identity import team
+
+
+def season(ref,raw,results):
+    """The friendly feed alone cannot establish calendar completeness."""
+    data=sec.response(ref,raw)
+    year=data['requestedSeason']['year']
+    native=data['team']['id']
+    label=data['team']['displayName']
+    page=ref['results']
+    check(data['status']=='success' and native.isdigit() and
+          data['requestedSeason']['name']==f'{year} International Friendly'
+          and ref['url']==sec.BASE+f'fifa.friendly/teams/{native}/schedule?season={year}'
+          and hashlib.sha256(results).hexdigest()==page['sha256']
+          and page['status']==200 and page['url']==page['final']==
+          f'https://www.espn.com/soccer/team/results/_/id/{native}/season/{year}'
+          and page['observed'][:10]>=ref['end_exclusive'] and ref['observed'][:10]>=ref['end_exclusive']
+          and ref['start'][:4]==str(year) and ref['end_exclusive']<=f'{year+1}-01-01','RESULTS_SEASON')
+    text=nt.flatten(results)
+    check(text.startswith(f'{label} {year} Results - ESPN ') and
+          label+' Results All Competitions ' in text,'RESULTS_TEAM')
+    matches={}
+    for month,yr,body in re.findall(rb'<div class="Table__Title">([A-Za-z]+), (\d{4})</div>(.*?)</table>',results,re.S):
+        if int(yr)!=year:continue
+        for tr in re.findall(rb'<tr\b.*?</tr>',body,re.S):
+            if b'<td' not in tr:continue
+            ids=set(re.findall(rb'/gameId/([0-9]+)',tr))
+            check(len(ids)==1,'RESULTS_ROW')
+            key=ids.pop().decode()
+            check(key not in matches,'RESULTS_DUPLICATE')
+            matches[key]=month.decode(),nt.flatten(tr)
+    games={}
+    for event in data['events']:
+        comp,=event['competitions']
+        sides=sorted(comp['competitors'],key=lambda x:x['homeAway']!='home')
+        stamp,ids,_,score=sec.game(dict(comp,competitors=[dict(s,score=s['score']['displayValue']) for s in sides]))
+        key=event['id']
+        names=[s['team']['displayName'] for s in sides]
+        day=nt.madrid(comp['date'])
+        check(key==comp['id'] and key.isdigit() and key not in games and event['date']==comp['date']
+              and event['season']['year']==stamp.year==year and native in ids and names[ids.index(native)]==label
+              and comp['status']['type']['name']=='STATUS_FULL_TIME' and comp['status']['clock']==5400
+              and matches.get(key)==(stamp.strftime('%B'),stamp.strftime('%a, %b ')+str(stamp.day)+
+                f' {names[0]} {score[0]} - {score[1]} {names[1]} FT International Friendly'),'RESULTS_EVENT')
+        games[key]=(stamp,names,score,day)
+    check(games and games.keys()==matches.keys(),'RESULTS_COVERAGE')
+    return label,{i:g for i,g in games.items() if ref['start']<=g[3]<ref['end_exclusive']}
+
+
+def directory(db,own,window,ref,raw):
+    from .historical_national_window import content
+    from .historical_workload.engine import resume
+    removed=set(resume(db,'withdrawn-proofs') or [])
+    label,games=season(ref,raw,content(ref['results'],removed))
+    lo,hi=window['start'],window['end_exclusive']
+    check(ref['sha256'] not in removed and games and (ref['start'],ref['end_exclusive'])==(lo,hi)
+          and {k for k,n in db.execute("""SELECT team_key,display_name FROM football_teams
+             WHERE team_type='NATIONAL' AND level='SENIOR'""") if team(n)==team(label)}=={own},'RESULTS_OWNER')
+    found=[]
+    for mid,d,utc,h,a,score,state,dur in db.execute("""SELECT m.match_id,m.madrid_date,m.kickoff_utc,
+        h.display_name,a.display_name,m.score,m.match_state,m.duration_minutes FROM international_matches m
+        JOIN football_teams h ON h.team_key=m.home_team_key JOIN football_teams a ON a.team_key=m.away_team_key
+        WHERE ? IN (m.home_team_key,m.away_team_key) AND m.madrid_date>=? AND m.madrid_date<?""",(own,lo,hi)):
+        hits=[key for key,(stamp,names,result,day) in games.items()
+              if day==d==nt.madrid(utc) and abs((stamp-datetime.fromisoformat(utc)).total_seconds())<=1800
+              and [team(h),team(a)]==list(map(team,names)) and nt.normal_score(score)=='%d-%d'%result]
+        check(len(hits)==1 and state in ('FINISHED','COMPLETED') and dur==90,'RESULTS_BINDING')
+        games.pop(hits[0])
+        found.append(mid)
+    check(found and not games,'RESULTS_GAP')
+    return sorted(found)
+
+
+def federation_report(ref,raw,game,panel,ledger):
+    """Check both ordered sides, Moscow local time, final score, and an independent final clock."""
+    stamp,names,score,day=game
+    label={'Vietnam':'Вьетнам','Russia':'Россия','Brunei Darussalam':'Бруней','Syria':'Сирия',
+           'Qatar':'Катар','Jordan':'Иордания','Mali':'Мали'}
+    title=[label[n] for n in names]
+    match=re.fullmatch(r'https://www[.]rfs[.]ru/match/([1-9][0-9]*)',ref['url'])
+    check(match and ref['url']==ref['final'] and ref['status']==200 and ref['sha256']==hashlib.sha256(raw).hexdigest(),
+          'FEDERATION_REPORT')
+    local=stamp.astimezone(ZoneInfo('Europe/Moscow'))
+    month='января февраля марта апреля мая июня июля августа сентября октября ноября декабря'.split()[local.month-1]
+    date=f'{local.day} {month} {local.year}, '
+    signature=f'{title[0]} {score[0]} : {score[1]} Матч окончен {title[1]} Стадион:'
+    text=nt.flatten(raw)
+    check(text.count(signature)==1 and re.search(r'(?<!\d)'+date+'[а-я]+[.] '+local.strftime('%H:%M')+
+          r' мск [^.]{1,60}[.] (?:Мужчины|1-й тур) '+signature,text),'FEDERATION_RESULT')
+    header=sec.response(panel,ledger)['header']
+    comp,=header['competitions']
+    fresh,_,teams,result=sec.game(comp)
+    check(header['league']['slug']=='fifa.friendly' and header['id']==comp['id'] and header['id'].isdigit()
+          and panel['url']==sec.BASE+'fifa.friendly/summary?event='+header['id']
+          and fresh==stamp and teams==list(map(sec.team,names)) and result==score,'FEDERATION_PANEL')
+    return dict(provider='RFS',native=match[1],teams=names,level='SENIOR',day=day,
+                kickoff=stamp.astimezone(timezone.utc).isoformat(),competition='INTERNATIONAL_FRIENDLY',
+                duration=90,score='%d-%d'%score,local_zone='Europe/Moscow',
+                source=dict(url=ref['url'],sha256=ref['sha256'],acquired_at=ref['observed'],
+                            secondary=panel['sha256']))
