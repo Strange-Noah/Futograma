@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-30T05:09:02+08:00",
+  "updated_at": "2026-12-30T05:20:22+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -474,9 +474,9 @@
       "version": 1,
       "instruction": "instructions/CUR-20261230-001.md",
       "instruction_commit": "5c90d758dde79a0f0609e3ccd7a3ad9457ea1ced",
-      "status": "READY",
+      "status": "CHECKPOINT",
       "supersedes": null,
-      "latest_receipt": null,
+      "latest_receipt": "receipts/CUR-20261230-001-v1-001.md",
       "decision": "decisions/20261230-backend.md",
       "authority": [
         "CURRENT"
@@ -484,7 +484,7 @@
       "next_action": "新后端 Agent 仅经所有者转发本号人工接入。先只读核验、测算 Actions 额度并盘点三队，按本号回执。自然窗未到时先交检查点，保留原日更绑定。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261229-002-v1-002.md",
+  "latest_receipt": "receipts/CUR-20261230-001-v1-001.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
