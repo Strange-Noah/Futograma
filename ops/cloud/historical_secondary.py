@@ -331,6 +331,11 @@ def national_panels(db,mid,ref,raw):
              AND level='SENIOR' AND team_type='NATIONAL'""",(team_id,)).fetchone()
         check(entry,'NATIONAL_TEAM')
         names.append(national(entry[0]))
+    return national_ledger(row,names,ref,raw),row[4]
+
+
+def national_ledger(row,names,ref,raw):
+    """Check ordered team panels independently of any duration assumption."""
     data=response(ref,raw)
     head=data['header']
     league=head['league']['slug']
@@ -359,7 +364,7 @@ def national_panels(db,mid,ref,raw):
                   ('subbedIn','subbedOut','starter')) and not (r['starter'] and r['subbedIn'])
                   and (r['starter'] or r['subbedIn'] or not r['subbedOut']),'NATIONAL_LEDGER')
         result[key_]=side_rows
-    return result,row[4]
+    return result
 
 
 def corroborate(db,mid,pid,ref,raw):

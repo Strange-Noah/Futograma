@@ -85,6 +85,14 @@ def person(cid, pid, lo, hi, events, eligibility_rows, observed, facts, possible
                 status = 'CONFLICT' if status in POSITIVE else typ
             elif status == 'UNKNOWN' and typ in ('ACADEMY_NOT_CALLED_UP','ACADEMY_CALLED_UP'):
                 status = 'YOUTH'
+        if status=='FIRST_TEAM' and a in annotations and annotations[a]=='YOUTH':
+            # A same-day reserve bulletin can supersede only its own overlapping
+            # career projection, never a separate first-team registration.
+            proof=reviewed[a]['review']
+            current={(k,t) for c,start,end,k,t in events if c==cid and start<=a and (not end or a<end)}
+            if (proof.get('bulletin') and proof.get('day')==a and typ=='UNVERIFIED'
+                    and current=={('FIRST_TEAM',proof.get('profile'))}):
+                status='YOUTH'
         if status=='UNKNOWN' and a in annotations:
             status=annotations[a]
         cohort = ('FIRST_TEAM' if status in POSITIVE else 'EXCLUDED' if status in NEGATIVE or status in ('BEFORE_JOIN','OTHER_CLUB_ON_DAY')
@@ -509,6 +517,7 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
             reviewed_days={d:v for d,v in decisions_book.get('scope',{}).get(key,{}).get(str(p),{}).items()
                            if v['token'] not in withdrawn and digest(v['review'])==v['token']}
             from ..historical_membership import confirm_outside
+            from ..historical_club_bulletin import reserve_day
             for day in {f[0] for f in unique if f[1]=='N'}:
                 # A new observation invalidates the old signal set. Re-evaluate a
                 # separately proven assignment instead of reusing a stale review.
@@ -521,6 +530,10 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
                 if proof:
                     reviewed_days[day]=dict(review=dict(proof,status='OTHER_CLUB_ON_DAY'),
                                               signals=[r for r in unique if r[0]==day])
+                elif has_state and len(current)==1:
+                    reserve=reserve_day(db,cid,int(p),day,withdrawn)
+                    if reserve and reserve['match']==current[0][2] and reserve['minutes']==current[0][3]:
+                        reviewed_days[day]=dict(review=dict(reserve,status='YOUTH'),signals=current)
             if reviewed_days:
                 args.append(reviewed_days)
             name = names.get(p) or labels.get(p)

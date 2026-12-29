@@ -174,7 +174,7 @@ def full_side(raw,entry,label):
     """For name investigation, check the roster and account for every substitution.
     This does not prove the time played or a complete card ledger."""
     fields=nt.detail_fields(raw)
-    nt.detail_context(fields,entry)
+    nt.detail_context(fields,entry,roster_only=True)
     parsed=facts.eleven(raw)
     parties=list(parsed['teams'])
     require(len(parties)==2 and list(map(team,parties))==list(map(team,entry['teams'])),'WINDOW_PAIR')
@@ -466,7 +466,7 @@ class WindowReview:
         if len(tokens(name))<2 or any(x['role']=='LISTED' for x in linked):return None
         return [key,'VERIFIED_SHEET_NOT_LISTED',token,digest(side),[source]]
 
-    def investigate(self,pid,record,profile,prior):
+    def investigate(self,pid,record,profile,prior,club=None):
         # Country can route an inquiry, never establish a national team identity.
         if not profile and not record:
             try:
@@ -511,6 +511,13 @@ class WindowReview:
                     # an empty roster search, even if a calendar omits a game.
                     return None
                 parties.add(team(re.sub(r' (?:Under |U)\d{2}$','',label)))
+        notice=self.refs.get('transfers',{}).get(str(club)+'/'+str(pid))
+        if notice and record and profile:
+            from .historical_club_bulletin import before_departure
+            try:
+                return before_departure(self.db,club,pid,profile,notice,self.start,self.end,parties,self.refs['calendars'])
+            except (ValueError,TypeError,KeyError,OSError,IndexError):
+                pass
         reviews=[self.search(pid,names,label) for label in sorted(parties)]
         if not all(reviews):return None
         main=next(x for x in reviews if x['party']==party)

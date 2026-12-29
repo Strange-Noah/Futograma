@@ -310,7 +310,7 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
                 coverage['youth_gaps'].append(['PLAYER_HISTORY_REQUIRED',pid,conclusion,marker,youth_links])
             if (not conclusion and window_review and opportunities
                     and not any(person==pid and fact[0] in senior for (_,person),fact in facts.items())):
-                proof=window_review.investigate(pid,record,profiles.get(str(pid)),[x[0] for x in history])
+                proof=window_review.investigate(pid,record,profiles.get(str(pid)),[x[0] for x in history],cid)
                 if proof:
                     coverage.setdefault('window_searches',[]).append(proof)
                     conclusion='SUPPLEMENTARY_OBSERVATION' if proof.get('listings') else 'NO_RECORD_FOUND'
@@ -394,7 +394,14 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
                 day=canonical_days[aliases[mid]]
             else:
                 calendar.append([team,mid,day,home,away,state,competition,ref and ref['sha256']])
-            if state not in ('COMPLETED','FINISHED') or not competition:open_items.append(['MATCH_SCOPE',mid])
+            if state=='INTERRUPTED' and competition:
+                from .historical_interrupted import replay
+                try:
+                    review=replay(db,mid,(investigation or {}).get('window_evidence',{}))
+                    coverage.setdefault('interruptions',[]).append([mid,review])
+                except (ValueError,KeyError,TypeError,OSError,IndexError) as exc:
+                    open_items.append(['MATCH_SCOPE',mid,str(exc)[:100]])
+            elif state not in ('COMPLETED','FINISHED') or not competition:open_items.append(['MATCH_SCOPE',mid])
             for (pid,affiliation),periods in sorted(links.items()):
                 if team!=affiliation or not any(lo<=day<hi for lo,hi,*_ in periods):continue
                 # The directory counts the occurrence once. Validate each original
@@ -404,6 +411,16 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
                 key=[pid,team,mid,day]
                 decision=nt.management(db,cid,pid,day,dossiers,registrations)
                 cohort=decision['cohort']
+                if decision.get('status')=='RESERVE_ON_DAY':
+                    from .historical_club_bulletin import reserve_entry
+                    try:
+                        evidence=investigation['window_evidence']
+                        reviewed=reserve_entry(db,cid,pid,profiles[str(pid)],evidence['reserves'][mid],
+                                               mid,evidence['ordered'][mid])
+                        if decision['sources']!=[reviewed]:raise ValueError('RESERVE_MISMATCH')
+                        coverage.setdefault('reserve_days',[]).append(reviewed)
+                    except (KeyError,TypeError,ValueError,IndexError,OSError) as exc:
+                        conflicts.append(['RESERVE_REPLAY',key,str(exc)[:80]])
                 membership.append([key,cohort,digest(decision),periods])
                 fact=facts.get((mid,pid))
                 level=db.execute('SELECT level FROM football_teams WHERE team_key=?',(team,)).fetchone()[0]
@@ -412,6 +429,9 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
                 if decision.get('status')=='LOAN_CONFLICT':conflicts.append(['LOAN_CONFLICT',key])
                 if cohort=='EXCLUDED' or (cohort=='YOUTH' and not fact):
                     exclusions.append([key,cohort,digest(decision)])
+                    continue
+                if state=='INTERRUPTED' and not fact:
+                    open_items.append(['CALLUP_OR_COMPLETE_SHEET',key])
                     continue
                 if not fact and investigation and team in youth_teams:
                     coverage['youth_gaps'].append(['CALLUP_OR_COMPLETE_SHEET',key])

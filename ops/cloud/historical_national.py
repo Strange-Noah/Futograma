@@ -225,7 +225,8 @@ def check_fixture_columns(row,keys,f,compatible):
     if row['home_team_key']!=keys[0]:fields.append('home_team_key')
     if row['away_team_key']!=keys[1]:fields.append('away_team_key')
     if not compatible:fields.append('competition_key')
-    if row['match_state'] not in ('FINISHED','COMPLETED'):fields.append('match_state')
+    states=('INTERRUPTED',) if f.get('interruption') else ('FINISHED','COMPLETED')
+    if row['match_state'] not in states:fields.append('match_state')
     if re.sub(r'\s+','',row['score'] or '').replace(':','-')!=f['score']:fields.append('score')
     physical=bool(fields)
     if f['kickoff']:
@@ -357,13 +358,19 @@ def fixture(db,f,registry=None):
     day_only=not f['kickoff']
     require((day_only and f['provider']=='FFF_PROFILE' and re.fullmatch('U[12][0-9]',f['level']))
              or (not day_only and madrid(f['kickoff'])==f['day']),'MATCH_DATE_PRECISION')
+    interruption=f.get('interruption')
+    if interruption:
+        require(not day_only and f['duration'] is None and not f.get('shootout')
+                and f['level']=='SENIOR','INTERRUPTED_DURATION')
     match=dict(match_id='nt_'+digest([f['day'],keys,f['competition'],f['level']])[:24],
         home_team_key=home,away_team_key=away,kickoff_utc=f['kickoff'],madrid_date=f['day'],
-        competition_key=f['competition'],match_state='COMPLETED',score=f['score'],duration_minutes=f['duration'],
-        extra_time_status=None if day_only else ('EXTRA_TIME' if f['duration']==120 else 'REGULATION'),
-        identity_status='OFFICIAL_PROFILE_DATE_ONLY' if day_only else 'VERIFIED_PROVIDER_RECORD' if f['provider']=='11v11' else 'VERIFIED_OFFICIAL_REPORT',
+        competition_key=f['competition'],match_state='INTERRUPTED' if interruption else 'COMPLETED',score=f['score'],duration_minutes=f['duration'],
+        extra_time_status=None if day_only or interruption else ('EXTRA_TIME' if f['duration']==120 else 'REGULATION'),
+        identity_status='OFFICIAL_PROFILE_DATE_ONLY' if day_only else 'VERIFIED_PROVIDER_RECORD' if f['provider'] in ('11v11','ESPN') else 'VERIFIED_OFFICIAL_REPORT',
         metadata_json=encoded(dict(policy=VERSION,source=source,shootout=f.get('shootout'),
                         precision='FEDERATION_DATE' if day_only else 'UTC',level=f['level'],local_zone=f.get('local_zone'))))
+    if interruption:
+        match['metadata_json']=encoded(dict(json.loads(match['metadata_json']),interruption=interruption))
     return put_match(db,match,f['provider'],f['native'],eid),keys
 
 
@@ -431,7 +438,7 @@ def write_fact(db,mid,pid,own,day,native,role,minutes,proof,scope):
     claim=dict(match_id=mid,player_id=pid,represented_team_key=own,minutes=minutes,
         participation_status=role,evidence_scope=scope,minutes_precision=('DERIVED_CLOCK' if entered else 'EXPLICIT_NONPARTICIPATION' if minutes==0
                 else 'OFFICIAL_REPORTED' if direct else 'DERIVED_CLOCK'),
-        verification_status='VERIFIED_PROVIDER_RECORD' if proof.get('provider') in ('11v11','Sky') else 'VERIFIED_OFFICIAL_RECORD',revision=1,metadata_json=encoded(dict(source=proof,policy=VERSION)))
+        verification_status='VERIFIED_PROVIDER_RECORD' if proof.get('provider') in ('11v11','Sky','ESPN') else 'VERIFIED_OFFICIAL_RECORD',revision=1,metadata_json=encoded(dict(source=proof,policy=VERSION)))
     if minutes or entered:claim['reported_minutes' if direct else 'derived_minutes']=minutes
     if not old and role!='PLAYED_ROLE_UNKNOWN':
         require(select([dict(status=role,minutes=minutes,provider='OFFICIAL_REPORTED' if direct else 'DERIVED_CLOCK')])['accepted'],
@@ -1108,7 +1115,12 @@ def annual_binding(db,team,window,ref,raw):
     for mid,day,home,away,score,utc,status in rows:
         if aliases.get(mid) in existing:
             continue
-        require(status in ('FINISHED','COMPLETED') and madrid(utc)==day,'UNVERIFIED_LOCAL_DATE')
+        if status=='INTERRUPTED':
+            from .historical_interrupted import replay
+            replay(db,mid,ref.get('clock_evidence',{}))
+        else:
+            require(status in ('FINISHED','COMPLETED'),'UNVERIFIED_LOCAL_DATE')
+        require(madrid(utc)==day,'UNVERIFIED_LOCAL_DATE')
         zone=None
         row=db.execute('SELECT metadata_json FROM international_matches WHERE match_id=?',(mid,)).fetchone()
         if row:zone=json.loads(row[0] or '{}').get('local_zone')
@@ -1315,6 +1327,11 @@ def management(db,cid,pid,day,dossiers,registrations):
         return dict(role,cohort='FIRST_TEAM')
     if value.get('cohort')=='UNKNOWN' and value.get('status') not in ('RETURN_UNVERIFIED','LOAN_CONFLICT'):
         from .historical_membership import confirm_outside
+        from .historical_club_bulletin import reserve_day
+        note=reserve_day(db,cid,pid,day)
+        if note:
+            return dict(cohort='YOUTH',state='YOUTH',included=False,status='RESERVE_ON_DAY',
+                        sources=[note],date_precision='VERIFIED_DAY_ONLY',effective_from=day)
         evidence=confirm_outside(db,cid,pid,day)
         if evidence:
             from datetime import date,timedelta
@@ -1807,7 +1824,7 @@ def detail_fields(raw):
                 labels=dict(labels),text=flatten(raw))
 
 
-def detail_context(fields,item):
+def detail_context(fields,item,*,roster_only=False):
     """Check the ordered match, date, competition and score independently of the clock."""
     item=dict(item,score=normal_score(item['score']))
     native=re.fullmatch(r'https://www\.11v11\.com/matches/[a-z0-9-]+-(\d+)/',item['url'])
@@ -1842,6 +1859,9 @@ def detail_context(fields,item):
         if '2024-09-01'<=item['day']<'2024-11-01' and re.fullmatch(
                 r'CONCACAF Nations League League [A-C] Group [A-D]',cup):
             competition='OFFICIAL_COMPETITION:CONCACAF_NATIONS_LEAGUE'
+        if (roster_only and '2025-11-13'<=item['day']<='2025-11-16'
+                and re.fullmatch(r'FIFA World Cup Africa 2nd round (?:semi-final|final)',cup)):
+            competition='OFFICIAL_COMPETITION:FIFA_WCQ_CAF'
         if not competition:
             exc=ValueError('DETAIL_CUP')
             exc.cup=cup[:160]

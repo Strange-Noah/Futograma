@@ -10,7 +10,7 @@ from .historical_scope_replay import check
 from .historical_workload.identity import team
 
 
-def season(ref,raw,results):
+def season(ref,raw,results,qualifying=None):
     """The friendly feed alone cannot establish calendar completeness."""
     data=sec.response(ref,raw)
     year=data['requestedSeason']['year']
@@ -39,18 +39,39 @@ def season(ref,raw,results):
             check(key not in matches,'RESULTS_DUPLICATE')
             matches[key]=month.decode(),nt.flatten(tr)
     games={}
-    for event in data['events']:
+    zones={'UTC','America/New_York'}
+    feeds=[(data,'International Friendly',year)]
+    if qualifying is not None:
+        feed=ref['qualifying']
+        qualifiers=sec.response(feed,qualifying)
+        edition=qualifiers['requestedSeason']
+        start=edition['year']
+        check(qualifiers['status']=='success' and qualifiers['team']['id']==native
+              and qualifiers['team']['displayName']==label and feed['observed'][:10]>=ref['end_exclusive']
+              and feed['url']==sec.BASE+f'fifa.worldq.conmebol/teams/{native}/schedule?season={start}'
+              and re.fullmatch(r'[0-9]{4} World Cup Qualifying - CONMEBOL',edition['name'])
+              and start<=year<=int(edition['name'][:4]),'QUALIFYING_SEASON')
+        feeds.append((qualifiers,'FIFA World Cup Qualifying - CONMEBOL',start))
+    for event,title,edition in ((ev,t,y) for source,t,y in feeds for ev in source['events']):
         comp,=event['competitions']
         sides=sorted(comp['competitors'],key=lambda x:x['homeAway']!='home')
         stamp,ids,_,score=sec.game(dict(comp,competitors=[dict(s,score=s['score']['displayValue']) for s in sides]))
         key=event['id']
+        if stamp.year!=year:
+            check(title!='International Friendly' and key not in matches,'RESULTS_YEAR')
+            continue
         names=[s['team']['displayName'] for s in sides]
         day=nt.madrid(comp['date'])
-        check(key==comp['id'] and key.isdigit() and key not in games and event['date']==comp['date']
-              and event['season']['year']==stamp.year==year and native in ids and names[ids.index(native)]==label
-              and comp['status']['type']['name']=='STATUS_FULL_TIME' and comp['status']['clock']==5400
-              and matches.get(key)==(stamp.strftime('%B'),stamp.strftime('%a, %b ')+str(stamp.day)+
-                f' {names[0]} {score[0]} - {score[1]} {names[1]} FT International Friendly'),'RESULTS_EVENT')
+        # One consistent display zone across every row. Madrid allocation
+        # always uses the feed timestamp, including local midnight crossings.
+        for zone in list(zones):
+            shown=stamp.astimezone(ZoneInfo(zone))
+            if matches.get(key)!=(shown.strftime('%B'),shown.strftime('%a, %b ')+str(shown.day)+
+                    f' {names[0]} {score[0]} - {score[1]} {names[1]} FT {title}'):
+                zones.remove(zone)
+        check(zones and key==comp['id'] and key.isdigit() and key not in games and event['date']==comp['date']
+              and event['season']['year']==edition and native in ids and names[ids.index(native)]==label
+              and comp['status']['type']['name']=='STATUS_FULL_TIME' and comp['status']['clock']==5400,'RESULTS_EVENT')
         games[key]=(stamp,names,score,day)
     check(games and games.keys()==matches.keys(),'RESULTS_COVERAGE')
     return label,{i:g for i,g in games.items() if ref['start']<=g[3]<ref['end_exclusive']}
@@ -60,11 +81,18 @@ def directory(db,own,window,ref,raw):
     from .historical_national_window import content
     from .historical_workload.engine import resume
     removed=set(resume(db,'withdrawn-proofs') or [])
-    label,games=season(ref,raw,content(ref['results'],removed))
+    label,games=season(ref,raw,content(ref['results'],removed),
+                       content(ref['qualifying'],removed) if ref.get('qualifying') else None)
     lo,hi=window['start'],window['end_exclusive']
     check(ref['sha256'] not in removed and games and (ref['start'],ref['end_exclusive'])==(lo,hi)
           and {k for k,n in db.execute("""SELECT team_key,display_name FROM football_teams
              WHERE team_type='NATIONAL' AND level='SENIOR'""") if team(n)==team(label)}=={own},'RESULTS_OWNER')
+    if ref.get('qualifying'):
+        check(set(games)==set(ref['ledgers']),'RESULTS_LEDGER_COVERAGE')
+        for code,event in games.items():
+            ledger=ref['ledgers'][code]
+            parsed=result_fixture(event,ledger,content(ledger,removed))
+            check(parsed['native']==code and ledger['observed'][:10]>=hi,'RESULTS_LEDGER_ID')
     found=[]
     for mid,d,utc,h,a,score,state,dur in db.execute("""SELECT m.match_id,m.madrid_date,m.kickoff_utc,
         h.display_name,a.display_name,m.score,m.match_state,m.duration_minutes FROM international_matches m
@@ -107,3 +135,25 @@ def federation_report(ref,raw,game,panel,ledger):
                 duration=90,score='%d-%d'%score,local_zone='Europe/Moscow',
                 source=dict(url=ref['url'],sha256=ref['sha256'],acquired_at=ref['observed'],
                             secondary=panel['sha256']))
+
+
+def result_fixture(game,ref,raw):
+    """Only verified regulation results with full linked team sheets."""
+    stamp,names,score,day=game
+    data=sec.response(ref,raw)
+    head=data['header']
+    comp,=head['competitions']
+    title=head['league']['slug']
+    when,ids,_,result=sec.game(comp)
+    check(when==stamp and result==score and day==nt.madrid(comp['date']) and
+          comp['status']['type']['name']=='STATUS_FULL_TIME' and
+          [s['team']['displayName'] for s in sorted(comp['competitors'],key=lambda x:x['homeAway']!='home')]==names,
+          'RESULTS_REPORT')
+    line='%d-%d'%score
+    labels=list(map(team,names))
+    sec.national_ledger((*labels,stamp.isoformat(),line),labels,ref,raw)
+    cup={'fifa.worldq.conmebol':'OFFICIAL_COMPETITION:FIFA_WCQ_CONMEBOL',
+         'fifa.friendly':'OFFICIAL_COMPETITION:SENIOR_FRIENDLY'}[title]
+    return dict(provider='ESPN',native=head['id'],teams=names,day=day,kickoff=stamp.isoformat(),
+                competition=cup,level='SENIOR',duration=90,score=line,
+                source={k:ref[k] for k in ('url','sha256','observed')})
