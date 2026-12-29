@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-29T10:58:37+08:00",
+  "updated_at": "2026-12-29T11:04:42+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -435,18 +435,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261229-001.md",
       "instruction_commit": "7b1717074caf5d62373a96e0784a75704570925f",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": null,
-      "latest_receipt": null,
+      "latest_receipt": "receipts/CUR-20261229-001-v1-001.md",
       "decision": "decisions/20261229-evidence-repair-cloud-first.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "核对最新父版和 29 日结算后领取本号，按指令执行到正式验收。云端优先，12 月 30 日至 1 月 1 日按条件短期兜底。"
+      "next_action": "按本号完成隔离修复和全量复验，核对精确差异后执行受控安装、专项、正式交付与云端优先验收。保留原日更入口。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261227-004-v1-002.md",
+  "latest_receipt": "receipts/CUR-20261229-001-v1-001.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
