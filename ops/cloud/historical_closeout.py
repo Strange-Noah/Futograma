@@ -212,6 +212,7 @@ def summarize(db, matrix, summary, output, archives):
     assignment_evidence(db, cov['spans'])
     review = assessment(views, matrix, queue, cov, plan['items'], ledger)
     review['clock_reviews'] = cov.get('clock_reviews', [])
+    review['independent_calendar'] = cov.get('independent_calendar', {})
     review['minute_review'] = cov['minute_reviews']
     review['original_management'] = cov['management']
     review['issuer'] = 'CANDIDATE_AUDIT_NO_PROMOTION'

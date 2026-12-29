@@ -57,7 +57,7 @@ def refs(db,mid,match):
     for s in metadata:add(s)
     for token,s in sorted(sources.items()):
         provider=s['provider']
-        if provider not in {'Sky','FotMob','UEFA','BUNDESLIGA','LALIGA','DFB','PSG'}:continue
+        if provider not in {'Sky','FotMob','UEFA','BUNDESLIGA','LALIGA','DFB','PSG','PlayerStats'}:continue
         url=s.get('report_url') or s['url'] if provider=='UEFA' else s['url']
         if provider=='PSG' and '/matches/' not in url:continue
         keys=native[provider]
@@ -99,6 +99,11 @@ def audit_event(db,cid,event,by_match,names,ids,read,history=None):
             if sha256(body).hexdigest()!=token:raise ValueError('INTEGRITY_DIGEST')
             if source['provider']=='UEFA' and not body.startswith(b'%PDF'):continue
             try:
+                if source['provider']=='PlayerStats':
+                    source=dict(source,sheet_body=read(source['lineup']['sha256']))
+                    if not source['sheet_body']:
+                        holds['MISSING_LINEUP']+=1
+                        continue
                 players=read_panel(body,source,match,cid)
                 rows,missing=compare(players,people,names,ids)
                 if history:

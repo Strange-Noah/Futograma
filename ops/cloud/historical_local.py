@@ -603,6 +603,10 @@ def resume_prior(store,root,folder,binding,args,parent):
             save(seed,sorted([p,t,m] for group in original.values() for p,x in group.items()
                              for _,t,m,n,_ in x['included'] if n is not None))
     require(seed.is_file(),'MISSING_PRIOR_KEYS')
+    from .historical_calendar_review import capture
+    for name in {**index.get('previous_network',{}),**index['files']}:
+        if re.fullmatch('network/review-HIST-[0-9]{8}-[0-9]{3}/review[.]json',name):
+            capture(folder,read(safe(folder,folder/name)))
     temp=folder/'inherited.sqlite'
     shutil.copyfile(src/'candidate.sqlite',temp)
     require(sha(temp)==index['result'],'INHERIT_HASH')
@@ -679,6 +683,20 @@ def formal_window(args,root,binding,lease):
     binding=dict(binding,input=info['input'],full=True)
     if getattr(args,'continuation',None):
         resume_prior(store,root,folder,binding,args,parent)
+    pack=read(base/'historical-software.json')['versions'][args.code].get('reviewed_calendar')
+    if pack and pack['task']==binding['task']:
+        src=store.inputs(base,args.parent,pack['path'])
+        dst=safe(folder,folder/'network'/('review-'+binding['task'])/'review.json')
+        require(sha(src)==pack['sha256'],'REVIEW_DIGEST')
+        dst.parent.mkdir(parents=True,exist_ok=True)
+        if not dst.exists():
+            with dst.open('xb') as stream:
+                stream.write(src.read_bytes())
+        require(sha(dst)==pack['sha256']==info.get('reviewed_calendar',pack['sha256']),'REVIEW_DRIFT')
+        if 'reviewed_calendar' not in info:
+            save(meta,dict(info,reviewed_calendar=pack['sha256']))
+    else:
+        require('reviewed_calendar' not in info,'REVIEW_UNBOUND')
     state=Journal(folder,db,binding,lambda:args.parent).recover()
     if args.action=='restore':
         print('FULL',state['database'],info['baseline'])
@@ -731,6 +749,10 @@ def offline_worker(args,root,binding):
     require(session['binding']==binding and sha(folder/'input.json')==session['input'],'WORKER_BINDING')
     inp=read(folder/'input.json')
     require(inp.get('offline') and not inp.get('stop_first') and not inp.get('permit'),'OFFLINE_ONLY')
+    if session.get('reviewed_calendar'):
+        review=safe(folder,folder/'network'/('review-'+binding['task'])/'review.json')
+        require(sha(review)==session['reviewed_calendar'],'WORKER_REVIEW')
+        inp['_reviewed_calendar']=read(review)
     cap=check_config(dict(access=dict(policy=POLICY,limits=LIMITS,run_id=args.batch,
         mode='OFFLINE',index=digest(inp['index']),windows=inp['windows'])),inp,{})
     with os.fdopen(args.worker_fd,'r+') as lease:

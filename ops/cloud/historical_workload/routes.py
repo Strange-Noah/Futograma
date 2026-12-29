@@ -395,12 +395,20 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
         if u in active:
             add(online.FM+'teams/'+cid+'/fixtures','team','calendar:'+u+':official',
                 'scope:'+u+':team',300,.15,False,gap,subject=cid)
+    from ..historical_calendar_review import inspect_calendar
+    independent=inspect_calendar(db,inp)
+    for gap in independent['issues']:
+        u=gap['unit']
+        if u in active and gap['reason'] in ('MISSING_FIXTURE','CHECK_NEXT_ROUND','NO_INDEPENDENT_DIRECTORY'):
+            cid=u.split(':')[0]
+            add(online.FM+'teams/'+cid+'/fixtures','team','calendar:'+u+':independent',
+                'scope:'+u+':team',300,.15,False,gap,subject=cid)
     for u,url,cid,edition in demand.directories(db,inp):
         kind=online.resource(url)
         if not kind:continue
         scope=inp['calendar_index']
         # Once a competition directory has concrete leads use those, not its upper bound.
-        if kind=='competition' and any(z['competition']==cid and z['season']==edition and z.get('count')
+        if kind=='competition' and any(z['competition']==cid and z['season']==edition and z.get('in_edition')
                 for z in scope['decisions'].values()):continue
         add(url,kind,'calendar:'+u+':'+cid,'scope:'+u+':'+(cid if kind=='competition' else 'team'),
             300,.1 if kind=='competition' else .05,False,[cid,edition,u],subject=cid)
@@ -614,4 +622,4 @@ def opportunities(db,inp,views,queue,catalogue,edges,careers,ledger,priority):
     reviews=minute_reviews(db,views,keys,active,ledger,packets,set(inp.get('withdrawn',())))
     from .report_links import route_backwards
     route_backwards(reviews,context,inp,ledger,materials,add)
-    return materials,dict(held),dict(peer_calendar=peer_gaps,calendar_windows=dict(windows),minute_reviews=reviews,verification=sorted(verify),unresolved=sorted(unresolved),spans=spans,held=low,management=summary,official=official,official_unmatched=official,official_covered=covered_official,reverse={k:sorted(v)for k,v in reverse.items()})
+    return materials,dict(held),dict(independent_calendar=independent,peer_calendar=peer_gaps,calendar_windows=dict(windows),minute_reviews=reviews,verification=sorted(verify),unresolved=sorted(unresolved),spans=spans,held=low,management=summary,official=official,official_unmatched=official,official_covered=covered_official,reverse={k:sorted(v)for k,v in reverse.items()})

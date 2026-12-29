@@ -74,6 +74,8 @@ def prepare(db,folder,inputs):
     tokens.update(t for group in inputs.get('inventory',{}).get('alternates',{}).values() for t in group)
     paths={t:folder/(t+'.response') for t in tokens-removed if t and (folder/(t+'.response')).is_file()}
     fields=inputs['_fields']=Fields(paths,resume(db,'parse-v4'))
+    from ..historical_calendar_review import reconcile
+    reconcile(db,folder,inputs,removed)
     inputs['calendar_index']=demand.calendars(db,inputs,fields,removed)
     from .discovery import club_identity_routes
     inputs['_club_identity']=club_identity_routes(db,inputs,fields)

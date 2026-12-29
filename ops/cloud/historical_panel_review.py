@@ -25,6 +25,20 @@ def read_panel(body,s,row,club):
     require(club in (row['home_id'],row['away_id']) and row['match_state']=='COMPLETED','MATCH')
     provider=s['provider']
     native=str(s.get('provider_match_id') or '')
+    if provider=='PlayerStats':
+        import json
+        from .historical_calendar_review import extract
+        g=json.loads(row['metadata_json'])['reviewed_sheet']
+        sheet=s['sheet_body']
+        require(g['timeline']['sha256']==s['sha256'] and g['timeline']['url']==s['url']
+                and sha256(sheet).hexdigest()==g['sheet']['sha256']
+                and g['side']==int(side=='away') and same_time(g['kickoff'],row['kickoff']),'REVIEW_BINDING')
+        result,_,_,spans=extract(g,sheet.decode(),body.decode())
+        require(result==score,'SCORE')
+        return [dict(name=p['name'],role='starters' if i<11 else 'bench',native=p['native'],
+                     status='STARTER' if i<11 else 'SUBSTITUTE_USED' if span else 'UNUSED_SUBSTITUTE',
+                     derived_minutes=span[1]-span[0] if span else 0)
+                for i,(p,span) in enumerate(zip(g['players'],spans,strict=True))]
     if provider=='Sky':
         try:
             f,teams=sky_detail(body.decode(),dict(s,path=s['sha256'],http_status=s.get('http_status'),response_timestamp=s.get('acquired_at')))

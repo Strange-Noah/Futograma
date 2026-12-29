@@ -170,6 +170,11 @@ def assessment(views, matrix, queue, coverage, items, ledger):
         if u in accepted:
             obj['review'] = 'PRESERVE_SNAPSHOT'
             continue
+        calendar=coverage.get('independent_calendar',{})
+        if calendar:
+            obj['calendar_checks']=[x for x in calendar['issues'] if x['unit']==u]
+            if obj['calendar_checks']:
+                obj['open_issues'].append('CALENDAR_RECONCILIATION')
         if not obj['inherited_source_ready']:
             obj['open_issues'].append('RECHECK_CLUB_SCOPE')
         for k in ('assignments','clocks','official_unmatched','peer_gaps'):

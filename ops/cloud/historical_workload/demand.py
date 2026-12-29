@@ -193,7 +193,7 @@ def calendars(db,inputs,fields,removed):
         # only to authorize decoding. Join the resulting event by date.
         units=sorted({u for group in jobs.values() for u in group}) if key in jobs else []
         if not units:continue
-        evidence=dict(competition=key[0],season=key[1],units=units,url=req['url'],sha256=token)
+        evidence=dict(competition=key[0],season=key[1],units=sorted(set(jobs[key])),url=req['url'],sha256=token)
         decisions[stamp]=evidence
         if token in removed:
             evidence['status']='WITHDRAWN'
@@ -203,17 +203,22 @@ def calendars(db,inputs,fields,removed):
         except (ValueError,KeyError,TypeError) as exc:
             evidence.update(status='UNAVAILABLE',reason=str(exc)[:100])
             continue
-        evidence.update(status='PARTIAL',count=len(matches))
+        dates=[]
         for f in matches:
             if not f.get('kickoff') or not f.get('url'):continue
             try:day=madrid(f['kickoff'])
             except (ValueError,TypeError):continue
+            dates.append(day)
             for unit in units:
                 c,period=unit.split(':')
                 if c not in (str(f['home']['id']),str(f['away']['id'])):continue
                 w=unit_window(dict(club_id=int(c),unit=period))
                 if w['start']<=day<w['end_exclusive']:
                     leads[f['url']].append(dict(unit=unit,fixture=f,source=dict(url=req['url'],sha256=token,edition=key[1])))
+        from ..historical_calendar_review import edition_count
+        n=edition_count(key[1],dates)
+        evidence.update(status='PARTIAL' if n else 'EDITION_DRIFT' if dates else 'EMPTY',
+                        count=len(matches),in_edition=n,other_dates=len(dates)-n)
     official=read_directories(db,inputs,fields,removed,leads,decisions)
     for m,n,cid,opp,k,comp in db.execute('''SELECT m.match_id,s.provider_match_id,m.home_id,m.away_id,m.kickoff,m.competition_id
             FROM matches m JOIN canonical_fixture_sources s USING(match_id)
@@ -232,7 +237,7 @@ def calendars(db,inputs,fields,removed):
     from .discovery import national_index, official_gaps
     return dict(leads=dict(leads),bindings=calendar_bindings(db,leads),decisions=decisions,national=national_index(db,inputs,fields,removed),
                 official_gaps=official_gaps(official,leads),missing=[list(k) for k in jobs if not any(
-        (d['competition'],d['season'])==k for d in decisions.values())])
+        (d['competition'],d['season'])==k and d.get('in_edition') for d in decisions.values())])
 
 
 def club_routes(db,inputs,active):
