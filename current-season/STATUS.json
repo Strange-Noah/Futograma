@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-29T11:30:26+08:00",
+  "updated_at": "2026-12-29T11:33:24+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -435,18 +435,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261229-001.md",
       "instruction_commit": "7b1717074caf5d62373a96e0784a75704570925f",
-      "status": "RUNNING",
+      "status": "BLOCKED",
       "supersedes": null,
-      "latest_receipt": "receipts/CUR-20261229-001-v1-003.md",
+      "latest_receipt": "receipts/CUR-20261229-001-v1-004.md",
       "decision": "decisions/20261229-evidence-repair-cloud-first.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "恢复受控安装，核对同版本主线 CI 与模板，续办本机专项演练、冻结差集、正式补录及上线。原日更保留，禁止重复采集。"
+      "next_action": "恢复原 Mac 后复读两仓、队列、审批和结算，改回 RUNNING。沿原 SHA 续办双固定及最终离线演练，提交逐条差集，门禁通过后执行一次独立专项，完成晋升、站点和自然公网验收。原审批有效，不重复快进、不重采、不重领。原调度按期退出，新兜底只注册剩余有效日。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261229-001-v1-003.md",
+  "latest_receipt": "receipts/CUR-20261229-001-v1-004.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
