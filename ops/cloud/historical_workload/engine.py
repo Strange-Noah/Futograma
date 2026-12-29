@@ -495,8 +495,9 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
             online.receive(folder,ledger,receipt,resume(db,'material-plan'))
         if ledger:inputs=online.overlay(folder,inputs,ledger)
         review=inputs.get('_reviewed_calendar') or {}
-        if review.get('kind')=='appearance_review':
-            require(review.get('parent')==initial or resume(db,'appearance-reviews').get('last')==digest(review),
+        if review.get('kind') in ('appearance_review','event_review'):
+            table='event-reviews' if review['kind']=='event_review' else 'appearance-reviews'
+            require(review.get('parent')==initial or resume(db,table).get('last')==digest(review),
                     'REVIEW_PARENT')
         inputs=cycle.prepare(db,folder,inputs)
         careers=inputs['careers']

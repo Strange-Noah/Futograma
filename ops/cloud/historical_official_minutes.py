@@ -95,22 +95,31 @@ def dfl(match,panel,source,row,club,side):
     return ledgers[side]
 
 
+def paris_scores(match):
+    scores=[match['teams'][k]['scores'] for k in ('home','away')]
+    regular=[s['total_regular'] for s in scores]
+    totals=[s.get('total') for s in scores]
+    pens=[s.get('total_penalties') for s in scores]
+    if not any(pens):
+        return regular,None,totals
+    require(all(type(p) is int and p>=0 and t==r+p for r,p,t in zip(regular,pens,totals))
+            and pens[0]!=pens[1],'PSG_SHOOTOUT_REVIEW')
+    return regular,pens,totals
+
+
 def paris(match,source,row,club,side,*,separate_unused=False):
     require(match['id']==source['provider_match_id'] and match['matchStatus']=='Played'
             and match['currentPeriod']['state']=='fullTime' and match['currentPeriod']['baseTime']==90
             and match['lineupStatus']['available'] is True and match['lineupStatus']['show'] is True,'PSG_SCOPE')
     teams=match['teams']
-    scores=[teams[k]['scores'] for k in ('home','away')]
-    regular=[s['total_regular'] for s in scores]
-    if any(s.get('total_penalties') for s in scores):
+    regular,pens,totals=paris_scores(match)
+    if pens:
         require(match.get('numberOfPeriods')==2 and match.get('periodLength')==45
             and [p['id'] for p in match.get('periods',[])]==[1,2]
-            and regular[0]==regular[1] and all(type(s.get('total_penalties')) is int and s['total_penalties']>=0
-            and s.get('total')==s['total_regular']+s['total_penalties'] for s in scores)
-            and scores[0]['total_penalties']!=scores[1]['total_penalties'],'PSG_SHOOTOUT_REVIEW')
-        source['shootout']=dict(regular=regular,penalties=[s['total_penalties'] for s in scores],minutes=0)
-        if list(score_fields(row['result']).values())==[s['total'] for s in scores]:
-            regular=[s['total'] for s in scores]
+            and regular[0]==regular[1],'PSG_SHOOTOUT_REVIEW')
+        source['shootout']=dict(regular=regular,penalties=pens,minutes=0)
+        if list(score_fields(row['result']).values())==totals:
+            regular=totals
     result(row,match['matchStartDateTime'],regular)
     own=teams[side]
     if source.get('declared') is not None:

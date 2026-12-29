@@ -23,6 +23,24 @@ CAPABILITIES = {
 }
 
 
+def matches_score(score, expected, data, provider, native):
+    """Some official calendars count converted kicks in the displayed total."""
+    canonical=(score or '').replace(' ','')
+    if canonical==expected:
+        return True
+    event=data.get('shootout') or {}
+    source=event.get('source') or {}
+    goals=event.get('score') or []
+    kicks=event.get('penalties') or []
+    return (source.get('provider')==provider and source.get('provider_match_id')==str(native)
+            and bool(source.get('sha256')) and len(goals)==len(kicks)==2
+            and all(type(n) is int and n>=0 for n in goals+kicks)
+            and (goals[0]==goals[1] or event.get('aggregate') is not None)
+            and kicks[0]!=kicks[1] and event.get('minutes')==0
+            and '-'.join(map(str,goals))==canonical
+            and '-'.join(str(g+k) for g,k in zip(goals,kicks))==expected)
+
+
 def reconcile_official(db, gaps, views):
     """An absent second locator does not reopen a fixture with an exact native binding."""
     present = {u: {m for x in g.values() for _, t, m, *_ in x['included'] if t == 'C'}
@@ -46,7 +64,7 @@ def reconcile_official(db, gaps, views):
                 data = json.loads(meta or '{}')
                 if (day == gap['day'] and status == 'COMPLETED' and mid in present[unit]
                         and unit.split(':')[0] in (str(home), str(away))
-                        and (score or '').replace(' ', '') == gap['score']
+                        and matches_score(score,gap['score'],data,provider,source['id'])
                         and [data.get('home_team'), data.get('away_team')] == gap['names']):
                     matches.append(mid)
         if len(matches) == 1:

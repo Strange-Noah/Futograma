@@ -378,6 +378,8 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
     from .identity import invalidated
     from .adjudicate import demand,reconcile
     aliases=representatives['N']
+    reviewed=resume(db,'event-reviews').get('clocks',{}) if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='historical_workload_state'").fetchone() else {}
     sheets=resume(db,'sheet-index') if db.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='historical_workload_state'").fetchone() else {}
     withdrawn=set(resume(db,'withdrawn-proofs')) if db.execute(
@@ -457,7 +459,8 @@ def views(db, matrix, registrations, previous, frozen=None, careers=None, *, ret
             k = (cid,p)
             signed=[dated(x) for x in original[p] if x[1]=='C']+[x for x in snapshot_rows[k] if lo<=x[0]<hi]
             facts,added,conflicts = combine(signed,[x for x in map(dated,club[k]+national[p]) if x[0] and lo<=x[0]<hi])
-            facts,decisions=reconcile(facts,aliases,p,sheets,conflicts,precision,club_aliases=club_aliases)
+            facts,decisions=reconcile(facts,aliases,p,sheets,conflicts,precision,club_aliases=club_aliases,
+                reviewed=reviewed.get(key,{}).get(str(p),{}),withdrawn=withdrawn)
             known = {aliases.get(x[2],x[2]) for x in facts if x[1]=='N'}
             refs = [x for x in teams[p] if overlaps(x[1],x[2])]
             possible = sorted([x for t in sorted({x[0] for x in refs}) for x in fixtures[t]

@@ -634,7 +634,7 @@ def mirror_exclusions(ledger,views,keys):
 
 def account(ledger,before,after,receipt,views=None,*,spells=()):
     corrected={(p,d['match']) for g in (views or {}).values() for p,x in g.items()
-               for d in x['clock_review'] if d.get('reason')=='SKY_DERIVATION_REPLACED'}
+               for d in x['clock_review'] if d.get('reason') in ('SKY_DERIVATION_REPLACED','CONFIRMED_SUBSTITUTION')}
     denied=set(ledger.setdefault('paid_before',sorted(k for k,v in before.items()if v[5] is not None)))
     denied.update(k for k,v in after.items() if (v[1],v[4]) in corrected)
     ledger['paid_before']=sorted(denied)

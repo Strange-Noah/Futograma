@@ -76,6 +76,8 @@ def prepare(db,folder,inputs):
     fields=inputs['_fields']=Fields(paths,resume(db,'parse-v4'))
     from ..historical_calendar_review import reconcile
     from ..historical_appearance_review import apply_review
+    from ..historical_event_review import apply_events
+    apply_events(db,folder,inputs,removed)
     apply_review(db,folder,inputs,removed)
     reconcile(db,folder,inputs,removed)
     inputs['calendar_index']=demand.calendars(db,inputs,fields,removed)

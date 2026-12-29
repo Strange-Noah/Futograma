@@ -278,7 +278,12 @@ def advancement(db, active):
                 if info.get('reviewed_sheet',{}).get('stage')=='FINAL' or stage=='final':
                     continue
             m=re.fullmatch(r'(\d+)\s*-\s*(\d+)',score or '')
-            if not m or int(m[1 if side==club else 2])<=int(m[2 if side==club else 1]):
+            if not m:
+                continue
+            score=[int(m[1]),int(m[2])]
+            if score[0]==score[1]:
+                score=info.get('shootout',{}).get('penalties',score)
+            if score[0 if side==club else 1]<=score[1 if side==club else 0]:
                 continue
             if not db.execute("SELECT 1 FROM matches WHERE competition_id=? AND ? IN (home_id,away_id) "
                               "AND local_date>? AND local_date<? AND match_state='COMPLETED'",

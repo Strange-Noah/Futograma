@@ -74,7 +74,7 @@ def goal_clock(clocks):
                 return good
 
 
-def reconcile(facts, aliases, pid, sheets, conflicts, precision, *, club_aliases=None):
+def reconcile(facts, aliases, pid, sheets, conflicts, precision, *, club_aliases=None, reviewed=None, withdrawn=()):
     """Keep every clock witness. Never infer a zero from an incomplete report."""
     def physical(kind,mid):
         return (aliases if kind=='N' else club_aliases or {}).get(mid,mid)
@@ -143,6 +143,14 @@ def reconcile(facts, aliases, pid, sheets, conflicts, precision, *, club_aliases
         choice['observations']=clocks
         if 'selected_source' in choice:
             choice['selected_source']=clocks[evidence.index(choice['selected_source'])]
+        saved=(reviewed or {}).get(mid)
+        if saved and domain=='N' and len(rows)==1 and not choice['accepted']:
+            from squad_pipeline.international_store import digest
+            src=saved['source']
+            if (src['sha256'] not in withdrawn and rows[0]==[saved['day'],'N',mid,saved['minutes'],saved['role']]
+                    and saved['signal']==digest(dict(match=mid,domain=domain,**choice))):
+                choice.update(accepted=True,minutes=saved['minutes'],reason='CONFIRMED_SUBSTITUTION',
+                              selected_source=dict(src,status=saved['role'],minutes=saved['minutes']))
         decisions.append(dict(match=mid,domain=domain,**choice))
         if roles & (PLAYED|{'PLAYED_ROLE_UNKNOWN'}) and roles & (NOT_PLAYED|{'DID_NOT_PLAY'}):
             decisions[-1].pop('selected_source',None)
