@@ -117,6 +117,67 @@ def replay(db,mid,sources):
             and json.loads(row['metadata_json'])['interruption']==review,'INTERRUPTION_REPLAY')
     stored=list(db.execute("""SELECT player_id,represented_team_key,participation_status,minutes,metadata_json
         FROM international_appearances WHERE match_id=?""",(mid,)))
-    require(len(stored)==1 and stored[0][:4]==(review['player'],row['home_team_key'],'STARTER',minutes)
-            and json.loads(stored[0][4])['source']==proof,'INTERVAL_REPLAY')
+    original=[s for s in stored if s[0]==review['player']]
+    require(len(original)==1 and original[0][:4]==(review['player'],row['home_team_key'],'STARTER',minutes)
+            and json.loads(original[0][4])['source']==proof,'INTERVAL_REPLAY')
+    for other in stored:
+        if other[0]==review['player']:continue
+        extra,_,active=through_pause(db,sources['interruptions'][mid],fixture,other[0],row['away_team_key'])
+        require(other[1:4]==(row['away_team_key'],'STARTER',active) and
+                json.loads(other[4])['source']==extra,'VISITOR_REPLAY')
     return review
+
+
+def playing_stop(commentary,stops):
+    """The referee's late abandonment is separate from the last active minute."""
+    require(len(commentary)>=5 and len(stops)==2,'TERMINAL_PAUSE')
+    pause,over,end,abandoned=commentary[-4:]
+    require(pause['text'].startswith('Delay in match because of an injury ') and
+            over['text'].startswith('Delay over.') and end['text'].startswith('Second Half ends,') and
+            abandoned['text'].startswith('Match abandoned ') and
+            not any('substitution' in r['text'].lower() for r in commentary[-4:]),'TERMINAL_PAUSE')
+    a,b,c=[r['time']['value'] for r in (pause,over,end)]
+    require(2700<a<b<=c<5400 and c-b<=2 and a>=commentary[-5]['time']['value'],'PAUSE_ORDER')
+    active,closed=[int(v//60)+1 for v in (a,c)]
+    require(pause['time']['displayValue']==str(active)+"'" and end['time']['displayValue']==str(closed)+"'"
+            and closed==stops[0] and abs(active-stops[1])<=1,'PAUSE_CLOCK')
+    return active
+
+
+def through_pause(db,refs,fixture,pid,own):
+    """Reconcile the visiting starter from an earlier exact provider ID and both line sheets."""
+    removed=set(engine.resume(db,'withdrawn-proofs') or [])
+    ledger=refs['ledger']
+    data=sec.response(ledger,content(ledger,removed))
+    names=list(map(team,fixture['teams']))
+    side=sec.national_ledger((*names,fixture['kickoff'],fixture['score']),names,ledger,
+                             content(ledger,removed))[names[1]]
+    active=playing_stop(data['commentary'],fixture['interruption']['stops'])
+    entry=dict(teams=fixture['teams'],day=fixture['day'],score=fixture['score'],url=refs['report']['url'])
+    raw=content(refs['report'],removed)
+    starters=full_side(raw,entry,fixture['teams'][1])
+    earlier=list(db.execute("""SELECT a.player_id,json_extract(a.metadata_json,'$.source.location') AS handle
+          FROM international_appearances a JOIN international_matches m USING(match_id)
+          WHERE a.represented_team_key=? AND m.madrid_date<? AND a.minutes>0""",(own,fixture['day'])))
+    handles={loc for p,loc in earlier if p==pid}
+    matches=[s for s in starters if 'players/'+s[0] in handles]
+    require(len(matches)==1,'VISITOR_IDENTITY')
+    (native,label,role),=matches
+    previous=[p for p,location in earlier if location=='players/'+native]
+    require(role=='STARTER' and len(previous)>=2 and set(previous)=={pid},'VISITOR_IDENTITY')
+    player,=[v for v in side if v['athlete']['displayName']==label]
+    require(player['starter'] and not player['subbedIn'] and not player['subbedOut'] and
+            not any(x.get('redCard') or x.get('substitution') for x in player.get('plays',[])),
+            'VISITOR_INTERVAL')
+    changes=facts.eleven(raw)['tables'][fixture['teams'][1]].get('Substitutions',[])
+    require(not any(label in x for x in changes),'VISITOR_SUBSTITUTION')
+    report=nt.flatten(content(refs['visitor'],removed))
+    xi,=re.findall(r'Ukraine: (.*?) Substitutes:',report)
+    surname=label.split()[-1]
+    require(len(re.findall(r'(?<!\w)'+re.escape(surname)+r'(?=,| -|\.)',xi))==1 and
+            xi.count(surname)==1,'VISITOR_STARTER')
+    aid=player['athlete']['id']
+    proof=dict(provider='ESPN',url=ledger['url'],sha256=ledger['sha256'],observed=ledger['observed'],
+               location='rosters/away/'+aid,directory=native,interval=fixture['interruption'],
+               basis='ACTIVE_PLAY_BEFORE_TERMINAL_DELAY')
+    return proof,aid,active

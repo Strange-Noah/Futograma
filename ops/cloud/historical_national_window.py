@@ -103,17 +103,24 @@ def clock_match(mid, official, item, evidence, withdrawn):
         if not event:
             return False
     fixture=datetime.fromisoformat(utc)
-    if abs((datetime.fromisoformat(event['kickoff'])-fixture).total_seconds())>1800:
-        return False
-    if not flipped:
+    mismatch=abs((datetime.fromisoformat(event['kickoff'])-fixture).total_seconds())>1800
+    if mismatch:
+        from .historical_national_checks import independent_clock
+        notice=evidence.get('clocks',{}).get(item['url'])
+        if not notice or not independent_clock(content(notice,withdrawn),item,fixture,event):
+            return False
+    if not flipped and not mismatch:
         return True
     slug={'OFFICIAL_COMPETITION:UEFA_EURO':'uefa.euro',
           'OFFICIAL_COMPETITION:FIFA_WORLD_CUP':'fifa.world',
           'OFFICIAL_COMPETITION:AFCON':'caf.nations',
+          'OFFICIAL_COMPETITION:AL_AIN_INTERNATIONAL_CUP':'fifa.friendly',
           'INTERNATIONAL_FRIENDLY':'fifa.friendly'}.get(event['competition'])
     third=evidence.get('ordered',{}).get(mid)
     compatible=event['competition']==competition or (slug=='fifa.friendly' and
                 competition=='OFFICIAL_COMPETITION:SENIOR_FRIENDLY')
+    if slug=='caf.nations' and competition in ('OFFICIAL_COMPETITION:CAF_AFCON','289'):
+        compatible=True
     if not slug or not third or not compatible:
         return False
     header=secondary.response(third,content(third,withdrawn))['header']
@@ -444,6 +451,11 @@ class WindowReview:
                     or (self.anchors and str(pid) in self.anchors.owners.get(n,()))]
         # A partial name shared with a different player can be disambiguated
         # only with repeated independent bindings on both sides of the comparison.
+        if candidates and not linked:
+            from .historical_national_checks import distinct_people
+            proof=distinct_people(self,pid,name,[v for v in side if v[0] in {n for n,_ in candidates}])
+            if proof:
+                return [key,'VERIFIED_SHEET_NOT_LISTED',token,digest(side),[source],proof]
         if candidates and self.anchors and not linked:
             own_ids={n for n,m,t in self.anchors.links.get((str(pid),own),()) if m!=mid}
             if len(own_ids)==1:
@@ -510,7 +522,11 @@ class WindowReview:
                     # A positive senior spell inside the window contradicts
                     # an empty roster search, even if a calendar omits a game.
                     return None
-                parties.add(team(re.sub(r' (?:Under |U)\d{2}$','',label)))
+                from .historical_workload.identity import national_label
+                from squad_pipeline.international_discovery import level
+                route=national_label(label,level(label))
+                if not route:return None
+                parties.add(route[1])
         notice=self.refs.get('transfers',{}).get(str(club)+'/'+str(pid))
         if notice and record and profile:
             from .historical_club_bulletin import before_departure
@@ -571,6 +587,12 @@ class WindowReview:
                 known=self.anchors and str(pid) in self.anchors.owners.get(native,())
                 if not known and not possible_person(names,label):continue
                 binding=self.anchor(native,party,token)
+                if not binding and not known:
+                    from .historical_national_checks import distinct_people
+                    proof=distinct_people(self,pid,next(iter(sorted(names))),[(native,label,role)])
+                    if proof:
+                        resolved.append([token,native,proof])
+                        continue
                 if not binding:return None
                 if binding[0]!=str(pid):
                     if any(normalized(n)==normalized(label) for n in names):return None

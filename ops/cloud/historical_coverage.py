@@ -359,6 +359,14 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
         else:
             try:
                 external=directory(db,team,window,ref)
+                evidence=ref.get('clock_evidence',{})
+                if evidence.get('clocks') or evidence.get('boundary'):
+                    # Retain the actual ordered reports and boundary decisions in the receipt.
+                    papers={u:r['sha256'] for group in ('boundary','clocks')
+                            for u,r in evidence.get(group,{}).items()}
+                    coverage.setdefault('calendar_corroboration',{})[team]=digest([
+                        papers,{u:evidence['reports'][u]['sha256'] for u in papers},
+                        {mid:evidence['ordered'][mid]['sha256'] for mid in external if mid in evidence['ordered']}])
                 if ref.get('tournaments'):
                     # Every independently read results feed affects the stable fingerprint.
                     coverage.setdefault('calendar_sources',{})[team]={
@@ -462,6 +470,11 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
                                 coverage.setdefault('independent_sheets',[]).append(review)
                                 continue
                         if window_review:
+                            from .historical_national_checks import competition_scope
+                            review=competition_scope(window_review,cid,key,competition,panels.entries[mid,team])
+                            if review:
+                                coverage.setdefault('competition_scope',[]).append(review)
+                                continue
                             review=window_review.review_fixture(key,panels.entries[mid,team])
                             if review:
                                 coverage.setdefault('calendar_sheets',[]).append(review)

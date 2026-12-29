@@ -230,7 +230,11 @@ def apply_events(db,folder,inputs,removed):
 
 
 def before_join(db,cid,pid,day):
-    """Replay a reviewed pre-arrival day against current signals, never an entire gap."""
+    return reviewed_day(db,cid,pid,day,'BEFORE_JOIN')
+
+
+def reviewed_day(db,cid,pid,day,status):
+    """Replay only a reviewed national match day whose signal set still matches."""
     from .historical_workload.engine import resume
     if not db.execute("SELECT 1 FROM sqlite_master WHERE name='historical_workload_state'").fetchone():
         return None
@@ -244,7 +248,7 @@ def before_join(db,cid,pid,day):
     if len(matches)!=1:return None
     unit,note=matches[0]
     entry=note['review']
-    if entry['status']!='BEFORE_JOIN':return None
+    if status not in ('BEFORE_JOIN','YOUTH') or entry['status']!=status:return None
     withdrawn=set(resume(db,'withdrawn-proofs') or [])
     require(note['token']==digest(entry) and entry['unit']==unit and entry['player']==p,'ARRIVAL_BINDING')
     if note['token'] in withdrawn:return None
@@ -254,7 +258,7 @@ def before_join(db,cid,pid,day):
     require(lo<=day<hi and person['player']==p and db.execute(
         'SELECT 1 FROM players WHERE player_id=? AND display_name=?',(pid,entry['name'])).fetchone(),'ARRIVAL_PLAYER')
     validate_scope(db,entry,person,lo,hi)
-    if not any(owner==cid and kind=='FIRST_TEAM' and joined>=entry['joined'] and ref and ref not in withdrawn
+    if status=='BEFORE_JOIN' and not any(owner==cid and kind=='FIRST_TEAM' and joined>=entry['joined'] and ref and ref not in withdrawn
                for owner,joined,end,kind,ref in person['management']):return None
     if any(owner==cid and start<=day and (not end or end>day)
            for owner,start,end,kind,ref in person['management']):return None
@@ -271,4 +275,7 @@ def before_join(db,cid,pid,day):
     if not actual or sorted(actual)!=sorted(days.get(day,[])) or sorted(actual)!=sorted(note['signals']):return None
     if any(r[0]==day for bucket in ('included','unattributed') for r in person[bucket]):return None
     if sorted(r for r in person['supplementary'] if r[0]==day)!=sorted(actual):return None
+    if status=='YOUTH':
+        if len(set(entry['sources']))<2 or set(entry.get('evidence',[])) & withdrawn:return None
+        return dict(token=note['token'],day=day,level=entry['level'],signals=digest(sorted(actual)))
     return dict(token=note['token'],day=day,joined=entry['joined'],signals=digest(sorted(actual)))

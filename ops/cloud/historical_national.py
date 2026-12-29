@@ -1103,6 +1103,10 @@ def annual_binding(db,team,window,ref,raw):
         require(earlier[0]<lo<=earlier[-1],'SEASON_COVERAGE_UNPROVEN')
         pages.append(overlap)
     events=combine_pages(pages)
+    evidence=ref.get('clock_evidence',{})
+    if evidence.get('boundary'):
+        from .historical_national_checks import in_window
+        events=in_window(db,events,match_links(raw,ref['label'],lo,hi),evidence,lo,hi)
     members=sorted(keys or {team})
     rows=[row for member in members for row in db.execute("""SELECT m.match_id,m.madrid_date,h.display_name,a.display_name,m.score,m.kickoff_utc,m.match_state
              FROM international_matches m JOIN football_teams h ON h.team_key=m.home_team_key
@@ -1332,6 +1336,11 @@ def management(db,cid,pid,day,dossiers,registrations):
         if evidence:
             return dict(cohort='EXCLUDED',state='EXCLUDED',included=False,status='BEFORE_JOIN',
                         sources=[evidence],date_precision='VERIFIED_DAY_ONLY',effective_from=day)
+        from .historical_event_review import reviewed_day
+        dated=reviewed_day(db,cid,pid,day,'YOUTH')
+        if dated:
+            return dict(cohort='YOUTH',state='YOUTH',included=False,status='REVIEWED_ACADEMY_DAY',
+                        sources=[dated],date_precision='VERIFIED_DAY_ONLY',effective_from=day)
         from .historical_club_bulletin import reserve_day
         note=reserve_day(db,cid,pid,day)
         if note:
