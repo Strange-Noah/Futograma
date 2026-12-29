@@ -9,7 +9,7 @@ from ops.cloud.historical_workload.identity import key, team as canonical
 from ops.cloud.historical_workload.view import active,plus
 from .intake import previous, data, require, service, stopped, write
 from .tenure import text
-from .official import evidence, identity_matches
+from .official import evidence, identity_matches, age as age_on
 
 HOST = 'https://www.national-football-teams.com'
 CLUB = re.compile(re.escape(HOST)+r'/club/[1-9]\d*/(\d{4})_1/[\w-]+[.]html')
@@ -42,13 +42,45 @@ def history(page):
     return re.findall('(?is)<li class="pm-row(?: older)?">(.*?)</li>',page)
 
 
+def compatible_label(left,right):
+    if key(left)==key(right):
+        return bool(key(left))
+    a,b = ([key(word) for word in value.split() if key(word)] for value in (left,right))
+    if not a or not b:
+        return False
+    # Abbreviated names only qualify as leads. Require the full surname
+    # and a common given-name initial or an exact single-name token.
+    if min(len(a),len(b))==1:
+        return a[0]==b[0] and len(a[0])>=4
+    return a[-1]==b[-1] and a[0][0]==b[0][0]
+
+
+def variant(label,born,records,usage,total):
+    # First rule out competing identities without using the name at all.
+    matches = []
+    for pid,dates in records.items():
+        if usage.get(pid)!=total or total<=0:
+            continue
+        stamped = sorted((day,age,mid,token) for day,age,mid,token,_ in dates if type(age)==int)
+        if len({row[0] for row in stamped})<2 or any(age_on(born,d)!=a for d,a,_,_ in stamped):
+            continue
+        matches.append((pid,stamped))
+    if len(matches)!=1:
+        return None,None
+    pid,stamped = matches[0]
+    return pid,dict(method='UNIQUE_LEAGUE_COUNT_AND_DATED_AGES',register_name=label,
+                    birthdays_checked=len(stamped),panels=[stamped[0],stamped[-1]])
+
+
 def apply(db,job,events,names,days,bindings):
     root = job.work/'register-national-football-teams'
     db.executescript("""
         CREATE TABLE intake_register(club_id INTEGER,season TEXT,pid INTEGER,profile TEXT,state TEXT,proof TEXT);
         CREATE TABLE intake_caps(pid INTEGER,day TEXT,source TEXT,report TEXT,entry TEXT,PRIMARY KEY(pid,report));
     """)
+    observed = defaultdict(set)
     for cid,pid,name in db.execute('select distinct club_id,player_id,source_name from squad_observations'):
+        observed[cid,pid].add(name)
         names[cid,key(name)].add(pid)
     seen = defaultdict(set)
     checked = {}
@@ -64,9 +96,25 @@ def apply(db,job,events,names,days,bindings):
         raw = data(rec,root).decode()
         for team in job.teams.values():
             cid = team['id']
+            usage = dict(db.execute("""select p.player_id,count(distinct m.match_id)
+                 from player_match_minutes p join matches m using(match_id) join intake_sides s using(match_id,club_id)
+                 where p.club_id=? and m.competition_id=? and p.played=1 and s.unit like ? group by p.player_id""",
+                 (cid,team['league'],'%:'+season+'-%')))
+            panels = {p:dates for (c,p),dates in days.items() if c==cid}
             for label,born,total,profile,cells in members(raw,team['name'],season):
                 pid = identity_matches(label,born,cid,names,days)
-                if not pid or total<=0:
+                variant_proof = None
+                if not pid:
+                    pid,variant_proof = variant(label,born,panels,usage,total)
+                    if not pid or (names.get((cid,key(label))) and names[cid,key(label)]!={pid}):
+                        continue
+                    labels = sorted(observed[cid,pid])
+                    if not any(compatible_label(name,label) for name in labels):
+                        continue
+                    if key(label) not in {key(v) for v in labels} and len(labels)!=1:
+                        continue
+                    variant_proof.update(labels=labels)
+                if total<=0:
                     continue
                 league = list(db.execute("""select m.match_id from player_match_minutes p join matches m using(match_id)
                      join intake_sides s using(match_id,club_id) where p.player_id=? and p.club_id=?
@@ -77,11 +125,14 @@ def apply(db,job,events,names,days,bindings):
                 seen[profile].add((pid,born))
                 ids[pid].add(profile)
                 proof = dict(provider='National Football Teams',url=url,sha256=rec['sha256'],name=label,
-                     season=season,club_id=cid,profile=profile,location='Players of club',row=cells,league_matches=total)
+                     season=season,club_id=cid,profile=profile,location='Players of club',row=cells,league_matches=total,variant=variant_proof)
                 checked[cid,season,pid,profile] = (born,rec['response_timestamp'][:10],proof)
+    per_season = defaultdict(set)
+    for cid,season,pid,profile in checked:
+        per_season[cid,season,pid].add(profile)
     verified = defaultdict(list)
     for (cid,season,pid,profile),(born,observed,proof) in checked.items():
-        if len(seen[profile])!=1 or len(ids[pid])!=1:
+        if len(seen[profile])!=1 or len(ids[pid])!=1 or len(per_season[cid,season,pid])!=1:
             continue
         verified[key(proof['name']),born].append((pid,proof))
         count = 0

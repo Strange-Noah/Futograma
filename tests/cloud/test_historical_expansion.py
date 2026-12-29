@@ -203,3 +203,29 @@ class Expansion(unittest.TestCase):
                        side.replace('mark-out','mark-red'),side.replace('off 71','off 99')):
             with self.assertRaises(ValueError):
                 side_ledger(broken,90)
+
+    def test_aliases_need_unique_independent_usage_and_ages(self):
+        from datetime import date
+        from ops.cloud.historical_expansion.rosters import variant,compatible_label
+        born = date(1997,8,4)
+        evidence = [('2024-08-01',26,'game-a','t','u'),('2024-10-21',27,'game-b','s','u')]
+        self.assertEqual(variant('Player',born,{4:evidence},{4:9},9)[0],4)
+        self.assertIsNone(variant('Player',born,{4:evidence,5:evidence},{4:9,5:9},9)[0])
+        self.assertIsNone(variant('Player',born,{4:evidence},{4:8},9)[0])
+        self.assertIsNone(variant('Player',born,{4:evidence[:1]},{4:9},9)[0])
+        self.assertTrue(compatible_label('First Middle Family','First Family'))
+        self.assertTrue(compatible_label('Player','Player'))
+        self.assertFalse(compatible_label('First Family','Other Family'))
+        self.assertFalse(compatible_label('First Family','First Someone'))
+
+    def test_club_full_name_requires_unique_ordered_words_and_ages(self):
+        from datetime import date
+        from ops.cloud.historical_expansion.official import full_name_match
+        born = date(2002,1,2)
+        games = [('2024-01-01',21),('2024-03-01',22)]
+        labels = {3:{(5,'First Family')}}
+        people = {(3,5):games,(3,6):games}
+        self.assertEqual(full_name_match('First Middle Family',born,3,labels,people),5)
+        self.assertIsNone(full_name_match('First Middle Families',born,3,labels,people))
+        labels[3].add((6,'First Middle'))
+        self.assertIsNone(full_name_match('First Middle Family',born,3,labels,people))

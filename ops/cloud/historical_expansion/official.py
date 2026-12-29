@@ -51,6 +51,23 @@ def identity_matches(label,born,cid,names,days):
     return pid
 
 
+def full_name_match(label,born,cid,aliases,days):
+    """Full given name and at least one surname must appear as exact ordered words."""
+    tokens = [key(v) for v in label.split()]
+    choices = set()
+    for pid,short in aliases.get(cid,set()):
+        words = [key(v) for v in short.split()]
+        if len(words)<2 or words[0]!=tokens[0]:
+            continue
+        remaining = iter(tokens)
+        if not all(word in remaining for word in words):
+            continue
+        stamped = [(d,a) for d,a,*_ in days[cid,pid] if type(a)==int]
+        if len({d for d,_ in stamped})>=2 and all(age(born,d)==a for d,a in stamped):
+            choices.add(pid)
+    return next(iter(choices)) if len(choices)==1 else None
+
+
 def evidence(db,events,pid,cid,start,end,status,observed,proof,precision,method):
     if not start<end:
         return False
@@ -121,6 +138,9 @@ def apply(db,job,events,bindings):
     index=job.work/'official-sources.json'
     if not index.exists():
         return
+    aliases = defaultdict(set)
+    for cid,pid,label in db.execute('select distinct club_id,player_id,source_name from squad_observations'):
+        aliases[cid].add((pid,label))
     for spec in read(index):
         cid = int(spec['team'])
         team = job.teams[str(cid)]
@@ -140,6 +160,8 @@ def apply(db,job,events,bindings):
                 continue
             born = datetime.strptime(header[2],'%d/%m/%Y').date()
             pid = identity_matches(header[1],born,cid,names,days)
+            if not pid and not names.get((cid,key(header[1]))):
+                pid = full_name_match(header[1],born,cid,aliases,days)
             if not pid:
                 continue
             rows = re.findall(r'class="container__name">([^<]+)</span><span[^>]+class="container__date">([^<]+)',raw)
