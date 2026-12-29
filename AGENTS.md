@@ -13,6 +13,13 @@ GitHub is authoritative. Public **Futograma** owns code, tests, workflow sources
 - Public main is the stable software line. Private main owns production. Keep production-reports, site and historical branches separate. Use isolated personal branches. Preserve commit ancestry and review changes before merge. Never force-push or remove recovery refs. Preserve teammates’ refs. No production data or pins, protected merges, schedules, deployment changes, settings, other Work sessions, new compute or fees without explicit authority. Check live pointers before proposing changes. Stop only affected operations if a boundary is unclear.
 - No automatic cleanup of recovery sources, original evidence or unresolved conflicts. Copy and verify before separately authorized cleanup. Never change Drive settings without approval.
 
+### Branch lifecycle and retention
+
+- Use `main` as the default integration line in both repositories. Keep a separate long-lived ref only when a live consumer, operating boundary or named recovery procedure needs it. Record its purpose and retirement condition in the owning handoff. Reassess it when that dependency ends.
+- Give each temporary branch one task and one owner. Review its diff and tests before integration. After a merge, verify the exact tip is reachable from the destination. For a squash or rebase, also verify equivalent content and preserve the original commits. Under the applicable authority, remove the temporary branch in the same closeout and read back the result. Record any remaining dependency explicitly.
+- Before retiring any ref, recheck its tip, protections, open reviews, writers, release and restore dependencies. Stop on drift. Preserve unique work with a verified recovery ref and a name-to-commit index. Restore a retired name from that index before rerunning a legacy tool that requires it. Never merge old pointers, workflows or acceptance fixtures into production to close a branch.
+- Retain code, delivered databases, source evidence, hard-to-reproduce intermediates, recovery material and compact receipts. Before authorized disposal, verify references, recoverability and any duplicate against its retained copy. A matching digest alone does not make an asset with its own consumers disposable.
+
 ## 3. Football semantics
 
 The fact is player × match workload. Membership means the club can manage workload during the applicable interval. Respect half-seasons, transfers and loans. Include loans in, exclude loans out and departures for their effective intervals. Absence never establishes departure. Separate observations from inference. Preserve FIRST_TEAM, YOUTH, UNKNOWN, eligibility, Club, Total, competition, international and rolling-window semantics.
