@@ -57,6 +57,31 @@ def report(db, result):
     for u,domain,n,minutes in result.execute(
             'select unit,domain,count(*),sum(minutes) from workload group by unit,domain'):
         units[u]['included_'+domain] = [n,minutes]
+    # Derive ownership from effective days independently of the view builder.
+    expected = set()
+    seen = set()
+    for domain,mid,pid,club,day,n,r in db.execute("""
+        SELECT 'C',p.match_id,p.player_id,p.club_id,m.local_date,p.minutes,p.participation_status
+          FROM player_match_minutes p JOIN matches m USING(match_id)
+        UNION ALL
+        SELECT 'N',a.match_id,a.player_id,NULL,m.madrid_date,a.minutes,a.participation_status
+          FROM international_appearances a JOIN international_matches m USING(match_id)"""):
+        if n is not None and n>0:
+            require((pid,day) not in seen,'CROSS_DOMAIN_PLAYER_DAY')
+            seen.add((pid,day))
+        owners = set(x[0] for x in db.execute("""
+            SELECT u.unit FROM club_management_events e JOIN intake_units u USING(club_id)
+              WHERE e.player_id=? AND e.effective_from<=? AND (e.end_exclusive IS NULL OR ?<e.end_exclusive)
+              AND u.start<=? AND ?<u.end_exclusive AND (? IS NULL OR e.club_id=?)
+              AND e.verification_status='VERIFIED' AND e.status IN ('FIRST_TEAM','FIRST_TEAM_INJURED','LOAN_IN')""",
+            (pid,day,day,day,day,club,club)))
+        require(len(owners)<=1,'MANAGEMENT_OVERLAP')
+        for u in owners:
+            expected.add((u,pid,day,domain,mid,r,n))
+    actual = list(result.execute('select unit,player_id,match_day,domain,match_id,role,minutes from workload'))
+    require(len(actual)==len(expected) and set(map(tuple,actual))==expected,'WORKLOAD_EFFECTIVE_DAY')
+    require(not count("select count(*) from intake_clock where action='REVIEW'"),'UNADJUDICATED_CLOCK')
+    allocated = {d:sum(r[-1] or 0 for r in expected if r[3]==d) for d in ('C','N')}
     fingerprint = digest([list(r) for r in result.execute(
         'select * from appearances order by unit,domain,player_id,match_id')])
     return dict(state='CONSTRUCTION',units=units,accepted=[],frozen=[],ordinary_export='PASS',
@@ -65,6 +90,18 @@ def report(db, result):
                 club_rows=len(source),club_minutes=sum(r[3] or 0 for r in source),
                 national_rows=len(international),national_minutes=sum(r[2] or 0 for r in international),
                 national_matches=len({x[0] for x in international}),
+                allocated_minutes=allocated,independent_workload_rows=len(expected),
+                senior_register=count('select count(distinct pid) from intake_register'),
+                senior_club_seasons=count('select count(*) from intake_register'),
+                capped_players=count('select count(distinct pid) from intake_caps'),
+                complementary_reports=group('select state,count(*) from intake_supplement group by state'),
+                caps=group('select state,count(*) from intake_scope group by state'),
+                management_players=count('select count(distinct player_id) from club_management_events'),
+                number_bindings=count('select count(*) from intake_number'),
+                clock=group('select action,count(*) from intake_clock group by action'),
+                linked_reports=group('select status,count(*) from intake_linked group by status'),
+                replay=group('select state,count(*) from intake_replay group by state'),
+                registration=group('select state,count(*) from intake_careers group by state'),
                 registry=count('select count(*) from players'),profiles=group('select state,count(*) from intake_profiles group by state'),
                 directory=group('select review,count(*) from directory_audit group by review'),
                 sides=group('select review,count(*) from appearance_audit group by review'),

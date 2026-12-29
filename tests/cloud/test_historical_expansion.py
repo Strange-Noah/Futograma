@@ -121,3 +121,85 @@ class Expansion(unittest.TestCase):
             fixture_business_day('2025-06-30T22:00:00',cfg)
         with self.assertRaises(ValueError):
             fixture_business_day(stamp,dict(match_timezone='Europe/Unknown'))
+
+    def test_no_presumed_post_loan_return(self):
+        from ops.cloud.historical_expansion.tenure import spells
+        history = [['First FC','10 Jun 2023','',''],['Second FC','18 Sep 2024','01 Feb 2025','L']]
+        self.assertEqual(list(spells(history,'First FC','2026-03-12')),
+                         [('2023-06-11','2024-09-18','FIRST_TEAM')])
+        self.assertEqual(list(spells(history,'Second FC','2026-03-12')),
+                         [('2024-09-19','2025-02-01','LOAN_IN')])
+        with self.assertRaises(ValueError):
+            list(spells([['Second FC','','','']],'Second FC','2026-03-12'))
+
+    def test_age_evidence_and_ambiguous_player(self):
+        from ops.cloud.historical_expansion.official import age,identity_matches,key
+        from datetime import date
+        born = date(2006,3,2)
+        self.assertEqual(age(born,'2024-03-01'),17)
+        self.assertEqual(age(born,'2024-03-02'),18)
+        names = {(33,key('Test Player')):{5}}
+        days = {(33,5):[('2024-03-01',17),('2024-03-02',18)]}
+        self.assertEqual(identity_matches('Test Player',born,33,names,days),5)
+        self.assertIsNone(identity_matches('Test Player',date(2006,3,1),33,names,days))
+        names[33,key('Test Player')].add(6)
+        self.assertIsNone(identity_matches('Test Player',born,33,names,days))
+
+    def test_interrupted_shift(self):
+        from ops.cloud.historical_expansion.reuse import clock
+        changes = [dict(home=True,players=['8','7'],minute=52),dict(home=True,players=['3','8'],minute=67)]
+        role = 'SUBSTITUTE_USED'
+        self.assertEqual(clock(8,15,38,role,role,True,changes),'INTERRUPTED_SHIFT')
+        self.assertEqual(clock(8,15,38,role,role,False,changes),'REVIEW')
+        self.assertEqual(clock(8,15,38,role,role,True,changes[:1]),'REVIEW')
+        self.assertEqual(clock(8,15,20,role,role,True,[]),'COMPATIBLE')
+        self.assertEqual(clock(8,15,21,role,role,True,[]),'REVIEW')
+        self.assertEqual(clock(8,15,15,'STARTER',role,True,changes),'REVIEW')
+
+    def test_personal_link_requires_date_pair_score_and_target(self):
+        from ops.cloud.historical_expansion.linked import disclose
+        path = '/matches/england-v-france-15-march-2025-999999/'
+        page = ('<tr><td>15 Mar 2025</td><td><a href="'+path+'">England v France</a></td>'
+                '<td>2-1</td></tr>').encode()
+        args = ['England v France','https://www.11v11.com'+path,'2025-03-15','2-1']
+        self.assertIsNotNone(disclose(page,*args))
+        for i,other in enumerate(['France v England',args[1]+'wrong/','2025-03-16','1-2']):
+            altered = list(args)
+            altered[i] = other
+            self.assertIsNone(disclose(page,*altered))
+
+    def test_register_targets_named_team_and_season(self):
+        from ops.cloud.historical_expansion.rosters import members
+        row = ('<h1>A Club 2024/25</h1><h2>Players of A Club in 2024/25</h2><table><tr>'
+               '<td></td><th><a href="/player/123/Team_Player.html">Player, Team</a></th>'
+               '<td>3 Sept 1999</td><td>B</td><td>Forward</td><td>2024/25</td><td>8</td><td>2</td>'
+               '</tr></table>')
+        entries = list(members(row,'A Club','2024/25'))
+        self.assertEqual(len(entries),1)
+        self.assertEqual(entries[0][0],'Team Player')
+        self.assertEqual(entries[0][1].isoformat(),'1999-09-03')
+        self.assertEqual(entries[0][2],8)
+        self.assertFalse(list(members(row,'B Club','2024/25')))
+        self.assertFalse(list(members(row,'A Club','2025/26')))
+        self.assertFalse(list(members(row.replace('Players of','Opponents of'),'A Club','2024/25')))
+
+    def test_all_disclosed_history_groups(self):
+        from ops.cloud.historical_expansion.rosters import history
+        self.assertEqual(history('<li class="pm-row">new</li><li class="pm-row older">old</li>'
+                                 '<li class="pm-row related">other</li>'),['new','old'])
+
+    def test_candidate_side_ledger_requires_balanced_switches(self):
+        from ops.cloud.historical_expansion.registersheets import side_ledger
+        def line(i,kind=None,mark=None):
+            detail = f'<span class="mark mark-{kind}" title="{mark}"></span>' if kind else ''
+            return f'<li><a class="player-link" href="/player/{i}/Name.html">Person {i}</a>{detail}</li>'
+        xi = ''.join(line(i) for i in range(1,11))+line(11,'out',"off 71'")
+        side = xi+'<h4>Substitutes</h4>'+line(12,'in',"on 71'")
+        by_url,changes = side_ledger(side,90)
+        self.assertEqual(sum(row['derived_minutes'] for row in by_url.values()),990)
+        self.assertEqual([row['derived_minutes'] for row in by_url.values()][-2:],[71,19])
+        self.assertEqual(len(changes),2)
+        for broken in (side.replace('on 71','on 70'),side.replace('/12/','/2/'),
+                       side.replace('mark-out','mark-red'),side.replace('off 71','off 99')):
+            with self.assertRaises(ValueError):
+                side_ledger(broken,90)

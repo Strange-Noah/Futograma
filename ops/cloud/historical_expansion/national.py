@@ -46,7 +46,7 @@ def claims(reports):
     return out
 
 
-def replay(db,job,reports):
+def replay(db,job,reports,bindings):
     from .players import observed
     prime(db,job)
     allowed = {p for _,p in observed(db)}
@@ -101,6 +101,11 @@ def replay(db,job,reports):
             state = 'REVIEW:'+reason
         db.execute('release sheet')
         db.execute('insert into intake_national values(?,?,?)',(mid,state,json.dumps(record,ensure_ascii=False)))
+    from .reuse import supplement
+    from .linked import add
+    bound = dict(urls)
+    add(db,job,sheets,bound)
+    supplement(db,sheets,bound,bindings,material)
     missing = {m:rows for m,rows in evidence.items() if m not in material and
                any(r['played'] or r['minutes'] or r['played'] is None for r in rows)}
     write(job.work/'national-queue.json',missing)

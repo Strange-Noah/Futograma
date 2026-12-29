@@ -174,7 +174,14 @@ def derive(db,job):
             db.execute('insert into validation_roster_membership values(?,?,?,?,?,?,?,?)',
                        (cid,pid,'OBSERVED_MATCHDAY_UNION',rows[0][0],rows[-1][0],None,None,json.dumps(rows)))
     events,reports = collect_profiles(job,db)
-    replay(db,job,reports)
+    from .tenure import register
+    bindings = register(db,job,events)
+    from . import official
+    official.apply(db,job,events,bindings)
+    replay(db,job,reports,bindings)
+    from . import rosters, registersheets
+    registersheets.consume(db,job)
+    rosters.reconcile(db,job)
     club, national = defaultdict(list), defaultdict(list)
     names = {str(k):v for k,v in db.execute('select player_id,display_name from players')}
     for c,p,d,m,n,r in db.execute("""SELECT p.club_id,p.player_id,m.local_date,m.match_id,p.minutes,p.participation_status
@@ -196,7 +203,7 @@ def derive(db,job):
             group[pid] = dict(value,name=name)
             flags = []
             if pid not in reports:
-                flags.append('PROFILE_REQUIRED')
+                flags.append('INTERNATIONAL_SCOPE_REVIEW')
             elif reports[pid]['state'] not in ('WINDOW_REACHED','TERMINAL'):
                 flags.append('HISTORY_REQUIRED')
             if value['unattributed']:
