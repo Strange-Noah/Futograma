@@ -10,6 +10,7 @@ import tarfile
 from urllib.parse import urljoin
 from datetime import date, timedelta
 
+from .visibility import classify, visible
 from ..cloud.quality import sha
 from ..core import ROOT
 from ..live_sources import Client, HOSTS as PUBLIC_HOSTS
@@ -159,6 +160,10 @@ class Evidence:
             original=r.get("reused_source",r)
             if original.get("http_status")!=200 or hashlib.sha256(b).hexdigest()!=original.get("sha256"):
                 raise RuntimeError("response_digest")
+            reason=classify(self.scope,original)
+            if reason:
+                self.health['time:'+reason]+=1
+                return
             self.health[kind]+=1
             self.done.add(url)
             self.db.execute("UPDATE wl_gap SET state='CLOSED' WHERE id=?",(key("fetch",url),))
@@ -179,27 +184,27 @@ class Evidence:
         seen=set()
         for attr in ('previous','by_url','index'):
             row=getattr(client,attr,{}).get(url)
-            if not isinstance(row,dict) or row.get('url')!=url:continue
-            if row.get('transport_mode')=='TEST_TRANSPORT' or row.get('http_status')!=200 or row.get('status')!='SUCCESS':continue
-            stamp=row.get('response_timestamp') or row.get('acquired_at')
-            h=row.get('sha256')
-            if not stamp or not h or h in seen or instant(stamp)>self.scope.until:continue
-            if attr=='by_url' and hasattr(client,'path'):
-                with zipfile.ZipFile(client.path) as z:b=z.read('objects/'+h)
-            elif attr=='index' and hasattr(client,'archive'):
-                b=client.archive.read('objects/'+h)
-            elif attr=='previous' and getattr(client,'root',None) and row.get('path'):
-                path=(client.root/row['path']).resolve()
-                if not path.is_relative_to(client.root) or not path.is_file():continue
-                b=path.read_bytes()
-            else:continue
-            if len(b)>6000000 or hashlib.sha256(b).hexdigest()!=h:raise RuntimeError('local_digest')
-            seen.add(h)
-            self.health['retained:'+attr]+=1
-            yield dict(row,asset=self.tag),b
+            for row in (row if isinstance(row,list) else [row]):
+                if not isinstance(row,dict) or row.get('url')!=url:continue
+                if row.get('transport_mode')=='TEST_TRANSPORT' or row.get('http_status')!=200 or row.get('status')!='SUCCESS':continue
+                h=row.get('sha256')
+                if not h or h in seen or classify(self.scope,row):continue
+                if attr=='by_url' and hasattr(client,'path'):
+                    with zipfile.ZipFile(client.path) as z:b=z.read('objects/'+h)
+                elif attr=='index' and hasattr(client,'archive'):
+                    b=client.archive.read('objects/'+h)
+                elif attr=='previous' and getattr(client,'root',None) and row.get('path'):
+                    path=(client.root/row['path']).resolve()
+                    if not path.is_relative_to(client.root) or not path.is_file():continue
+                    b=path.read_bytes()
+                else:continue
+                if len(b)>6000000 or hashlib.sha256(b).hexdigest()!=h:raise RuntimeError('local_digest')
+                seen.add(h)
+                self.health['retained:'+attr]+=1
+                yield dict(row,asset=self.tag),b
         for h,stamp,asset in self.db.execute("""select digest,acquired,asset from wl_response
                 where url=? order by acquired desc""",(url,)):
-            if not stamp or h in seen or instant(stamp)>self.scope.until:continue
+            if h in seen or not visible(self.scope,stamp):continue
             blob=one(self.db,'select payload_gzip from cloud_evidence_blobs where payload_sha256=?',(h,)) if one(
                 self.db,"select 1 from sqlite_master where name='cloud_evidence_blobs'") else None
             if not blob:continue

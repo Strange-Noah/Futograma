@@ -1,4 +1,5 @@
 """Day-specific, documented membership of another club before a transfer."""
+from .visibility import visible
 from . import key,dump,instant,repository
 from .sources import norm
 from .membership import classify
@@ -33,7 +34,7 @@ def observe(flow,g,c,p,ids,profile):
     data,r=profile
     day=g['local_date'];m=g['match_id']
     if ids!={str(data['id'])} or norm(data['name'])!=norm(flow.names[p]) or not data['name']:return
-    if not flow.scope.start<=day<=flow.scope.end or instant(r['acquired_at'])>flow.scope.until:return
+    if not flow.scope.start<=day<=flow.scope.end or not visible(flow.scope,r.get('acquired_at')):return
     if r['url'] in flow.live.routes.held or g['match_state']!='COMPLETED':return
     fact=repository.fact(flow.db,'CLUB',m,c,p)
     if not fact or fact['participation_status']!='NOT_IN_MATCHDAY_SQUAD' or fact['minutes']!=0:return

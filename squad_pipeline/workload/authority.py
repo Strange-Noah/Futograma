@@ -25,15 +25,37 @@ class Ledger:
             raise ValueError("missing_window")
         if binding["window"] in state.get("completed",{}):
             return None
+        if binding['window'] in state.get('interrupted',{}):
+            raise StaleWriter('resume_preserved_inputs')
         previous=state.get("owner")
         if previous and (not takeover or not takeover(previous,head,binding)):
             raise StaleWriter("active_window")
         n=state.get("generation",0)+1
         updated=dict(state,generation=n,owner=binding)
-        new=self.store.swap(head,updated,None)
+        try:
+            new=self.store.swap(head,updated,None)
+        except (OSError,TimeoutError):
+            new,actual,seen=self.store.read()
+            if actual!=pointer or seen!=updated:raise
         if self.store.read()!=(new,pointer,updated):
             raise StaleWriter("claim_changed")
         return (new,n,binding)
+
+    def interrupt(self,token,pointer,diagnostic):
+        expected,n,binding=token
+        head,live,state=self.store.read()
+        if (head!=expected or live!=pointer or state['generation']!=n or state['owner']!=binding
+                or not diagnostic or self.approval(binding) is not True):
+            raise StaleWriter('interrupt_fence')
+        faults=dict(state.get('interrupted',{}))
+        faults[binding['window']]=dict(owner=binding,diagnostic=diagnostic)
+        updated=dict(state,owner=None,interrupted=faults)
+        try:
+            new=self.store.swap(head,updated,None)
+        except OSError:
+            new,actual,seen=self.store.read()
+            if actual!=pointer or seen!=updated:raise
+        if self.store.read()!=(new,pointer,updated):raise StaleWriter('interrupt_changed')
 
     def complete(self,token,pointer,child=None,proof=None):
         expected,n,binding=token
@@ -140,14 +162,23 @@ def hosted_claim(store,work):
         raise PermissionError("window_approval")
     authority=GitAuthority(store)
     head,pointer,state=authority.read()
-    if controller!=head:
-        raise StaleWriter("controller_changed")
+
     current=pointer["current"]
     clubs=[x["club_id"] for x in json.loads((root/"ops/cloud/clubs.json").read_bytes()) if x["enabled"]]
     at=datetime.now(timezone.utc)
     day=planned_window(at,clubs)
+    if event=='schedule':
+        receipt=store.api('GET',store.base+'/actions/runs/'+env['GITHUB_RUN_ID'])
+        from . import instant
+        due=planned_window(instant(receipt['created_at']),clubs)
+        if receipt['event']!='schedule' or receipt['head_sha']!=controller:
+            raise StaleWriter('schedule_identity')
+        if due!=day and due not in state.get('completed',{}):raise StaleWriter('expired_schedule')
+        day=due
     if day in state.get("completed",{}):
         return None
+    if controller!=head or state.get('owner'):
+        raise StaleWriter("controller_changed")
     intent=env.get("FUTOGRAMA_PLAN_ID") or ""
     if event=="workflow_dispatch":
         plan=validate(read_plan(store,head),intent,application,tree,current,clubs,at)

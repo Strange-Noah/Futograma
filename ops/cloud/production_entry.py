@@ -75,7 +75,7 @@ def save_audit(db,club,first,cutoff,state,detail):
             (club,first,cutoff,state,json.dumps(detail)))
 
 
-def run_audits(database, work, captures, start, cutoff,context=None):
+def run_audits(database, work, captures, start, cutoff,context=None,*,offline=False):
     """Run the accepted supplementary engine; failures never become football facts."""
     from squad_pipeline.reconstruction.engine import run as audit
     from squad_pipeline.reconstruction.retained_adapter import RetainedAdapter
@@ -83,7 +83,7 @@ def run_audits(database, work, captures, start, cutoff,context=None):
     work=Path(work);work.mkdir(parents=True,exist_ok=False)
     root=context.root if context else ROOT
     service=SourceService(EvidenceStore(work/'sources',archives=[root,context.objects.root] if context else [root],records=captures),
-        'daily-audits-'+(context.run if context else os.environ['GITHUB_RUN_ID']),set(HOSTS),max_calls=20,max_bytes=12000000)
+        'daily-audits-'+(context.run if context else os.environ['GITHUB_RUN_ID']),set(HOSTS),max_calls=0 if offline else 20,max_bytes=12000000)
     db=sqlite3.connect(database);db.row_factory=sqlite3.Row;results=[];errors=[]
     try:
         clubs=[r[0] for r in db.execute('SELECT club_id FROM clubs ORDER BY club_id')]

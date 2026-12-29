@@ -7,6 +7,7 @@ import re
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+from .visibility import visible
 from . import instant, repository, sources, key, dump
 from .sources import norm
 from .resolve import score
@@ -80,7 +81,7 @@ def result(flow,game):
             f=json.loads(raw)
             if not f.get('national') or not f.get('final') or not f.get('source'):continue
             if not flow.live.routes.admissible(dict(f,claim=uid)):continue
-            if instant(f['source']['acquired_at'])>flow.scope.until:continue
+            if not visible(flow.scope,f['source'].get('acquired_at')):continue
             if str(f.get('comp'))!=game['competition_key'] or instant(f['kickoff'])!=instant(game['kickoff_utc']):continue
             if not score(f.get('score')):continue
             scores.add(score(f['score']))

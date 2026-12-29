@@ -2,6 +2,7 @@
 
 Never reads staging/pending sheets and never manufactures missing minutes.
 """
+from .visibility import visible
 from collections import Counter
 import json
 import re
@@ -78,7 +79,7 @@ def additional(db,m,c,scope,routes):
         f=json.loads(raw)
         if not f.get('personal') or not f.get('final') or f['provider']!='FotMob':continue
         if not routes.admissible(dict(f,claim=uid)) or str(f['ids'][side])!=str(c):continue
-        if not f['source'].get('acquired_at') or instant(f['source']['acquired_at'])>scope.until:continue
+        if not visible(scope,f['source'].get('acquired_at')):continue
         if instant(f['kickoff'])!=instant(game['kickoff']) or not score(f['score']) or score(f['score'])!=score(game['result']):continue
         for r in f['sides'][side]:
             if r.get('reported') is None or routes.protected(f,r):continue
@@ -106,7 +107,7 @@ def accepted(db,scope=None):
             if d['source'].get('url') in routes.network:continue
             if scope:
                 stamp=d['source'].get('acquired_at')
-                if stamp and instant(stamp)>scope.until:continue
+                if not visible(scope,stamp):continue
                 if max(day,d.get('available_date') or day)>scope.end:continue
             facts={p:(s,n) for p,s,n in db.execute('select player_id,participation_status,minutes from player_match_minutes where club_id=? and match_id=?',(c,m))}
             result=replay(d,facts)

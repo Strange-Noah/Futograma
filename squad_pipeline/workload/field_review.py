@@ -5,6 +5,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from urllib.parse import urlsplit
 
+from .visibility import visible
 from . import instant, key, dump, repository, membership
 from .sources import norm, article
 from .documents import publication, academy
@@ -61,7 +62,7 @@ def admitted(db,mid,routes,scope):
         if not f.get('final') or f.get('personal') or not f.get('source'):continue
         if f['source']['url'] in routes.wrong or not routes.admissible(dict(f,claim=uid)):continue
         at=f['source'].get('acquired_at')
-        if not at or instant(at)>scope.until:continue
+        if not visible(scope,at):continue
         yield uid,f
 
 
@@ -241,7 +242,7 @@ def service(flow,g,c,p,ids,profile):
                     original=row.get('source') or {}
                     if not original.get('url') or original['url'] in flow.live.routes.network or not original.get('sha256'):continue
                     if row.get('player_id')!=p or norm(row.get('name',''))!=norm(name) or str(row.get('shirt'))!=number[1]:continue
-                    if row.get('status')!=fact['participation_status'] or not original.get('acquired_at') or instant(original['acquired_at'])>flow.scope.until:continue
+                    if row.get('status')!=fact['participation_status'] or not visible(flow.scope,original.get('acquired_at')):continue
                     if not db.execute("select 1 from squad_observations where match_id=? and player_id=? and club_id=? and source_name=? and shirt_number=?",(m,p,c,row['name'],number[1])).fetchone():continue
                     proof.append(dict(source=rec,season=year,match=m,sheet=original['sha256'],academy=academy_row[0]))
         for u,(rec,b) in flow.bodies.items():

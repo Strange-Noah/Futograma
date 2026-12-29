@@ -39,6 +39,17 @@ def preflight(work):
     return 0 if all(r.get("status")=="SUCCESS" for r in client.records) and client.records else 2
 
 
+def periods(db,tick):
+    year=tick.astimezone(MADRID).date()
+    season=year.year-int(year.month<7)
+    first=str(season)+"-07-01"
+    for half,a,b in (("H1",first,str(season+1)+"-01-01"),("H2",str(season+1)+"-01-01",str(season+1)+"-07-01")):
+        if a<=year.isoformat() and not one(db,"SELECT 1 FROM periods WHERE start_date=?",(a,)):
+            db.execute("INSERT INTO periods VALUES(?,?,?,?,?,?)",
+                       (f"{season}-{(season+1)%100:02}_{half}",f"{season}/{(season+1)%100:02}",half,a,b,"Europe/Madrid"))
+    return first
+
+
 def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None,controller=None):
     require_hosted()
     if isolated:
@@ -73,6 +84,11 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None,
     asset="daily-evidence-"+rid+("-"+attempt if intent and attempt!="1" else "")
     uid="workload-"+rid+"-"+attempt
     began=(at or now()).isoformat()
+    if not isolated and event=='schedule':
+        from .authority import planned_window
+        assigned=json.loads((work/'window.json').read_bytes())['owner']
+        enabled=[c['club_id'] for c in json.loads((ROOT/'ops/cloud/clubs.json').read_text()) if c['enabled']]
+        if planned_window(at or now(),enabled)!=assigned['window']:raise RuntimeError('expired_schedule')
     from .resume import archive as pack_evidence
     # Hosted jobs have no durable local disk. Never represent unsynchronized phases as remote recovery.
     phases=[]
@@ -87,26 +103,25 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None,
             if resumed:
                 raise RuntimeError("existing_phase_requires_reconciliation")
             tick=now() if mode=="daily" and intent else (at or now())
-            year=tick.astimezone(MADRID).date()
-            season=year.year-int(year.month<7)
-            first=str(season)+"-07-01"
-            for half,a,b in (("H1",first,str(season+1)+"-01-01"),("H2",str(season+1)+"-01-01",str(season+1)+"-07-01")):
-                if a<=year.isoformat() and not one(db,"SELECT 1 FROM periods WHERE start_date=?",(a,)):
-                    db.execute("INSERT INTO periods VALUES(?,?,?,?,?,?)",
-                               (f"{season}-{(season+1)%100:02}_{half}",f"{season}/{(season+1)%100:02}",half,a,b,"Europe/Madrid"))
-            scope=RunScope(mode,first,tick,parent,owner)
+            first=periods(db,tick)
+            enabled=sorted(c["club_id"] for c in json.loads((ROOT/"ops/cloud/clubs.json").read_text()) if c["enabled"])
+            if len(set(enabled))!=6 or sorted(r[0] for r in db.execute("SELECT club_id FROM clubs"))!=enabled:
+                raise ValueError("club_scope")
+            scope=RunScope(mode,first,tick,parent,owner,tuple(enabled),now)
             client=Client(uid+"-"+mode,budget=160 if mode=="backfill" else 750,
                           allowed_hosts=set(HOSTS)|{"www.fotmob.com"})
             live=Evidence(db,scope,client,asset)
             def inputs():
                 if mode=="backfill":
                     # Current scope, then prior response bodies, before requesting missing detail.
-                    yield from reviewed(store,work,plan["assets"])
+                    from .visibility import classify
+                    for r,b in reviewed(store,work,plan["assets"]):
+                        if not classify(scope,r,tick):yield r,b
                     asset_info,=[x for x in plan["assets"] if x["tag"].startswith("daily-evidence-")]
                     tag=asset_info["tag"]
                     archive=download(store,tag,"daily-with-audits.tar.gz",work,asset_info["sha256"])
                     for r,b in daily(archive,tag):
-                        if r["url"] in live.seen:
+                        if classify(scope,r,tick):
                             continue
                         yield r,b
                         if "/players/" in r["url"] and r.get("response_timestamp"):
@@ -114,7 +129,14 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None,
                 yield from live
             print("WORKLOAD",ENGINE,app,mode,rid,attempt,flush=True)
             from .session import execute_phase
-            result=execute_phase(db,scope,live,inputs(),now,attempt)
+            try:
+                result=execute_phase(db,scope,live,inputs(),now,attempt)
+            except RuntimeError as exc:
+                if not str(exc).startswith('recoverable_input_loss'):raise
+                failure=work/'interrupted.json'
+                failure.write_text(dump(dict(reason=str(exc),health=dict(live.health),parent=parent,run=rid)))
+                pack_evidence(work,'interrupted.tar.gz',records+client.records,failure)
+                raise
             records.extend(client.records)
             if intent and not isolated:
                 advance(store,intent,rid,mode.upper(),synchronized=False)

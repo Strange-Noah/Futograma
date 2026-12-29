@@ -92,6 +92,15 @@ def enrich_timing(s,record):
 
     return record
 
+def advance_latest(record,previous):
+    if record.get('mode')!='update':return not previous
+    if record.get('status')=='WINDOW_ALREADY_COMPLETED' or not record.get('collection_completed'):return False
+    if not previous:return True
+    from squad_pipeline.workload import instant
+    if not record.get('started_at') or not previous.get('started_at'):return False
+    return instant(record['started_at'])>=instant(previous['started_at'])
+
+
 def publish(s,record,ref=REPORT_REF):
     if ref=='main' or not (ref==REPORT_REF or ref.startswith('acceptance/reports-')):raise ValueError('REPORT_ONLY_REF_REQUIRED')
     rid=str(record['run_id']);attempt=str(record.get('run_attempt','1'))
@@ -111,6 +120,11 @@ def publish(s,record,ref=REPORT_REF):
             current['delta_status']='UNAVAILABLE'
     text=(json.dumps(record,ensure_ascii=False,sort_keys=True,indent=2)+'\n').encode()
     paths={'reports/production/latest.json':text,'reports/production/runs/'+rid+'.json':text,'reports/production/attempts/'+rid+'-'+attempt+'.json':text}
+    if ref==REPORT_REF and head:
+        prev=contents(s,s.api('GET',s.base+'/contents/reports/production/latest.json?ref='+head,allow404=True))
+        if not advance_latest(record,prev):
+            paths.pop('reports/production/latest.json')
+            if str(prev.get('run_id'))==rid:paths.pop('reports/production/runs/'+rid+'.json')
     if not head:paths['README.md']=b'# Production reports only\n\nAuthoritative SQLite is on main, never this branch. Durable reports/production/latest.json and runs/<run-id>.json describe actual operations. Historical attempts are retained. No cleanup is scheduled here.\n'
     entries=[]
     for path,body in paths.items():
@@ -123,7 +137,7 @@ def publish(s,record,ref=REPORT_REF):
     for path,body in paths.items():
         item=s.api('GET',s.base+'/git/blobs/'+next(e['sha'] for e in entries if e['path']==path))
         if base64.b64decode(item['content'])!=body:raise RuntimeError('DURABLE_REPORT_READBACK_FAILED')
-    return dict(ref=ref,commit=commit['sha'],latest='reports/production/latest.json',run='reports/production/runs/'+rid+'.json')
+    return dict(ref=ref,commit=commit['sha'],latest='reports/production/latest.json' if 'reports/production/latest.json' in paths else None,run='reports/production/runs/'+rid+'.json')
 
 def supplement(report,old,new,terminal,origin="hosted"):
     report["execution_origin"]=origin
@@ -201,6 +215,9 @@ def main():
         if prior.get('run_attempt')!=attempt:prior={}
         if not prior:
             prior=dict(schema_version=1,run_id=run,run_attempt=attempt,mode=args.mode,started_at=os.environ.get('WORKFLOW_STARTED_AT'),status='FAILED_OR_INCOMPLETE',collection_completed=False,formal_ingestion=False,match_counts=None,unresolved_source_issues=[],unresolved_state='Unavailable because controller receipt was not produced',snapshot_publication=dict(published=None,result='UNCONFIRMED'),recovery_or_retry_actions=[],application_code_commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),reporting_code_commit=os.environ.get('REPORTING_CODE_SHA'))
+        if prior.get('after') and prior['after']!=pointer['current']:
+            print('SUPERSEDED_REPORT_PRESERVED')
+            return
         prior.update(finished_at=utc(),workflow_conclusion=args.job_conclusion,data_commit=data_commit,after=pointer['current'],workflow_url='https://github.com/Strange-Noah/Futograma-data/actions/runs/'+run,finalized_by_independent_job=True,next_scheduled_update_enabled=os.environ.get('SCHEDULER_ENABLED')=='true' and os.environ.get('FUTBOL_CLOUD_ENABLED')=='true' and os.environ.get('FUTBOL_AUTHORITY_HANDOVER')=='CONFIRMED')
         if args.job_conclusion!='success' and not prior.get('formal_ingestion'):
             prior.update(status='FAILED_OR_INCOMPLETE',collection_completed=False,formal_ingestion=False)
@@ -238,6 +255,20 @@ def main():
         db.close()
     status='WAITING_FOR_FIRST_FORMAL_RUN' if waiting else ('COMPLETED_WITH_SOURCE_ISSUES' if detail.get('network_exit') else 'COMPLETED') if complete else 'OPERATION_SUCCEEDED' if args.job_conclusion=='success' and operation else 'FAILED_OR_INCOMPLETE'
     report=dict(schema_version=1,run_id=run,run_attempt=attempt,workflow_url='https://github.com/Strange-Noah/Futograma-data/actions/runs/'+run,event=os.environ.get('GITHUB_EVENT_NAME'),mode=args.mode,started_at=start.get('started_at'),finished_at=utc(),workflow_conclusion=args.job_conclusion,status=status,collection_completed=complete,formal_ingestion=complete,application_code_commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),reporting_code_commit=os.environ.get('REPORTING_CODE_SHA'),before=start.get('current'),after=pointer['current'],data_commit=data_commit,match_counts=counts,unchanged_definition='Existing accepted matches with identical facts; separately see actually checked club status counts',checked_club_status_counts=club.get('status_counts',{}) if args.mode=='update' else {},catalog_results=club.get('catalogs',[]) if args.mode=='update' else [],unresolved_source_issues=unresolved,remaining_unresolved_count=len(unresolved),snapshot_publication=dict(published=published,result=detail.get('status'),version=pointer['current']['version'],sha256=pointer['current']['database']['sha256']),recovery_or_retry_actions=dict(club_recovery=club.get('club_recovery',{}) if args.mode=='update' else {},policy='72-hour lookback + checkpoint catchup + durable due retries; quarantines not silently retried',missed_window_catchup=club.get('missed_window_catchup',[]),source_results=club.get('results',[]) if args.mode=='update' else []),next_scheduled_update_enabled=os.environ.get('SCHEDULER_ENABLED')=='true' and os.environ.get('FUTBOL_CLOUD_ENABLED')=='true' and os.environ.get('FUTBOL_AUTHORITY_HANDOVER')=='CONFIRMED',schedule=cron(),first_formal_run=os.environ.get('FUTOGRAMA_FIRST_FORMAL_RUN') or json.loads((ROOT/'ops/cloud/runtime.json').read_text())['first_formal_run'],site_publication=operation.get('site'),failure_phase='No successful cloud controller result' if not operation else None)
+    if window:
+        report.update(window=window['owner']['window'],claim=window,settlement=detail.get('settlement'),evidence=detail.get('evidence'))
+    if detail.get('status')=='WINDOW_COMPLETE_NO_CHANGE':
+        from squad_pipeline.workload import key
+        from squad_pipeline.workload.authority import GitAuthority
+        owner=window['owner']
+        h,ptr,state=GitAuthority(s).read()
+        expected=dict(owner=owner,proof=key(owner,detail['evidence']),version=pointer['current']['version'])
+        if (h!=head or h!=detail['settlement'] or ptr!=pointer or state['owner'] or
+                state['completed'][owner['window']]!=expected or start['current']!=pointer['current']):
+            raise RuntimeError('unchanged_receipt')
+        supplement(report,old,candidate,read_outcome(candidate))
+        report.update(status='WINDOW_COMPLETE_NO_CHANGE',formal_ingestion=True,business_changed=False,
+                      transport='UNCHANGED',failure_phase=None,proof=expected['proof'],next_action='VERIFY_EXISTING_DELIVERY')
     if detail.get("status")=="WINDOW_ALREADY_COMPLETED":
         report.update(status="WINDOW_ALREADY_COMPLETED",collection_completed=False,formal_ingestion=False,
                       failure_phase=None,next_action="VERIFY_EXISTING_DELIVERY")

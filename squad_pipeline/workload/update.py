@@ -8,6 +8,7 @@ import re
 import sqlite3
 from urllib.parse import urlsplit
 
+from .visibility import classify, limit, visible
 from . import ENGINE, MADRID, instant, dump, one, key
 from . import sources as src
 from .membership import roster, managed, observe
@@ -23,6 +24,7 @@ class RunScope:
     parent: str
     run: str
     clubs: tuple = ()
+    evidence_clock: object = None
 
     @property
     def stamp(self):
@@ -115,6 +117,7 @@ def run(scope, db, evidence, clock, *, atomic=False, live=None, attempt=None, st
     rounds=[]
     reviews={}
 
+    intake=[]
     def inputs(items):
         for meta,b in items:
             url=meta["url"]
@@ -122,14 +125,23 @@ def run(scope, db, evidence, clock, *, atomic=False, live=None, attempt=None, st
             if digest!=meta["sha256"]:
                 raise RuntimeError("SOURCE_DIGEST")
             acquired=meta.get("response_timestamp") or meta.get("acquired_at") or meta.get("observed_at")
-            if acquired and instant(acquired)>scope.until:
-                checks['future']+=1
+            item=dict(seq=meta.get('archive_seq'),purpose=meta.get('purpose'),source_run=meta.get('source_run',meta.get('run_id')),
+                      digest=digest,url=url,received=acquired)
+            intake.append(item)
+            reason=classify(scope,meta)
+            if reason:
+                item['result']=reason
+                checks[reason]+=1
                 continue
             if url in routes.held or url in routes.wrong:
+                item['result']='withheld'
                 checks['withheld']+=1
                 continue
             rid=key(url,digest,acquired)
+            item.update(response=rid,result='observed')
             if rid in touched:
+                item['result']='duplicate'
+                checks['duplicate']+=1
                 continue
             touched.add(rid)
             rec=dict(id=rid,url=url,sha256=digest,acquired_at=acquired)
@@ -222,7 +234,7 @@ def run(scope, db, evidence, clock, *, atomic=False, live=None, attempt=None, st
                 continue
             old=json.loads(raw)
             if (m in related or (old["provider"],old["native"]) in touched_sources) and (
-                    not old.get('source',{}).get('acquired_at') or instant(old['source']['acquired_at'])<=scope.until):
+                    visible(scope,old.get('source',{}).get('acquired_at'))):
                 observations.append(dict(old,claim=cid))
                 prior_ids.add(cid)
         stop=(scope.until.astimezone(MADRID).date()+timedelta(days=1)).isoformat()
@@ -487,7 +499,17 @@ def run(scope, db, evidence, clock, *, atomic=False, live=None, attempt=None, st
         closed=sorted(k for k,v in current.items() if v=="CLOSED" and previous.get(k)=="OPEN"),
         reopened=sorted(k for k,v in current.items() if v=="OPEN" and previous.get(k)=="CLOSED"),
         disappeared=sorted(previous.keys()-current.keys()),remaining=sorted(k for k,v in current.items() if v=="OPEN"))
-    result=dict(management=dict(Counter(reviews.values())),gaps=transitions,side_scope='canonical+legacy',engine=ENGINE,phase=scope.mode,run=scope.run,parent=scope.parent,
+    frozen=limit(scope)
+    requests=getattr(getattr(live,'client',None),'records',[])
+    business=[r for r in requests if r.get('http_status')==200 and r.get('purpose')!='robots']
+    reason_counts=Counter(x['result'] for x in intake)
+    metrics=dict(requests=len(requests),business=len(business),distinct_urls=len({r['url'] for r in business}),
+                 outcomes=dict(reason_counts),histories=sum(x['purpose']=='player_history' and x['result']=='observed' for x in intake))
+    accepted={(x['url'],x['digest']) for x in intake if x['result']=='observed'}
+    discarded=business and not any((r.get('url'),r.get('sha256')) in accepted for r in business)
+    if scope.evidence_clock and (discarded or (business or intake) and not touched):
+        raise RuntimeError('recoverable_input_loss '+dump(metrics))
+    result=dict(evidence_until=frozen.isoformat(),intake=intake,metrics=metrics,management=dict(Counter(reviews.values())),gaps=transitions,side_scope='canonical+legacy',engine=ENGINE,phase=scope.mode,run=scope.run,parent=scope.parent,
                 start=scope.start,until=scope.stamp,finished=clock().isoformat(),
                 coverage=matrix,observed=len(touched),profiles=len(profiles),sources=dict(checks),
                 failures=dict(failures),changes=dict(changes),delta=diff)

@@ -1,6 +1,7 @@
 """One fixture, one confirmed peer. Keep both identities and the original fact."""
 from datetime import date
 import json,re
+from .visibility import visible
 from . import key,dump,repository,instant,membership
 from .bounded import require
 from .documents import academy
@@ -199,7 +200,7 @@ def registered_peer(flow,g,c,p,profile,hold=None):
     if len(proofs)!=1:return
     a=proofs[0];o=a.get('source') or {}
     if a.get('player_id')!=local or a.get('status')!=st or not o.get('sha256') or o.get('url') in flow.live.routes.network:return
-    if not o.get('acquired_at') or instant(o['acquired_at'])>flow.scope.until:return
+    if not visible(flow.scope,o.get('acquired_at')):return
     if not db.execute('select 1 from validation_player_aliases where provider_key=? and player_id=?',(a.get('provider_key'),local)).fetchone():return
     side=int(g['away_id']==c)
     claims={}

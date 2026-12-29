@@ -13,6 +13,17 @@ class GitHubStore:
   if not re.fullmatch(r'[A-Za-z0-9_./-]+',ref) or '..' in ref:raise ValueError('INVALID_DATA_REF')
   self.repository=repository;self.token=token;self.ref=ref;self.base='/repos/'+repository;self.marker=MARKER if ref=='main' else MARKER+' Isolated data ref: '+ref
  def api(self,method,path,data=None,allow404=False):
+  import time,http.client
+  start=time.monotonic()
+  for i in range(3):
+   try:return self._call(method,path,data,allow404)
+   except (OSError,http.client.IncompleteRead,json.JSONDecodeError,RuntimeError) as exc:
+    if isinstance(exc,RuntimeError) and not re.match(r'GITHUB_HTTP_(?:408|429|5\d\d) ',str(exc)):raise
+    print(json.dumps(dict(stage='github_'+method,host='api.github.com',error=type(exc).__name__,
+         reason=type(getattr(exc,'reason',exc)).__name__,attempt=i+1,elapsed=round(time.monotonic()-start,3))),flush=True)
+    if method!='GET' or i==2:raise
+    time.sleep(2**i)
+ def _call(self,method,path,data=None,allow404=False):
   headers={'Authorization':'Bearer '+self.token,'Accept':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'FutbolSnapshot/1.0'}
   if data is not None:headers['Content-Type']='application/json'
   req=urllib.request.Request('https://api.github.com'+path,data=json.dumps(data).encode() if data is not None else None,headers=headers,method=method)

@@ -4,6 +4,7 @@ from datetime import timedelta
 import json
 import re
 from urllib.parse import urlsplit,urljoin
+from .visibility import visible
 from . import key,dump,instant
 from .sources import norm
 from .routing import Routes
@@ -114,7 +115,7 @@ class Feedback:
     def observe(self,rec,body):
         url=rec['url']
         pid=profile_id(url)
-        if not rec.get('acquired_at') or instant(rec['acquired_at'])>self.scope.until:return
+        if not visible(self.scope,rec.get('acquired_at')):return
         if url in self.live.routes.held or url in self.live.routes.wrong:return
         if pid:self.seen_profiles.add(pid)
         self.raw_seen.add((url,rec['sha256']))
@@ -123,11 +124,11 @@ class Feedback:
         if url.startswith('https://www.skysports.com/') and 'scores-fixtures/' in url:
             from .representative import observe
             observe(self,rec,body)
-        if url.startswith('https://www.skysports.com/football/') and '/teams/' in url and rec.get('acquired_at') and instant(rec['acquired_at'])<=self.scope.until:
+        if url.startswith('https://www.skysports.com/football/') and '/teams/' in url and visible(self.scope,rec.get('acquired_at')):
             self.bodies[url]=(rec,body)
             return
         if urlsplit(url).netloc not in {x[0] for x in ROOTS.values()} | {'datencenter.dfb.de','www.uefa.com','fcbayern.com','www.laliga.com'}:return
-        if rec.get('acquired_at') and instant(rec['acquired_at'])<=self.scope.until:
+        if visible(self.scope,rec.get('acquired_at')):
             self.bodies[url]=(rec,body)
             from .sources import article
             if url.startswith('https://www.bundesliga.com/') and set(re.findall(r'<link rel="canonical" href="([^"]+)"',body))=={url}:

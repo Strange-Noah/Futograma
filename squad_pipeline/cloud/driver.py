@@ -121,7 +121,20 @@ def main():
   code=preflight(work)
  else:
   from .incremental import run as daily_run
-  daily=daily_run(working,work,store=store,pointer=pointer,base=base,controller=fence[1][2]["controller"]);code=daily['club_exit']
+  try:
+   daily=daily_run(working,work,store=store,pointer=pointer,base=base,controller=fence[1][2]["controller"])
+  except RuntimeError as exc:
+   if not str(exc).startswith('recoverable_input_loss'):raise
+   from .quality import sha
+   path=work/'interrupted.tar.gz'
+   release=store.api('POST',store.base+'/releases',dict(tag_name='interrupted-'+os.environ['GITHUB_RUN_ID'],target_commitish=base,prerelease=True,make_latest='false'))
+   asset=store.upload(release['id'],path)
+   check=work/'failed-readback.gz'
+   store.download(asset['id'],check)
+   if sha(path)!=sha(check):raise ValueError('fault_readback')
+   fence[0].interrupt(fence[1],pointer,dict(asset=asset['id'],sha256=sha(path)))
+   raise
+  code=daily['club_exit']
   # Necessary unresolved/raw evidence is persisted before a candidate snapshot can become authoritative.
   evidence_release=store.api('POST',store.base+'/releases',dict(tag_name=daily['evidence_tag'],target_commitish=store.ref,name='Daily preserved source evidence',body='Required source evidence; unresolved evidence must not be pruned.',draft=True))
   uploaded=store.upload(evidence_release['id'],Path(daily['evidence_archive']));store.download(uploaded['id'],work/'evidence-readback.tar.gz')
@@ -132,6 +145,18 @@ def main():
  if args.mode=='preflight':
   if inspect(restored)['tables']!=inspect(working)['tables']:raise ValueError('PREFLIGHT_CHANGED_PERMANENT_FACTS')
   return output(work,dict(status='CLOUD_REAL_NETWORK_PREFLIGHT_PASSED' if code==0 else 'CLOUD_PREFLIGHT_INCOMPLETE',network_exit=code,facts_unchanged=True,publish_site=False))
+ from ..workload.session import fingerprints
+ from contextlib import closing
+ with closing(sqlite3.connect(restored)) as old,closing(sqlite3.connect(working)) as new:
+  before,after=fingerprints(old),fingerprints(new)
+ if before['business']==after['business'] and not daily['club_recovery'].get('intent'):
+  from ..workload import key
+  ev=dict(asset=uploaded['id'],tag=daily['evidence_tag'],sha256=sha(work/'evidence-readback.tar.gz'),
+          business=after['business'],recovery=after['recovery'],parent=pointer['current']['database']['sha256'])
+  proof=key(fence[1][2],ev)
+  settled=fence[0].complete(fence[1],pointer,proof=proof)
+  return output(work,dict(status='WINDOW_COMPLETE_NO_CHANGE',publish_site=False,settlement=settled,
+                          evidence=ev,proof=proof,network_exit=code,validation=monotonic))
  db=sqlite3.connect(working);db.row_factory=sqlite3.Row;migrate(db);latest=json.loads((BASE/'audit/live_deployment/latest_run.json').read_text());records=[];log=BASE/'audit/live_deployment/http_requests.jsonl'
  if log.exists():
   for line in log.read_text().splitlines():
@@ -140,12 +165,12 @@ def main():
  capture_run(db,ROOT,records);bootstrap_indexes(db,ROOT)
  run_log=ROOT/'logs/live'/(latest['run_id']+'.json')
  if run_log.is_file():register(db,ROOT,str(run_log.relative_to(ROOT)),'RUN_LOG',latest['finished_at'],declared_temporary=True);db.commit()
- retention=cleanup(db,ROOT,apply=False);retention['filesystem_policy']='NO_DELETION;GITHUB_RUNNER_FILES_EXPIRE_WITH_JOB';retention['operational_compaction']=compact_operational_logs(db);write(work/'retention.json',retention);db.close();candidate=work/'candidate.sqlite';snapshot(working,candidate);zipped=work/'database.sqlite.gz';pack(candidate,zipped);from .export_publish import publish_with_export_preflight;new,pointer,manifest=publish_with_export_preflight(store,candidate,zipped,base,os.environ.get('GITHUB_SHA','UNKNOWN_CODE_COMMIT'),work,datetime.now(timezone.utc).astimezone(__import__('zoneinfo').ZoneInfo('Europe/Madrid')).date().isoformat(),acceptance=False,fence=fence)
+ retention=cleanup(db,ROOT,apply=False);retention['filesystem_policy']='NO_DELETION;GITHUB_RUNNER_FILES_EXPIRE_WITH_JOB';retention['operational_compaction']=compact_operational_logs(db);write(work/'retention.json',retention);db.close();candidate=work/'candidate.sqlite';snapshot(working,candidate);zipped=work/'database.sqlite.gz';pack(candidate,zipped);from .export_publish import publish_with_export_preflight;new,pointer,manifest=publish_with_export_preflight(store,candidate,zipped,base,os.environ.get('GITHUB_SHA','UNKNOWN_CODE_COMMIT'),work,datetime.fromisoformat(daily['club_recovery']['phases'][-1]['until']).astimezone(__import__('zoneinfo').ZoneInfo('Asia/Shanghai')).date().isoformat(),acceptance=False,fence=fence)
  intent=daily.get('club_recovery',{}).get('intent')
  if intent:
   from ..workload.plans import advance
   advance(store,intent,os.environ['GITHUB_RUN_ID'],'CONSUMED',version=pointer['current']['version'],commit=new,sha256=pointer['current']['database']['sha256'])
- pruning=store.prune(apply=args.prune_managed_releases);return output(work,dict(status='VALID_SNAPSHOT_AND_SITE_EXPORTED' if code==0 else 'VALID_SNAPSHOT_EXPORTED_WITH_PENDING_NETWORK_TASKS',publish_site=True,network_exit=code,validation=monotonic,data_version=manifest['version'],release_retention=pruning))
+ pruning=store.prune(apply=args.prune_managed_releases);return output(work,dict(status='VALID_SNAPSHOT_AND_SITE_EXPORTED' if code==0 else 'VALID_SNAPSHOT_EXPORTED_WITH_PENDING_NETWORK_TASKS',publish_site=True,network_exit=code,evidence=dict(asset=uploaded['id'],sha256=sha(work/'evidence-readback.tar.gz'),tag=daily['evidence_tag']),settlement=new,validation=monotonic,data_version=manifest['version'],release_retention=pruning))
 if __name__=='__main__':
  result=main()
  if result.get('status')=='CLOUD_PREFLIGHT_INCOMPLETE':raise SystemExit(2)
