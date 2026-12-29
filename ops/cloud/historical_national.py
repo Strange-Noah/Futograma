@@ -1327,6 +1327,11 @@ def management(db,cid,pid,day,dossiers,registrations):
         return dict(role,cohort='FIRST_TEAM')
     if value.get('cohort')=='UNKNOWN' and value.get('status') not in ('RETURN_UNVERIFIED','LOAN_CONFLICT'):
         from .historical_membership import confirm_outside
+        from .historical_event_review import before_join
+        evidence=before_join(db,cid,pid,day)
+        if evidence:
+            return dict(cohort='EXCLUDED',state='EXCLUDED',included=False,status='BEFORE_JOIN',
+                        sources=[evidence],date_precision='VERIFIED_DAY_ONLY',effective_from=day)
         from .historical_club_bulletin import reserve_day
         note=reserve_day(db,cid,pid,day)
         if note:

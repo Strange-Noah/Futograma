@@ -131,11 +131,17 @@ def read_score(row,src,body):
 
 def bind_scope(db, entry, views, active):
     """Apply a reviewed non-first-team classification only to named national match days."""
-    from urllib.parse import urlsplit
     unit,p=entry['unit'],entry['player']
-    cid=int(unit.split(':')[0])
     person=views[unit][p]
     lo,hi=active[unit]
+    validate_scope(db,entry,person,lo,hi)
+    return scope_days(entry,person['unattributed'])
+
+
+def validate_scope(db,entry,person,lo,hi):
+    from urllib.parse import urlsplit
+    p=entry['player']
+    cid=int(entry['unit'].split(':')[0])
     reason=entry['status']
     require(reason in ('YOUTH','LOAN_OUT','BEFORE_JOIN') and person['name']==entry['name'],
             'SCOPE_PLAYER')
@@ -158,9 +164,13 @@ def bind_scope(db, entry, views, active):
     if reason=='BEFORE_JOIN':
         require(end==entry['joined'] and any(owner==cid and kind=='FIRST_TEAM' and a>=end
                 for owner,a,b,kind,token in person['management']),'SCOPE_SIGNING')
+
+
+def scope_days(entry,rows):
+    start,end=entry['interval']
     days={}
     for mid,signal in entry['matches'].items():
-        row,=[x for x in person['unattributed'] if x[1:3]==['N',mid]]
+        row,=[x for x in rows if x[1:3]==['N',mid]]
         require(start<=row[0]<end and digest(row)==signal,'SCOPE_DAY')
         days.setdefault(row[0],[]).append(row)
     return days
@@ -217,3 +227,48 @@ def apply_events(db,folder,inputs,removed):
             persist(db,'event-reviews',state)
     for item in state['scores'].values():
         require(item['source']['sha256'] not in removed,'WITHDRAWN_SCORE')
+
+
+def before_join(db,cid,pid,day):
+    """Replay a reviewed pre-arrival day against current signals, never an entire gap."""
+    from .historical_workload.engine import resume
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='historical_workload_state'").fetchone():
+        return None
+    if not db.execute("SELECT 1 FROM historical_workload_state WHERE name='event-reviews' AND instr(value,?)",
+                      (day,)).fetchone():
+        return None
+    p=str(pid)
+    book=resume(db,'event-reviews').get('scope',{})
+    matches=[(unit,group[p][day]) for unit,group in book.items() if unit.startswith(str(cid)+':')
+             and day in group.get(p,{})]
+    if len(matches)!=1:return None
+    unit,note=matches[0]
+    entry=note['review']
+    if entry['status']!='BEFORE_JOIN':return None
+    withdrawn=set(resume(db,'withdrawn-proofs') or [])
+    require(note['token']==digest(entry) and entry['unit']==unit and entry['player']==p,'ARRIVAL_BINDING')
+    if note['token'] in withdrawn:return None
+    person=resume(db,'views')[unit][p]
+    periods=person['periods']
+    lo,hi=periods[0][0],periods[-1][1]
+    require(lo<=day<hi and person['player']==p and db.execute(
+        'SELECT 1 FROM players WHERE player_id=? AND display_name=?',(pid,entry['name'])).fetchone(),'ARRIVAL_PLAYER')
+    validate_scope(db,entry,person,lo,hi)
+    if not any(owner==cid and kind=='FIRST_TEAM' and joined>=entry['joined'] and ref and ref not in withdrawn
+               for owner,joined,end,kind,ref in person['management']):return None
+    if any(owner==cid and start<=day and (not end or end>day)
+           for owner,start,end,kind,ref in person['management']):return None
+    if db.execute("""SELECT 1 FROM club_management_events WHERE club_id=? AND player_id=?
+           AND verification_status='VERIFIED' AND coalesce(effective_from,observed_on)<=?
+           AND coalesce(end_exclusive,'9999')>?""",(cid,pid,day,day)).fetchone():return None
+    if db.execute("""SELECT 1 FROM player_match_minutes p JOIN matches m USING(match_id)
+          WHERE p.club_id=? AND p.player_id=? AND m.local_date=?""",(cid,pid,day)).fetchone():return None
+    raw=[[d,'N',m,n,r] for d,m,n,r in db.execute("""SELECT madrid_date,match_id,minutes,participation_status
+          FROM international_appearances JOIN international_matches USING(match_id)
+          WHERE player_id=? AND madrid_date>=? AND madrid_date<?""",(pid,*entry['interval']))]
+    days=scope_days(entry,raw)
+    actual=[r for r in raw if r[0]==day]
+    if not actual or sorted(actual)!=sorted(days.get(day,[])) or sorted(actual)!=sorted(note['signals']):return None
+    if any(r[0]==day for bucket in ('included','unattributed') for r in person[bucket]):return None
+    if sorted(r for r in person['supplementary'] if r[0]==day)!=sorted(actual):return None
+    return dict(token=note['token'],day=day,joined=entry['joined'],signals=digest(sorted(actual)))

@@ -157,3 +157,46 @@ def result_fixture(game,ref,raw):
     return dict(provider='ESPN',native=head['id'],teams=names,day=day,kickoff=stamp.isoformat(),
                 competition=cup,level='SENIOR',duration=90,score=line,
                 source={k:ref[k] for k in ('url','sha256','observed')})
+
+
+def regulation_shootout(events):
+    """Require the second-half whistle and the start of kicks, in that order."""
+    selected=[r for r in events if r['text'].startswith(('Second Half ends','Penalty Shootout begins'))
+              or 'extra time' in r['text'].lower()]
+    check(len(selected)==2 and selected[0]['text'].startswith('Second Half ends')
+          and selected[1]['text'].startswith('Penalty Shootout begins')
+          and all(re.fullmatch(r"90'(?:[+]\d+')?",x['time']['displayValue']) for x in selected),
+          'SHOOTOUT_DURATION')
+    return 90
+
+
+def tournament_shootout(entry,report,ref,raw,zones):
+    """Keep the match draw separate from the shootout. Never infer 120 minutes."""
+    fields=nt.detail_fields(report)
+    _,_,cup,score,shootout=nt.detail_context(fields,entry)
+    obj=sec.response(ref,raw)
+    header=obj['header']
+    game,=header['competitions']
+    stamp,_,names,scores=sec.game(game)
+    check(shootout and cup=='OFFICIAL_COMPETITION:CANADIAN_SHIELD' and
+          header['league']['slug']=='fifa.friendly' and game['status']['type']['name']=='STATUS_FINAL_PEN'
+          and list(map(sec.team,entry['teams']))==names and '%d-%d'%scores==score and scores[0]==scores[1],
+          'SHOOTOUT_FIXTURE')
+    venue=fields['labels']['Venue'][0].split(', ')[-1]
+    zone=zones[venue]
+    clock=stamp.astimezone(ZoneInfo(zone))
+    expected=clock.strftime('%I.%M%p').lower().lstrip('0')
+    check(clock.date().isoformat()==entry['day'] and
+          re.findall(r'kick-off: (\d+[.]\d+[ap]m)\b',fields['text'].lower())==[expected],'SHOOTOUT_TIME')
+    ordered=sorted(game['competitors'],key=lambda v:v['homeAway']!='home')
+    tally=[s['shootoutScore'] for s in ordered]
+    check(all(int(v)==v and v>=0 for v in tally) and tally[0]!=tally[1]
+          and sorted(map(int,shootout['score'].split('-')))==sorted(tally)
+          and sec.team(shootout['winner'])==names[tally.index(max(tally))],'SHOOTOUT_RESULT')
+    duration=regulation_shootout(obj['commentary'])
+    sec.national_ledger((*names,stamp.isoformat(),score),list(map(team,entry['teams'])),ref,raw)
+    return dict(day=nt.madrid(game['date']),competition=cup,level='SENIOR',teams=entry['teams'],
+                provider='ESPN',native=header['id'],score=score,kickoff=stamp.isoformat(),
+                local_zone=zone,duration=duration,shootout=shootout,source=dict(
+                    url=ref['url'],sha256=ref['sha256'],observed=ref['observed'],
+                    report=hashlib.sha256(report).hexdigest(),directory=entry['url']))
