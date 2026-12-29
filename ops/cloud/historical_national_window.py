@@ -354,7 +354,8 @@ class WindowReview:
         matches=sorted({(mid,token) for own in keys for handle,mid,token in self.anchors.links.get((pid,own),())
                         if handle==native and mid!=exclude and token!=exclude and token not in self.withdrawn})
         if len({mid for mid,_ in matches})<2:return None
-        return pid,matches
+        # Proofs are replayed from JSON in a separate verifier process.
+        return [pid,[list(row) for row in matches]]
 
     def fixture_panels(self,party,official,mid,zone):
         """Only this dated fixture is being checked. No season coverage is implied."""

@@ -198,3 +198,20 @@ class HistoricalReviewTests(unittest.TestCase):
         self.assertFalse(senior_label('chinapr',dict(displayName='China')))
         self.assertFalse(senior_label('chinapr',dict(displayName='Taiwan',abbreviation='CHN')))
         self.assertFalse(senior_label('chinapr',dict(displayName='China',abbreviation='TPE')))
+
+    def test_alias_proof_survives_independent_json_replay(self):
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""
+          CREATE TABLE football_teams(team_key,display_name,team_type,level);
+          INSERT INTO football_teams VALUES('a','Alpha','NATIONAL','SENIOR');
+        """)
+        class Books:
+            owners={'one-12':{'7'}}
+            links={('7','a'):{('one-12','match-2','second'),('one-12','match-1','first')}}
+        with patch('ops.cloud.historical_workload.engine.resume',return_value=[]):
+            review=window.WindowReview(db,{},'2025-01-01','2025-07-01',Books())
+        stored=json.loads(json.dumps(review.anchor('one-12','alpha')))
+        self.assertEqual(stored,['7',[['match-1','first'],['match-2','second']]])
+        self.assertEqual(review.anchor('one-12','alpha'),stored)
+        self.assertIsNone(review.anchor('one-12','alpha','match-1'))
