@@ -105,7 +105,7 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None,
             tick=now() if mode=="daily" and intent else (at or now())
             first=periods(db,tick)
             enabled=sorted(c["club_id"] for c in json.loads((ROOT/"ops/cloud/clubs.json").read_text()) if c["enabled"])
-            if len(set(enabled))!=6 or sorted(r[0] for r in db.execute("SELECT club_id FROM clubs"))!=enabled:
+            if not enabled or len(set(enabled))!=len(enabled) or sorted(r[0] for r in db.execute("SELECT club_id FROM clubs"))!=enabled:
                 raise ValueError("club_scope")
             scope=RunScope(mode,first,tick,parent,owner,tuple(enabled),now)
             client=Client(uid+"-"+mode,budget=160 if mode=="backfill" else 750,

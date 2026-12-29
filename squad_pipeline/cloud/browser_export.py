@@ -4,7 +4,6 @@ from datetime import datetime,timezone
 from pathlib import Path
 from .quality import inspect,readonly
 from ..roster_policy import roster_decision as decision
-from ..live_parse import CLUBS
 
 def minute_state(status,minutes):
  if status in ('UNKNOWN','UNVERIFIED','PENDING') or minutes is None:return 'UNKNOWN'

@@ -274,12 +274,15 @@ def finalize(ctx,m,path,baseline):
     if count!=2:
         raise ValueError("missing_phase")
     p=dict(dataset_ref="main",current=dict(version="isolated-"+tip[:16],code_commit=ctx.app,database=inspect(frozen)))
+    from squad_pipeline.cloud.export_publish import bind_clubs
+    bind_clubs(frozen,p["current"]["database"])
     out=ctx.root/"export"
     if not (out/"data/manifest.json").exists():
         export_all_matches(frozen,out,ctx.pointer_commit,p,receipt["coverage"] and receipt["recovery_or_retry_actions"]["club_recovery"]["phases"][-1]["until"][:10],False)
     manifest=validate_export(frozen,out,p,ctx.pointer_commit)
     obj=json.loads((out/"data/browser.json").read_bytes())
-    if len(obj["clubs"])!=6 or len(obj["workload"])<6:
+    ids=set(p["current"]["database"]["club_catalog"])
+    if {x["club_id"] for x in obj["clubs"]}!=ids or {x["club_id"] for x in obj["workload"]}!=ids:
         raise RuntimeError("incomplete_projection")
     for period in obj["workload"]:
         for person in period["players"].values():

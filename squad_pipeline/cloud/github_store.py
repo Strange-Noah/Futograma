@@ -90,7 +90,11 @@ class GitHubStore:
   if head!=expected_head:raise StaleWriter('BASE_HEAD_ALREADY_STALE')
   if not old and not allow_bootstrap:raise ValueError('EXPLICIT_BOOTSTRAP_REQUIRED')
   if old and allow_bootstrap:raise ValueError('REFUSE_REBOOTSTRAP_EXISTING_AUTHORITY')
-  m=metadata(snapshot,compressed,expected_head,code_commit);tag='futbol-data-'+m['version'];release=self.api('POST',self.base+'/releases',dict(tag_name=tag,target_commitish=expected_head,name='Futbol data '+m['version'],body=self.marker,draft=True,prerelease=False));asset=self.upload(release['id'],compressed);m.update(release_id=release['id'],asset_id=asset['id'],tag=tag)
+  m=metadata(snapshot,compressed,expected_head,code_commit)
+  if fence is not None:
+   from .export_publish import bind_clubs
+   bind_clubs(snapshot,m['database'])
+  tag='futbol-data-'+m['version'];release=self.api('POST',self.base+'/releases',dict(tag_name=tag,target_commitish=expected_head,name='Futbol data '+m['version'],body=self.marker,draft=True,prerelease=False));asset=self.upload(release['id'],compressed);m.update(release_id=release['id'],asset_id=asset['id'],tag=tag)
   # Download the actual uploaded bytes before publishing a pointer; a mere API success is insufficient.
   verify=Path(str(compressed)+'.verify-download.'+m['version']);self.download(asset['id'],verify)
   if sha(verify)!=m['compressed']['sha256']:raise UploadFailed('UPLOADED_ASSET_READBACK_FAILED')

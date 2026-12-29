@@ -7,7 +7,10 @@ import json
 import re
 
 VERSION = 3
-CLUB_IDS = {'8456', '9825', '8634', '9823', '9847', '8636'}
+# Old v3 snapshots predate club_catalog. Their exact scope remains immutable.
+LEGACY_ZONES = {'8456':'Europe/London','9825':'Europe/London','8634':'Europe/Madrid',
+                '9823':'Europe/Berlin','9847':'Europe/Paris','8636':'Europe/Rome'}
+CLUB_IDS = frozenset(LEGACY_ZONES)
 SCOPE = 'RECORDED_CLUB_AND_NATIONAL_MATCHES;SEE_PLAYER_COVERAGE'
 
 
@@ -62,7 +65,7 @@ def workload(row):
                     label(item['selected_source']['provider']), 'selected source')
 
 
-def validate(data, manifest):
+def validate(data, manifest, *, catalog=None):
     require(type(data['schema_version']) is int and data['schema_version'] == VERSION, 'schema')
     require(manifest['endpoint'] == 'browser.json' and manifest['club_only'] is False and
             data['scope'] == manifest['scope'] == SCOPE, 'scope')
@@ -72,8 +75,19 @@ def validate(data, manifest):
             and data['generated_at'] == manifest['exported_at']
             and datetime.fromisoformat(data['generated_at']).tzinfo is not None, 'snapshot date')
     players, clubs, records = (data[k] for k in ('players', 'clubs', 'records'))
+    zones = LEGACY_ZONES
+    if catalog is not None:
+        require(type(catalog) is dict and catalog, 'club catalog')
+        zones = {}
+        for cid, item in catalog.items():
+            require(re.fullmatch('[1-9][0-9]*', cid) and label(item['name'])
+                    and label(item['timezone']), 'club metadata')
+            try:
+                zones[cid] = ZoneInfo(item['timezone']).key
+            except (KeyError, ValueError, OSError):
+                raise ValueError('BROWSER_CONTRACT:club timezone') from None
     require(type(players) is dict and type(records) is dict and type(clubs) is list
-            and len(clubs) == 6 and {c['club_id'] for c in clubs} == CLUB_IDS, 'six clubs')
+            and len(clubs) == len(zones) and {c['club_id'] for c in clubs} == set(zones), 'club scope')
     for pid, player in players.items():
         require(re.fullmatch(r'-?[1-9][0-9]*', pid) and player['player_id'] == pid
                 and label(player['name']), 'player')
@@ -81,6 +95,8 @@ def validate(data, manifest):
     names = {}
     for c in clubs:
         cid = c['club_id']
+        if catalog is not None:
+            require(catalog[cid]['name'] == c['name'], 'club name')
         names[cid] = c['name']
         require(label(c['name']) and type(c['players']) is list and c['players'], 'roster')
         seen = members[cid] = set()
@@ -95,7 +111,7 @@ def validate(data, manifest):
             counts[state] += 1
         for field, state in [('managed_count','INCLUDED'), ('unknown_count','UNKNOWN'), ('youth_count','YOUTH')]:
             require(type(c[field]) is int and counts[state] == c[field], 'count')
-    require(len(set(names.values())) == 6 and set(players) == set.union(*members.values())
+    require(len(set(names.values())) == len(zones) and set(players) == set.union(*members.values())
             and records and records.keys() <= players.keys(), 'player index')
     require(type(data['source_issues']) is list, 'issues')
     for issue in data['source_issues']:
@@ -130,10 +146,8 @@ def validate(data, manifest):
                         row['management_relation'] == 'REPRESENTATIVE_APPEARANCE_DOES_NOT_CHANGE_CLUB_MANAGEMENT',
                         'national relation')
             kickoff = datetime.fromisoformat(row['kickoff_utc'])
-            local=kickoff.astimezone(ZoneInfo('Europe/Madrid')).date().isoformat()
-            if kind=='CLUB' and 'workload' in data:
-                from ..workload.scope import match_day
-                local=match_day(row['kickoff_utc'],cid)
+            zone = zones[cid] if kind == 'CLUB' and 'workload' in data else 'Europe/Madrid'
+            local = kickoff.astimezone(ZoneInfo(zone)).date().isoformat()
             require(kickoff.tzinfo is not None and kickoff == datetime.fromisoformat(meta['fields']['kickoff']['value'])
                     and local == row['date'], 'applicable date')
             require(row['match_status'] in ('COMPLETED','FINISHED') and

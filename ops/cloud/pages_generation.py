@@ -17,10 +17,11 @@ def delivery(pointer,head,transport,staged,now):
     due=now.astimezone(local).replace(hour=8,minute=17,second=0,microsecond=0)
     if due>now:due-=timedelta(days=1)
     same=transport==staged and transport['version']==expected
-    return dict(target=expected,staged=staged['version'],consistent=same,
+    projected=transport.get('as_of')==due.date().isoformat()
+    return dict(target=expected,staged=staged['version'],consistent=same,projection_for_day=projected,
                 collection_since_due=created>=due,plan_date=due.date().isoformat(),
                 next_action='WAIT_TRANSPORT' if transport['version']!=expected else
-                    'NEXT_DEPLOYMENT' if not same else 'VERIFY_RUN_RECEIPT' if created>=due else 'WAIT_COLLECTION')
+                    'NEXT_DEPLOYMENT' if not same else 'VERIFY_RUN_RECEIPT' if projected or created>=due else 'WAIT_COLLECTION')
 
 
 def check(phase):
@@ -36,7 +37,7 @@ def check(phase):
     print(json.dumps(state))
     if not state['consistent']:
         raise RuntimeError('NEWER_GENERATION_PENDING_NEXT_SLOT')
-    if not state['collection_since_due']:
+    if not state['collection_since_due'] and not state['projection_for_day']:
         print('::warning::Consistent older pair. Daily delivery remains pending.')
 
 

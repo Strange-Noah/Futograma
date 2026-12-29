@@ -13,8 +13,9 @@ def store(ref='main'):
  return GitHubStore('Strange-Noah/Futograma-data',os.environ['GITHUB_TOKEN'],ref)
 def ensure_ref(s,ref,head):
  if not s.api('GET',s.base+'/git/ref/heads/'+ref,allow404=True):s.api('POST',s.base+'/git/refs',dict(ref='refs/heads/'+ref,sha=head))
-def commit_tree(s,ref,files,message):
+def commit_tree(s,ref,files,message,*,expected=None):
  head=s.api('GET',s.base+'/git/ref/heads/'+ref)['object']['sha'];entries=[]
+ if expected is not None and head!=expected:raise StaleWriter('TRANSPORT_CHANGED_CHECK_BEFORE_RETRY')
  if ref=='site':
   import hashlib
   current=s.api('GET',s.base+'/git/trees/'+head+'?recursive=1')
@@ -28,11 +29,16 @@ def commit_tree(s,ref,files,message):
  tree=s.api('POST',s.base+'/git/trees',dict(tree=entries,**({'base_tree':current['sha']} if ref=='site' else {})));commit=s.api('POST',s.base+'/git/commits',dict(message=message,tree=tree['sha'],parents=[head]));s.api('PATCH',s.base+'/git/refs/heads/'+ref,dict(sha=commit['sha'],force=False))
  if s.api('GET',s.base+'/git/ref/heads/'+ref)['object']['sha']!=commit['sha']:raise RuntimeError('REF_READBACK_FAILED')
  return commit['sha']
-def publish_site(s,work,code_commit):
- work.mkdir(parents=True,exist_ok=False);head,p=s.restore(work/'source.sqlite');from squad_pipeline.cloud.all_match_export import export_all_matches
- from datetime import datetime,timezone
- p=dict(p,dataset_ref=s.ref);m=export_all_matches(work/'source.sqlite',work/'site',head,p,datetime.now(timezone.utc).date().isoformat(),False);ensure_ref(s,'site',head)
- files={str(x.relative_to(work/'site')):x.read_bytes() for x in (work/'site').rglob('*') if x.is_file()};files['publication.json']=json.dumps(dict(data_commit=head,version=m['version'],code_commit=code_commit)).encode();commit=commit_tree(s,'site',files,'site: '+m['version']['data_version']);return dict(commit=commit,version=m['version'])
+def publish_site(*args,**kwargs):
+ from .production_entry import publish_site as deliver
+ return deliver(*args,**kwargs)
+
+def deliver_update(s,work,code_commit,result):
+ if not result.get('publish_site'):
+  return None
+ day=result['as_of'] if result['status']=='WINDOW_COMPLETE_NO_CHANGE' else None
+ return publish_site(s,work/'publication',code_commit,settlement=result['settlement'],as_of=day)
+
 def main():
  require_hosted();mode=os.environ['FUTOGRAMA_MODE'];code_commit=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip();os.environ['GITHUB_SHA']=code_commit;work=ROOT/'.cloud'/('hosted-'+os.environ['GITHUB_RUN_ID']+'-'+os.environ['GITHUB_RUN_ATTEMPT']+'-'+mode);work.mkdir(parents=True,exist_ok=False);s=store();original,pointer=s.head();r=dict(mode=mode,code_commit=code_commit,formal_ingestion=False,authority_handover=False)
  if mode=='bootstrap':
@@ -68,7 +74,7 @@ def main():
   from squad_pipeline.cloud import driver
   import sys
   os.environ['FUTBOL_DATA_REPOSITORY']=s.repository;os.environ['FUTBOL_DATA_TOKEN']=s.token;sys.argv=['driver','update','--backend','github','--work',str(work/'update')];n=driver.main();r.update(status=n['status'],formal_ingestion=bool(n.get('publish_site')))
-  if n.get('publish_site'):r['site']=publish_site(s,work/'publication',code_commit)
+  r['site']=deliver_update(s,work,code_commit,n)
  else:raise RuntimeError('UNKNOWN_MODE')
  if mode not in ('bootstrap','update') and s.head()[0]!=original:raise RuntimeError('PRODUCTION_POINTER_CHANGED_DURING_ACCEPTANCE')
  r['production_pointer_unchanged']=mode in ('bootstrap','update') or s.head()[0]==original

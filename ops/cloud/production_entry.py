@@ -12,15 +12,19 @@ def roster_day(at=None):
     settings=json.loads((ROOT/'ops/cloud/runtime.json').read_text())
     return (at or datetime.now(timezone.utc)).astimezone(ZoneInfo(settings['timezone'])).date().isoformat()
 
-def publish_site(s,work,code_commit):
+def publish_site(s,work,code_commit,*,settlement=None,as_of=None):
     from urllib.error import URLError
     from http.client import IncompleteRead
     # Retry transport only. An ambiguous commit must be reconciled by readback.
     original,pointer=s.head()
+    if settlement is not None and original!=settlement:
+        raise RuntimeError('TRANSPORT_BASE_CHANGED')
+    if as_of is not None and not settlement:
+        raise ValueError('DAILY_SETTLEMENT_REQUIRED')
     site=s.api('GET',s.base+'/git/ref/heads/site')['object']['sha']
     for attempt in range(2):
         try:
-            return transport(s,work if not attempt else work.with_name(work.name+'-retry'),code_commit,original)
+            return transport(s,work if not attempt else work.with_name(work.name+'-retry'),code_commit,original,site=site,as_of=as_of)
         except (TimeoutError,ConnectionError,URLError,IncompleteRead,RuntimeError) as exc:
             if isinstance(exc,RuntimeError) and not str(exc).startswith(
                     ('GITHUB_HTTP_500 ','GITHUB_HTTP_502 ','GITHUB_HTTP_503 ','GITHUB_HTTP_504 ')):
@@ -30,10 +34,12 @@ def publish_site(s,work,code_commit):
                 raise RuntimeError('TRANSPORT_CHANGED_CHECK_BEFORE_RETRY') from exc
 
 
-def transport(s,work,code_commit,expected):
+def transport(s,work,code_commit,expected,*,site,as_of=None):
     work.mkdir(parents=True,exist_ok=False)
     head,p=s.head()
-    source=work.parent/'update/candidate.sqlite'
+    # For an unchanged settlement the unchanged published bytes were already restored.
+    # Never export the working copy (it also contains unpromoted observations).
+    source=work.parent/'update'/('restored.sqlite' if as_of is not None else 'candidate.sqlite')
     if not source.is_file():
         source=work/'source.sqlite'
         head,p=s.restore(source)
@@ -43,13 +49,14 @@ def transport(s,work,code_commit,expected):
     if s.ref=='main':
         head=s.api('GET',s.base+'/commits?path=current.json&sha='+head+'&per_page=1')[0]['sha']
     p=dict(p,dataset_ref=s.ref)
+    from squad_pipeline.cloud.export_publish import validate_export
     folder=work.parent/'update/site'
-    if (folder/'data/manifest.json').is_file():
-        from squad_pipeline.cloud.export_publish import validate_export
-        m=validate_export(source,folder,p,head)
-    else:
+    if as_of is not None or not (folder/'data/manifest.json').is_file():
         folder=work/'site'
-        m=export_all_matches(source,folder,head,p,roster_day(),False)
+        export_all_matches(source,folder,head,p,as_of or roster_day(),False)
+    m=validate_export(source,folder,p,head)
+    if as_of is not None and m['as_of']!=as_of:
+        raise ValueError('PROJECTION_DATE_MISMATCH')
     application.ensure_ref(s,'site',head)
     files={str(x.relative_to(folder)):x.read_bytes() for x in folder.rglob('*') if x.is_file()}
     files['publication.json']=json.dumps(dict(data_commit=head,version=m['version'],code_commit=code_commit,roster_reference_timezone='Asia/Shanghai')).encode()
@@ -57,8 +64,8 @@ def transport(s,work,code_commit,expected):
     verify_frontend(m,p,head,code_commit,files['data/browser.json'])
     if s.head()!=(expected,{k:v for k,v in p.items() if k!='dataset_ref'}):
         raise RuntimeError('TRANSPORT_PARENT_CHANGED')
-    commit=application.commit_tree(s,'site',files,'site: '+m['version']['data_version'])
-    return dict(commit=commit,version=m['version'])
+    commit=application.commit_tree(s,'site',files,'site: '+m['version']['data_version'],expected=site)
+    return dict(commit=commit,version=m['version'],as_of=m['as_of'],browser_sha256=m['browser_sha256'])
 
 def audit_queue(db):
     db.execute("""CREATE TABLE IF NOT EXISTS daily_audit_queue(
@@ -182,6 +189,5 @@ def with_audits(original,context=None):
 
 
 def main():
-    application.publish_site=publish_site
     application.main()
 if __name__=='__main__':main()

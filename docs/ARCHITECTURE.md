@@ -12,6 +12,8 @@ The [production schedule](../ops/cloud/runtime.json) uses Asia/Shanghai plan dat
 
 ## Execution boundaries
 
+See the [database handoff](SNAPSHOT_INTERFACE.md) for independent website development, daily projections and compatibility checks.
+
 ```mermaid
 flowchart LR
   Code[Public source + CI] -->|pinned| Daily[Private data Actions]

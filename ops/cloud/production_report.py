@@ -179,6 +179,23 @@ def supplement(report,old,new,terminal,origin="hosted"):
     else:report['status']='COMPLETED'
 
 
+def record_projection(report,detail,site):
+    day=detail['evidence']['as_of']
+    if day!=detail['as_of']:
+        raise RuntimeError("unbound_projection_day")
+    report.update(status='WINDOW_COMPLETE_NO_CHANGE',formal_ingestion=True,business_changed=False,
+                  projection_day=day,transport='PENDING',failure_phase='SITE_TRANSPORT',next_action='SITE_ONLY')
+    if site:
+        v=site['version']
+        if (site['as_of']!=day or v['data_commit']!=report['data_commit']
+                or v['data_version']!=report['after']['version']
+                or v['code_commit']!=report['after']['code_commit']
+                or v['sqlite_sha256']!=report['after']['database']['sha256']):
+            raise RuntimeError('unchanged_site_binding')
+        report.update(transport='DELIVERED',failure_phase=None,delivery_target=v,
+                      deployment='AWAIT_INDEPENDENT_READBACK',next_action='VERIFY_PAGES')
+
+
 def restore_missing(s,folder,prior,head,pointer):
     from .daily_outcome import read_outcome
     if prior.get("status")=="WINDOW_ALREADY_COMPLETED" or prior.get("before")==pointer["current"]:return
@@ -267,8 +284,8 @@ def main():
                 state['completed'][owner['window']]!=expected or start['current']!=pointer['current']):
             raise RuntimeError('unchanged_receipt')
         supplement(report,old,candidate,read_outcome(candidate))
-        report.update(status='WINDOW_COMPLETE_NO_CHANGE',formal_ingestion=True,business_changed=False,
-                      transport='UNCHANGED',failure_phase=None,proof=expected['proof'],next_action='VERIFY_EXISTING_DELIVERY')
+        report['proof']=expected['proof']
+        record_projection(report,detail,operation.get('site'))
     if detail.get("status")=="WINDOW_ALREADY_COMPLETED":
         report.update(status="WINDOW_ALREADY_COMPLETED",collection_completed=False,formal_ingestion=False,
                       failure_phase=None,next_action="VERIFY_EXISTING_DELIVERY")

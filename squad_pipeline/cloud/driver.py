@@ -11,6 +11,18 @@ from .export import export
 from ..core import ROOT,BASE
 RUNTIME=ROOT/'ops/cloud/runtime.json'
 def write(path,obj):Path(path).parent.mkdir(parents=True,exist_ok=True);Path(path).write_text(json.dumps(obj,ensure_ascii=False,indent=2)+'\n')
+def projection_day(daily):
+ from zoneinfo import ZoneInfo
+ cutoff=datetime.fromisoformat(daily['club_recovery']['phases'][-1]['until'])
+ if cutoff.tzinfo is None:raise ValueError('UNDATED_PROJECTION')
+ return cutoff.astimezone(ZoneInfo('Asia/Shanghai')).date().isoformat()
+
+def same_scope(old,new):
+ # Opening a half-season changes the authoritative calendar even on an idle day.
+ def calendar(db):
+  return db.execute('SELECT * FROM periods ORDER BY period_id').fetchall()
+ return calendar(old)==calendar(new)
+
 def formal_due(at=None):return (at or datetime.now(timezone.utc))>=datetime.fromisoformat(json.loads(RUNTIME.read_text())['first_formal_run'])
 def workspace(path):
  p=Path(path).resolve()
@@ -149,13 +161,15 @@ def main():
  from contextlib import closing
  with closing(sqlite3.connect(restored)) as old,closing(sqlite3.connect(working)) as new:
   before,after=fingerprints(old),fingerprints(new)
- if before['business']==after['business'] and not daily['club_recovery'].get('intent'):
+  same_calendar=same_scope(old,new)
+ as_of=projection_day(daily)
+ if same_calendar and before['business']==after['business'] and not daily['club_recovery'].get('intent'):
   from ..workload import key
   ev=dict(asset=uploaded['id'],tag=daily['evidence_tag'],sha256=sha(work/'evidence-readback.tar.gz'),
-          business=after['business'],recovery=after['recovery'],parent=pointer['current']['database']['sha256'])
+          business=after['business'],recovery=after['recovery'],as_of=as_of,parent=pointer['current']['database']['sha256'])
   proof=key(fence[1][2],ev)
   settled=fence[0].complete(fence[1],pointer,proof=proof)
-  return output(work,dict(status='WINDOW_COMPLETE_NO_CHANGE',publish_site=False,settlement=settled,
+  return output(work,dict(status='WINDOW_COMPLETE_NO_CHANGE',publish_site=True,settlement=settled,as_of=as_of,
                           evidence=ev,proof=proof,network_exit=code,validation=monotonic))
  db=sqlite3.connect(working);db.row_factory=sqlite3.Row;migrate(db);latest=json.loads((BASE/'audit/live_deployment/latest_run.json').read_text());records=[];log=BASE/'audit/live_deployment/http_requests.jsonl'
  if log.exists():
@@ -165,7 +179,7 @@ def main():
  capture_run(db,ROOT,records);bootstrap_indexes(db,ROOT)
  run_log=ROOT/'logs/live'/(latest['run_id']+'.json')
  if run_log.is_file():register(db,ROOT,str(run_log.relative_to(ROOT)),'RUN_LOG',latest['finished_at'],declared_temporary=True);db.commit()
- retention=cleanup(db,ROOT,apply=False);retention['filesystem_policy']='NO_DELETION;GITHUB_RUNNER_FILES_EXPIRE_WITH_JOB';retention['operational_compaction']=compact_operational_logs(db);write(work/'retention.json',retention);db.close();candidate=work/'candidate.sqlite';snapshot(working,candidate);zipped=work/'database.sqlite.gz';pack(candidate,zipped);from .export_publish import publish_with_export_preflight;new,pointer,manifest=publish_with_export_preflight(store,candidate,zipped,base,os.environ.get('GITHUB_SHA','UNKNOWN_CODE_COMMIT'),work,datetime.fromisoformat(daily['club_recovery']['phases'][-1]['until']).astimezone(__import__('zoneinfo').ZoneInfo('Asia/Shanghai')).date().isoformat(),acceptance=False,fence=fence)
+ retention=cleanup(db,ROOT,apply=False);retention['filesystem_policy']='NO_DELETION;GITHUB_RUNNER_FILES_EXPIRE_WITH_JOB';retention['operational_compaction']=compact_operational_logs(db);write(work/'retention.json',retention);db.close();candidate=work/'candidate.sqlite';snapshot(working,candidate);zipped=work/'database.sqlite.gz';pack(candidate,zipped);from .export_publish import publish_with_export_preflight;new,pointer,manifest=publish_with_export_preflight(store,candidate,zipped,base,os.environ.get('GITHUB_SHA','UNKNOWN_CODE_COMMIT'),work,as_of,acceptance=False,fence=fence)
  intent=daily.get('club_recovery',{}).get('intent')
  if intent:
   from ..workload.plans import advance
