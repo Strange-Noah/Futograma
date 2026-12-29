@@ -47,6 +47,8 @@ requires a versioned migration.
 * Historical delivery is separate. Only periods actually present in the
   selected export are available to the UI.
 
+See [player match minutes](PLAYER_LOAD.md) for the proposed pre-match analysis windows.
+
 ## Daily publication
 
 A changed snapshot follows preflight, promotion and verified transport.
