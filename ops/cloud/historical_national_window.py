@@ -41,6 +41,30 @@ ZONES = {city:zone for zone,names in (
     ('America/Denver', ('Denver',)),
     ('Europe/Berlin', ('Stuttgart','Munich')),
     ('Asia/Dubai', ('Al Ain',)),
+    ('Australia/Brisbane', ('Robina',)),
+    ('Australia/Adelaide', ('Adelaide',)),
+    ('Australia/Melbourne', ('Melbourne',)),
+    ('Asia/Jakarta', ('Jakarta',)),
+    ('Asia/Tokyo', ('Saitama',)),
+    ('Asia/Bahrain', ('Riffa',)),
+    ('America/New_York', ('Charlotte NC',)),
+    ('America/Chicago', ('Houston',)),
+    ('Africa/Accra', ('Accra',)),
+    ('Africa/Abidjan', ('Abidjan',)),
+    ('Africa/Lagos', ('Uyo',)),
+    ('Africa/Bamako', ('Bamako',)),
+    ('Africa/Johannesburg', ('Bloemfontein',)),
+    ('Africa/Cairo', ('Ismailia',)),
+    ('Africa/Banjul', ('Bakau',)),
+    ('Africa/Algiers', ('Annaba',)),
+    ('Africa/Kampala', ('Kampala',)),
+    ('Africa/Dar_es_Salaam', ('Unguja','Dar es Salaam')),
+    ('Africa/Nairobi', ('Nairobi',)),
+    ('Africa/Casablanca', ('Casablanca',)),
+    ('Europe/Copenhagen', ('Odense',)),
+    ('Europe/Budapest', ('Debrecen',)),
+    ('Europe/London', ('Gtech Community Stadium','Cardiff City Stadium')),
+    ('Europe/Madrid', ('La Línea de la Concepción',)),
 ) for city in names}
 
 
@@ -53,7 +77,7 @@ def content(ref, withdrawn):
 
 def clock_match(mid, official, item, evidence, withdrawn):
     """Compare local clocks in UTC. Reversed publication order requires a third,
-    independently ordered report and a tournament fixture. The DB stays ordered."""
+    independently ordered report and matching competition. The DB stays ordered."""
     day,home,away,score,utc,competition=official
     if not utc or nt.madrid(utc)!=day:
         return False
@@ -85,9 +109,12 @@ def clock_match(mid, official, item, evidence, withdrawn):
         return True
     slug={'OFFICIAL_COMPETITION:UEFA_EURO':'uefa.euro',
           'OFFICIAL_COMPETITION:FIFA_WORLD_CUP':'fifa.world',
-          'OFFICIAL_COMPETITION:AFCON':'caf.nations'}.get(event['competition'])
+          'OFFICIAL_COMPETITION:AFCON':'caf.nations',
+          'INTERNATIONAL_FRIENDLY':'fifa.friendly'}.get(event['competition'])
     third=evidence.get('ordered',{}).get(mid)
-    if not slug or not third or event['competition']!=competition:
+    compatible=event['competition']==competition or (slug=='fifa.friendly' and
+                competition=='OFFICIAL_COMPETITION:SENIOR_FRIENDLY')
+    if not slug or not third or not compatible:
         return False
     header=secondary.response(third,content(third,withdrawn))['header']
     comp,=header['competitions']
@@ -167,7 +194,8 @@ def full_side(raw,entry,label):
 
 class WindowReview:
     """Index original evidence once per team and review window."""
-    def __init__(self,db,refs,start,end):
+    def __init__(self,db,refs,start,end,anchors=None):
+        self.anchors=anchors
         from .historical_workload.engine import resume
         self.db=db
         self.refs=refs
@@ -202,9 +230,47 @@ class WindowReview:
         for d,entry in sorted(entries.items()):
             ref=self.refs['reports'][entry['url']]
             require(ref['url']==entry['url'],'WINDOW_LINK')
-            roster=full_side(content(ref,self.withdrawn),entry,label)
-            result.append((entry,ref['sha256'],roster))
+            raw=content(ref,self.withdrawn)
+            try:
+                roster=full_side(raw,entry,label)
+                token=ref['sha256']
+            except ValueError as exc:
+                if str(exc)!='WINDOW_SUBSTITUTIONS':raise
+                # The original names are still material: a replacement report
+                # cannot silently discard a name from the disputed sheet.
+                token,roster=self.alternate_side(raw,entry,party)
+                proofs.append(ref['sha256'])
+            result.append((entry,token,roster))
         return proofs,result
+
+    def alternate_side(self,raw,entry,party):
+        """Recover a broken substitution table for search only, never for minutes."""
+        matches=[]
+        for mid,day,h,a,score,stamp,cup,hk,ak in self.db.execute("""SELECT m.match_id,m.madrid_date,
+                h.display_name,a.display_name,m.score,m.kickoff_utc,m.competition_key,m.home_team_key,m.away_team_key
+                FROM international_matches m JOIN football_teams h ON h.team_key=m.home_team_key
+                JOIN football_teams a ON a.team_key=m.away_team_key
+                WHERE abs(julianday(m.madrid_date)-julianday(?))<=1""",(entry['day'],)):
+            if clock_match(mid,(day,h,a,score,stamp,cup),entry,self.refs,self.withdrawn):
+                matches.append((mid,hk if team(h)==party else ak))
+        require(len(matches)==1,'WINDOW_ALTERNATE_BINDING')
+        mid,own=matches[0]
+        ref=self.refs['ordered'][mid]
+        sides,_=secondary.national_panels(self.db,mid,ref,content(ref,self.withdrawn))
+        result=[]
+        for r in sides[own]:
+            for field in ('displayName','fullName'):
+                name=r['athlete'][field]
+                require(name and tokens(name),'WINDOW_ALTERNATE_LABEL')
+                result.append(('ESPN:'+r['athlete']['id'],name,secondary.role(r)))
+        parsed=facts.eleven(raw)
+        label,=[t for t in parsed['teams'] if team(t)==party]
+        info=dict(timelines=parsed['tables'],duration=90)
+        idx,_=facts.sheet_side(info,label,parsed['teams'][label])
+        for native,rows in idx.items():
+            require(len(rows)==1 and rows[0][0],'WINDOW_ALTERNATE_LABEL')
+            result.append((native,rows[0][0],'UNRESOLVED_SUBSTITUTIONS'))
+        return ref['sha256'],result
 
     def panels(self,party):
         if party not in self.cache:
@@ -213,6 +279,48 @@ class WindowReview:
             except (ValueError,TypeError,KeyError,IndexError,OSError) as exc:
                 self.cache[party]=str(exc)[:90]
         return self.cache[party]
+
+    def roster_route(self,pid):
+        """Only suggest search countries from a verified source identity.
+        A club sheet does not prove eligibility, participation, or an absence.
+        """
+        ref=self.refs.get('club_routes',{}).get(str(pid))
+        if not ref:return None
+        url=ref['url']
+        hit=re.fullmatch(r'https://www[.]fotmob[.]com/match/([1-9][0-9]*)',url)
+        provider='FotMob' if hit else '11v11'
+        if not hit:
+            hit=re.fullmatch(r'https://www[.]11v11[.]com/players/[a-z0-9-]+-([1-9][0-9]*)/',url)
+            if not hit:return None
+        rows=list(self.db.execute("""SELECT p.display_name,i.provider_player_id,i.evidence_json
+             FROM verified_identity_links i JOIN players p USING(player_id)
+             WHERE i.player_id=? AND i.provider=?""",(pid,provider)))
+        if len(rows)!=1:return None
+        name,native,record=rows[0]
+        ids={x for x, in self.db.execute('SELECT player_id FROM verified_identity_links WHERE provider=? AND provider_player_id=?',
+                                         (provider,native))}
+        if ids!={pid} or not name or len(tokens(name))<2:return None
+        raw=content(ref,self.withdrawn)
+        if provider=='11v11':
+            if str(native)!=hit[1]:return None
+            text=nt.flatten(raw)
+            if not text.startswith(name+' Football Player Statistics | 11v11.com'):return None
+            country=re.findall(r'\bNationality ([A-Za-z]+) (?:Height|Position)\b',text)
+            if country!=['English']:return None
+            return name,'England',ref['sha256']
+        source=json.loads(record)['source_record']
+        if source.get('source_url')!=url or source.get('source_sha256')!=ref['sha256']:return None
+        page=next_data(raw.decode())
+        if str(page['general']['matchId'])!=hit[1]:return None
+        lineup=page['content']['lineup']
+        found=[(lineup[k]['id'],a) for k in ('homeTeam','awayTeam') for role in ('subs','starters')
+               for a in lineup[k][role] if str(a['id'])==str(native)]
+        if len(found)!=1:return None
+        club,item=found[0]
+        stat=page['content']['playerStats'][str(native)]
+        if (not item.get('countryName') or item['name']!=name or stat['name']!=name or
+                stat['teamId']!=club or str(stat['id'])!=str(native)):return None
+        return name,item['countryName'],ref['sha256']
 
     def secondary_profile(self,pid):
         ref=self.refs.get('profiles',{}).get(str(pid))
@@ -237,6 +345,35 @@ class WindowReview:
             return None
         return name,item['citizenship'],ref['sha256']
 
+    def anchor(self,native,party,exclude=None):
+        """A second dated roster must support a unique native handle and player."""
+        if not self.anchors or len(self.anchors.owners.get(native,()))!=1:return None
+        pid,=self.anchors.owners[native]
+        keys=[k for k,name in self.db.execute("SELECT team_key,display_name FROM football_teams WHERE level='SENIOR' AND team_type='NATIONAL'")
+              if team(name)==party]
+        matches=sorted({(mid,token) for own in keys for handle,mid,token in self.anchors.links.get((pid,own),())
+                        if handle==native and mid!=exclude and token!=exclude and token not in self.withdrawn})
+        if len({mid for mid,_ in matches})<2:return None
+        return pid,matches
+
+    def fixture_panels(self,party,official,mid,zone):
+        """Only this dated fixture is being checked. No season coverage is implied."""
+        hits={}
+        for ref in self.refs['calendars'].get(party+'/'+self.start,[]):
+            label=ref['label']
+            require(team(label)==party and ref['url'] in nt.routes(label,ref['year']),'WINDOW_TEAM')
+            for e in nt.match_links(content(ref,self.withdrawn),label,self.start,self.end):
+                if abs((datetime.fromisoformat(e['day'])-datetime.fromisoformat(official[0])).days)>1:continue
+                row=[e['day'],*e['teams'],e['score']]
+                if not (nt.local_pair(row,official[:5],zone) or
+                        clock_match(mid,official,e,self.refs,self.withdrawn)):continue
+                report=self.refs['reports'][e['url']]
+                require(report['url']==e['url'],'WINDOW_LINK')
+                side=full_side(content(report,self.withdrawn),e,label)
+                require(hits.setdefault(e['url'],(report['sha256'],side,ref['sha256']))[:2]==
+                        (report['sha256'],side),'WINDOW_AMBIGUOUS_DAY')
+        return list(hits.values())
+
     def review_fixture(self,key,prior):
         pid,own,mid,day=key
         row=self.db.execute("""SELECT h.display_name,a.display_name,m.kickoff_utc,m.score,
@@ -245,32 +382,52 @@ class WindowReview:
           JOIN football_teams a ON a.team_key=m.away_team_key WHERE m.match_id=? AND m.madrid_date=?
           AND h.level='SENIOR' AND a.level='SENIOR' AND m.match_state IN ('FINISHED','COMPLETED')""",(mid,day)).fetchone()
         if not row or own not in row[4:6]:return None
-        if any(str(pid) in {str(x.get('player')),*map(str,x.get('candidates') or [])} and
-               x.get('role')!='DID_NOT_PLAY' for x in prior):return None
+        linked=[x for x in prior if str(pid) in {str(x.get('player')),*map(str,x.get('candidates') or [])}]
+        if any(str(x.get('player'))!=str(pid) or x.get('role') not in ('DID_NOT_PLAY','LISTED')
+               or (x.get('outcome') or '').startswith('REVIEW') for x in linked):return None
         name=self.db.execute('SELECT display_name FROM players WHERE player_id=?',(pid,)).fetchone()[0]
-        if len(tokens(name))<2:return None
+        if not tokens(name):return None
         party=team(row[row[4:6].index(own)])
-        data=self.panels(party)
-        if isinstance(data,str):return None
-        proofs,panels=data
         zone=json.loads(row[6] or '{}').get('local_zone')
-        ref=dict(reports=self.refs['reports'])
-        hits=[]
-        for entry,token,side in panels:
-            event=[entry['day'],*entry['teams'],entry['score']]
-            official=[day,*row[:2],row[3],row[2]]
-            if (nt.local_pair(event,official,zone) or
-                clock_match(mid,(*official,row[7]),entry,ref,self.withdrawn)):
-                hits.append((token,side))
+        try:
+            hits=self.fixture_panels(party,(day,*row[:2],row[3],row[2],row[7]),mid,zone)
+        except (ValueError,TypeError,KeyError,IndexError,OSError):
+            return None
         if len(hits)!=1:return None
-        token,side=hits[0]
-        if any(possible_person([name],label)for _,label,_ in side):return None
-        return [key,'VERIFIED_SHEET_NOT_LISTED',token,digest(side),proofs]
+        token,side,source=hits[0]
+        candidates=[(n,role)for n,label,role in side if possible_person([name],label)
+                    or (self.anchors and str(pid) in self.anchors.owners.get(n,()))]
+        # A partial name shared with a different player can be disambiguated
+        # only with repeated independent bindings on both sides of the comparison.
+        if candidates and self.anchors and not linked:
+            own_ids={n for n,m,t in self.anchors.links.get((str(pid),own),()) if m!=mid}
+            if len(own_ids)==1:
+                own_id,=own_ids
+                binding=self.anchor(own_id,party,mid)
+                labels={n:lab for n,lab,_ in side}
+                others=[self.anchor(n,party,mid)for n,_ in candidates]
+                if (binding and binding[0]==str(pid) and own_id not in labels and
+                        all(normalized(name)!=normalized(labels[n]) and
+                            n.split('-')[-1]!=own_id.split('-')[-1] for n,_ in candidates)
+                        and all(r and r[0]!=str(pid) for r in others)):
+                    return [key,'VERIFIED_SHEET_NOT_LISTED',token,digest(side),[source],binding,others]
+        if candidates:
+            if len(candidates)!=1 or not any(x['role']=='LISTED' for x in linked):return None
+            native,role=candidates[0]
+            binding=self.anchor(native,party,mid)
+            if role!='LISTED' or not binding or binding[0]!=str(pid):return None
+            if any(x.get('source')=='11v11' and x.get('native')!=native for x in linked):return None
+            return [key,'VERIFIED_LISTING_AND_SUBSTITUTIONS',token,digest(side),[source],binding]
+        if len(tokens(name))<2 or any(x['role']=='LISTED' for x in linked):return None
+        return [key,'VERIFIED_SHEET_NOT_LISTED',token,digest(side),[source]]
 
     def investigate(self,pid,record,profile,prior):
         # Country can route an inquiry, never establish a national team identity.
         if not profile and not record:
-            provider=self.secondary_profile(pid)
+            try:
+                provider=self.secondary_profile(pid) or self.roster_route(pid)
+            except (ValueError,TypeError,KeyError,IndexError,OSError):
+                return None
             if not provider:return None
             name,label,token=provider
             names={name}
@@ -288,17 +445,28 @@ class WindowReview:
             party=team(country[0]['value']['fallback'])
             names={obj['name'], self.db.execute('SELECT display_name FROM players WHERE player_id=?',(pid,)).fetchone()[0]}
             career=obj['careerHistory']['careerItems']
-        if not all(n and len(tokens(n))>=2 for n in names):
-            return None
+        if not all(n and tokens(n) for n in names):return None
+        if any(len(tokens(n))==1 for n in names):
+            if not record or any(len(normalized(n))<5 for n in names):return None
+        parties={party}
+        if not record:
+            parties.update(team(x)for x in self.refs.get('additional_searches',{}).get(str(pid),()))
         for t in prior:
             name,=self.db.execute('SELECT display_name FROM football_teams WHERE team_key=?',(t,)).fetchone()
-            if party!=team(name):
-                return None
+            parties.add(team(name))
         for section in ('national team','nationalTeam','international','national','national team youth'):
             for row in career.get(section,{}).get('teamEntries',[]):
                 label=row.get('team') or row.get('teamName')
-                if not label or party!=team(re.sub(r' (?:Under |U)\d{2}$','',label)):
-                    return None
+                if not label:return None
+                parties.add(team(re.sub(r' (?:Under |U)\d{2}$','',label)))
+        reviews=[self.search(pid,names,label) for label in sorted(parties)]
+        if not all(reviews):return None
+        main=next(x for x in reviews if x['party']==party)
+        return dict(main,player=pid,profile=token,scope='SENIOR_SQUAD_SEARCH_ONLY',
+                    additional=[x for x in reviews if x is not main],
+                    listings=[v for x in reviews for v in x['listings']])
+
+    def search(self,pid,names,party):
         panels=self.panels(party)
         if isinstance(panels,str):
             return None
@@ -337,8 +505,19 @@ class WindowReview:
             except (KeyError,ValueError,TypeError,IndexError,OSError):
                 return None
             supplements.append([mid,d,ref['sha256'],digest(labels)])
-        if any(possible_person(names,label) for _,_,side in sheets for _,label,_ in side):
-            return None
-        return dict(player=pid,profile=token,calendar=proofs,party=party,
-                    scope='SENIOR_SQUAD_SEARCH_ONLY',supplements=sorted(supplements),
-                    dates=[[e['day'],t,digest(s)]for e,t,s in sheets])
+        resolved=[]
+        listings=[]
+        for e,token,side in sheets:
+            for native,label,role in side:
+                known=self.anchors and str(pid) in self.anchors.owners.get(native,())
+                if not known and not possible_person(names,label):continue
+                binding=self.anchor(native,party,token)
+                if not binding:return None
+                if binding[0]!=str(pid):
+                    if any(normalized(n)==normalized(label) for n in names):return None
+                    resolved.append([token,native,binding])
+                elif role=='LISTED':
+                    listings.append([e['day'],token,native,binding])
+                else:return None
+        return dict(calendar=proofs,party=party,aliases=resolved,listings=listings,
+                    supplements=sorted(supplements),dates=[[e['day'],t,digest(s)]for e,t,s in sheets])

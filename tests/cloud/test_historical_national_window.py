@@ -98,3 +98,103 @@ class RevisionTests(unittest.TestCase):
         db.execute('UPDATE international_appearances SET minutes=83')
         db.execute('UPDATE international_fact_evidence SET accepted=0')
         self.assertEqual(repair_revision_flags(db,lambda _:b'ledger',[]),([],[]))
+
+
+class HistoricalReviewTests(unittest.TestCase):
+    def test_legacy_and_structured_queue(self):
+        from ops.cloud.historical_batch import pending_national_scope
+        row=dict(remaining=0,missing=[],scope='a'*64)
+        self.assertFalse(pending_national_scope(row))
+        self.assertFalse(pending_national_scope('PASS / VERIFIED'))
+        for value in ('PARTIAL: pending','NOT CHECKED',None,{},dict(row,remaining=1),
+                      dict(row,remaining=False),dict(row,missing=['CALENDAR']),
+                      dict(row,conflicts=['TEAM']),dict(row,scope='old')):
+            self.assertTrue(pending_national_scope(value))
+
+    def test_senior_qualifier_is_not_cup_final(self):
+        match=dict(url='https://www.11v11.com/matches/alpha-v-beta-101/',
+                   day='2024-12-22',teams=['Alpha','Beta'],score='2-0')
+        fields=dict(headings=['Alpha v Beta, 22 December 2024'],
+                    labels=dict(Competition=['African Nations Championship Zone West B – 2nd round 1st leg'],
+                                Score=['2-0 to Alpha']))
+        self.assertEqual(window.nt.detail_context(fields,match)[2],'OFFICIAL_COMPETITION:CAF_CHAN_QUALIFYING')
+        fields['labels']['Competition']=['African Nations Championship Under 17']
+        with self.assertRaises(ValueError):window.nt.detail_context(fields,match)
+
+    def test_split_party_requires_proof_on_both_keys(self):
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""
+          CREATE TABLE football_teams(team_key,display_name,team_type,level);
+          INSERT INTO football_teams VALUES('a','South Korea','NATIONAL','SENIOR'),('b','Korea Republic','NATIONAL','SENIOR');
+          CREATE TABLE international_matches(match_id,home_team_key,away_team_key,madrid_date);
+          INSERT INTO international_matches VALUES('m','a','x','2025-10-01'),('n','x','b','2025-10-05');
+          CREATE TABLE international_match_provider_ids(match_id,provider,provider_match_id,evidence_id);
+          INSERT INTO international_match_provider_ids VALUES('m','11v11','1','e'),('n','11v11','2','f');
+          CREATE TABLE international_appearances(match_id,represented_team_key,player_id,minutes);
+          INSERT INTO international_appearances VALUES('m','a',7,65),('n','b',7,40);
+          CREATE TABLE international_fact_evidence(match_id,player_id,accepted);
+          INSERT INTO international_fact_evidence VALUES('m',7,1),('n',7,1);
+        """)
+        rows=[dict(day='2025-10-01',teams=['Korea Republic','X'],url='item-1/'),
+              dict(day='2025-10-05',teams=['X','Korea Republic'],url='item-2/')]
+        def check():
+            return window.nt.calendar_keys(db,'Korea Republic',rows,'2025-07-01','2026-01-01')
+        self.assertEqual(check(),{'a','b'})
+        db.execute("UPDATE international_fact_evidence SET accepted=0 WHERE match_id='m'")
+        self.assertFalse(check())
+        db.execute('UPDATE international_fact_evidence SET accepted=1')
+        db.execute("DELETE FROM international_match_provider_ids WHERE provider_match_id='1'")
+        self.assertFalse(check())
+
+    def test_matching_positive_blocks_listing_search(self):
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        class Books:
+            owners={'one-12':{'7'}}
+            links={('7','a'):{('one-12','m','t'),('one-12','n','s')}}
+        db.executescript("""
+          CREATE TABLE football_teams(team_key,display_name,team_type,level);
+          INSERT INTO football_teams VALUES('a','Alpha','NATIONAL','SENIOR'),('b','Beta','NATIONAL','SENIOR');
+          CREATE TABLE international_matches(match_id,home_team_key,away_team_key,madrid_date,score,kickoff_utc,competition_key);
+        """)
+        with patch('ops.cloud.historical_workload.engine.resume',return_value=[]):
+            review=window.WindowReview(db,{},'2025-01-01','2025-07-01',Books())
+        sheet=[('one-12','Test One','LISTED')]
+        review.cache['alpha']=(['proof'],[(dict(day='2025-03-02'),'u',sheet)])
+        self.assertTrue(review.search(7,['Test One'],'alpha')['listings'])
+        for role in ('SUBSTITUTE_USED','STARTER','UNRESOLVED_SUBSTITUTIONS'):
+            sheet[0]=('one-12','Test One',role)
+            self.assertIsNone(review.search(7,['Test One'],'alpha'))
+        sheet[0]=('one-12','Test One','LISTED')
+        review.withdrawn.add('s')
+        self.assertIsNone(review.search(7,['Test One'],'alpha'))
+
+    def test_date_repair_rejects_overlap(self):
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""
+          CREATE TABLE football_teams(team_key,display_name,level);
+          INSERT INTO football_teams VALUES('a','Alpha','SENIOR'),('b','Beta','SENIOR');
+          CREATE TABLE international_matches(match_id,home_team_key,away_team_key,madrid_date,score,kickoff_utc,competition_key,match_state,metadata_json);
+          INSERT INTO international_matches VALUES('nt_sky_header:1','a','b','2025-06-03','0-0','2025-06-03T22:00:00+00:00','cup','FINISHED','{}');
+          INSERT INTO international_matches VALUES('dup','a','b','2025-06-04','0-0','2025-06-03T22:00:00+00:00','cup','FINISHED','{}');
+          CREATE TABLE international_match_provider_ids(match_id,provider,provider_match_id);
+        """)
+        ev=dict(provider='11v11',native='3',level='SENIOR',day='2025-06-04',
+                kickoff='2025-06-03T22:00:00+00:00',teams=['Alpha','Beta'],score='0-0',
+                competition='cup',source=dict(url='https://www.11v11.com/matches/alpha-beta-3/',sha256='a'*64))
+        repair=window.nt.repair_match_date
+        with self.assertRaisesRegex(ValueError,'DATE_COLLISION'):repair(db,'nt_sky_header:1',ev)
+        db.execute("DELETE FROM international_matches WHERE match_id='dup'")
+        with self.assertRaisesRegex(ValueError,'DATE_PAIR'):repair(db,'nt_sky_header:1',dict(ev,teams=ev['teams'][::-1]))
+        with patch.object(window.nt,'evidence',return_value='raw'):
+            repair(db,'nt_sky_header:1',ev)
+        self.assertEqual(db.execute('SELECT madrid_date FROM international_matches').fetchone()[0],'2025-06-04')
+
+    def test_country_code_scoped_to_national_fixture(self):
+        from ops.cloud.historical_secondary import senior_label
+        self.assertTrue(senior_label('chinapr',dict(displayName='China',abbreviation='CHN')))
+        self.assertFalse(senior_label('chinapr',dict(displayName='China')))
+        self.assertFalse(senior_label('chinapr',dict(displayName='Taiwan',abbreviation='CHN')))
+        self.assertFalse(senior_label('chinapr',dict(displayName='China',abbreviation='TPE')))

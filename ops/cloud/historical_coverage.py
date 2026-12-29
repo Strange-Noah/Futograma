@@ -118,7 +118,7 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
     window_review=None
     if (investigation or {}).get('window_evidence'):
         from .historical_national_window import WindowReview
-        window_review=WindowReview(db,investigation['window_evidence'],start,end)
+        window_review=WindowReview(db,investigation['window_evidence'],start,end,panels)
     people=sorted(set(map(int,freeze['player_ids'])))
     coverage=dict(version=nt.VERSION,limited=[],excluded=[],investigations=[],empty_proof=False)
     coverage.update(dispositions=[],interval_review=[],player_search=[],holds=(investigation or {}).get('holds',[]))
@@ -303,7 +303,7 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
                 proof=window_review.investigate(pid,record,profiles.get(str(pid)),[x[0] for x in history])
                 if proof:
                     coverage.setdefault('window_searches',[]).append(proof)
-                    conclusion='NO_RECORD_FOUND'
+                    conclusion='SUPPLEMENTARY_OBSERVATION' if proof.get('listings') else 'NO_RECORD_FOUND'
             coverage['player_search'].append([pid,conclusion or 'UNINVESTIGATED',record,sorted(x[0] for x in history)])
         # An exclusion must survive all management event boundaries, including early returns.
         for lo,hi in gaps:

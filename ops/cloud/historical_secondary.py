@@ -310,6 +310,16 @@ def verified_minutes(row, duration):
     return (changes[-1] if row['subbedOut'] else duration)-(changes[0] if row['subbedIn'] else 0)
 
 
+def senior_label(display,entry):
+    """A country abbreviation on a national match may clarify a short rendering.
+    Do not change club names or link provider identities from this comparison.
+    """
+    from .historical_workload.identity import team as national
+    name=national(entry['displayName'])
+    return (name==display or
+            (display,name,entry.get('abbreviation'))==('chinapr','china','CHN'))
+
+
 def national_panels(db,mid,ref,raw):
     from .historical_workload.identity import team as national
     row=db.execute("""SELECT home_team_key,away_team_key,kickoff_utc,score,duration_minutes,match_state
@@ -332,7 +342,8 @@ def national_panels(db,mid,ref,raw):
     ordered=sorted(comp['competitors'],key=lambda x:x['homeAway']!='home')
     check(comp['id']==head['id'] and
           abs((stamp-datetime.fromisoformat(row[2])).total_seconds())<=1800 and
-          [national(a['team']['displayName'])for a in ordered]==names and
+          len(ordered)==2 and len(set(names))==2 and
+          all(senior_label(expected,a['team']) for expected,a in zip(names,ordered)) and
           tuple(map(int,re.split('[-:]',row[3])))==score,'NATIONAL_FIXTURE_BINDING')
     result={}
     for i,key_ in enumerate(row[:2]):

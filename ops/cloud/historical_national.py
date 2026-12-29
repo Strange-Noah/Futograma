@@ -367,6 +367,40 @@ def fixture(db,f,registry=None):
     return put_match(db,match,f['provider'],f['native'],eid),keys
 
 
+def repair_match_date(db,mid,event):
+    """Recompute the Madrid date only for an exact, independently timed Sky header.
+    Call inside the same savepoint as the evidence write. Never replace the original source.
+    """
+    from .historical_workload.identity import team as canonical
+    row=db.execute("""SELECT m.madrid_date,m.kickoff_utc,m.score,m.competition_key,
+          h.display_name,a.display_name,m.home_team_key,m.away_team_key,m.metadata_json
+          FROM international_matches m JOIN football_teams h ON h.team_key=m.home_team_key
+          JOIN football_teams a ON a.team_key=m.away_team_key WHERE m.match_id=?
+          AND m.match_state IN ('FINISHED','COMPLETED') AND h.level='SENIOR' AND a.level='SENIOR'""",(mid,)).fetchone()
+    require(row and mid.startswith('nt_sky_header:') and event['provider']=='11v11'
+            and event['level']=='SENIOR' and row[1] and row[1]==event['kickoff'],'DATE_CLOCK')
+    day=madrid(row[1])
+    require(event['day']==day and row[0]!=day and row[0]==row[1][:10],'DATE_LOCAL')
+    require(list(map(canonical,row[4:6]))==list(map(canonical,event['teams']))
+            and normal_score(row[2])==normal_score(event['score']) and
+            (row[3]==event['competition'] or (row[3],event['competition'])==
+             ('OFFICIAL_COMPETITION:SENIOR_FRIENDLY','INTERNATIONAL_FRIENDLY')),'DATE_PAIR')
+    require(not db.execute("""SELECT 1 FROM international_matches WHERE match_id<>? AND madrid_date=?
+          AND (home_team_key IN (?,?) OR away_team_key IN (?,?))""",(mid,day,*row[6:8],*row[6:8])).fetchone(),
+            'DATE_COLLISION')
+    require(not db.execute("""SELECT 1 FROM international_match_provider_ids WHERE provider='11v11'
+          AND provider_match_id=? AND match_id<>?""",(event['native'],mid)).fetchone(),'DATE_PROVIDER')
+    source=dict(event['source'],provider=event['provider'],location='match/'+event['native'])
+    require(re.fullmatch(r'[a-f0-9]{64}',source['sha256']) and source['url'].endswith('-'+event['native']+'/'),
+            'DATE_EVIDENCE')
+    token=evidence(db,source,'OFFICIAL_FIXTURE','RAW_RESPONSE_VERIFIED')
+    meta=json.loads(row[8] or '{}')
+    require('date_review' not in meta,'DATE_DUPLICATE')
+    meta['date_review']=dict(evidence_id=token,previous=row[0],zone='Europe/Madrid',utc=row[1])
+    db.execute('UPDATE international_matches SET madrid_date=?,metadata_json=? WHERE match_id=? AND madrid_date=?',
+               (day,encoded(meta),mid,row[0]))
+
+
 def zero_entry(role,minutes,source):
     clock=source.get('entry_clock')
     return (role=='SUBSTITUTE_USED' and type(minutes) is int and minutes==0
@@ -927,11 +961,39 @@ def season_rows(raw,label,year,lo,hi):
     return inside
 
 
+def calendar_keys(db,label,links,start,end):
+    """Partition a split provider calendar. Never infer a merge from names alone."""
+    from .historical_workload.identity import team as canonical
+    aliases=team_labels(label)
+    candidates={k for k,name in db.execute("SELECT team_key,display_name FROM football_teams WHERE level='SENIOR' AND team_type='NATIONAL'")
+                if normalized(name) in aliases and canonical(name)==canonical(label)}
+    if len(candidates)<2:return set()
+    supported=set()
+    for event in links:
+        side=calendar_side(event['teams'],label)
+        if side is None or not start<=event['day']<end:continue
+        native=event['url'].rstrip('/').split('-')[-1]
+        matches=list(db.execute("""SELECT m.home_team_key,m.away_team_key FROM international_matches m
+                JOIN international_match_provider_ids i USING(match_id)
+                WHERE i.provider='11v11' AND i.provider_match_id=? AND i.evidence_id IS NOT NULL""",(native,)))
+        if len(matches)>1:return set()
+        if matches:supported.add(matches[0][side])
+    if supported!=candidates:return set()
+    # A player must be independently attached to every key in this window.
+    people=[{p for p, in db.execute("""SELECT DISTINCT a.player_id FROM international_appearances a
+        JOIN international_matches m USING(match_id) JOIN international_fact_evidence e USING(match_id,player_id)
+        WHERE a.represented_team_key=? AND m.madrid_date>=? AND m.madrid_date<?
+        AND a.minutes>0 AND e.accepted=1""",(k,start,end))} for k in candidates]
+    return supported if set.intersection(*people) else set()
+
+
 def annual_binding(db,team,window,ref,raw):
     label,level=db.execute('SELECT display_name,level FROM football_teams WHERE team_key=?',(team,)).fetchone()
     require(level=='SENIOR' and ref['url'] in routes(ref['label'],ref['year']),'SEASON_TEAM')
-    if label.casefold()!=ref['label'].casefold():
-        links=match_links(raw,ref['label'],window['start'],window['end_exclusive'])
+    links=match_links(raw,ref['label'],window['start'],window['end_exclusive'])
+    keys=calendar_keys(db,ref['label'],links,window['start'],window['end_exclusive'])
+    require(not keys or team in keys,'ANNUAL_PARTITION')
+    if not keys and label.casefold()!=ref['label'].casefold():
         require(calendar_team(db,ref['label'],links,window['start'],window['end_exclusive'])==team,'ANNUAL_ALIAS_ID')
     lo,hi=window['start'],window['end_exclusive']
     adjacent=ref.get('adjacent',[])
@@ -953,25 +1015,28 @@ def annual_binding(db,team,window,ref,raw):
                 and sha(path)==page['sha256'],'SEASON_ADJACENT')
         prior=path.read_bytes()
         links=match_links(prior,ref['label'],lo,hi)
-        require(calendar_team(db,ref['label'],links,lo,hi)==team,'SEASON_ADJACENT_TEAM')
+        member=calendar_team(db,ref['label'],links,lo,hi)
+        require(member in (keys or {team}),'SEASON_ADJACENT_TEAM')
         earlier,overlap=_season_table(prior,ref['label'],page['year'],lo,hi)
         require(earlier[0]<lo<=earlier[-1],'SEASON_COVERAGE_UNPROVEN')
         pages.append(overlap)
     events=combine_pages(pages)
-    rows=db.execute("""SELECT m.match_id,m.madrid_date,h.display_name,a.display_name,m.score,m.kickoff_utc,m.match_state
+    members=sorted(keys or {team})
+    rows=[row for member in members for row in db.execute("""SELECT m.match_id,m.madrid_date,h.display_name,a.display_name,m.score,m.kickoff_utc,m.match_state
              FROM international_matches m JOIN football_teams h ON h.team_key=m.home_team_key
              JOIN football_teams a ON a.team_key=m.away_team_key WHERE ? IN (m.home_team_key,m.away_team_key)
-             AND m.madrid_date>=? AND m.madrid_date<? AND h.level='SENIOR' AND a.level='SENIOR'""",(team,lo,hi))
+             AND m.madrid_date>=? AND m.madrid_date<? AND h.level='SENIOR' AND a.level='SENIOR'""",(member,lo,hi))]
     mapped={}
+    owned=set()
     for mid,day,home,away,score,utc,status in rows:
         require(status in ('FINISHED','COMPLETED') and madrid(utc)==day,'UNVERIFIED_LOCAL_DATE')
         zone=None
         row=db.execute('SELECT metadata_json FROM international_matches WHERE match_id=?',(mid,)).fetchone()
         if row:zone=json.loads(row[0] or '{}').get('local_zone')
-        if label.casefold()!=ref['label'].casefold():
-            # Only translate the side which has this exact team key.
-            ordered=db.execute('SELECT home_team_key,away_team_key FROM international_matches WHERE match_id=?',(mid,)).fetchone()
-            home,away=[ref['label'] if value==team else name for value,name in zip(ordered,(home,away))]
+        ordered=db.execute('SELECT home_team_key,away_team_key FROM international_matches WHERE match_id=?',(mid,)).fetchone()
+        require(sum(v in members for v in ordered)==1,'ANNUAL_PARTITION')
+        if team in ordered:owned.add(mid)
+        home,away=[ref['label'] if value in members else name for value,name in zip(ordered,(home,away))]
         pairs=[e for e in events if local_pair(e,[day,home,away,score,utc],zone)]
         if not pairs and ref.get('clock_evidence'):
             from .historical_national_window import calendar_matches
@@ -982,7 +1047,7 @@ def annual_binding(db,team,window,ref,raw):
         mapped[key]=mid
     delta=compare([match_tuple(*x) for x in events],mapped.keys())
     require(not any(delta.values()),'UNBOUND_ANNUAL_FIXTURES:'+str(delta))
-    return sorted(mapped.values())
+    return sorted(owned)
 
 
 def evidenced_team(candidates,hits):
@@ -998,12 +1063,25 @@ def annual_refs(db,requests,by_url,capture):
         path=str(capture(ref['sha256']))
         links=match_links(capture(ref['sha256']).read_bytes(),item['label'],'1900-01-01','2100-01-01')
         for lo,hi in item.get('windows',[[item['start'],item['end_exclusive']]]):
-            key=calendar_team(db,item['label'],links,lo,hi)
-            if not key:continue
-            group=groups.setdefault((key,item['label'],lo,hi),{})
-            group[item['year']]=(dict(ref,path=path,year=item['year'],start=lo,
-                       end_exclusive=hi,provider='11v11',label=item['label']),
-                       any(lo<=link['day']<hi for link in links))
+            keys=calendar_keys(db,item['label'],links,lo,hi)
+            if not keys:
+                key=calendar_team(db,item['label'],links,lo,hi)
+                if not key:continue
+                keys={key}
+            for key in sorted(keys):
+                group=groups.setdefault((key,item['label'],lo,hi),{})
+                group[item['year']]=(dict(ref,path=path,year=item['year'],start=lo,
+                           end_exclusive=hi,provider='11v11',label=item['label']),
+                           any(lo<=link['day']<hi for link in links))
+    # July games can appear only in the preceding season's page. All verified
+    # members of a split calendar must use the same union, without losing that page.
+    for (key,label,lo,hi),choices in groups.items():
+        year=int(lo[:4])
+        if lo.endswith('-07-01') and year+1 in choices and year not in choices:
+            adjacent=[entry[year] for (other,l,start,end),entry in groups.items()
+                      if (l,start,end)==(label,lo,hi) and year in entry and entry[year][1]]
+            if adjacent and all(row==adjacent[0]for row in adjacent):
+                choices[year]=adjacent[0]
     refs={}
     for (key,label,lo,hi),choices in groups.items():
         year=int(lo[:4])
@@ -1655,6 +1733,18 @@ def detail_context(fields,item):
         if ('2024-06-20'<=item['day']<='2024-07-14' and
                 re.fullmatch(r'Copa America (?:Quarter-final|Semi-final|Final|3rd place|Group [A-D])',cup)):
             competition='OFFICIAL_COMPETITION:COPA_AMERICA'
+        if '2024-12-01'<=item['day']<'2025-09-01':
+            if re.fullmatch(r'African Nations Championship (?:Group [A-D]|Quarter-final|Semi-final|3rd place|Final)',cup):
+                competition='OFFICIAL_COMPETITION:CAF_CHAN'
+            if re.fullmatch(r'African Nations Championship (?:Zone West B – 2nd round|Play off round, (?:1st|2nd) round) (?:1st|2nd) leg',cup):
+                competition='OFFICIAL_COMPETITION:CAF_CHAN_QUALIFYING'
+        if '2025-05-26'<=item['day']<='2025-05-31' and re.fullmatch(r'Unity Cup (?:Semi-final|3rd place play-off|Final)',cup):
+            competition='OFFICIAL_COMPETITION:UNITY_CUP'
+        if '2025-06-07'<=item['day']<='2025-06-10' and cup=='Canadian Shield':
+            competition='OFFICIAL_COMPETITION:CANADIAN_SHIELD'
+        if '2024-09-01'<=item['day']<'2024-11-01' and re.fullmatch(
+                r'CONCACAF Nations League League [A-C] Group [A-D]',cup):
+            competition='OFFICIAL_COMPETITION:CONCACAF_NATIONS_LEAGUE'
         if not competition:
             exc=ValueError('DETAIL_CUP')
             exc.cup=cup[:160]
@@ -1693,6 +1783,10 @@ def historical_detail(raw,item,zones):
         raise ValueError('DETAIL_CLOCK')
     require(len(times)==1 and not re.search(r'\b(?:abandoned|postponed)\b',text,re.I),'DETAIL_CLOCK')
     extra=bool(re.search(r'\bafter extra time\s*[-–]\s*\d+\s*-\s*\d+ at 90 minutes',text,re.I))
+    # Some final reports say only 'After extra time' on a separate line.
+    if not shootout and score.split('-')[0]!=score.split('-')[1] and re.search(
+            r'\.\s+After extra time\s+\d+\s+',text):
+        extra=True
     regulation=bool(re.search(r'extra time not played',text,re.I))
     # A penalty shootout alone says nothing about the duration.
     # If the archive has no duration statement, only the verified fixture

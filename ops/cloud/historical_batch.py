@@ -283,6 +283,19 @@ def continue_batches(config_path, work, national_unit=None, national_sources=(),
                                phase_receipt=receipt, foundations_only=foundations_only)
 
 
+def pending_national_scope(value):
+    """Read both legacy status labels and the structured outstanding review.
+    An incomplete or malformed report can never certify the absence of gaps.
+    """
+    if isinstance(value,str):
+        return value.startswith(('PARTIAL','NOT CHECKED'))
+    if not isinstance(value,dict):
+        return True
+    return (type(value.get('remaining')) is not int or value['remaining']!=0 or
+            value.get('missing')!=[] or bool(value.get('conflicts')) or
+            not re.fullmatch(r'[a-f0-9]{64}',str(value.get('scope',''))))
+
+
 def discover_gaps(candidate, matrix, catalogues):
     """Join retained fixture mappings to the current candidate before scheduling."""
     windows = [(row, unit_window(row)) for row in matrix['units'] if not row['data_accepted']]
@@ -349,7 +362,7 @@ def discover_gaps(candidate, matrix, catalogues):
                         offer(day, url, 'club')
             if not row['source_ready']:
                 gap['whole_unit_source_scope_requires_evidence'] = 1
-            if row.get('national_coverage', '').startswith(('PARTIAL', 'NOT CHECKED')):
+            if pending_national_scope(row.get('national_coverage', '')):
                 gap['applicable_national_scope_requires_evidence'] = 1
             for url, day, pid in national_work:
                 if unit['start'] <= day < unit['end_exclusive'] and pid and db.execute("""
