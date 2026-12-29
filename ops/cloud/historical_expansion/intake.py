@@ -113,7 +113,8 @@ class Intake:
     def span(self, stamp, cid):
         dt = datetime.fromisoformat(stamp)
         require(dt.tzinfo, 'MISSING_ZONE')
-        day = dt.astimezone(ZoneInfo(self.teams[cid]['tz'])).date()
+        require(cid in self.teams, 'CLUB_SCOPE')
+        day = dt.astimezone(ZoneInfo('Europe/Madrid')).date()
         start = day.year - (day.month < 7)
         return f'{start}/{(start+1)%100:02}', 'H1' if day.month >= 7 else 'H2', str(day)
 

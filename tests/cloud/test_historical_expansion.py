@@ -110,3 +110,14 @@ class Expansion(unittest.TestCase):
         self.assertFalse(side_evidence({},'1',rows[:11],counts,True)['complete_squad'])
         counts['3'] += 1
         self.assertFalse(side_evidence({},'1',rows,counts,True)['complete_squad'])
+
+    def test_madrid_persistence_crosses_midnight(self):
+        from ops.cloud.coldstart_acceptance import fixture_business_day
+        cfg = dict(match_timezone='Europe/Madrid')
+        stamp = '2025-06-30T22:00:00.000Z'
+        self.assertEqual(fixture_business_day(stamp,cfg),'2025-07-01')
+        self.assertEqual(fixture_business_day(stamp,{}),'2025-06-30')
+        with self.assertRaises(ValueError):
+            fixture_business_day('2025-06-30T22:00:00',cfg)
+        with self.assertRaises(ValueError):
+            fixture_business_day(stamp,dict(match_timezone='Europe/Unknown'))

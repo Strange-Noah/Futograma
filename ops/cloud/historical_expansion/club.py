@@ -90,7 +90,7 @@ def ingest(db, job, m, g, raw, proof, retained=None):
         cid = f[side]['id']
         if cid not in g['units']:
             continue
-        day = job.span(f['kickoff'], cid)[2]
+        day = facts.nt.madrid(f['kickoff'])
         require(day == p['day'] and p['day'] == db.execute('select local_date from matches where match_id=?', (mid,)).fetchone()[0], 'DATE_BOUNDARY')
         unused = set()
         review = []
@@ -146,7 +146,7 @@ def stage(job):
         r = allrs.get(ev['url'])
         if not r and m not in old:
             continue
-        src = dict(provider='FotMob', url=ev['url'], sha256=r['sha256'] if r else old[m]['token'], path=r['path'] if r else 'registered-parse/' + old[m]['key'], size=r['size'] if r else None, response_timestamp=r['response_timestamp'] if r else None)
+        src = dict(provider='FotMob', match_timezone='Europe/Madrid', url=ev['url'], sha256=r['sha256'] if r else old[m]['token'], path=r['path'] if r else 'registered-parse/' + old[m]['key'], size=r['size'] if r else None, response_timestamp=r['response_timestamp'] if r else None)
         db.execute('savepoint ing')
         try:
             ingest(db, job, m, g, data(r, D) if r else None, src, None if r else old[m]['panel'])
