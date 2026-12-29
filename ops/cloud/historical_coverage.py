@@ -115,6 +115,10 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
         secondary=NationalReview(db,investigation['independent_panels'],panels.removed)
     window=freeze['unit']
     cid,start,end=(window[k]for k in ('club_id','start','end_exclusive'))
+    window_review=None
+    if (investigation or {}).get('window_evidence'):
+        from .historical_national_window import WindowReview
+        window_review=WindowReview(db,investigation['window_evidence'],start,end)
     people=sorted(set(map(int,freeze['player_ids'])))
     coverage=dict(version=nt.VERSION,limited=[],excluded=[],investigations=[],empty_proof=False)
     coverage.update(dispositions=[],interval_review=[],player_search=[],holds=(investigation or {}).get('holds',[]))
@@ -294,6 +298,12 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
                     for d in freeze.get('players',{}).get(str(pid),{}).get('observed_dates',[]) if start<=d<end):
                 conclusion='SUPPLEMENTARY_OBSERVATION' if not youth else policy.PARTIAL
                 coverage['youth_gaps'].append(['PLAYER_HISTORY_REQUIRED',pid,conclusion,marker,youth_links])
+            if (not conclusion and window_review and opportunities
+                    and not any(person==pid and fact[0] in senior for (_,person),fact in facts.items())):
+                proof=window_review.investigate(pid,record,profiles.get(str(pid)),[x[0] for x in history])
+                if proof:
+                    coverage.setdefault('window_searches',[]).append(proof)
+                    conclusion='NO_RECORD_FOUND'
             coverage['player_search'].append([pid,conclusion or 'UNINVESTIGATED',record,sorted(x[0] for x in history)])
         # An exclusion must survive all management event boundaries, including early returns.
         for lo,hi in gaps:
@@ -405,6 +415,11 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
                             review=secondary.investigate(key,panels.entries[mid,team])
                             if review:
                                 coverage.setdefault('independent_sheets',[]).append(review)
+                                continue
+                        if window_review:
+                            review=window_review.review_fixture(key,panels.entries[mid,team])
+                            if review:
+                                coverage.setdefault('calendar_sheets',[]).append(review)
                                 continue
                     open_items.append(['CALLUP_OR_COMPLETE_SHEET',key])
                     continue

@@ -192,6 +192,15 @@ def profile_label(db,pid,native,label,canonical):
         return True
     short=label.split()
     full=canonical.split()
+    if (len(short)==1 and len(full)>=2 and len(key(label))>=5 and key(label)==key(full[-1])
+            and {str(x[0]) for x in db.execute("SELECT provider_player_id FROM verified_identity_links WHERE player_id=? AND provider='FotMob'",(pid,))}=={native}
+            and not any(i!=pid and n and key(n.split()[-1])==key(label)
+                        for i,n in db.execute('SELECT player_id,display_name FROM players'))):
+        # The short provider name still needs independently dated full labels.
+        return db.execute('''SELECT count(distinct m.local_date) FROM squad_observations s
+            JOIN matches m USING(match_id) JOIN player_match_minutes p USING(match_id,player_id,club_id)
+            WHERE s.player_id=? AND s.source_name=? AND p.minutes>0 AND m.match_state='COMPLETED' ''',
+            (pid,canonical)).fetchone()[0]>=2
     if len(short)!=2 or len(full)<3 or min(map(len,short))<3:return False
     if [key(s) for s in short]!=[key(full[0]),key(full[-1])]:return False
     ids={str(r[0]) for r in db.execute("""SELECT provider_player_id FROM verified_identity_links
@@ -208,7 +217,10 @@ def internal_spell(row,other,cid):
     if (str(row.get('participantId'))!=str(other.get('participantId')) or
         other.get('hasUncertainData') is not False or
         any(x.get(k) for x in (row,other) for k in ('onLoan','isLoan','loan','isOnLoan')) or
-        any('loan' in str(x.get('transferType','')).lower() for x in (row,other))):return False
+        any('loan' in str(x.get('transferType','')).lower() and
+            not (isinstance(x.get('transferType'),dict) and
+                 x['transferType'].get('localizationKey')=='transfer_type_back_from_loan'
+                 and x['transferType'].get('text','').lower()=='back from loan') for x in (row,other))):return False
     if str(other['teamId'])==str(cid):
         return row==other or bool(row.get('teamName') and row.get('teamName')==other.get('teamName'))
     return reserve_name(row,other,cid)
@@ -247,7 +259,19 @@ def club_anchors(db,pid,cid,day):
         ORDER BY m.local_date,p.match_id""",(pid,)).fetchall()
     before=[r for r in rows if r[0]<=day and r[1]==cid]
     after=[r for r in rows if r[0]>=day and r[1]==cid]
-    if not before or not after:return []
+    if not before or not after:
+        # A substitute can be under club management without playing. This
+        # supplements a dated senior spell, never establishes a contract.
+        if 'squad_observations' not in tables:return []
+        selected=db.execute('''SELECT m.local_date,p.club_id,p.match_id FROM player_match_minutes p
+            JOIN matches m USING(match_id) JOIN squad_observations s USING(match_id,player_id,club_id)
+            WHERE p.player_id=? AND s.role='bench' AND p.minutes=0 AND p.participation_status='UNUSED_SUBSTITUTE'
+            AND m.match_state='COMPLETED' AND p.club_id IN (m.home_id,m.away_id)
+            AND m.local_date IS NOT NULL''',(pid,)).fetchall()
+        rows=sorted([tuple(r) for r in [*rows,*selected]])
+        before=[r for r in rows if r[0]<day and r[1]==cid]
+        after=[r for r in rows if r[0]>day and r[1]==cid]
+        if not before or not after:return []
     lo,hi=before[-1],after[0]
     if any(lo[0]<=r[0]<=hi[0] and r[1]!=cid for r in rows):return []
     return [tuple(x) for x in (lo,hi)]

@@ -158,7 +158,10 @@ def promote(candidate,matrix,previous,key,dependencies,code,work,expected):
                     national_digest=record['national']['fingerprint'],national_missing=record['national']['missing'],
                     national_conflicts=record['national']['conflicts'])
     path=rules.compile_acceptance_plan(record,candidate,freeze,local_path(work))
-    _,out,_=runtime_report(candidate,trial,key,dependencies['handoff'],dependencies['config'],
+    from squad_pipeline.core import ROOT
+    config=dict(dependencies['config'])
+    config['calendar']=str(local_path(config['calendar']).relative_to(ROOT))
+    _,out,_=runtime_report(candidate,trial,key,dependencies['handoff'],config,
         path.parent/'review.json',dict(dependency=record['dependency']),lambda *a,**k:None,1,
         frozen=freeze,registrations=dependencies.get('registrations'))
     require(out==candidate and sha(candidate)==record['source_sha256'],'REASSESS_CHANGED_INPUT')

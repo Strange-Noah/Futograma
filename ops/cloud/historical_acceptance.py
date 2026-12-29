@@ -15,7 +15,7 @@ def policy():
              'historical_workload/adjudicate.py','historical_workload/engine.py','historical_grid.py')
     bindings={path:sha(Path(__file__).parent/path) for path in modules}
     return dict(version='whole-unit-v4',scope_modules=bindings,adapter=sha(ROOT/'squad_pipeline/reconstruction/retained_adapter.py'),rules=digest(RULES),engine=sha(ROOT/'squad_pipeline/reconstruction/engine.py'),scripts={name:sha(Path(__file__).with_name(name+'.py'))
-        for name in ('historical_promotion','historical_secondary','historical_scope_replay','historical_sheet_scope','historical_integrity','historical_panel_review','historical_joint_review','historical_calendar_review','historical_acceptance','historical_batch','historical_frozen_scope','historical_delivery','historical_verdict','historical_coverage','historical_scope_policy','historical_catalogue','foundation_acceptance','historical_national','historical_national_sheet','historical_uefa_sheet','historical_reviewed_sources','historical_static','historical_controller','historical_layers','historical_membership','historical_match_report','historical_allocation','historical_routes','historical_squad_material','historical_official')})
+        for name in ('historical_promotion','historical_secondary','historical_national_window','historical_scope_replay','historical_sheet_scope','historical_integrity','historical_panel_review','historical_joint_review','historical_calendar_review','historical_acceptance','historical_batch','historical_frozen_scope','historical_delivery','historical_verdict','historical_coverage','historical_scope_policy','historical_catalogue','foundation_acceptance','historical_national','historical_national_sheet','historical_uefa_sheet','historical_reviewed_sources','historical_static','historical_controller','historical_layers','historical_membership','historical_match_report','historical_allocation','historical_routes','historical_squad_material','historical_official')})
 
 
 def dependencies(db,window,freeze,calendar,evidence,rules,code):
@@ -68,6 +68,8 @@ def assess(db,row,freeze,scope,config,code,approved,current):
     investigation=dict(unit=unit,scope_reviews=config.get('scope_reviews',{}).get(unit,[]),
                        surveys=config.get('survey_refs',{}).get(unit,{}),alternatives=alternatives,calendar=config.get('calendar'),players=path,sha256=sha(local_path(path)) if path else None,
                        holds=[x for x in config.get('national_holds',[]) if unit in x['unit_keys']])
+    if config.get('window_evidence'):
+        investigation['window_evidence']=config['window_evidence']
     if config.get('independent_panels'):
         investigation['independent_panels']=config['independent_panels']
     if config.get('retained_sheets'):

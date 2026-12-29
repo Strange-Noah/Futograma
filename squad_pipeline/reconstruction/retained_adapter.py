@@ -336,8 +336,8 @@ class RetainedAdapter:
             if pid not in players:continue
             if hasattr(self,'frozen_players'):
                 from ops.cloud.historical_national import management,load_class
-                scope=management(self.db,self.club_id,pid,on,self.dossiers,None)
-                if load_class(row['level'],scope['cohort'],row['minutes'])!='FORMAL':continue
+                ruling=management(self.db,self.club_id,pid,on,self.dossiers,None)
+                if load_class(row['level'],ruling['cohort'],row['minutes'])!='FORMAL':continue
             elif scope is not None:
                 on = scope.national_day(on, row['kickoff_utc'])
                 key = (str(pid), on, row['match_id'])

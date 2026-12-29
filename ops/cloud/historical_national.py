@@ -973,6 +973,9 @@ def annual_binding(db,team,window,ref,raw):
             ordered=db.execute('SELECT home_team_key,away_team_key FROM international_matches WHERE match_id=?',(mid,)).fetchone()
             home,away=[ref['label'] if value==team else name for value,name in zip(ordered,(home,away))]
         pairs=[e for e in events if local_pair(e,[day,home,away,score,utc],zone)]
+        if not pairs and ref.get('clock_evidence'):
+            from .historical_national_window import calendar_matches
+            pairs=calendar_matches(db,mid,(day,home,away,score,utc),events,ref,raw,lo,hi)
         require(len(pairs)==1,'SEASON_PAIR_OR_TIME:'+str(mid))
         key=match_tuple(*pairs[0])
         require(key not in mapped,'AMBIGUOUS_ANNUAL_BINDING')

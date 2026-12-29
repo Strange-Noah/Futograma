@@ -133,7 +133,7 @@ def promote(db, mid, pid, team, day, role, minutes, proof):
             WHERE player_id=:player_id AND match_id=:match_id AND minutes IS NULL''', claim).rowcount == 1,
                 'STALE_NULL')
     db.execute('INSERT INTO international_fact_evidence VALUES(?,?,?,?,?,?,?)',
-               (mid, pid, eid, 'lineup' if minutes is None else 'lineup_and_minutes', encoded(claim), claim['revision'], claim['verification_status']))
+               (mid, pid, eid, 'lineup' if minutes is None else 'lineup_and_minutes', encoded(claim), 1, claim['verification_status']))
     return action
 
 
@@ -1657,3 +1657,45 @@ def paired_clocks(db,records,panels,fields,permit):
             r.update(player=pid,outcome=action,anchors=anchors,identity_anchor=a['native'])
             resolved.append([r['sha256'],r['native'],pid,action])
     return resolved
+
+
+def repair_revision_flags(db, load, withdrawn):
+    """Recover only exact null-to-value revisions emitted by the old writer.
+    Rejected and superseded evidence is never promoted. No fact is rewritten.
+    """
+    import hashlib
+    import json
+    require(db.in_transaction,'SCRATCH_TRANSACTION')
+    recovered=[]
+    held=[]
+    for mid,pid,eid,revision,reason,claim,url,token in list(db.execute('''
+        SELECT e.match_id,e.player_id,e.evidence_id,e.accepted,e.decision_reason,e.claim_json,p.source_url,p.body_sha256
+        FROM international_fact_evidence e JOIN persistent_source_evidence p USING(evidence_id)
+        WHERE e.field_name='lineup_and_minutes' AND e.accepted>1''')):
+        fact=db.execute('''SELECT represented_team_key,participation_status,minutes,revision,metadata_json
+            FROM international_appearances WHERE match_id=? AND player_id=?''',(mid,pid)).fetchone()
+        obj=json.loads(claim)
+        meta=json.loads(obj.get('metadata_json') or '{}')
+        old=meta.get('previous') or {}
+        src=meta.get('source') or {}
+        ident=[mid,pid,eid,revision]
+        if not (fact and fact[2] and fact[2]>0 and token and token not in withdrawn and
+                reason==obj.get('verification_status')=='VERIFIED_PROVIDER_RECORD' and
+                src.get('sha256')==token and url==src.get('url') and url.startswith('https://') and
+                revision==obj.get('revision')==fact[3] and old.get('revision')==revision-1 and
+                tuple(fact)==tuple(obj.get(k) for k in ('represented_team_key','participation_status',
+                                   'minutes','revision','metadata_json')) and
+                all(x.get('match_id')==mid and x.get('player_id')==pid and
+                    x.get('represented_team_key')==fact[0] and x.get('participation_status')==fact[1]
+                    for x in [old,obj]) and 'minutes' in old and old['minutes'] is None):
+            held.append(ident)
+            continue
+        raw=load(token)
+        if not raw or hashlib.sha256(raw).hexdigest()!=token:
+            held.append(ident)
+            continue
+        require(db.execute('''UPDATE international_fact_evidence SET accepted=1
+            WHERE match_id=? AND player_id=? AND evidence_id=? AND accepted=? AND claim_json=?
+            AND field_name='lineup_and_minutes' ''',(*ident,claim)).rowcount==1,'REVISION_CHANGED')
+        recovered.append(ident+[token])
+    return recovered,held
