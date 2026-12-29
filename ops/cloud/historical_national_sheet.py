@@ -403,3 +403,65 @@ def confirm_late_entry(db, mid, pid, report, raw, panel, ledger, visual=None):
                native=cross['athlete']['id']))
     national.write_fact(db,mid,pid,own,day,number,'SUBSTITUTE_USED',0,src,'COMPLETE_MATCHDAY_SQUAD')
     return src
+
+
+def unused_friendly(db,mid,own,pid,entry,report,source,provider):
+    """Require an explicit unused slot or a federation bench with both substitution ledgers.
+    A second, independent full side must agree on the listed player and all usage counts.
+    """
+    from . import historical_national_window as win,historical_dfb as dfb,historical_secondary as sec
+    from .historical_workload.identity import team as nation
+    from .historical_workload.engine import resume
+    removed=set(resume(db,'withdrawn-proofs') or [])
+    raw=win.content(report,removed)
+    body=win.content(source,removed)
+    require(source['url']==source['final'] and source['status']==200 and report['url']==entry['url']
+            and entry['url'].startswith('https://www.11v11.com/matches/'),'BENCH_REPORT')
+    row=db.execute("""SELECT m.*,h.display_name home,a.display_name away FROM international_matches m
+        JOIN football_teams h ON h.team_key=m.home_team_key JOIN football_teams a ON a.team_key=m.away_team_key
+        WHERE m.match_id=? AND h.level='SENIOR' AND a.level='SENIOR'""",(mid,)).fetchone()
+    detail=national.historical_detail(raw,entry,national.fixture_zones(entry,win.ZONES,(),directory=True))
+    sides=['home','away']
+    ordered=[row[k] for k in sides]
+    side,=[k for k in sides if row[k+'_team_key']==own]
+    day=row['madrid_date']
+    stamp=datetime.fromisoformat(row['kickoff_utc'])
+    score=national.normal_score(row['score'])
+    require(row['competition_key'] in ('INTERNATIONAL_FRIENDLY','OFFICIAL_COMPETITION:SENIOR_FRIENDLY')
+            and detail['competition']=='INTERNATIONAL_FRIENDLY' and row['match_state'] in ('FINISHED','COMPLETED')
+            and row['duration_minutes']==90 and score==detail['score']
+            and day==national.madrid(row['kickoff_utc'])==detail['day'] and source['observed'][:10]>=day
+            and abs((stamp-datetime.fromisoformat(detail['kickoff'])).total_seconds())<=1800
+            and list(map(nation,entry['teams']))==list(map(nation,ordered)),'BENCH_FIXTURE')
+    sheet=win.full_side(raw,entry,entry['teams'][sides.index(side)])
+    label,=db.execute('SELECT display_name FROM players WHERE player_id=?',(pid,)).fetchone()
+    if provider=='DFB':
+        native,=db.execute("SELECT provider_player_id FROM verified_identity_links WHERE player_id=? AND provider='DFB'",(pid,)).fetchone()
+        require({i for i, in db.execute("SELECT player_id FROM verified_identity_links WHERE provider='DFB' AND provider_player_id=?",(native,))}=={pid},'BENCH_PERSON')
+        count,used=dfb.unused_bench(body,source['url'],side,ordered,score,stamp,native,label)
+    else:
+        require(provider=='ESPN' and source['url'].startswith(sec.BASE+'fifa.friendly/summary?event='),'BENCH_PROVIDER')
+        panels,duration=sec.national_panels(db,mid,source,body)
+        rows=panels[own]
+        names={normalized(label)}
+        for ident,proof in db.execute("SELECT provider_player_id,evidence_json FROM verified_identity_links WHERE player_id=? AND provider='Torlytics'",(pid,)):
+            src=json.loads(proof)['source_record']
+            if src.get('birth_date') and src['provider_ids']['Torlytics']==ident and src['source_url']==ident:
+                names.update(normalized(n)for n in src['names'] if len(n.split())>=2)
+        target,=[x for x in rows if normalized(x['athlete']['displayName']) in names]
+        label=target['athlete']['displayName']
+        native=target['athlete']['id']
+        require(not {p for p, in db.execute("SELECT player_id FROM verified_identity_links WHERE provider='ESPN' AND provider_player_id=?",(native,)) if p!=pid},'BENCH_NATIVE_CONFLICT')
+        require(duration==90 and sec.role(target)=='UNUSED_SUBSTITUTE' and sec.verified_minutes(target,duration)==0
+                and target['starter'] is False and target['subbedIn'] is False and target['subbedOut'] is False,
+                'BENCH_APPEARANCE')
+        count,used=len(rows),sum(sec.role(x)=='SUBSTITUTE_USED' for x in rows)
+    competing={p for p,n in db.execute('SELECT player_id,display_name FROM players') if normalized(n)==normalized(label)}
+    competing.update(p for p,ident in db.execute("SELECT player_id,evidence_json FROM verified_identity_links WHERE provider='Torlytics'")
+                     if any(normalized(n)==normalized(label) for n in json.loads(ident).get('source_record',{}).get('names',[])))
+    require(competing=={pid} and len(label.split())>=2 and len(sheet)==count and
+            sum(role=='SUBSTITUTE_USED' for _,_,role in sheet)==used and
+            [role for _,name,role in sheet if normalized(name)==normalized(label)]==['LISTED'],'BENCH_CORROBORATION')
+    proof=dict(provider=provider,location=side+'/bench/'+native,observed=source['observed'],
+               url=source['url'],sha256=source['sha256'],corroboration=report['sha256'],provider_player_id=native)
+    return national.write_fact(db,mid,pid,own,day,native,'UNUSED_SUBSTITUTE',0,proof,'COMPLETE_MATCHDAY_SQUAD')

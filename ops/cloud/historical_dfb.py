@@ -24,10 +24,10 @@ def profile(node):
     return url.path, key(node.txt().strip().removesuffix(' (T)'))
 
 
-def transitions(section):
+def transitions(section, side='home'):
     events = []
     for row in section.all('m-MatchDetails-history-item'):
-        part = row.one('m-MatchDetails-history-event--home')
+        part = row.one('m-MatchDetails-history-event--'+side)
         if 'für' not in part.txt():
             continue
         clock = row.one('m-MatchDetails-history-minute').txt().strip()
@@ -198,3 +198,40 @@ def club_panel(body,side):
     check(swaps,'NO_CHANGES')
     return [dict(x,derived_minutes=x['minutes'],partial_bench=len(tables)<2)
             for x in timeline(roster,swaps,90,cards).values()]
+
+
+def unused_bench(body,url,side,ordered,score,kickoff,native,name):
+    """Validate an existing senior friendly. Cards alone do not imply playing time."""
+    tree=Tree(body.decode()).root
+    check(re.fullmatch(r'https://datencenter[.]dfb[.]de/datencenter/laenderspiel/\d{4}-\d{4}/saison/[a-z0-9-]+-\d+',url)
+          and [a.attrs.get('href') for a in tree.all(tag='link') if a.attrs.get('rel')=='canonical']==[url],
+          'UNBOUND_RESOURCE')
+    from .historical_workload.identity import team as nation
+    title,=[a.txt().strip() for a in tree.all(tag='title')]
+    match=re.fullmatch(r'(.+?) - (.+?), (\d+):(\d+), Länderspiel \d{4}/\d{2} Saison - DFB Datencenter',title)
+    check(match and side in ('home','away') and match[1 if side=='home' else 2]=='Deutschland'
+          and [nation('Germany' if v=='Deutschland' else v)for v in match.group(1,2)]==list(map(nation,ordered))
+          and '-'.join(match.group(3,4))==score,'ORDERED_TEAMS')
+    local=kickoff.astimezone(ZoneInfo('Europe/Berlin'))
+    month='Januar Februar März April Mai Juni Juli August September Oktober November Dezember'.split()[local.month-1]
+    stamp=local.strftime(f' %d. {month} %Y, %H:%M Uhr,')
+    check(stamp in ' '.join(tree.one('m-MatchDetails-subline').txt().split()),'FRIENDLY_CLOCK')
+    starters,bench=[[profile(a) for cell in tb.all('m-MatchDetails-lineup-person--'+side)
+                     for a in cell.all(tag='a')]for tb in tree.all('m-MatchDetails-lineup-table')]
+    person=('/profil/'+native,key(name))
+    check(len(starters)==11 and len(bench)>=5 and person in bench and
+          len({i for i,n in starters+bench})==len({n for i,n in starters+bench})==len(starters+bench),
+          'AMBIGUOUS_BENCH')
+    blocks=tree.all('m-MatchDetails-history')
+    sections={tb.one('m-MatchDetails-history-title').txt().strip():tb for tb in blocks}
+    check(len(blocks)==len(sections) and {'Wechsel','Spielverlauf'}<=sections.keys(),'DUPLICATE_LEDGERS')
+    changes=transitions(sections['Wechsel'],side)
+    check(changes and changes==transitions(sections['Spielverlauf'],side),'LEDGER_DISAGREEMENT')
+    subs=set()
+    active=set(starters)
+    for _,on,off in changes:
+        check(on in bench and off in active and on not in subs and person not in (on,off),'SUBSTITUTION_CONFLICT')
+        subs.add(on)
+        active.remove(off)
+        active.add(on)
+    return len(starters)+len(bench),len(changes)

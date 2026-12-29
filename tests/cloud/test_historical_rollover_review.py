@@ -103,3 +103,73 @@ class CalendarReplay(unittest.TestCase):
                               sha256=hashlib.sha256(body).hexdigest()))
         with self.assertRaisesRegex(ValueError,'RESULTS_COVERAGE'):season(ref,raw,body)
         with self.assertRaisesRegex(ValueError,'RESULTS_SEASON'):season(ref,raw,body+b'x')
+
+
+class TournamentCoverage(unittest.TestCase):
+    def run_feed(self,*,duration=120,team_id='45',title='Africa Cup of Nations',display='AET',extra=''):
+        def capture(url,body):
+            return dict(sha256=hashlib.sha256(body).hexdigest(),url=url,final=url,status=200,observed='2026-07-18')
+        data=dict(status='success',team=dict(id='45',displayName='Testland'),
+                  requestedSeason=dict(year=2026,name='2026 International Friendly'),events=[])
+        schedule=json.dumps(data).encode()
+        header='Testland 2026 Results - ESPN Testland Results All Competitions '
+        row='<tr><td><a href="/gameId/8">Sun, Jan 4 Testland 2 - 1 Away '+display+' Africa Cup of Nations</a></td></tr>'
+        body=(header+'<div class="Table__Title">January, 2026</div><table>'+row+extra+'</table>').encode()
+        comp=dict(id='8',date='2026-01-04T17:00Z',status=dict(clock=duration*60,
+                 type=dict(name='STATUS_FINAL_AET',completed=True)),competitors=[
+                     dict(homeAway='away',team=dict(id='56',displayName='Away'),score=dict(displayValue='1')),
+                     dict(homeAway='home',team=dict(id='45',displayName='Testland'),score=dict(displayValue='2'))])
+        edition=dict(year=2025,displayName='2025 '+title)
+        event=dict(id='8',date=comp['date'],season=edition,competitions=[comp])
+        cup=json.dumps(dict(data,team=dict(id=team_id,displayName='Testland'),
+                            requestedSeason=edition,events=[event])).encode()
+        ref=capture(sec.BASE+'fifa.friendly/teams/45/schedule?season=2026',schedule)
+        ref.update(start='2026-01-01',end_exclusive='2026-07-01',
+                   results=capture('https://www.espn.com/soccer/team/results/_/id/45/season/2026',body),
+                   tournaments={'caf.nations':capture(sec.BASE+'caf.nations/teams/45/schedule?season=2025',cup)})
+        return season(ref,schedule,body,tournaments={'caf.nations':cup})[1]
+
+    def test_next_calendar_year_is_not_next_edition(self):
+        self.assertEqual(self.run_feed()['8'][1:],(['Testland','Away'],(2,1),'2026-01-04','Africa Cup of Nations',120))
+
+    def test_unbound_schedule_rows(self):
+        for extra in ['<tr><td><a href="/gameId/7">Other</a></td></tr>','<tr><td>Incomplete</td></tr>']:
+            with self.assertRaises(ValueError):self.run_feed(extra=extra)
+
+    def test_competition_and_team_cannot_be_borrowed(self):
+        with self.assertRaises(ValueError):self.run_feed(team_id='3')
+        with self.assertRaises(ValueError):self.run_feed(title='International Friendly')
+
+    def test_extra_time_requires_both_reports(self):
+        with self.assertRaises(ValueError):self.run_feed(display='FT')
+        with self.assertRaises(ValueError):self.run_feed(duration=90)
+
+
+class BenchProof(unittest.TestCase):
+    def replay(self,sub=12,second=12,person=13,order='Testland - Deutschland'):
+        from ops.cloud.historical_dfb import unused_bench
+        from datetime import datetime
+        url='https://datencenter.dfb.de/datencenter/laenderspiel/2023-2024/saison/testland-deutschland-212'
+        def anchor(i):return f'<a href="https://datencenter.dfb.de/profil/{i}">Player {i}</a>'
+        def group(values):
+            return '<div class="m-MatchDetails-lineup-table"><div class="m-MatchDetails-lineup-person--away">'+''.join(map(anchor,values))+'</div></div>'
+        def ledger(title,i):
+            return (f'<div class="m-MatchDetails-history"><div class="m-MatchDetails-history-title">{title}</div>'
+                    '<div class="m-MatchDetails-history-item"><div class="m-MatchDetails-history-minute">81\'</div>'
+                    f'<div class="m-MatchDetails-history-event--away">{anchor(i)} für {anchor(10)}</div></div></div>')
+        html=(f'<html><head><link rel="canonical" href="{url}"><title>{order}, 0:2, Länderspiel 2023/24 Saison - DFB Datencenter</title></head>'
+              '<body><div class="m-MatchDetails-subline">Dienstag, 02. April 2024, 20:00 Uhr, Test</div>'+
+              group(range(1,12))+group(range(12,17))+ledger('Wechsel',sub)+ledger('Spielverlauf',second)+'</body></html>')
+        return unused_bench(html.encode(),url,'away',['Testland','Germany'],'0-2',
+                            datetime.fromisoformat('2024-04-02T18:00Z'),str(person),'Player 13')
+
+    def test_complete_bench(self):
+        self.assertEqual(self.replay(),(16,1))
+
+    def test_substitution_precludes_unused(self):
+        with self.assertRaises(ValueError):self.replay(13,13)
+        with self.assertRaises(ValueError):self.replay(12,13)
+
+    def test_order_and_identity(self):
+        with self.assertRaises(ValueError):self.replay(order='Deutschland - Testland')
+        with self.assertRaises(ValueError):self.replay(person=14)

@@ -10,7 +10,7 @@ from .historical_scope_replay import check
 from .historical_workload.identity import team
 
 
-def season(ref,raw,results,qualifying=None):
+def season(ref,raw,results,qualifying=None,*,tournaments=None):
     """The friendly feed alone cannot establish calendar completeness."""
     data=sec.response(ref,raw)
     year=data['requestedSeason']['year']
@@ -31,6 +31,7 @@ def season(ref,raw,results,qualifying=None):
     matches={}
     for month,yr,body in re.findall(rb'<div class="Table__Title">([A-Za-z]+), (\d{4})</div>(.*?)</table>',results,re.S):
         if int(yr)!=year:continue
+        before=set(matches)
         for tr in re.findall(rb'<tr\b.*?</tr>',body,re.S):
             if b'<td' not in tr:continue
             ids=set(re.findall(rb'/gameId/([0-9]+)',tr))
@@ -38,6 +39,16 @@ def season(ref,raw,results,qualifying=None):
             key=ids.pop().decode()
             check(key not in matches,'RESULTS_DUPLICATE')
             matches[key]=month.decode(),nt.flatten(tr)
+        if tournaments:
+            links={i.decode() for i in re.findall(rb'/gameId/([0-9]+)',body)}
+            check(links==matches.keys()-before,'RESULTS_DETAIL_LINKS')
+    if tournaments:
+        check(not qualifying and ref['start']==f'{year}-01-01'
+              and ref['end_exclusive']==f'{year}-07-01','RESULTS_INTERVAL')
+        # No unexamined spillover from a previous civil year. A match on
+        # June 30 near local midnight is left open unless both dates agree.
+        check(not re.search(r'Dec 31 ',text),'RESULTS_BOUNDARY')
+        matches={i:r for i,r in matches.items() if datetime.strptime(r[0],'%B').month<=6}
     games={}
     zones={'UTC','America/New_York'}
     feeds=[(data,'International Friendly',year)]
@@ -52,27 +63,50 @@ def season(ref,raw,results,qualifying=None):
               and re.fullmatch(r'[0-9]{4} World Cup Qualifying - CONMEBOL',edition['name'])
               and start<=year<=int(edition['name'][:4]),'QUALIFYING_SEASON')
         feeds.append((qualifiers,'FIFA World Cup Qualifying - CONMEBOL',start))
+    check(set(tournaments or {})==set(ref.get('tournaments',{})),'TOURNAMENT_CHANNELS')
+    for slug,body in (tournaments or {}).items():
+        source=ref['tournaments'][slug]
+        other=sec.response(source,body)
+        edition=other['requestedSeason']
+        title={'fifa.world':'FIFA World Cup','caf.nations':'Africa Cup of Nations'}.get(slug)
+        first=edition['year']
+        check(title and edition['displayName']==f'{first} {title}' and first in (year-1,year)
+              and source['url']==sec.BASE+f'{slug}/teams/{native}/schedule?season={first}'
+              and source['observed'][:10]>=ref['end_exclusive'] and other['status']=='success'
+              and other['team']['id']==native and other['team']['displayName']==label,'TOURNAMENT_OWNER')
+        feeds.append((other,title,first))
     for event,title,edition in ((ev,t,y) for source,t,y in feeds for ev in source['events']):
         comp,=event['competitions']
         sides=sorted(comp['competitors'],key=lambda x:x['homeAway']!='home')
         stamp,ids,_,score=sec.game(dict(comp,competitors=[dict(s,score=s['score']['displayValue']) for s in sides]))
         key=event['id']
+        if tournaments:
+            day=nt.madrid(comp['date'])
+            if not ref['start']<=day<ref['end_exclusive']:
+                check(key not in matches,'RESULTS_BOUNDARY')
+                continue
+            check(event['season']['displayName']==f'{edition} {title}','TOURNAMENT_EDITION')
         if stamp.year!=year:
             check(title!='International Friendly' and key not in matches,'RESULTS_YEAR')
             continue
         names=[s['team']['displayName'] for s in sides]
         day=nt.madrid(comp['date'])
+        duration=90
+        state='FT'
+        if tournaments and title=='Africa Cup of Nations' and comp['status']['type']['name']=='STATUS_FINAL_AET':
+            duration,state=120,'AET'
         # One consistent display zone across every row. Madrid allocation
         # always uses the feed timestamp, including local midnight crossings.
         for zone in list(zones):
             shown=stamp.astimezone(ZoneInfo(zone))
             if matches.get(key)!=(shown.strftime('%B'),shown.strftime('%a, %b ')+str(shown.day)+
-                    f' {names[0]} {score[0]} - {score[1]} {names[1]} FT {title}'):
+                    f' {names[0]} {score[0]} - {score[1]} {names[1]} {state} {title}'):
                 zones.remove(zone)
         check(zones and key==comp['id'] and key.isdigit() and key not in games and event['date']==comp['date']
               and event['season']['year']==edition and native in ids and names[ids.index(native)]==label
-              and comp['status']['type']['name']=='STATUS_FULL_TIME' and comp['status']['clock']==5400,'RESULTS_EVENT')
-        games[key]=(stamp,names,score,day)
+              and comp['status']['type']['name']==('STATUS_FULL_TIME' if duration==90 else 'STATUS_FINAL_AET')
+              and comp['status']['clock']==duration*60,'RESULTS_EVENT')
+        games[key]=(stamp,names,score,day)+((title,duration) if tournaments else ())
     check(games and games.keys()==matches.keys(),'RESULTS_COVERAGE')
     return label,{i:g for i,g in games.items() if ref['start']<=g[3]<ref['end_exclusive']}
 
@@ -81,8 +115,9 @@ def directory(db,own,window,ref,raw):
     from .historical_national_window import content
     from .historical_workload.engine import resume
     removed=set(resume(db,'withdrawn-proofs') or [])
+    extra={slug:content(t,removed) for slug,t in ref.get('tournaments',{}).items()}
     label,games=season(ref,raw,content(ref['results'],removed),
-                       content(ref['qualifying'],removed) if ref.get('qualifying') else None)
+                       content(ref['qualifying'],removed) if ref.get('qualifying') else None,tournaments=extra)
     lo,hi=window['start'],window['end_exclusive']
     check(ref['sha256'] not in removed and games and (ref['start'],ref['end_exclusive'])==(lo,hi)
           and {k for k,n in db.execute("""SELECT team_key,display_name FROM football_teams
@@ -94,14 +129,18 @@ def directory(db,own,window,ref,raw):
             parsed=result_fixture(event,ledger,content(ledger,removed))
             check(parsed['native']==code and ledger['observed'][:10]>=hi,'RESULTS_LEDGER_ID')
     found=[]
-    for mid,d,utc,h,a,score,state,dur in db.execute("""SELECT m.match_id,m.madrid_date,m.kickoff_utc,
-        h.display_name,a.display_name,m.score,m.match_state,m.duration_minutes FROM international_matches m
+    codes={'FIFA World Cup':{'OFFICIAL_COMPETITION:FIFA_WORLD_CUP'},
+           'Africa Cup of Nations':{'OFFICIAL_COMPETITION:CAF_AFCON','OFFICIAL_COMPETITION:AFCON'},
+           'International Friendly':{'114','INTERNATIONAL_FRIENDLY','OFFICIAL_COMPETITION:SENIOR_FRIENDLY'}}
+    for mid,d,utc,h,a,score,state,dur,cup in db.execute("""SELECT m.match_id,m.madrid_date,m.kickoff_utc,
+        h.display_name,a.display_name,m.score,m.match_state,m.duration_minutes,m.competition_key FROM international_matches m
         JOIN football_teams h ON h.team_key=m.home_team_key JOIN football_teams a ON a.team_key=m.away_team_key
         WHERE ? IN (m.home_team_key,m.away_team_key) AND m.madrid_date>=? AND m.madrid_date<?""",(own,lo,hi)):
-        hits=[key for key,(stamp,names,result,day) in games.items()
+        hits=[key for key,(stamp,names,result,day,*_) in games.items()
               if day==d==nt.madrid(utc) and abs((stamp-datetime.fromisoformat(utc)).total_seconds())<=1800
               and [team(h),team(a)]==list(map(team,names)) and nt.normal_score(score)=='%d-%d'%result]
-        check(len(hits)==1 and state in ('FINISHED','COMPLETED') and dur==90,'RESULTS_BINDING')
+        check(len(hits)==1 and state in ('FINISHED','COMPLETED') and dur==(games[hits[0]][5] if extra else 90),'RESULTS_BINDING')
+        if extra:check(cup in codes[games[hits[0]][4]],'TOURNAMENT_COMPETITION')
         games.pop(hits[0])
         found.append(mid)
     check(found and not games,'RESULTS_GAP')

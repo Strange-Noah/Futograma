@@ -359,6 +359,10 @@ def proof_rows(db,freeze,refs=None,registration=None,investigation=None):
         else:
             try:
                 external=directory(db,team,window,ref)
+                if ref.get('tournaments'):
+                    # Every independently read results feed affects the stable fingerprint.
+                    coverage.setdefault('calendar_sources',{})[team]={
+                        k:v['sha256']for k,v in dict(ref['tournaments'],results=ref['results']).items()}
                 coverage['investigations'].append([team,ref['sha256'],nt.classify('SENIOR',True,True,len(external),False,False)])
                 delta=differences(external,[x[0]for x in matches if x[0] not in displaced])
                 if any(delta.values()):open_items.append(['CALENDAR_DIFFERENCE',team,delta])
