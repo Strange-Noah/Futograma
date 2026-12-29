@@ -14,7 +14,7 @@ TZ=ZoneInfo('Asia/Shanghai')
 def call(*args,**kw):return sp.run(args,**kw)
 def verify():
     if sys.version_info[:2]!=(3,14) or C.resolve()!=C or W.stat().st_mode&0o077 or W.stat().st_uid!=os.getuid():raise ValueError('runtime')
-    for root,pair in [(C,json.loads((W/'state/pin-control.json').read_bytes())),(W/'app',['1c5118fe59aee90a7b1c76f3fa838c5e995a4b75','014ff70ddcc85fcc1559007021c2fa398e9f55d2'])]:
+    for root,pair in [(C,json.loads((W/'state/pin-control.json').read_bytes())),(W/'app',['755c1696427b22c1eee1420dc9fff520745419ce','899a2ebe1c46c4125a539a8685863f650cd079c6'])]:
         def g(*args):return sp.check_output(['git','-C',root,*args],text=True).strip()
         if g('status','--porcelain') or g('rev-parse','HEAD','HEAD^{tree}').splitlines()!=pair:raise ValueError('checkout')
 def make(name,cmd,calendar):
@@ -35,22 +35,27 @@ def remove(name):
     call('launchctl','bootout',target(name),check=True)
 def install():
     verify()
-    if dt.datetime.now(TZ)>=FIRST:raise ValueError('late installation')
+    now=dt.datetime.now(TZ)
+    if now>=END or (W/'state/cloud-verified.json').exists():raise ValueError('retired')
     if any(loaded(x) for x in ('','.expiry')):raise ValueError('already present')
     times=[]
     due=FIRST
     while due<END:
+        if due<=now:
+            due+=dt.timedelta(days=1)
+            continue
         t=due.astimezone()
         due+=dt.timedelta(days=1)
         times.append(dict(Month=t.month,Day=t.day,Hour=t.hour,Minute=t.minute))
+    if not times:raise ValueError('no windows')
     expiry=END.astimezone()
     files=[make('','scheduled',times),make('.expiry','expire',dict(Month=expiry.month,Day=expiry.day,Hour=expiry.hour,Minute=expiry.minute))]
     for p in reversed(files):call('launchctl','bootstrap',GUI,p,check=True)
-    call('launchctl','kickstart',target(''),check=True)
+
     if not all(loaded(x) for x in ('','.expiry')):raise ValueError('unregistered')
 def scheduled():
     clock=dt.datetime.now(TZ)
-    if clock>=END:return
+    if clock>=END or clock<FIRST or (clock.hour,clock.minute)<(16,30):return
     verify()
     path=W/'logs'/('launch-'+str(clock.date())+'.log')
     if path.exists() and path.stat().st_size>1000000:path.replace(path.with_suffix('.old'))
@@ -68,6 +73,9 @@ def scheduled():
             if r.returncode==0:break
             if r.returncode!=75:break
         if r.returncode:raise SystemExit(r.returncode)
+    if (W/'state/cloud-verified.json').is_file():
+        remove('.expiry')
+        remove('')
 
 if __name__=='__main__':
     os.umask(0o077)

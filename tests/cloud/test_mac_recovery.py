@@ -54,9 +54,9 @@ class WindowHandoff(unittest.TestCase):
     def test_extra_does_not_advance_daily_watermark(self):
         clubs = [3, 4]
         day = d.planned_window(d.FIRST, clubs)
-        row = dict(owner=dict(window=day,run='mac-'+d.TERM['task'].split('-')[1]+'-1-'+'a'*32))
+        row = dict(owner=dict(origin='mac-formal',window=day,run='mac-'+d.TERM['task'].split('-')[1]+'-1-'+'a'*32))
         state = dict(completed={day:row,d.supplement_key(clubs):dict(owner={})})
-        self.assertIsNone(d.last_daily(state,clubs,d.FIRST-d.timedelta(seconds=1)))
+        self.assertIsNone(d.last_daily(state,clubs,d.FIRST-d.timedelta(hours=9)))
         self.assertEqual(d.last_daily(state,clubs,d.FIRST+d.timedelta(hours=2)),row)
         row['owner']['window']='unrelated'
         with self.assertRaisesRegex(ValueError,'unknown predecessor'):
@@ -82,7 +82,50 @@ class WindowHandoff(unittest.TestCase):
             claim.assert_not_called()
 
     def test_changed_parent_invalidates_supplement(self):
-        p=dict(current=dict(code_commit=d.PREVIOUS,database=dict(sha256=d.PARENT)))
+        p=dict(current=dict(code_commit=d.BASE_APP[0],database=dict(sha256=d.PARENT)))
         self.assertTrue(d.eligible_supplement(p))
         p['current']['database']['sha256']='0'*64
         self.assertFalse(d.eligible_supplement(p))
+
+    def test_fallback_shares_only_business_window(self):
+        with patch.object(d,'ORDINARY',True):
+            for offset in range(3):
+                check=d.FIRST+d.timedelta(days=offset)
+                cloud=check.replace(hour=8,minute=17)
+                self.assertTrue(d.in_term(check))
+                self.assertFalse(d.in_term(cloud))
+                self.assertFalse(d.in_term(check-d.timedelta(seconds=1)))
+                self.assertEqual(d.planned_window(check,[1,2]),d.planned_window(cloud,[2,1]))
+                self.assertNotEqual(d.planned_window(check,[1,2]),d.supplement_key([1,2]))
+            self.assertFalse(d.in_term(d.END))
+            self.assertFalse(d.in_term(d.FIRST+d.timedelta(days=3)))
+            self.assertFalse(d.in_term(d.FIRST-d.timedelta(days=1)))
+
+    def test_cloud_queue_outside_first_page(self):
+        from unittest.mock import Mock
+        store=Mock()
+        store.get.side_effect=[[],dict(workflow_runs=[dict(id=1,status='completed')]),dict(total_count=1)]
+        with self.assertRaises(BlockingIOError):d.queues(store,True)
+
+    def test_lost_claim_race(self):
+        from unittest.mock import Mock
+        auth=Mock()
+        ptr=dict(current=dict(database=dict(sha256='d')))
+        auth.read.return_value=('a',ptr,dict(owner=dict(origin='hosted'),completed={}))
+        with self.assertRaises(RuntimeError):
+            d.Ledger(auth,lambda _:True).claim('a',ptr,dict(window='w',origin='mac-formal',parent='d'))
+        auth.swap.assert_not_called()
+
+    def test_offline_redirect_and_missing(self):
+        from unittest.mock import Mock
+        client=d.Archived.__new__(d.Archived)
+        client.used=set()
+        client.links={0:'https://example.org/b'}
+        row=dict(archive_seq=1,purpose='catalog',http_status=200,status='SUCCESS')
+        client.by_url={'https://example.org/a':[dict(archive_seq=0)],'https://example.org/b':[row,dict(row,archive_seq=2)]}
+        client.pair=Mock(side_effect=lambda x:x['archive_seq'])
+        self.assertIsNone(client.lookup('https://example.org/absent','catalog'))
+        self.assertEqual(client.lookup('https://example.org/a','catalog'),1)
+        client.used.add(1)
+        self.assertEqual(client.lookup('https://example.org/a','catalog'),2)
+        with self.assertRaises(PermissionError):client.raw('https://example.org/absent','catalog')

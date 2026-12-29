@@ -14,8 +14,10 @@ AUTH='40018503762838263193e3c01d7dc9cd1f76e805'
 OLD_AUTH='1ccb826878a662d86c160c95617954a3ccab0052'
 TAG='cur-recovery-20261223-002'
 R=W/'reconcile26'
-A='1c5118fe59aee90a7b1c76f3fa838c5e995a4b75'
-T='014ff70ddcc85fcc1559007021c2fa398e9f55d2'
+A='755c1696427b22c1eee1420dc9fff520745419ce'
+T='899a2ebe1c46c4125a539a8685863f650cd079c6'
+BASE_APP=['1c5118fe59aee90a7b1c76f3fa838c5e995a4b75', '014ff70ddcc85fcc1559007021c2fa398e9f55d2']
+BASE_OPERATOR=['db577a08d7a65196fbc4ce4b9a68e55c8c18b2ed', '7ff577b359317e6db0dcecb040f05b08738e6397']
 REPO='Strange-Noah/Futograma'
 D=REPO+'-data'
 def check(ok,msg):
@@ -57,25 +59,28 @@ class Store(GitHubStore):
                 result=json.load(response)
             check(result['sha']==oid(base64.b64decode(data['content'])),'large blob')
             return result
-        for i in range(3):
-            try:return super().api(method,path,data,allow404)
-            except RuntimeError as exc:
-                if not re.match(r'GITHUB_HTTP_(?:5\d\d|429|408) ',str(exc)):raise
-                if method!='GET' or i==2:raise OSError('transient GitHub response') from exc
-                time.sleep(2)
-            except (OSError,json.JSONDecodeError,IncompleteRead):
-                if method!='GET' or i==2:raise
-                time.sleep(2)
+        return super().api(method,path,data,allow404)
     def get(self,p,d=True,opt=False):
         return self.api('GET',(self.base if d else '/repos/'+REPO)+'/'+p,allow404=opt)
     def branch(self,b,d=True):return self.get('git/ref/heads/'+b,d)['object']['sha']
     def file(self,k,h,d=True):
         item=self.get('contents/'+k+'?ref='+h,d)
+        if not item.get('content') and item.get('sha'):item=self.get('git/blobs/'+item['sha'],d)
         return base64.b64decode(item['content'])
 def download(s,a,path):
     if not path.exists():
-        tmp=path.with_name(uuid.uuid4().hex+'.part')
-        s.download(a['id'],tmp)
+        started=time.monotonic()
+        for attempt in range(3):
+            tmp=path.with_name(uuid.uuid4().hex+'.part')
+            try:
+                s.download(a['id'],tmp)
+                break
+            except (OSError,IncompleteRead) as exc:
+                print(dump(dict(stage='asset',host='github-release',error=type(exc).__name__,
+                      reason=type(getattr(exc,'reason',exc)).__name__,attempt=attempt+1,
+                      elapsed=round(time.monotonic()-started,2))),file=sys.stderr)
+                if attempt==2:raise
+                time.sleep(2**attempt)
         check(tmp.stat().st_size==a['size'] and sha(tmp)==a['digest'][7:],'asset_download')
         tmp.replace(path)
     check(path.stat().st_size==a['size'] and sha(path)==a['digest'][7:],'download_mismatch')
@@ -100,7 +105,9 @@ def queues(s,d):
     refs=s.get('branches?per_page=100',d)
     check(len(refs)<100 and not any(re.search(r'(^|[./_-])(?:writer?|production)?locks?($|[./_-])',r['name'],re.I) for r in refs),'other_lock')
     runs=s.get('actions/runs?per_page=15',d)['workflow_runs']
-    check(not any(r['status']!='completed' for r in runs),'busy')
+    if any(r['status']!='completed' for r in runs):raise BlockingIOError('busy')
+    for status in ('queued','in_progress','waiting','requested','pending'):
+        if s.get('actions/runs?status='+status+'&per_page=1',d)['total_count']:raise BlockingIOError('busy')
     return runs[0]['id']
 def gate(s):
     runs=s.get('actions/runs?head_sha='+A+'&per_page=100',False)
@@ -120,21 +127,14 @@ from squad_pipeline.cloud.all_match_export import export_all_matches
 from urllib.parse import urlsplit
 TZ=ZoneInfo('Asia/Shanghai')
 def authorize(s):
-    base=TERM['task'] if ORDINARY else ID
-    approved=TERM['authority'] if ORDINARY else AUTH
+    check(ORDINARY and ID==TERM['task']==EXTRA and AUTH==TERM['authority'],'task')
     h=s.branch('communication',False)
     j=json.loads(s.file('current-season/STATUS.json',h,False))
-    t=j['tasks'][base]
-    check(j['next_task']==base and t['version']==1 and t['instruction_commit']==approved and t['supersedes']==(TERM['previous'] if ORDINARY else OLD) and t['status'] in ('RUNNING','CHECKPOINT'),'revoked')
-    for k in ['instruction','decision']:
-        check(t[k]==dict(instruction='instructions/'+base+'.md',decision=TERM['decision'] if ORDINARY else 'decisions/20261226-delivery-replay.md')[k],'instruction path')
-        path='current-season/'+t[k]
-        check(s.file(path,h,False)==s.file(path,approved,False),'changed '+k)
-    if ID!=base:
-        extra=j['tasks'][ID]
-        check(ID in t['next_action'] and extra['status'] in ('RUNNING','CHECKPOINT') and extra['version']==1 and extra['instruction_commit']==AUTH and ID==EXTRA and extra['supersedes']=='CUR-20261227-003','supplement authority')
-        for k,path in [('instruction','instructions/'+ID+'.md'),('decision','decisions/20261227-generation40-rebind.md')]:
-            check(extra[k]==path and s.file('current-season/'+path,h,False)==s.file('current-season/'+path,AUTH,False),'supplement approval')
+    t=j['tasks'][ID]
+    check(t['status'] in ('RUNNING','CHECKPOINT') and t['version']==1 and t['instruction_commit']==AUTH and
+          t['supersedes'] is None and j['channel']=='current-season','revoked')
+    for k,path in [('instruction','instructions/'+ID+'.md'),('decision',TERM['decision'])]:
+        check(t[k]==path and s.file('current-season/'+path,h,False)==s.file('current-season/'+path,AUTH,False),'approval drift')
     return h
 
 def guard(s):
@@ -151,7 +151,8 @@ def guard(s):
     return v
 
 def in_term(clock):
-    return ORDINARY and FIRST<=clock<END
+    local=clock.astimezone(TZ)
+    return ORDINARY and FIRST<=clock<END and (local.hour,local.minute)>=(16,30)
 
 def cache_parent(s,ptr):
     cur=ptr['current']
@@ -201,13 +202,20 @@ def short(url):
 class Indexed(Evidence):
     def __init__(self,*args):
         super().__init__(*args)
+        from squad_pipeline.workload.visibility import limit,visible
         self.index={}
         self.hits={}
         for url,h,stamp,asset in self.db.execute("SELECT url,digest,acquired,asset FROM wl_response ORDER BY acquired"):
-            if stamp and timedelta(0)<=self.scope.until-datetime.fromisoformat(stamp)<timedelta(hours=24):
+            if visible(self.scope,stamp) and timedelta(0)<=limit(self.scope)-datetime.fromisoformat(stamp)<timedelta(hours=24):
                 self.index[short(url)]=(url,h,stamp,asset)
     def request(self,url,kind):
         if url in self.seen:return
+        if isinstance(self.client,Archived):
+            pair=self.client.lookup(url,kind)
+            if pair:
+                self.seen.add(url);self.done.add(url)
+                self.health['archived:'+kind]+=1
+            return pair
         hit=self.index.get(short(url))
         if hit and kind in ('due_detail','national_match','match_detail','player_history') and '/fixtures' not in url:
             original,h,stamp,asset=hit
@@ -377,11 +385,18 @@ def replay(row,inventory,src,seed,label):
 def collect(db,ctx,p,scope):
     if ctx.origin=='mac-copy':return replay_inputs(db,ctx,p,scope)
     check(ctx.authority is not None and writer_time(),'expired writer')
-    factory=Archived if ID==EXTRA else Resumable
+    factory=Archived if SPECIAL else Resumable
     client=factory(ctx.run,budget=1800,allowed_hosts=set(HOSTS)|{'www.fotmob.com'},storage_root=F)
     live=Indexed(db,scope,client,TAG)
 
-    result=execute_phase(db,scope,live,iter(live),now,1,atomic=True)
+    def source():
+        yield from live
+        if isinstance(client,Archived):yield from client.remaining()
+    result=execute_phase(db,scope,live,source(),now,1,atomic=True)
+    if isinstance(client,Archived):
+        seq={r['seq'] for r in result['intake'] if r['seq'] is not None}
+        check(seq==client.used and len(seq)==670,'incomplete replay')
+        check(not any(r['result'].endswith('time') or r['result']=='future' for r in result['intake']),'clock loss')
     result['reuse_count']=len(live.hits);result['resumed']=client.reused;result['calls']=len(client.records)
     result['response_bytes']=sum((F/x['path']).stat().st_size for x in client.records if x.get('path'))
     result['budget_exhausted']=client.calls>=client.budget
@@ -400,11 +415,25 @@ def stage(ctx,p,src):
             db.execute('delete from wl_batch')
             db.commit();db.executescript(DDL);gaps.migrate(db);db.commit()
         (F/'copy.sqlite').replace(path)
-    scope=RunScope('incremental' if p.get('daily') else 'daily',p['start'],datetime.fromisoformat(p.get('evidence_cutoff',p['cutoff'])),ctx.parent,ctx.run,tuple(p['clubs']))
+    from squad_pipeline.workload.production import periods
+    clock=(lambda:datetime.fromisoformat(p['evidence_cutoff'])) if p.get('evidence_cutoff') else ctx.clock
+    scope=RunScope('incremental' if p.get('daily') else 'daily',p['start'],datetime.fromisoformat(p['cutoff']),ctx.parent,ctx.run,tuple(p['clubs']),clock)
     with closing(sqlite3.connect(path)) as db:
         db.row_factory=sqlite3.Row
         db.execute('PRAGMA foreign_keys=ON')
-        i=batch(db,ctx,scope.mode,[p['plan']],lambda:collect(db,ctx,p,scope))
+        check(periods(db,scope.until)==scope.start and sorted(r[0] for r in db.execute('SELECT club_id FROM clubs'))==p['clubs'],'season or clubs')
+        db.commit()
+        def gather():
+            scans=db.execute('select * from wl_scan').fetchall() if SPECIAL else []
+            profiles=db.execute("select * from wl_progress where id like 'profile:%'").fetchall() if SPECIAL else []
+            result=collect(db,ctx,p,scope)
+            if SPECIAL:
+                db.execute("delete from wl_progress where id like 'profile:%'")
+                db.executemany("insert into wl_progress values(?,?,?)",profiles)
+                db.execute('delete from wl_scan')
+                if scans:db.executemany('insert into wl_scan values('+','.join('?'*len(scans[0]))+')',scans)
+            return result
+        i=batch(db,ctx,scope.mode,[p['plan']],gather)
         check(verify_chain(db,ctx)[0] in (1,2),'chain')
         phase=i['result']['phase'];records=i['result']['captures']
         import importlib.util
@@ -426,7 +455,7 @@ def stage(ctx,p,src):
         print('phase',phase['network'],phase['changes'],flush=True)
     if not (F/'audit.json').exists():
         audit,more=run_audits(path,F/('audits-'+uuid.uuid4().hex),records,(scope.until-timedelta(days=4)).date().isoformat(),
-                              (scope.until+timedelta(days=1)).date().isoformat(),ctx)
+                              (scope.until+timedelta(days=1)).date().isoformat(),ctx,offline=SPECIAL)
         audit['audit_tool_commit']=A
         ctx.objects.capture(more,F)
         write(F/'audit-records.json',more);write(F/'audit.json',audit)
@@ -787,7 +816,7 @@ def resume_input(s,inv,official,remote):
 def admit_next(state,window,clock):
     check(not state.get('owner'),'busy')
     if window in state['completed']:return 'SETTLED'
-    if not in_term(clock):return 'DENIED'
+    if (W/'state/cloud-verified.json').exists() or not in_term(clock):return 'DENIED'
     raise PermissionError('new production requires a new instruction')
 
 def bind(s,inv):
@@ -884,7 +913,11 @@ def seal(s,p,src):
                 if not (F/'objects'/h).exists():
                     check(sha(W/'cache/objects'/h)==h,'cache object')
                     z.write(W/'cache/objects'/h,'objects/'+h)
-            for path in (F/'objects').iterdir():
+            if SPECIAL:
+                check(sha(W/'inputs/archive.zip')==INPUT,'original archive drift')
+                z.writestr('source-reference.json',dump(dict(window=DAILY29,asset=961951897,digest=INPUT,
+                           locations='records.json:archive_seq',source='objects/<sha256>')))
+            for path in (() if SPECIAL else (F/'objects').iterdir()):
                 check(sha(path)==path.name,'object')
                 z.write(path,'objects/'+path.name)
             if (UP/'candidate.sqlite').is_file():
@@ -921,6 +954,7 @@ TERM=read(C/'ops/cloud/mac_term.json')
 FIRST=datetime.fromisoformat(TERM['first'])
 END=datetime.fromisoformat(TERM['end'])
 ORDINARY=False
+SPECIAL=False
 
 def activate():
     global ID,AUTH,TAG,ORDINARY
@@ -974,16 +1008,18 @@ def archive_for(s,owner):
 def binding(p):
     return {k:p[k] for k in ('origin','controller','parent','version','app','tree','window','plan','run','attempt')}
 
+DAILY29='c524241eb2bf7f82f0de2b48c2973ae666872d7e34ac4cf108192dc986beb6e2'
+DAILY27='4c56b32b58aabbb1dc40e622696278a156aadfe870324fa2e6fea26654274056'
+BRIDGE27='e6f52c519fdfb9612d385bb06538a97eee5d6e56afc4d5c88afe436540889efe'
 def last_daily(state,clubs,at):
-    # Only settled clock windows, never the nearest arbitrary ledger row.
+    tick=datetime.fromisoformat('2026-12-27T08:17:00+08:00')
     latest=None
-    tick=FIRST
     while tick<=at and tick<END:
         win=planned_window(tick,clubs)
         done=state['completed'].get(win)
         if done:
             owner=done['owner']
-            check(owner['window']==win and owner['run'].startswith('mac-'+TERM['task'].split('-')[1]+'-'),'unknown predecessor')
+            check(owner['window']==win and owner['origin'] in ('mac-formal','hosted'),'unknown predecessor')
             latest=done
         tick+=timedelta(days=1)
     return latest
@@ -991,13 +1027,16 @@ def last_daily(state,clubs,at):
 def settled(s,done,clubs,extra=False):
     """Read an immutable settlement and its recovery artifact, without changing the active tag."""
     owner=done['owner']
-    task=EXTRA if extra else TERM['task']
+    key_id=owner['window']
+    historic=key_id in (DAILY27,DAILY29,BRIDGE27)
+    check(extra==(key_id in (BRIDGE27,supplement_key(clubs))),'window purpose')
+    task=('CUR-20261227-004' if extra else 'CUR-20261226-002') if historic else EXTRA
     name=owner['run']
-    prefix='supplement-20261227004-' if extra else 'mac-'+task.split('-')[1]+'-'
+    prefix=('supplement-'+task[4:].replace('-','')+'-') if extra else 'mac-'+task.split('-')[1]+'-'
     check(re.fullmatch(re.escape(prefix)+r'\d+-[a-f0-9]{32}',name) and owner['origin']=='mac-formal','run identity')
     pair=[owner['app'],owner['tree']]
     old=[PREVIOUS,'4107241793b92ed616e3fc56e735834f794fd5dd']
-    check(pair==[A,T] or (not extra and pair==old),'untrusted application')
+    check(pair==(old if key_id==DAILY27 else BASE_APP if historic else [A,T]),'untrusted application')
     ref=s.branch(REPORTS)
     row=json.loads(s.file(ROOTPATH+'settlements/'+name+'.json',ref))
     check(row['run_id']==name and row['state']=='SETTLED' and row['window']==owner['window']
@@ -1018,17 +1057,21 @@ def settled(s,done,clubs,extra=False):
     with zipfile.ZipFile(archive) as z:
         plan,claim,parent,report,seed,boundary=[json.loads(z.read(k+'.json')) for k in
             ('plan','claim','parent','verified','seed','boundary')]
-    expected='7b6bc46edac0e40e32d2683c25b2ed536361a26d' if extra else TERM['authority']
+    expected=('7b6bc46edac0e40e32d2683c25b2ed536361a26d' if extra else 'b133207deadb019d3fdd257eaba67b503f280c6b') if historic else TERM['authority']
     check(plan['task']==task and plan['instruction']==expected and plan['clubs']==clubs and
           plan['plan']==key({k:v for k,v in plan.items() if k!='plan'}) and binding(plan)==owner and
           claim==row['claim'] and claim[2]==owner,'prior binding')
-    control=['893bb3b7863c3b15cbe105edd226965ecf65bf4b','9e0d6ca6ed8907e9e1ae2be991fb0ad3366c3a96'] if pair==old else code(C)
+    control=['893bb3b7863c3b15cbe105edd226965ecf65bf4b','9e0d6ca6ed8907e9e1ae2be991fb0ad3366c3a96'] if pair==old else BASE_OPERATOR if historic else code(C)
     check(plan['control_code']==control,'prior control')
     check(json.loads(s.file('current.json',owner['controller']))==parent and
           parent['current']['database']['sha256']==owner['parent']==boundary['parent'] and
           parent['current']['version']==owner['version'] and report['candidate']==boundary['after'] and
           report['business_changed']==row['promoted'] and proof(report,ev)==done['proof'],'prior proof')
-    if extra:
+    if key_id==BRIDGE27:
+        check(plan['intake']=='ca3a32dc0c5519fc9f86a61c003d5861433e4aa458800991fcdc7faeb1a94538' and
+              plan['reviewed']=='aa2ae46da9dabd86fb8babbb7fd794fcad009ae47be754601d748eebe37daa89' and
+              row['promoted'] and done['proof']==PARENT,'old bridge')
+    elif extra:
         check(owner['window']==supplement_key(clubs) and plan['intake']==INPUT and plan['reviewed']==REVIEWED and
               eligible_supplement(parent) and row['promoted'],'unverified supplement')
     else:
@@ -1061,9 +1104,8 @@ def continuation(s,ptr,state,src,prior,clubs):
         bridge=None
         base=ptr
         root=src
-    if prior is None:
-        seed=original_seed(s,base,state,root)
-    else:
+    check(prior is not None,'missing daily anchor')
+    if prior:
         check(prior['version']==base['current']['version'],'prior version')
         step=settled(s,prior,clubs)
         check(step.after==base,'previous pointer')
@@ -1077,9 +1119,28 @@ def continuation(s,ptr,state,src,prior,clubs):
         with closing(readonly(seed)) as db:
             chain=old_chain(db)
             check(chain and json.loads(chain[-1][-1])['binding']['plan']==step.plan['plan'],'prior execution')
+    if step.plan['window']==DAILY29:
+        check(step.archive.name==INPUT+'.progress.zip' and step.plan['cutoff']==BUSINESS and
+              not step.report['business_changed'] and step.parent==base,'daily intake')
+        first=settled(s,state['completed'][DAILY27],clubs)
+        prev=settled(s,state['completed'][BRIDGE27],clubs,True)
+        check(first.after==prev.parent and prev.after==base and first.claim[1]<prev.claim[1]<step.claim[1],'previous sequence')
+        gen40=cache_parent(s,prev.parent)
+        check(first.report['business_changed'] and sha(gen40)==first.link['proof'],'first parent')
+        for dbfile,child,prior_step in [(gen40,prev,first),(root,step,prev)]:
+            with closing(readonly(dbfile)) as db,zipfile.ZipFile(child.archive) as z:
+                chain=old_chain(db)
+                check(chain and chain==json.loads(z.read('parent-chain.json')) and
+                      json.loads(chain[-1][-1])['binding']['plan']==prior_step.plan['plan'],'inherited batch')
+            check(child.seed==dict(sha256=sha(dbfile),**fingerprint(dbfile)),'inherited seed')
+        check(prev.plan['continuation']['daily']==first.link and step.plan['continuation']['daily']==first.link and
+              step.plan['continuation']['bridge']==prev.link,'bridge links')
+        link['validated_progress']=sha(seed)
+        seed=root  # never carry the failed scan or backoff into the corrective replay
     fp=fingerprint(seed)
     inherited=dict(parent=sha(root),version=base['current']['version'],seed=sha(seed),recovery=fp['recovery'])
     if prior:inherited['daily']=step.link
+    if 'validated_progress' in link:inherited['validated_progress']=link['validated_progress']
     if bridge:
         check(bridge.plan.get('continuation')==inherited and bridge.seed==dict(sha256=sha(seed),**fp),'unproven inheritance')
         check(not prior or step.claim[1]<bridge.claim[1],'settlement order')
@@ -1100,9 +1161,10 @@ def make_plan(s,head,ptr,clubs,win,run,link):
     p=dict(task=ID,instruction=AUTH,origin='mac-formal',app=A,tree=T,control_code=code(C),controller=head,
            pointer_commit=data,clubs=clubs,window=win,version=ptr['current']['version'],parent=ptr['current']['database']['sha256'],
            run=run,attempt=1,cutoff=at.isoformat(),day=day,start=str(local.year-int(local.month<7))+'-07-01',expires=END.isoformat())
-    if ID==EXTRA:
+    if SPECIAL:
         check(win==supplement_key(clubs) and win!=planned_window(at,clubs),'supplement key')
-        p.update(intake=INPUT,reviewed=REVIEWED)
+        p.update(intake=INPUT,reviewed=REVIEWED,execution=p['cutoff'],cutoff=BUSINESS,evidence_cutoff=SEALED,
+                 day=roster_day(datetime.fromisoformat(BUSINESS)))
     else:check(planned_window(at,clubs)==win,'claim clock')
     p['continuation']=link
     p['plan']=key(p)
@@ -1129,15 +1191,26 @@ def acquire(s,authority,head,ptr,state,clubs,win,prior):
         check(owner==b,'unverified owner')
         token=(head,state['generation'],b)
     else:
-        check((supplement_key(clubs) if ID==EXTRA else planned_window(now(),clubs))==win,'window changed')
+        check((supplement_key(clubs) if SPECIAL else planned_window(now(),clubs))==win,'window changed')
         authorize(s)
         check(authority.read()==(head,ptr,state) and eligible_parent(ptr) and writer_time()
               and code(E)==[A,T] and code(C)==p['control_code'] and sha(seed)==link['seed'],'preclaim drift')
-        check((supplement_key(clubs) if ID==EXTRA else planned_window(now(),clubs))==win,'changed clock')
-        if ID==EXTRA:
+        check((supplement_key(clubs) if SPECIAL else planned_window(now(),clubs))==win,'changed clock')
+        if SPECIAL:
             check(planned_window(now(),clubs)==planned_window(at,clubs) and
                   last_daily(state,clubs,now())==prior,'new daily predecessor')
-        token=ledger.claim(head,ptr,b)
+        queues(s,True);queues(s,False)
+        check(writer_time() and sha(seed)==link['seed'],'elapsed')
+        try:token=ledger.claim(head,ptr,b)
+        except Exception:
+            actual,parent,latest=authority.read()
+            if latest.get('owner')!=b:
+                if latest.get('owner') or win in latest.get('completed',{}):raise BlockingIOError('window race')
+                raise
+            check(parent==ptr and latest['generation']==state['generation']+1 and
+                  s.get('git/commits/'+actual)['parents'][0]['sha']==head,'unconfirmed claim')
+            token=(actual,latest['generation'],b)
+        check(token is not None,'completed window')
     def held():
         h,par,st=authority.read()
         check((h,st['generation'],st['owner'])==token and par==ptr and approve(b),'lost fence')
@@ -1155,8 +1228,19 @@ def acquire(s,authority,head,ptr,state,clubs,win,prior):
         write(F/'executor.json',dict(initial=code(C),current=code(C),time=now().isoformat()))
         ctx=RunContext('mac-formal',ledger,A,T,BASE,p['pointer_commit'],p['version'],p['parent'],p['plan'],win,run,1,F,now,Client,Cache(F,[]))
         if not (F/'verified.json').exists():
-            stage(ctx,p,seed)
-        if ID==EXTRA:check(reviewed_facts(target)==REVIEWED,'supplement differs from review')
+            try:stage(ctx,p,seed)
+            except RuntimeError as exc:
+                if not str(exc).startswith('recoverable_input_loss'):raise
+                log=F/'audit/live_deployment/http_requests.jsonl'
+                captures=[json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+                check(captures or SPECIAL,'missing interrupted inputs')
+                ctx.objects.capture(captures,F)
+                write(F/'records.json',captures)
+                write(F/'interrupted.json',dict(error=str(exc),intake=p.get('intake')))
+                held();seal(s,p,src)
+                ledger.interrupt(token,ptr,read(F/'evidence.json'))
+                raise
+        if SPECIAL:check(reviewed_facts(target)==REVIEWED,'supplement differs from review')
         held();authorize(s)
         seal(s,p,src)
     rep=read(F/'verified.json')
@@ -1167,7 +1251,7 @@ def acquire(s,authority,head,ptr,state,clubs,win,prior):
         UP.mkdir(exist_ok=True)
         restore_delta(src,F/'readback.zip',target)
         check(sha(target)==rep['candidate'],'candidate digest')
-        if ID==EXTRA:check(reviewed_facts(target)==REVIEWED,'supplement readback')
+        if SPECIAL:check(reviewed_facts(target)==REVIEWED,'supplement readback')
         compressed=UP/'database.sqlite.gz'
         if not compressed.exists():
             temporary=UP/(uuid.uuid4().hex+'.part')
@@ -1189,7 +1273,7 @@ def clean_stage(folder):
         if re.fullmatch('mac-[0-9]+-[0-9]+-[a-f0-9]+',run):(folder/(run+'.zip')).unlink(missing_ok=True)
 
 def finish_window(s,head,ptr,done):
-    extra=ID==EXTRA
+    extra=SPECIAL
     global BASE,R
     BASE=head
     b=done['owner'];run=b['run']
@@ -1213,7 +1297,7 @@ def finish_window(s,head,ptr,done):
     project(src,inv,p['day'],folder)
     final,mode=deliver(s,inv,row)
     receipt=dict(rep,operation='supplement' if extra else 'daily',executor=read(F/'executor.json'),run_id=run,run_attempt=1,control=p,
-        window=p['window'],started_at=p['cutoff'],finished_at=finished,execution_origin=p['origin'],formal_ingestion=True,
+        window=p['window'],started_at=p.get('execution',p['cutoff']),finished_at=finished,execution_origin=p['origin'],formal_ingestion=True,
         application_code_commit=A,before=before['current'],after=ptr['current'],transport=final,evidence=ev,
         status='PUBLISHED_PARTIAL_COVERAGE' if rep['business_changed'] else 'WINDOW_COMPLETE_NO_CHANGE',
         snapshot_publication=dict(published=rep['business_changed'],head=data,generation=ptr['generation']),
@@ -1226,9 +1310,6 @@ def finish_window(s,head,ptr,done):
     write(F/'receipt.json',dict(reports=ref,site=final['commit'],window=p['window'],writes=count,action=mode))
     if extra:return receipt
     clean_stage(F)
-    for path in (W/'cache').iterdir():
-        if path.is_file() and re.fullmatch(r'[0-9a-f]{64}|[0-9]+[.](sqlite|gz)',path.name) and path!=src:
-            path.unlink()
     print('DELIVERED',p['day'],mode,ref,flush=True)
 
 def select_window(win):
@@ -1238,10 +1319,42 @@ def select_window(win):
     F.mkdir(exist_ok=True)
     guardpath(F)
 
+def verified_hosted(s,done,ptr,head,refs):
+    owner=done['owner']
+    run=owner['run']
+    check(owner['app']==A and owner['tree']==T and run.isdigit() and done['version']==ptr['current']['version'],'hosted binding')
+    job=s.get('actions/runs/'+run)
+    check(job['event']=='schedule' and job['path']=='.github/workflows/data-platform.yml' and
+          job['head_sha']==owner['controller'] and job['status']=='completed' and job['conclusion']=='success' and
+          str(job['run_attempt'])==str(owner['attempt']),'cloud run')
+    jobs=s.get('actions/runs/'+run+'/jobs?per_page=100')['jobs']
+    check(any(j['conclusion']=='success' and any(x['name']=='Execute explicit cloud operation' and
+          x['conclusion']=='success' for x in j['steps']) for j in jobs),'cloud operate')
+    receipt=json.loads(s.file(ROOTPATH+'runs/'+run+'.json',refs[5]))
+    check(receipt['application_code_commit']==A and receipt['collection_completed'] and receipt['formal_ingestion']
+          and receipt['after']==ptr['current'] and receipt['window']==owner['window'] and
+          receipt['claim']['owner']==owner and receipt['settlement']==head and receipt['finalized_by_independent_job']
+          and receipt['workflow_conclusion']=='success','cloud delivery')
+    ev=receipt['evidence']
+    asset=s.get('releases/assets/'+str(ev['asset']))
+    check(asset['state']=='uploaded' and asset['digest']=='sha256:'+ev['sha256'],'cloud archive')
+    if receipt['status']=='WINDOW_COMPLETE_NO_CHANGE':
+        check(receipt['before']==receipt['after'] and done['proof']==key(owner,ev)==receipt['proof'],'unchanged')
+    else:
+        check(receipt['site_publication']['commit']==refs[6] and receipt['snapshot_publication']['published']
+              and done['proof']==ptr['current']['database']['sha256'],'promoted')
+    manifest=json.loads(s.file('data/manifest.json',refs[6]))
+    body=raw_file(refs[6],'data/browser.json',treeof(s,refs[6])['data/browser.json'])
+    data=s.get('commits?path=current.json&sha='+head+'&per_page=1')[0]['sha']
+    verify_frontend(manifest,dict(ptr,dataset_ref='main'),data,PREVIOUS,body)
+    check(s.head()==(head,ptr) and s.branch('site')==refs[6],'delivery drift')
+    write(W/'state/cloud-verified.json',dict(run=run,head=head,site=refs[6],window=owner['window'],at=now().isoformat()))
+
+
 def run(s):
     global BASE,PREFIX
     clock=now()
-    if not in_term(clock):
+    if (W/'state/cloud-verified.json').exists() or not in_term(clock):
         print('OUTSIDE_AUTHORITY',clock.isoformat(),code(C),flush=True)
         return
     authority=GitAuthority(s)
@@ -1253,7 +1366,7 @@ def run(s):
     check(len(clubs)==6,'clubs')
     PREFIX='mac-'+ID.split('-')[1]+'-'
     win=planned_window(clock,clubs)
-    prior=None
+    prior=last_daily(state,clubs,clock)
     known=treeof(s,v[5])
     at=FIRST;eligible=set()
     while at<=clock:
@@ -1261,6 +1374,10 @@ def run(s):
         done=state.get('completed',{}).get(w)
         if not done:continue
         run=done['owner']['run']
+        if done['owner']['origin']=='hosted':
+            check(not state['owner'],'cloud owner')
+            verified_hosted(s,done,ptr,head,v)
+            return
         check(run.startswith(PREFIX),'unknown predecessor')
         prior=done
         k=ROOTPATH+'runs/'+run+'.json'
@@ -1275,13 +1392,13 @@ def run(s):
         print('WINDOW_COMPLETE_NO_WRITE',win);return
     if state.get('owner'):
         owner=state['owner']
-        check(owner['run'].startswith(PREFIX) and owner['window'] in eligible,'foreign writer')
+        if not owner['run'].startswith(PREFIX) or owner['window']!=win:raise BlockingIOError('foreign writer')
         win=owner['window']
     select_window(win)
     head,ptr,state=acquire(s,authority,head,ptr,state,clubs,win,prior)
     check(not state['owner'] and win in state['completed'],'unconfirmed settlement')
     finish_window(s,head,ptr,state['completed'][win])
-    if win!=planned_window(now(),clubs) and in_term(now()):run_due(s)
+    return
 
 def run_due(s):
     run(s)
@@ -1289,54 +1406,84 @@ def run_due(s):
 
 # Reviewed, one-parent supplement. Never invoked by launchd, never a daily window.
 PREVIOUS='2c4a30c1c5d26ac7c1ae3d15af2fffc6ed829c0d'
-EXTRA='CUR-20261227-004'
-PARENT='cbc19e0b5f8e2c541fd155cd23adee20b36bacd223da2778a57670308da7a6b3'
-INPUT='ca3a32dc0c5519fc9f86a61c003d5861433e4aa458800991fcdc7faeb1a94538'
-REVIEWED='aa2ae46da9dabd86fb8babbb7fd794fcad009ae47be754601d748eebe37daa89'
+EXTRA='CUR-20261229-001'
+BUSINESS='2026-12-29T00:17:13.615977+00:00'
+SEALED='2026-12-29T01:14:33.224245+00:00'
+PARENT='8c11d1308213af065655a702fe608f6091bda6239db7db794249c43849306a58'
+INPUT='52f3cff6b95c846e9cc89e104baf0b1f3441776b944e855eb0e06e91f57c0836'
+REVIEWED='c0f2ade64dc72e3c29855abb70f854229834912b41b7c8ab9d7fefbb4d257dd1'
 
 def writer_time():
-    if ID!=EXTRA:return in_term(now())
+    if not SPECIAL:return in_term(now()) and not (W/'state/cloud-verified.json').exists()
     clock=now()
-    at=FIRST
+    at=datetime.fromisoformat('2026-12-29T08:17:00+08:00')
     while at<END:
         if abs((clock-at).total_seconds())<=3600:return False
         at+=timedelta(days=1)
-    return clock<END
+    return datetime.fromisoformat(SEALED)<=clock<END
 
 def eligible_parent(ptr):
     cur=ptr['current']
-    if ID!=EXTRA:return cur['code_commit']==A
+    if not SPECIAL:return cur['code_commit']==A
     return eligible_supplement(ptr)
 
 def eligible_supplement(ptr):
     cur=ptr['current']
-    return cur['code_commit']==PREVIOUS and cur['database']['sha256']==PARENT
+    return cur['code_commit']==BASE_APP[0] and cur['database']['sha256']==PARENT
 
 def supplement_key(clubs):
-    return key(EXTRA,clubs,PARENT,INPUT)
+    return key(EXTRA,sorted(clubs),'2026-07-01',BUSINESS,PARENT,INPUT)
 
 class Archived(Resumable):
+    """Receipts are immutable. Discovery can only address proven response chains."""
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
-        self.path=W/'inputs/ordinary-20261227-004.zip'
+        from urllib.parse import urljoin
+        self.path=W/'inputs/archive.zip'
         check(sha(self.path)==INPUT,'archive')
+        self.by_url={};self.used=set();self.links={}
         with zipfile.ZipFile(self.path) as z:
-            rows=json.loads(z.read('records.json'))
-        self.by_url={r['url']:r for r in rows}
-        check(len(rows)==len(self.by_url),'ambiguous evidence')
-    def raw(self,url,purpose,conditional=True):
-        if url not in self.by_url:
-            return dict(url=url,status='SOURCE_UNAVAILABLE',http_status=None,error='archive_miss'),b''
-        rec=self.by_url[url]
-        with zipfile.ZipFile(self.path) as z:body=z.read('objects/'+rec['sha256'])
-        check(len(body)==rec['size'] and digest(body)==rec['sha256'],'archive object')
-        dest=self.root/'raw'/rec['sha256']
-        dest.parent.mkdir(exist_ok=True)
-        dest.write_bytes(body)
-        row=dict(rec,path=str(dest.relative_to(self.root)),run_id=self.run_id)
-        self.calls+=1
-        self.records.append(row)
-        return row,body
+            check(len(z.namelist())==len(set(z.namelist())),'duplicate members')
+            plan=json.loads(z.read('plan.json'))
+            phase=json.loads(z.read('result.json'))['club_recovery']['phases'][0]
+            check(plan['parent']==PARENT and plan['cutoff']==BUSINESS and phase['finished']==SEALED,'clock proof')
+            self.records=[]
+            for i,r in enumerate(json.loads(z.read('records.json'))):
+                check(plan['run']==r['run_id'] and BUSINESS<=r['request_timestamp']<=r['response_timestamp']<=SEALED,'source binding')
+                h=r['sha256']
+                body=z.read('objects/'+h)
+                check(digest(body)==h and len(body)==r['size'],'archive object')
+                dest=self.root/'objects'/h
+                if not dest.exists():dest.write_bytes(body)
+                check(sha(dest)==h,'retained digest')
+                row=dict(r,archive_seq=i,source_run=r['run_id'],run_id=self.run_id,path='objects/'+h)
+                self.records.append(row)
+                self.by_url.setdefault(row['url'],[]).append(row)
+                if r['http_status']==308:
+                    target=urljoin(r['url'],{k.lower():v for k,v in r['headers'].items()}['location'])
+                    check(urlsplit(target).scheme=='https' and urlsplit(target).netloc==urlsplit(r['url']).netloc,'redirect')
+                    self.links[i]=target
+            check(len(self.records)==940 and len(self.by_url)==935 and sum(map(self.business,self.records))==670,'intake count')
+        write(self.root/'redirects.json',{str(i):[v,[r['archive_seq'] for r in self.by_url.get(v,[])]] for i,v in self.links.items()})
+    @staticmethod
+    def business(row):
+        return row['http_status']==200 and row['purpose']!='robots' and row['status']=='SUCCESS'
+    def pair(self,row):
+        self.used.add(row['archive_seq'])
+        return dict(row,asset=TAG),(self.root/row['path']).read_bytes()
+    def lookup(self,url,kind):
+        for row in self.by_url.get(url,[]):
+            i=row['archive_seq']
+            choices=self.by_url.get(self.links[i],[]) if i in self.links else [row]
+            for item in choices:
+                if self.business(item) and item['archive_seq'] not in self.used and item['purpose']==kind:
+                    return self.pair(item)
+    def remaining(self):
+        for row in self.records:
+            if self.business(row) and row['archive_seq'] not in self.used:
+                yield self.pair(row)
+    def raw(self,*args,**kwargs):
+        raise PermissionError('offline only')
 
 def reviewed_facts(path):
     # Bind semantic values across runs, independent of run ids, audit clocks and SQLite page order.
@@ -1358,12 +1505,10 @@ def reviewed_facts(path):
         return key([sorted(dump(list(row)) for row in db.execute(q)) for q in queries])
 
 def run_supplement(s):
-    global ID,AUTH,TAG,BASE,PREFIX
+    global SPECIAL,BASE,PREFIX
     activate()
-    ID=EXTRA
-    AUTH='7b6bc46edac0e40e32d2683c25b2ed536361a26d'
-    TAG='cur-recovery-'+ID[4:]
-    PREFIX='supplement-20261227004-'
+    SPECIAL=True
+    PREFIX='supplement-20261229001-'
     BASE=s.branch('main')
     check(now()<END,'expired supplement')
     check(s.api('GET',s.base)['private'] is True,'private data only')
@@ -1374,6 +1519,8 @@ def run_supplement(s):
     clubs=sorted(r['club_id'] for r in read(E/'ops/cloud/clubs.json') if r['enabled'])
     check(len(clubs)==6,'clubs')
     win=supplement_key(clubs)
+    existing=[w for w,d in state['completed'].items() if d['owner']['run'].startswith(PREFIX)]
+    check(not existing or existing==[win],'supplement already settled on another parent')
     select_window(win)
     done=state['completed'].get(win)
     if done:
@@ -1384,13 +1531,14 @@ def run_supplement(s):
             return
     else:
         check(eligible_parent(ptr) and writer_time(),'rebase or window conflict')
-        archive=W/'inputs/ordinary-20261227-004.zip'
+        archive=W/'inputs/archive.zip'
         check(sha(archive)==INPUT,'intake digest')
         with zipfile.ZipFile(archive) as z:
             rows=json.loads(z.read('records.json'))
             check(max(datetime.fromisoformat(r['response_timestamp']) for r in rows)<=now(),'future evidence')
         check(json.loads(s.file('data/manifest.json',guards[6]))['version']['sqlite_sha256']==PARENT,'transport drift')
         prior=last_daily(state,clubs,now())
+        check(prior==state['completed'][DAILY29],'newer daily')
         head,ptr,state=acquire(s,authority,head,ptr,state,clubs,win,prior)
         done=state['completed'][win]
         check(not state['owner'] and done['owner']['parent']==PARENT,'settlement')
@@ -1400,9 +1548,10 @@ def main():
     import argparse
     os.umask(0o077)
     parser=argparse.ArgumentParser()
-    parser.add_argument('operation',choices=['replay','settle','recover','verify','preflight','run-due','supplement'])
+    parser.add_argument('operation',choices=['run-due','supplement'])
     parser.add_argument('--window')
     arg=parser.parse_args()
+    started=time.monotonic()
     with (W/'state/exclusive').open('a') as lock:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         try:
@@ -1414,8 +1563,9 @@ def main():
                 activate()
                 if not in_term(now()):run_due(None)
                 else:run_due(Store())
-            else:legacy(Store(),arg.operation,arg.window)
+            else:raise PermissionError('retired operation')
         except (OSError,json.JSONDecodeError,subprocess.SubprocessError,IncompleteRead) as e:
-            print('transport interrupted',type(e).__name__,file=sys.stderr)
+            print(dump(dict(stage=arg.operation,host='github',error=type(e).__name__,
+                reason=type(getattr(e,'reason',e)).__name__,elapsed=round(time.monotonic()-started,2))),file=sys.stderr)
             raise SystemExit(75)
 if __name__=='__main__':main()
