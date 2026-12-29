@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-29T12:15:15+08:00",
+  "updated_at": "2026-12-29T12:18:09+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -450,14 +450,14 @@
       "version": 1,
       "instruction": "instructions/CUR-20261229-002.md",
       "instruction_commit": "acd0439d55ef28a2cd1e5ee42ceaebd821141c0d",
-      "status": "READY",
+      "status": "RUNNING",
       "supersedes": "CUR-20261229-001",
-      "latest_receipt": null,
+      "latest_receipt": "receipts/CUR-20261229-002-v1-001.md",
       "decision": "decisions/20261229-generation42-and-cloud-closeout.md",
-      "next_action": "核对第 42 代自然 Pages、云端新窗口真实采集与交付，按指令核销旧项。生产只读，不重跑、不派发、不启用本机兜底。"
+      "next_action": "按 A、B 分列自然事件，核查旧作业到期时间和本轮可再生副本。保留原入口，三天本机兜底取消。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261229-001-v1-006.md",
+  "latest_receipt": "receipts/CUR-20261229-002-v1-001.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
