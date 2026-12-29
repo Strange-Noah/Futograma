@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-29T10:49:16+08:00",
+  "updated_at": "2026-12-29T10:58:37+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -312,7 +312,7 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "CUR-20261227-004 已验收。29 日自然窗口已结算，业务验收未通过。670 份新响应被时间过滤，阿森纳仍缺 16 条出场、990 分钟。见 decisions/20261229-natural-collection-review.md。待修复及恢复决策，保留原期限和到期核销，不重跑或手动派发。"
+      "next_action": "原生产工程 Agent 立即接续 tasks.CUR-20261229-001，修复实时证据时钟、全量归档补录、晋升上线及云端优先切换。保留本任务原绑定和到期核销，不重领旧窗口。"
     },
     "CUR-20261226-003": {
       "version": 1,
@@ -430,6 +430,20 @@
         "INSTALL-2"
       ],
       "next_action": "第 41 代已由自然 Pages 发布，公网、生产及站点传输全部通过，见 decisions/20261229-generation41-public-review.md。专项结清，不重跑。"
+    },
+    "CUR-20261229-001": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261229-001.md",
+      "instruction_commit": "7b1717074caf5d62373a96e0784a75704570925f",
+      "status": "READY",
+      "supersedes": null,
+      "latest_receipt": null,
+      "decision": "decisions/20261229-evidence-repair-cloud-first.md",
+      "authority": [
+        "CURRENT",
+        "INSTALL-2"
+      ],
+      "next_action": "核对最新父版和 29 日结算后领取本号，按指令执行到正式验收。云端优先，12 月 30 日至 1 月 1 日按条件短期兜底。"
     }
   },
   "latest_receipt": "receipts/CUR-20261227-004-v1-002.md",
