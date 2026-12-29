@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-29T19:20:12+08:00",
+  "updated_at": "2026-12-30T05:09:02+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -312,7 +312,7 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "由本入口接续 tasks.CUR-20261229-003。旧作业 30 日零点到期后按原号核销，保持顶层绑定。两日本机 Agent 普通日更独立验权，不启用三天兜底。"
+      "next_action": "由本入口接续 tasks.CUR-20261229-003。旧作业 30 日零点到期后按原号核销，保持顶层绑定。两日本机 Agent 普通日更独立验权，不启用三天兜底。 独立人工接入仅限所有者指定的新后端 Agent，按 tasks.CUR-20261230-001 核验并领取。定时执行者只续原号和 CUR-20261229-003，不领取新接入项。"
     },
     "CUR-20261226-003": {
       "version": 1,
@@ -469,6 +469,19 @@
         "CURRENT"
       ],
       "next_action": "生产执行 Agent 按本号定时接续 12 月 30、31 日北京时间 08:17 普通日更。每窗单次结算，1 月 1 日起只验原云端日更。"
+    },
+    "CUR-20261230-001": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261230-001.md",
+      "instruction_commit": "5c90d758dde79a0f0609e3ccd7a3ad9457ea1ced",
+      "status": "READY",
+      "supersedes": null,
+      "latest_receipt": null,
+      "decision": "decisions/20261230-backend.md",
+      "authority": [
+        "CURRENT"
+      ],
+      "next_action": "新后端 Agent 仅经所有者转发本号人工接入。先只读核验、测算 Actions 额度并盘点三队，按本号回执。自然窗未到时先交检查点，保留原日更绑定。"
     }
   },
   "latest_receipt": "receipts/CUR-20261229-002-v1-002.md",
