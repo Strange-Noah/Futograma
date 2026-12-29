@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-29T08:15:11+08:00",
+  "updated_at": "2026-12-29T10:49:16+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -312,7 +312,7 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "CUR-20261227-004 公网已验收。28 日未结算，核对 29 日原自然窗和 28 日遗漏事实。维持原日更绑定和 30 日零点到期核销。见 decisions/20261229-generation41-public-review.md。不得重跑或手动派发。"
+      "next_action": "CUR-20261227-004 已验收。29 日自然窗口已结算，业务验收未通过。670 份新响应被时间过滤，阿森纳仍缺 16 条出场、990 分钟。见 decisions/20261229-natural-collection-review.md。待修复及恢复决策，保留原期限和到期核销，不重跑或手动派发。"
     },
     "CUR-20261226-003": {
       "version": 1,
