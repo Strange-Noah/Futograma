@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-29T12:23:51+08:00",
+  "updated_at": "2026-12-29T19:20:12+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -312,7 +312,7 @@
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "原生产工程 Agent 由本入口接续 tasks.CUR-20261229-002 核验自然 Pages 和云端首窗。旧作业于 12 月 30 日零点到期后按原编号核销。严禁注册或运行三天兜底。"
+      "next_action": "由本入口接续 tasks.CUR-20261229-003。旧作业 30 日零点到期后按原号核销，保持顶层绑定。两日本机 Agent 普通日更独立验权，不启用三天兜底。"
     },
     "CUR-20261226-003": {
       "version": 1,
@@ -450,11 +450,25 @@
       "version": 1,
       "instruction": "instructions/CUR-20261229-002.md",
       "instruction_commit": "acd0439d55ef28a2cd1e5ee42ceaebd821141c0d",
-      "status": "CHECKPOINT",
+      "status": "SUPERSEDED",
       "supersedes": "CUR-20261229-001",
       "latest_receipt": "receipts/CUR-20261229-002-v1-002.md",
       "decision": "decisions/20261229-generation42-and-cloud-closeout.md",
-      "next_action": "仅逢新增自然事件续验。先验第 42 代或后继公网，迟到云任务只验防重。12 月 30 日零点后按旧号单独核销，到 08:17 起核验首个真实新窗及其公网，若明确受阻则记录 BLOCKED。保留旧入口，不启用本机兜底。"
+      "next_action": "第 42 代公网已验，29 日私仓计费零步骤。旧项核销、两日普通日更与云端验收转 CUR-20261229-003。",
+      "superseded_by": "CUR-20261229-003"
+    },
+    "CUR-20261229-003": {
+      "version": 1,
+      "instruction": "instructions/CUR-20261229-003.md",
+      "instruction_commit": "7fd735305f28e74960a7d94bb2b9b31a18d03dc5",
+      "status": "READY",
+      "supersedes": "CUR-20261229-002",
+      "latest_receipt": null,
+      "decision": "decisions/20261229-two-local-agent-windows.md",
+      "authority": [
+        "CURRENT"
+      ],
+      "next_action": "生产执行 Agent 按本号定时接续 12 月 30、31 日北京时间 08:17 普通日更。每窗单次结算，1 月 1 日起只验原云端日更。"
     }
   },
   "latest_receipt": "receipts/CUR-20261229-002-v1-002.md",
