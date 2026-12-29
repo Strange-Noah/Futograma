@@ -75,7 +75,25 @@ def refs(db,mid,match):
         yield token,dict(s,url=url,provider_match_id=key)
 
 
-def audit_event(db,cid,event,by_match,names,ids,read,history=None):
+def adjudicated(task,checks,decisions,baseline):
+    """Reopen on changed signals, missing primary evidence or a changed selection."""
+    pid=task['person']
+    for check in checks:
+        record=decisions.get(check['match'],{}).get(pid)
+        if not record or task not in record.get('disputes',()):
+            continue
+        if not check['timed'] or check['partial'] or check['sha256']!=record['proof']['sha256']:
+            continue
+        _,role,value=record['after']
+        if baseline.get(pid)!=(value,role):
+            continue
+        primary=[row for row in check['rows'] if row['id']==pid]
+        if len(primary)==1 and (primary[0]['status'],primary[0]['minutes'])==(role,value):
+            return dict(task,selected=check['sha256'],status=role,minutes=value)
+    return None
+
+
+def audit_event(db,cid,event,by_match,names,ids,read,history=None,decisions=None):
     baseline={}
     flags=defaultdict(set)
     checks=[]
@@ -149,14 +167,23 @@ def audit_event(db,cid,event,by_match,names,ids,read,history=None):
             if row['basis']=='CLUB_ALIAS_SHIRT':
                 listings[row['id']].append(dict(witness=row['witness'],source=check['sha256'],
                     status=row['status'],minutes=row['minutes']))
-    return dict(recovered_listings=dict(listings),day=event['day'],ids=event['ids'],sources=checks,unverified=sorted(incomplete),
-                additional_listings=sorted(additional),tasks=tasks,parse_holds=dict(holds))
+    cleared=[]
+    pending=[]
+    for task in tasks:
+        verified=adjudicated(task,checks,decisions or {},baseline)
+        if verified:
+            cleared.append(verified)
+        else:
+            pending.append(task)
+    return dict(adjudicated=cleared,recovered_listings=dict(listings),day=event['day'],ids=event['ids'],sources=checks,unverified=sorted(incomplete),
+                additional_listings=sorted(additional),tasks=pending,parse_holds=dict(holds))
 
 
 def review(db,units,read):
     """One packet per physical team match. No filtering by existing gaps or total minutes."""
     grid=build(db,{},active=set(units))
     views=resume(db,'views')
+    decisions=resume(db,'appearance-reviews').get('facts',{})
     ids=defaultdict(set)
     for pid,native in db.execute("SELECT player_id,provider_player_id FROM verified_identity_links WHERE provider='FotMob'"):
         ids[str(native)].add(str(pid))
@@ -172,7 +199,7 @@ def review(db,units,read):
         for pid,person in views[unit].items():
             for day,domain,mid,value,role in person['included']:
                 if domain=='C':by_match[mid][pid]=(value,role)
-        events=[audit_event(db,cid,e,by_match,names[cid],ids,read,histories[cid]) for e in g['events']]
+        events=[audit_event(db,cid,e,by_match,names[cid],ids,read,histories[cid],decisions) for e in g['events']]
         output[unit]=dict(events=events,reverse=g['reverse'],outside=g['positive_outside'],
                           counts=dict(Counter(t['priority'] for e in events for t in e['tasks'])),
                           incomplete=sum(bool(e['unverified']) for e in events))

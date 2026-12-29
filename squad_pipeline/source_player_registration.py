@@ -16,6 +16,11 @@ def register(db,club_id,player,source):
         endpoint=urlsplit(source['url'])
         if club_id!=9847 or source.get('club_id')!=9847 or source.get('provider')!='PSG' or source.get('complete_squad') is not True or source.get('source_identity_verified') is not True or not source.get('provider_match_id') or source.get('native_player_id')!=value or player.get('provider_player_id')!=value or player.get('provider_id_namespace')!='PSG_STATS_PERFORM':raise ValueError('PSG_VALIDATED_NATIVE_SQUAD_PROOF_REQUIRED')
         if endpoint.scheme!='https' or endpoint.hostname!='www.psg.fr' or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment or not re.fullmatch(r'/en/matches/mens-football/20\d{6}/[^/]+',endpoint.path) or not re.fullmatch(r'[a-f0-9]{64}',source['sha256']):raise ValueError('PSG_OFFICIAL_MATCH_SOURCE_REQUIRED')
+    return register_verified_entity(db,club_id,player,source,provider,value,key)
+
+
+def register_verified_entity(db,club_id,player,source,provider,value,key):
+    """Shared collision gate after the caller has validated the native source."""
     # A new provider URL may be a renamed URL for an existing canonical person.
     # Similarity can block duplicate creation, but can never authorize a merge.
     from .identity_pipeline import Candidate,ranked_candidates

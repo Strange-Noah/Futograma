@@ -258,7 +258,7 @@ def club_formal(db):
                 'participation_status,minutes FROM player_match_minutes')})
 
 
-def delta(before, after):
+def delta(before, after, *, revisions=None):
     m,a = before
     n,b = after
     require(m<=n and a.keys()<=b.keys(),'REMOVED_FACT')
@@ -266,9 +266,15 @@ def delta(before, after):
     for k,v in b.items():
         if a.get(k)==v:
             continue
-        require(k not in a or (a[k][:2]==v[:2] and a[k][2] is None),'PRIOR_FACT_CHANGED')
-        changes.append(['FILL' if k in a else 'ADD',*k,*v])
-    return dict(matches=sorted(n-m),facts=sorted(changes),minutes=sum(r[-1] or 0 for r in changes))
+        if k in a and (revisions or {}).get(k)==(a[k],v):
+            require(a[k][0]==v[0],'REVISION_TEAM')
+            changes.append(['REVISE',*k,*v])
+        else:
+            require(k not in a or (a[k][:2]==v[:2] and a[k][2] is None),'PRIOR_FACT_CHANGED')
+            changes.append(['FILL' if k in a else 'ADD',*k,*v])
+    require({(r[1],r[2]) for r in changes if r[0]=='REVISE'}==set(revisions or {}),'REVISION_MISMATCH')
+    return dict(matches=sorted(n-m),facts=sorted(changes),minutes=sum(
+        (r[-1] or 0)-(a[r[1],r[2]][-1] or 0) if r[0]=='REVISE' else (r[-1] or 0) for r in changes))
 
 
 def persist(db, name, value):
@@ -488,6 +494,10 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
                 raise ValueError('COLLECTION_STOP:'+receipt['stop']['action'])
             online.receive(folder,ledger,receipt,resume(db,'material-plan'))
         if ledger:inputs=online.overlay(folder,inputs,ledger)
+        review=inputs.get('_reviewed_calendar') or {}
+        if review.get('kind')=='appearance_review':
+            require(review.get('parent')==initial or resume(db,'appearance-reviews').get('last')==digest(review),
+                    'REVIEW_PARENT')
         inputs=cycle.prepare(db,folder,inputs)
         careers=inputs['careers']
         dated.update(careers=careers,covered={p for p,x in careers.items() if x},spells=inputs.get('spells',[]),external=inputs.get('external',{}))
@@ -499,13 +509,17 @@ def apply(candidate,folder,inputs,initial,*,fetch=None,delivery_run=None):
         if inputs['_typed'] or inputs['_partial'] or inputs['_calendar_facts']:
             current,_,_=views(db,matrix,inputs.get('spells',[]),current,frozen,careers,retained_management=management)
         retained=resume(db,'assignment-facts')
+        if inputs.get('_approved_revisions'):
+            keys=inputs['_approved_revisions']
+            retained['club']=dict(facts=[r for r in retained.get('club',{}).get('facts',())
+                                         if (r[1],str(r[2])) not in keys])
         outstanding=destinations(db,current,retained,current,retained=True,dated=dated)['records'] if retained else []
         queue,catalogue=plan.batch_plan(db,matrix,current,careers,outstanding,inputs=inputs)
         previous=resume(db,'http')
         history,output,changed,identities,cache_digest,base=cycle.run(
             db,folder,inputs,current,queue,previous,careers,fetch,catalogue)
         reopened=output['reopened']
-        diff=dict(national=delta(before,formal(db)),club=delta(clubs,club_formal(db)))
+        diff=dict(national=delta(before,formal(db)),club=delta(clubs,club_formal(db),revisions=inputs.pop('_approved_revisions',None)))
         view,totals,dirty=views(db,matrix,inputs.get('spells',[]),current,frozen,careers,retained_management=management)
         checks=compare_frozen(frozen,view)
         # A version change can reproject existing facts before collection.
