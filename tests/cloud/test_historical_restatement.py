@@ -57,6 +57,25 @@ class HistoricalRestatement(unittest.TestCase):
         self.assertFalse(revise('7'))
 
 
+    def test_active_return_requires_capture_and_confirmed_primary(self):
+        self.parent.update(active=True,endDate=None)
+        data=dict(id=7,gender='male',primaryTeam={'id':8634},careerHistory=dict(
+            careerItems=dict(senior=dict(teamEntries=[self.parent]))))
+        old=[8634,'2024-07-02','2025-08-01','LOAN_IN','a']
+        state=dict(management={'7':[old]})
+        def replay(observed):
+            known=periods(data,'7','2025-08-01',{8634})
+            return restate_returns(state,'7','a',[self.parent],known,native='7',observed=observed)
+        self.assertFalse(replay(None))
+        self.assertFalse(replay('2025-08-02'))
+        data['primaryTeam']['id']=44
+        self.assertFalse(replay('2025-08-01'))
+        data['primaryTeam']['id']=8634
+        self.assertTrue(replay('2025-08-01T05:00:00Z'))
+        self.assertEqual(state['management']['7'],[[*old[:3],'FIRST_TEAM','a']])
+        self.assertFalse(replay('2025-08-01'))
+
+
 class CalendarRoute(unittest.TestCase):
     def setUp(self):
         self.f = dict(home=dict(id='8634',name='Barcelona'),away=dict(id='44',name='Visitor'),

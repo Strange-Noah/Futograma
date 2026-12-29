@@ -6,7 +6,7 @@ import re
 
 from squad_pipeline.live_parse import field_conflict
 from .historical_grid import build
-from .historical_panel_review import compare,labels,read_panel
+from .historical_panel_review import compare,labels,read_panel,recover_bench,shirt_history
 from .historical_workload.engine import resume
 
 PLAYED={'STARTER','SUBSTITUTE_USED'}
@@ -75,7 +75,7 @@ def refs(db,mid,match):
         yield token,dict(s,url=url,provider_match_id=key)
 
 
-def audit_event(db,cid,event,by_match,names,ids,read):
+def audit_event(db,cid,event,by_match,names,ids,read,history=None):
     baseline={}
     flags=defaultdict(set)
     checks=[]
@@ -101,6 +101,8 @@ def audit_event(db,cid,event,by_match,names,ids,read):
             try:
                 players=read_panel(body,source,match,cid)
                 rows,missing=compare(players,people,names,ids)
+                if history:
+                    recover_bench(rows,players,people,names,ids,history,event['ids'])
             except (ValueError,TypeError,KeyError,IndexError,AttributeError) as exc:
                 holds[source['provider']+':'+type(exc).__name__]+=1
                 continue
@@ -135,7 +137,14 @@ def audit_event(db,cid,event,by_match,names,ids,read):
     if not any(c['timed'] for c in checks):incomplete.add('TIMELINE_UNVERIFIED')
     tasks=[dict(priority=k[0],person=k[1],reason=k[2],sources=sorted(v))
            for k,v in sorted(flags.items(),key=lambda kv:str(kv[0]))]
-    return dict(day=event['day'],ids=event['ids'],sources=checks,unverified=sorted(incomplete),
+    # Carry the binding through to closeout even when no minutes are known.
+    listings=defaultdict(list)
+    for check in checks:
+        for row in check['rows']:
+            if row['basis']=='CLUB_ALIAS_SHIRT':
+                listings[row['id']].append(dict(witness=row['witness'],source=check['sha256'],
+                    status=row['status'],minutes=row['minutes']))
+    return dict(recovered_listings=dict(listings),day=event['day'],ids=event['ids'],sources=checks,unverified=sorted(incomplete),
                 additional_listings=sorted(additional),tasks=tasks,parse_holds=dict(holds))
 
 
@@ -148,14 +157,17 @@ def review(db,units,read):
         ids[str(native)].add(str(pid))
     output={}
     names={}
+    histories={}
     for unit,g in grid.items():
         cid=int(unit.split(':')[0])
-        if cid not in names:names[cid]=labels(db,cid)
+        if cid not in names:
+            names[cid]=labels(db,cid)
+            histories[cid]=shirt_history(db,cid)
         by_match=defaultdict(dict)
         for pid,person in views[unit].items():
             for day,domain,mid,value,role in person['included']:
                 if domain=='C':by_match[mid][pid]=(value,role)
-        events=[audit_event(db,cid,e,by_match,names[cid],ids,read) for e in g['events']]
+        events=[audit_event(db,cid,e,by_match,names[cid],ids,read,histories[cid]) for e in g['events']]
         output[unit]=dict(events=events,reverse=g['reverse'],outside=g['positive_outside'],
                           counts=dict(Counter(t['priority'] for e in events for t in e['tasks'])),
                           incomplete=sum(bool(e['unverified']) for e in events))

@@ -144,6 +144,45 @@ def labels(db,club):
     return names
 
 
+def shirt_history(db,club):
+    """Prior observations are witnesses, not additions to a match roster."""
+    history=defaultdict(set)
+    for pid,number,mid in db.execute(
+            'SELECT player_id,shirt_number,match_id FROM squad_observations WHERE club_id=?',
+            (club,)):
+        if number is not None:
+            history[str(pid),str(number)].add(mid)
+    return history
+
+
+def recover_bench(rows,players,people,names,ids,history,excluded):
+    """Bind a missing person only by unique club alias AND another fixture.
+    A listing is not proof of non-use. Preserve the original timeline verdict.
+    """
+    used={r['id'] for r in rows if r['id']}
+    pending=defaultdict(list)
+    for row,raw in zip(rows,players,strict=True):
+        if row['id'] or row['role']!='bench' or not row['shirt']:
+            continue
+        forms={normalized(n) for n in (row['name'],raw.get('alias')) if n}
+        forms.discard('')
+        hits={p for p,aliases in names.items() if aliases & forms}
+        if len(hits)!=1:
+            continue
+        pid,=hits
+        native=ids.get(str(raw.get('native')),set())
+        if pid in used or pid in people or (native and native!={pid}):
+            continue
+        pending[pid].append(row)
+    for pid,group in pending.items():
+        if len(group)!=1:
+            continue
+        row=group[0]
+        other=history.get((pid,row['shirt']),set())-set(excluded)
+        if other:
+            row.update(id=pid,basis='CLUB_ALIAS_SHIRT',witness=sorted(other)[0])
+
+
 def compare(players,people,names,ids):
     """Resolve exact names first. Never assign a residual row by elimination alone."""
     require(sum(p['role']=='starters' for p in players)==11 and len(players)>11,'XI_AND_BENCH')

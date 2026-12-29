@@ -1,5 +1,5 @@
 from unittest import TestCase
-from ops.cloud.historical_panel_review import reconcile,same_time,compare
+from ops.cloud.historical_panel_review import reconcile,same_time,compare,recover_bench
 
 
 class PanelReview(TestCase):
@@ -42,3 +42,21 @@ class PanelReview(TestCase):
         self.assertEqual(compare(players,people,{'9':set()},{})[1],[])
         players[-1]['name']='Other Name'
         self.assertEqual(compare(players,people,{'9':set()},{})[1],['9'])
+
+    def test_reverse_bench_requires_independent_anchor(self):
+        raw=dict(name='A. Example',role='bench',shirt='44',native='99')
+        def bind(matches=('M2',),roles=None,ids=None,aliases=None,repeat=1):
+            rows=[dict(name=raw['name'],role='bench',shirt='44',id=None) for _ in range(repeat)]
+            names={'7':{'aexample'},**(aliases or {})}
+            recover_bench(rows,[raw]*repeat,roles or {},names,ids or {},
+                          {('7','44'):set(matches)},['M1','M1-other'])
+            return rows[0]
+        row=bind()
+        self.assertEqual((row['id'],row['witness']),('7','M2'))
+        self.assertNotIn('minutes',row)
+        self.assertNotIn('status',row)
+        for opts in (dict(matches=['M1','M1-other']),dict(ids={'99':{'8'}}),
+                     dict(roles={'7':{'role':'starters'}}),dict(repeat=2),
+                     dict(aliases={'8':{'aexample'}})):
+            with self.subTest(opts=opts):
+                self.assertIsNone(bind(**opts)['id'])

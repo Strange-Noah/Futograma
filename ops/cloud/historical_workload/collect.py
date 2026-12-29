@@ -596,7 +596,7 @@ def return_days(rows, native, national, anchors, known):
         yield [club,day,plus(day,1),[]]
 
 
-def restate_returns(inputs, player, token, rows, known, *, native):
+def restate_returns(inputs, player, token, rows, known, *, native, observed=None):
     """Replace only exact legacy loan-in projections of documented returns.
 
     An external loan can end the parent interval early. No return date is
@@ -606,12 +606,19 @@ def restate_returns(inputs, player, token, rows, known, *, native):
     changes = []
     for row in rows:
         if (transfer_kind(row) != 'RETURN' or not row.get('startDate')
-                or not row.get('endDate') or row.get('hasUncertainData') is not False
+                or row.get('hasUncertainData') is not False
                 or str(row.get('participantId')) != str(native)):
             continue
         try:
             club = int(row['teamId'])
-            start, end = plus(row['startDate'],1), row['endDate'][:10]
+            # An active return has no contractual end. Match only the
+            # original projection through this capture, never today's date.
+            end = row.get('endDate')
+            if not end:
+                if not observed or not row.get('active'):
+                    continue
+                end = observed
+            start, end = plus(row['startDate'],1), plus(end,0)
         except (KeyError, ValueError, TypeError):
             continue
         valid = [x for x in known if x[0] == club and x[1] == start and x[2] <= end
@@ -705,7 +712,7 @@ def refresh_days(db,inputs,fields):
                     changed.append([row,refs])
                 continue
         except (KeyError,ValueError,TypeError,AttributeError):continue
-        amended = restate_returns(inputs,p,t,rows,known,native=native)
+        amended = restate_returns(inputs,p,t,rows,known,native=native,observed=observed)
         if amended:
             inputs.setdefault('_return_restatements',[]).extend(amended)
             covered[p]=[(c,a,b) for c,pid,a,b,*_ in spells if str(pid)==p]

@@ -276,7 +276,9 @@ def summarize(db, matrix, summary, output, archives):
         if not record['inherited_accepted']:
             result=reverse[unit]
             record['reverse_review']=dict(counts=result['counts'],incomplete=result['incomplete'],
-                                          fixtures=len(result['events']))
+                                          fixtures=len(result['events']),
+                                          recovered_listings=sum(len(e['recovered_listings'])
+                                                                 for e in result['events']))
             if result['incomplete'] or not result['events']:
                 record['open_issues'].append('REVERSE_UNVERIFIED')
             if result['counts'] or result['outside'] or result['reverse']:
