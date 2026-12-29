@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "channel": "current-season",
-  "updated_at": "2026-12-29T11:29:12+08:00",
+  "updated_at": "2026-12-29T11:30:26+08:00",
   "onboarding": "ACCEPTED",
   "business_task": "CUR-20261226-002",
   "next_task": "CUR-20261226-002",
@@ -435,18 +435,18 @@
       "version": 1,
       "instruction": "instructions/CUR-20261229-001.md",
       "instruction_commit": "7b1717074caf5d62373a96e0784a75704570925f",
-      "status": "WAITING_DECISION",
+      "status": "RUNNING",
       "supersedes": null,
-      "latest_receipt": "receipts/CUR-20261229-001-v1-002.md",
+      "latest_receipt": "receipts/CUR-20261229-001-v1-003.md",
       "decision": "decisions/20261229-evidence-repair-cloud-first.md",
       "authority": [
         "CURRENT",
         "INSTALL-2"
       ],
-      "next_action": "待所有者按安装规程 §2 批准应用精确差异并恢复受控 Mac。先复读 CURRENT、队列和授权，补最终隔离命令演练、故障恢复与私仓逐条证据。通过门禁后按原令快进、核验同树 main push CI、私仓双固定，再执行一次专项及交付验收。保留原日更绑定，不重领、不重采。"
+      "next_action": "恢复受控安装，核对同版本主线 CI 与模板，续办本机专项演练、冻结差集、正式补录及上线。原日更保留，禁止重复采集。"
     }
   },
-  "latest_receipt": "receipts/CUR-20261229-001-v1-002.md",
+  "latest_receipt": "receipts/CUR-20261229-001-v1-003.md",
   "monitoring": {
     "task_id": "CUR-20261219-001",
     "version": 1,
