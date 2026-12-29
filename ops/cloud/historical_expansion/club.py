@@ -70,6 +70,14 @@ def parse(m, g, raw, proof, retained=None):
     p.update(day=facts.nt.madrid(general['matchTimeUTCDate']), units=list(g['units'].values()), expected_competition=f['competition_key'], directories=sorted({v[1] for v in g['sources']}))
     return (p, parsed, strict)
 
+def side_evidence(proof, mid, rows, counts, ledger_checked):
+    # Only the side actually checked may claim a complete bench.
+    valid = (ledger_checked and len(rows)>11 and sum(r['group']=='starters' for r in rows)==11
+             and all(r['native'].isdigit() and int(r['native'])>0 and counts[r['native']]==1
+                     and r['name'] and not r['state'].startswith(('REVIEW','IDENTITY_REVIEW')) for r in rows))
+    return dict(proof,provider_match_id=mid,source_identity_verified=bool(valid),complete_squad=bool(valid))
+
+
 def ingest(db, job, m, g, raw, proof, retained=None):
     f = g['event']
     p, parsed, strict = parse(m, g, raw, proof, retained)
@@ -93,9 +101,9 @@ def ingest(db, job, m, g, raw, proof, retained=None):
                 review.append(str(e)[:140])
         else:
             review.append('RETAINED_SUBSTITUTIONS_DUE')
-        for z in p['players']:
-            if z['side'] != side + 'Team':
-                continue
+        selected = [z for z in p['players'] if z['side']==side+'Team']
+        binding = side_evidence(proof,m,selected,counts,raw is not None and not review)
+        for z in selected:
             pid = z['native']
             if not (pid.isdigit() and int(pid) > 0 and (counts[pid] == 1) and z.get('name')) or z['state'].startswith(('REVIEW', 'IDENTITY_REVIEW')):
                 review.append('INDIVIDUAL_ID_OR_STAT')
@@ -110,7 +118,7 @@ def ingest(db, job, m, g, raw, proof, retained=None):
                 r = 'BENCH_PARTICIPATION_UNKNOWN'
                 n = None
             player = dict(provider_player_id=pid, provider_key='fotmob:' + pid, name=z['name'], minutes=n, reported_minutes=z['minutes'], role='starters' if z['group'] == 'starters' else 'bench', participation_status=r, source_path=z['path'] + ('|matchFacts.events:complete_provider_played' if pid in unused else ''))
-            decision = apply_appearance(db, int(cid), mid, player, proof, day, 'BACKFILL')
+            decision = apply_appearance(db, int(cid), mid, player, binding, day, 'BACKFILL')
             if decision['state'] != 'RECORDED':
                 review.append(decision['state'])
         row = db.execute("select count(*),sum(participation_status='STARTER'),sum(participation_status='UNUSED_SUBSTITUTE'),sum(minutes is null),sum(minutes) from player_match_minutes where match_id=? and club_id=?", (mid, int(cid))).fetchone()

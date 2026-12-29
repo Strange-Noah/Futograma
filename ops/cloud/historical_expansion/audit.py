@@ -5,6 +5,7 @@ import json
 import sqlite3
 import tempfile
 from ops.cloud.historical_workload_export import build
+from ops.cloud import historical_grid
 from squad_pipeline.cloud.quality import inspect
 from squad_pipeline.cloud.export import export
 from squad_pipeline.core import ROOT
@@ -25,6 +26,14 @@ def report(db, result):
         LEFT JOIN appearance_audit a USING(unit,native) GROUP BY o.unit ORDER BY o.unit"""):
         units[u] = dict(catalogue=expected,collected=collected,audited=audited,observations=people,
                         reported_club_minutes=known,pending=unknown,unused=unused)
+    for key,item in historical_grid.build(db,{}).items():
+        if key not in units:
+            units[key] = {'catalogue':0}
+        units[key]['grid'] = dict(cells=item['counts'],outside=len(item['positive_outside']),
+                                  reverse=len(item['reverse']),uncollected=len(item['discovered_only']),
+                                  undeclared=len(item['calendar_only']),
+                                  incomplete_sheets=sum(bool(r['issues']) for e in item['events']
+                                                        for r in e['review'].values()))
     source = {(m,p,c,n,r) for m,p,c,n,r in db.execute(
         'select match_id,player_id,club_id,minutes,participation_status from player_match_minutes')}
     projected = [(m,p,int(u.split(':')[0]),n,r) for m,p,u,n,r in result.execute(

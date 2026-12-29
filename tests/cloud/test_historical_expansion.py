@@ -98,3 +98,15 @@ class Expansion(unittest.TestCase):
         self.assertEqual(only['ids'],['1','2'])
         self.assertEqual(only['pid'],'12')
         self.assertEqual(only['represented'],'2')
+
+    def test_only_proven_sides_supply_sheet_coverage(self):
+        from collections import Counter
+        from ops.cloud.historical_expansion.club import side_evidence
+        rows = [dict(native=str(i),group='starters' if i<=11 else 'subs',
+                     name='Example',state='OBSERVED') for i in range(1,14)]
+        counts = Counter(x['native'] for x in rows)
+        self.assertTrue(side_evidence({},'1',rows,counts,True)['complete_squad'])
+        self.assertFalse(side_evidence({},'1',rows,counts,False)['complete_squad'])
+        self.assertFalse(side_evidence({},'1',rows[:11],counts,True)['complete_squad'])
+        counts['3'] += 1
+        self.assertFalse(side_evidence({},'1',rows,counts,True)['complete_squad'])

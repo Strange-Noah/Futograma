@@ -204,6 +204,12 @@ def derive(db,job):
             if value['missing_minutes']:
                 flags.append('MINUTES_REVIEW')
             db.execute('insert into intake_review values(?,?,?)',(unit,pid,json.dumps(flags)))
+    discovery = {}
+    for unit,start,end in db.execute('select unit,start,end_exclusive from intake_units'):
+        rows = db.execute("""select o.native,s.match_id from intake_obligations o
+                              left join intake_sides s using(unit,native) where o.unit=?""",(unit,))
+        discovery[unit] = dict(start=start,end=end,club={mid or 'unresolved:'+n:n for n,mid in rows})
+    engine.persist(db,'unit-discovery',discovery)
     engine.persist(db,'views',groups)
     engine.persist(db,'event-reviews',{})
     print('profiles',len(reports),'national',tuple(db.execute('select count(*),sum(minutes) from international_appearances').fetchone()))
