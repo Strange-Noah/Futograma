@@ -30,9 +30,9 @@ def verify_frontend(manifest,pointer,data_head,frontend_commit,browser_bytes=Non
     browser=decode(browser_bytes)
     if browser.get('schema_version')!=manifest['schema_version'] or browser.get('version')!=v:raise ValueError('BROWSER_VERSION_MISMATCH')
     try:
-        stats=validate(browser, manifest)
+        stats=validate(browser, manifest, catalog=current['database'].get('club_catalog'))
         if not browser['acceptance_dataset']:
-            for table,n in [('player_match_minutes',stats['club_rows']),('clubs',6),('players',len(browser['players']))]:
+            for table,n in [('player_match_minutes',stats['club_rows']),('clubs',len(browser['clubs'])),('players',len(browser['players']))]:
                 if current['database']['tables'][table]['rows']!=n:
                     raise ValueError('ROW_COUNT_MISMATCH:'+table)
     except (KeyError,TypeError,AttributeError,IndexError) as exc:

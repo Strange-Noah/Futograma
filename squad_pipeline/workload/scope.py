@@ -6,8 +6,10 @@ import json
 from . import instant, MADRID
 from .membership import managed, roster, priority, OUT
 
-ZONES={8456:"Europe/London",9825:"Europe/London",8634:"Europe/Madrid",
-       9823:"Europe/Berlin",9847:"Europe/Paris",8636:"Europe/Rome"}
+from ..core import ROOT
+
+ZONES = {r["club_id"]: ZoneInfo(r["timezone"]).key
+         for r in json.loads((ROOT / "ops/cloud/clubs.json").read_text()) if r["enabled"]}
 ABSENT={"UNUSED_SUBSTITUTE","NOT_IN_MATCHDAY_SQUAD"}
 PLAYED={"STARTER","SUBSTITUTE_USED","APPEARED"}
 

@@ -4,7 +4,7 @@ from datetime import datetime,timezone
 from zoneinfo import ZoneInfo
 from html.parser import HTMLParser
 from .six_player_extract import take,text,players,clock
-from .six_club_validation import canon as base_canon,CLUBS,day
+from .six_club_validation import canon as base_canon,day
 from .multi_source_dataset import identity,norm
 # Same-page Sky header says Fleetwood Town, lineup header abbreviates it Fleetwood.
 def canon(name):
@@ -53,11 +53,22 @@ class Tree(HTMLParser):
    if self.stack[i].tag==t:self.stack=self.stack[:i];break
  def handle_data(self,d):self.stack[-1].children.append(d)
 def src(r):return dict(provider='Sky' if 'skysports' in r['url'] or 'sport.sky.de' in r['url'] else 'Torlytics',url=r['url'],path=r.get('reused_body_path',r['path']),sha256=r.get('reused_body_sha256',r['sha256']),acquired_at=r['response_timestamp'],http_status=r['http_status'],location='HTML own-side XI/bench and explicitly typed substitution/red-card clocks',catalog_source=(r.get('catalog_candidate') or {}).get('catalog_source'),directory_match_id=(r.get('catalog_candidate') or {}).get('catalog_provider_id'),directory_team_labels=(r.get('catalog_candidate') or {}).get('catalog_team_labels'))
+def club_catalog():
+ from .core import ROOT
+ rows=[c for c in json.loads((ROOT/'ops/cloud/clubs.json').read_text()) if c['enabled']]
+ clubs={r['club_id']:(r['name'],r['canonical_slug']) for r in rows}
+ if not rows or len(clubs)!=len(rows) or len({x[1] for x in clubs.values()})!=len(rows):
+  raise ParseError('AMBIGUOUS_CLUB_SCOPE')
+ return clubs
+
+CLUBS=club_catalog()
+CLUB_BY_SLUG={slug:cid for cid,(_,slug) in CLUBS.items()}
+
 def fixture(comp,kick,home,away,score,source):
  if comp not in COMP:raise ParseError('UNSUPPORTED_COMPETITION:'+str(comp))
  source_names=dict(home=home,away=away);home,away=canon(home),canon(away);cid=COMP[comp]
- if home==away or not {home,away}&{x[1] for x in CLUBS.values()}:raise ParseError('TEAM_IDENTITY_MISMATCH')
- return dict(match_id=identity(cid,kick,home,away),competition_id=cid,competition=comp,source_team_names=source_names,kickoff=kick,scheduled_kickoff=kick,match_date=day(kick),home_team=home,away_team=away,home_id=next((t for t,x in CLUBS.items() if x[1]==home),None),away_id=next((t for t,x in CLUBS.items() if x[1]==away),None),score=score,match_state='COMPLETED',source_evidence=[source])
+ if home==away or not {home,away}&CLUB_BY_SLUG.keys():raise ParseError('TEAM_IDENTITY_MISMATCH')
+ return dict(match_id=identity(cid,kick,home,away),competition_id=cid,competition=comp,source_team_names=source_names,kickoff=kick,scheduled_kickoff=kick,match_date=day(kick),home_team=home,away_team=away,home_id=CLUB_BY_SLUG.get(home),away_id=CLUB_BY_SLUG.get(away),score=score,match_state='COMPLETED',source_evidence=[source])
 def nominal(c):
  if not c:return None
  b=c['base'];return 45 if b==46 and not c.get('added') else min(b,90)
