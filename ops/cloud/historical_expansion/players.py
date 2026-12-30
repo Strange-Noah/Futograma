@@ -178,6 +178,8 @@ def derive(db,job):
     bindings = register(db,job,events)
     from . import official
     official.apply(db,job,events,bindings)
+    from . import periods
+    periods.apply(db,job,events)
     replay(db,job,reports,bindings)
     from . import rosters, registersheets
     registersheets.consume(db,job)
@@ -190,6 +192,7 @@ def derive(db,job):
     for p,d,m,n,r in db.execute("""SELECT a.player_id,m.madrid_date,m.match_id,a.minutes,a.participation_status
                                   FROM international_appearances a JOIN international_matches m USING(match_id)"""):
         national[str(p)].append([d,'N',m,n,r])
+    notes=periods.allocation(db,club,national,events)
     groups = {}
     for unit,cid,lo,hi in db.execute('select unit,club_id,start,end_exclusive from intake_units'):
         group = groups[unit] = {}
@@ -199,7 +202,7 @@ def derive(db,job):
             if not local and not any(c==cid and start<hi and end>lo for c,start,end,_,_ in spans):
                 continue
             rows = sorted(local+[r for r in national[pid] if lo<=r[0]<hi])
-            value = view.person(cid,pid,lo,hi,spans,[],bool(local),rows,[],{})
+            value = view.person(cid,pid,lo,hi,spans,[],bool(local),rows,[],{},notes[cid,pid])
             group[pid] = dict(value,name=name)
             flags = []
             if pid not in reports:

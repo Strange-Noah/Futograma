@@ -229,3 +229,90 @@ class Expansion(unittest.TestCase):
         self.assertIsNone(full_name_match('First Middle Families',born,3,labels,people))
         labels[3].add((6,'First Middle'))
         self.assertIsNone(full_name_match('First Middle Family',born,3,labels,people))
+
+    def test_senior_period_excludes_edges_and_unconfirmed_loan_return(self):
+        from ops.cloud.historical_expansion.periods import interior
+        history=[[2024,9999,'Club',False],[2025,2026,'Borrower',True]]
+        edges=[('In','2024-08-15'),('Loans out','2025-01-10')]
+        self.assertEqual(list(interior(history,'Club',edges,'2024-07-01','2026-07-01')),
+                         [('2024-08-16','2025-01-10')])
+        self.assertFalse(list(interior(history,'Club',edges,'2025-01-10','2026-07-01')))
+
+    def test_ambiguous_annual_history_keeps_only_interior(self):
+        from ops.cloud.historical_expansion.periods import interior
+        h=[[2024,2026,'Club',False],[2026,9999,'Next',False]]
+        self.assertEqual(list(interior(h,'Club',[],'2024-07-01','2026-07-01')),
+                         [('2025-01-01','2026-01-01')])
+        self.assertEqual(list(interior(h,'Club',[('In','2024-08-02'),('In','2024-09-01')],
+                                       '2024-08-02','2025-01-01')),[])
+
+    def test_join_review_does_not_exclude_transfer_day(self):
+        from ops.cloud.historical_expansion.periods import outside
+        proof=dict(sha256='a',club='New',history=[[2024,9999,'New',False]],
+                   seasons=[dict(section='In',day='2024-07-25',row='Transfer')])
+        events=[[1,'2024-07-26','2026-07-01','FIRST_TEAM','a']]
+        self.assertEqual(outside(proof,{},'2024-07-24',events,1)['status'],'BEFORE_JOIN')
+        self.assertIsNone(outside(proof,{},'2024-07-25',events,1))
+        self.assertIsNone(outside(proof,{},'2024-07-26',events,1))
+        proof['seasons'][0]['row']='Loan return'
+        self.assertIsNone(outside(proof,{},'2024-07-24',events,1))
+
+    def test_report_identity_keeps_score_with_team(self):
+        from ops.cloud.historical_expansion.rosters import same_score
+        self.assertTrue(same_score('A','B','2','1','B','A','1 - 2'))
+        self.assertFalse(same_score('A','B','2','1','B','A','2-1'))
+        self.assertFalse(same_score('Ireland','B','2','1','Northern Ireland','B','2-1'))
+        self.assertFalse(same_score('A','A','1','1','A','A','1-1'))
+
+    def test_expansion_case_dedup_preserves_all_units(self):
+        import sqlite3
+        import json
+        from ops.cloud.historical_expansion.review import Issues,locator
+        issues=Issues()
+        self.assertEqual(locator('2025-01-01',['X','Y'],'a'),locator('2025-01-01',['Y','X'],'b'))
+        for u in ['first','first','second']:
+            issues.add('test','r',u,2,'pending',['match'],30)
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        issues.store(db)
+        unit,value=db.execute('select units,unallocated_minutes from intake_remaining').fetchone()
+        self.assertEqual(json.loads(unit),['first','second'])
+        self.assertEqual(value,30)
+        self.assertEqual(db.execute('select count(*) from intake_remaining').fetchone()[0],1)
+
+    def test_register_substitution_in_added_time_and_dismissal(self):
+        from ops.cloud.historical_expansion.registersheets import side_ledger
+        def line(i,kind=None,mark=None):
+            card=f'<span class="mark mark-{kind}" title="{mark}"></span>' if kind else ''
+            return f'<li><a class="player-link" href="/player/{i}/Name.html">X</a>{card}</li>'
+        squad=''.join(line(i) for i in range(1,10))+line(10,'red',"Red card 20'")
+        squad+=line(11,'out',"off 93'")+'<h4>Substitutes</h4>'+line(12,'in',"on 93'")
+        players,changes=side_ledger(squad,90)
+        self.assertEqual(sum(p['derived_minutes'] for p in players.values()),920)
+        self.assertEqual(changes[-1]['clock']['added'],3)
+        self.assertEqual(changes[-1]['clock']['base'],90)
+        with self.assertRaises(ValueError):
+            side_ledger(squad.replace('on 93','on 94'),90)
+
+    def test_explicit_borrower_range_cannot_certify_return(self):
+        from ops.cloud.historical_expansion.periods import outside
+        evidence=dict(sha256='x',club='Club',history=[[2022,9999,'Club',False],[2025,2026,'Other',True]],
+                      dated_loans=[['2025-08-15','Other','joined on loan']],
+                      seasons=[dict(section='Loans out',day='2025-08-15',notices=[],sha256='y',
+                                    row='15 August 2025 Player Other 30 June 2026')])
+        self.assertEqual(outside(evidence,{},'2025-09-05',[],11)['reason'],'ON_LOAN_ON_DAY')
+        self.assertIsNone(outside(evidence,{},'2025-08-15',[],11))
+        self.assertIsNone(outside(evidence,{},'2026-07-01',[],11))
+        evidence['dated_loans']=[]
+        self.assertIsNone(outside(evidence,{},'2025-09-05',[],11))
+
+    def test_reserve_day_requires_club_record_and_referenced_season(self):
+        from ops.cloud.historical_expansion.periods import reserve
+        proof=dict(seasons=[dict(section='In',row='Promotion',day='2025-07-27',sha256='ref',
+                                 notices=[dict(reserve=['2024','25','Reserves','35'])]),
+                            dict(section='Players',season='2024/25',row='35 Defender')])
+        proof['seasons'][0]['season']='2025/26'
+        row=dict(url='url',career=[['Club','2025-'],['Reserves','2023-2025']])
+        self.assertEqual(reserve(proof,row,'2025-06-15')['status'],'YOUTH')
+        self.assertIsNone(reserve(proof,row,'2025-07-09'))
+        self.assertIsNone(reserve(proof,{},'2025-06-15'))

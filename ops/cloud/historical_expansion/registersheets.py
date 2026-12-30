@@ -3,10 +3,10 @@ import json
 import re
 import sqlite3
 from urllib.parse import urljoin
-from squad_pipeline.international_parse import minutes_from_events,clock,ParseError,Pending
+from squad_pipeline.international_parse import minutes_from_events,nominal,clock,ParseError,Pending
 from ops.cloud.historical_workload import facts,identity
 from .intake import data,previous,require
-from .rosters import HOST
+from .rosters import HOST, canonical, same_score
 from .tenure import text
 
 
@@ -24,15 +24,35 @@ def side_ledger(section,duration):
             for kind,title in marks:
                 if kind in ('yellow','goal','penalty','own_goal'):
                     continue
+                if kind in ('red','yellow_red'):
+                    prefix='Red card ' if kind=='red' else 'Second yellow card '
+                    require(title.startswith(prefix),'CARD_LABEL')
+                    tick=clock(title[len(prefix):])
+                    require(tick and 0<tick['base']<=duration+15,'CARD_CLOCK')
+                    if tick['base']>duration:
+                        require(not tick.get('added'),'CARD_EXTRA_REVIEW')
+                        tick=dict(tick,base=duration,added=tick['base']-duration)
+                    events.append(dict(type=kind.replace('_','-'),provider_key=pid,clock=tick))
+                    continue
                 require(kind in ('in','out'),'DISMISSAL_REVIEW')
                 field = re.fullmatch(r"(on|off) (\d+(?:[+]\d+)?')",title)
                 require(field and (field[1]=='on')==(kind=='in'),'EVENT_DETAIL')
                 tick = clock(field[2])
-                require(tick and 0<tick['base']<=duration,'EVENT_PERIOD_REVIEW')
+                require(tick and 0<tick['base']<=duration+15,'EVENT_PERIOD_REVIEW')
+                if tick['base']>duration:
+                    require(not tick.get('added'),'EXTRA_CLOCK_REVIEW')
+                    # The verified fixture duration is nominal. Keep the original
+                    # raw stamp, and pair both sides of each change by added time.
+                    tick=dict(tick,base=duration,added=tick['base']-duration)
                 events.append(dict(type='sub-'+field[1],provider_key=pid,clock=tick))
     require(section.count('class="player-link"')==len(players),'PLAYER_LIST')
+    for_change=lambda k: sorted((e['clock']['base'],e['clock'].get('added',0))
+                                for e in events if e['type']==k)
+    require(for_change('sub-on')==for_change('sub-off'),'EVENT_CLOCK_PAIR')
     checked = minutes_from_events(players,events,duration)
-    require(sum(r['derived_minutes'] or 0 for r in checked)==11*duration,'LEDGER_TOTAL')
+    lost=sum(duration-nominal(e['clock'],duration) for e in events if e['type'] in ('red','yellow-red'))
+    require(all(r['derived_minutes'] is not None for r in checked) and
+            sum(r['derived_minutes'] for r in checked)==11*duration-lost,'LEDGER_TOTAL')
     return {r['provider_key']:r for r in checked},events
 
 
@@ -43,19 +63,22 @@ def fixture(db,raw,day,line):
     stamp = re.findall(r'<time datetime="([^"]+)"',raw)
     heading = re.findall('(?is)<h1 class="board-score"[^>]*>(.*?)</h1>',raw)
     require(stamp and stamp[0]==day and len(heading)==1 and
-            text(heading[0]).startswith(f'{home} {a} – {b} {away} ,'),'REPORT_HEADER')
+            re.sub(r' \(\d+–\d+ on penalties\)','',text(heading[0])).startswith(f'{home} {a} – {b} {away} ,'),'REPORT_HEADER')
     candidates = []
     for game in db.execute("""select m.match_id,m.madrid_date,m.duration_minutes,m.home_team_key,m.away_team_key,
         h.display_name,g.display_name,m.score,m.competition_key from international_matches m
         join football_teams h on h.team_key=m.home_team_key join football_teams g on g.team_key=m.away_team_key
         where h.level='SENIOR' and g.level='SENIOR' and m.match_state in ('COMPLETED','FINISHED')
         and abs(julianday(m.madrid_date)-julianday(?))<=1 and m.kickoff_utc is not null""",(day,)):
-        if (identity.team(game[5]),identity.team(game[6]))!=(identity.team(home),identity.team(away)):
+        if not same_score(home,away,a,b,game[5],game[6],game[7]):
             continue
         candidates.append(game)
     require(len(candidates)==1,'FIXTURE_REVIEW')
     game, = candidates
-    require(game[2] in (90,120) and game[8] and (game[7] or '').replace(' ','')==a+'-'+b,'DURATION_OR_SCORE')
+    require(game[2] in (90,120) and game[8],'DURATION_OR_SCORE')
+    if canonical(game[5])!=canonical(home):
+        # Reorder only the lookup tuple to match this report. Never change the stored fixture.
+        game=(*game[:3],game[4],game[3],game[6],game[5],*game[7:])
     return game
 
 
@@ -81,7 +104,7 @@ def consume(db,job):
             rows = []
             for i,(side,part) in enumerate(sections):
                 header = re.findall('(?is)<h3[^>]*>(.*?)</h3>',part)
-                require(len(header)==1 and identity.team(text(header[0]))==identity.team(game[i+5]),'ORDERED_TEAM')
+                require(len(header)==1 and canonical(text(header[0]))==canonical(game[i+5]),'ORDERED_TEAM')
                 if 'class="player-link" href="'+profile[len(HOST):]+'"' in part:
                     rows.append((i,part))
             require(len(rows)==1,'UNIQUE_PLAYER')

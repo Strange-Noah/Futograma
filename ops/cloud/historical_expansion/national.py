@@ -99,6 +99,10 @@ def replay(db,job,reports,bindings):
             if reason=='WINDOW' and prior_issues.get(mid):
                 reason = prior_issues[mid]
             state = 'REVIEW:'+reason
+            g=panel.get('general',{})
+            record.update(kickoff=g.get('matchTimeUTCDate'),teams=[g.get(k,{}).get('name')
+                          for k in ('homeTeam','awayTeam')],
+                          targets=sorted({r['native'] for r in panel['players'] if r['native'] in allowed}))
         db.execute('release sheet')
         db.execute('insert into intake_national values(?,?,?)',(mid,state,json.dumps(record,ensure_ascii=False)))
     from .reuse import supplement

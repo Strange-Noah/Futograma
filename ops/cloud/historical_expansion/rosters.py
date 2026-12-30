@@ -5,7 +5,7 @@ import json
 import sqlite3
 import re
 from urllib.parse import urljoin, unquote
-from ops.cloud.historical_workload.identity import key, team as canonical
+from ops.cloud.historical_workload.identity import key, team
 from ops.cloud.historical_workload.view import active,plus
 from .intake import previous, data, require, service, stopped, write
 from .tenure import text
@@ -188,6 +188,21 @@ def apply(db,job,events,names,days,bindings):
                        (pid,day[1],rec['sha256'],urljoin(HOST,report[0]),text(line)))
 
 
+def canonical(label):
+    # Provider-specific senior names. Northern Ireland and Chinese Taipei remain separate.
+    k=team(label)
+    return {'ireland':'republicofireland','china':'chinapr'}.get(k,k)
+
+
+def same_score(first,second,x,y,home,away,score):
+    pair=canonical(first),canonical(second)
+    actual=canonical(home),canonical(away)
+    if not all(pair) or pair[0]==pair[1]:
+        return False
+    score=(score or '').replace(' ','')
+    return (pair==actual and x+'-'+y==score) or (pair==actual[::-1] and y+'-'+x==score)
+
+
 def reconcile(db,job):
     """Keep every lead. A nearby date alone never resolves a match or credits minutes."""
     db.execute("""create table intake_scope(pid integer,day text,report text,state text,mid text,
@@ -205,7 +220,7 @@ def reconcile(db,job):
                 join football_teams g on m.away_team_key=g.team_key
                 where a.player_id=? and abs(julianday(m.madrid_date)-julianday(?))<=1
                 and h.level='SENIOR' and g.level='SENIOR'""",(pid,day)):
-                if (canonical(home),canonical(away),x+'-'+y)==(canonical(h),canonical(a),(score or '').replace(' ','')):
+                if same_score(home,away,x,y,h,a,score):
                     known.append(mid)
         state = 'CORROBORATED_FIXTURE' if len(known)==1 else 'REPORT_REVIEW'
         if not pairs:

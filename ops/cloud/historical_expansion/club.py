@@ -164,6 +164,10 @@ def stage(job):
     verify(db, job, catalog)
     derive(db, job)
     db.commit()
+    if (job.work/'fifa-calendar.json').is_file():
+        from .review import examine
+        examine(db,job)
+        db.commit()
     require(not db.execute('pragma foreign_key_check').fetchall() and db.execute('pragma integrity_check').fetchone()[0] == 'ok', 'DERIVED_GATE')
     tmp = out.with_suffix('.part')
     with tmp.open('wb') as file:

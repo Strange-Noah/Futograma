@@ -130,6 +130,30 @@ def check(job):
                     'ORDINARY_ROSTER_SET')
         build(db,result,{})
         summary = report(db,result)
+        if db.execute("select 1 from sqlite_schema where name='intake_audit'").fetchone():
+            audits=dict(db.execute('select unit,fingerprint from intake_audit'))
+            require(set(audits)==set(summary['units']),'AUDIT_UNITS')
+            for u,fp,record in db.execute('select * from intake_audit'):
+                report_data=json.loads(record)
+                require(digest(report_data)==fp,'AUDIT_DIGEST')
+                summary['units'][u]['workload_review']=dict(fingerprint=fp,
+                     r3=report_data['metrics']['r3_triggers'],r4=report_data['metrics']['r4_triggers'],
+                     windows=len(report_data['windows']))
+            summary['remaining']=dict(db.execute('select topic,count(*) from intake_remaining group by topic'))
+            actual={(d,p,mid,n) for d,p,mid,n in result.execute(
+                     'select domain,player_id,match_id,minutes from workload')}
+            allocated=[tuple(x) for x in db.execute(
+                     "select domain,pid,mid,minutes from intake_assignment where state='INCLUDED'")]
+            require(len(actual)==len(allocated) and actual==set(allocated),'ALLOCATION_DRIFT')
+            physical=set()
+            for domain,mid,pid,n in db.execute('''select 'C',match_id,player_id,minutes from player_match_minutes
+                          union all select 'N',match_id,player_id,minutes from international_appearances'''):
+                physical.add((domain,mid,pid,n))
+            accounted={tuple(x) for x in db.execute('select domain,mid,pid,minutes from intake_assignment')}
+            require(physical==accounted,'RAW_SIGNAL_COVERAGE')
+            summary['by_management']=[list(x) for x in db.execute('''select domain,state,count(*),sum(minutes)
+                         from intake_assignment group by domain,state order by 1,2''')]
+            summary['queue_digest']=digest([list(x) for x in db.execute('select * from intake_remaining order by task')])
         summary.update(candidate=info['sha256'],parent=job.scope['origin_sha256'],
                        edition_review=read(job.work/'catalog-review.json'),
                        national_queue=len(read(job.work/'national-queue.json')))
