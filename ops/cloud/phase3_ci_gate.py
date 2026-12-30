@@ -1,13 +1,20 @@
-"""Require exact CI. Only an owner-reviewed private main pin can survive CI expiry."""
+"""Require approved local test evidence or a previously approved hosted result."""
 import json
 import os
 import subprocess
 import sys
 import urllib.request
 from squad_pipeline.cloud.release_gate import require_ci
+from ops.repository.local_ci import validate as verify_local
 
 
 def verify(runs, sha, tree, receipt, context, runtime):
+    if receipt is not None and receipt.get('source') == 'local':
+        if (context.get('GITHUB_REPOSITORY') != 'Strange-Noah/Futograma-data'
+                or context.get('GITHUB_REF') != 'refs/heads/main'
+                or context.get('GITHUB_EVENT_NAME') != 'schedule'):
+            raise ValueError('INVALID_LOCAL_REVIEW_CONTEXT')
+        return verify_local(receipt, sha, tree, runtime), 'local'
     if receipt is not None:
         if (context.get('GITHUB_REPOSITORY') != 'Strange-Noah/Futograma-data'
                 or context.get('GITHUB_REF') != 'refs/heads/main'
@@ -35,6 +42,12 @@ def main():
         return subprocess.check_output(['git', *args], text=True).strip()
     if git('rev-parse', 'HEAD') != sha or git('status', '--porcelain', '--untracked-files=no'):
         raise ValueError('CHECKOUT_CHANGED')
+    receipt = json.loads(os.environ.get("REVIEWED_SOFTWARE", "null"))
+    if receipt is not None and receipt.get('source') == 'local':
+        digest, origin = verify([], sha, git('rev-parse', 'HEAD^{tree}'), receipt, os.environ,
+                                '%d.%d' % sys.version_info[:2])
+        print(json.dumps(dict(software='PASS', source_commit=sha, digest=digest, proof=origin)))
+        return
     url = 'https://api.github.com/repos/Strange-Noah/Futograma/actions/runs?head_sha='+sha+'&per_page=100'
     request = urllib.request.Request(url, headers={'Authorization':'Bearer '+os.environ['GITHUB_TOKEN'],
                                                   'Accept':'application/vnd.github+json'})

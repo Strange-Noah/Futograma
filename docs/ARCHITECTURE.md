@@ -8,20 +8,20 @@ Read [AGENTS](../AGENTS.md) first. Authorized operators read the private data re
 2. `codex/historical-cloud-handoff-20261125:historical-handoff.json` selects the separate historical snapshot, code and checkpoint. Follow its matrix, acceptance and static delivery references for the requested scope. Compare the latest request and receipt to any older next-action text. Check running writers before resuming.
 3. Read older reports only to resolve a specific discrepancy. Keep permanent policy in AGENTS, implementation here, active state in private pointers and dated evidence with its original version.
 
-The [production schedule](../ops/cloud/runtime.json) uses Asia/Shanghai plan dates. From 2026-12-19, collection is due at 08:17 and the independent Pages opportunities are 08:47, 09:47 and 10:47. Check each installed workflow at the actual run head. See the [cutover procedure](ORDINARY_UPDATES.md) for the transition between the legacy Variable and the reviewed Git pin.
+The [production schedule](../ops/cloud/runtime.json) uses Asia/Shanghai plan dates. From 2027-01-01, unattended daily collection is due at 08:17 and the independent Pages opportunities are 08:47, 09:47 and 10:47. Check each installed workflow at the actual run head. See the [cutover procedure](ORDINARY_UPDATES.md) for the transition between the legacy Variable and the reviewed Git pin.
 
 ## Execution boundaries
 
 ```mermaid
 flowchart LR
-  Code[Public source + CI] -->|pinned| Daily[Private data Actions]
+  Code[Locally tested public source] -->|pinned| Daily[Private data Actions]
   Sources --> Daily --> Candidate --> Gate --> Release[Private Release]
   Release --> Pointer[current + previous]
   Pointer --> Export --> Transport[Private site branch]
   Transport --> Pages[Public Pages build]
   Pointer --> Pages
   Pages --> Web[Static browser]
-  Code -->|separate pin| Historical[Historical Actions]
+  Code -->|separate pin| Historical[Local historical builds]
   Sources --> Historical --> Snapshots[Isolated snapshots and evidence]
   Snapshots --> Handoff --> Historical
   Snapshots --> Accepted --> Static[Private compact delivery]
@@ -67,9 +67,9 @@ Follow the handoff pin. [Reference implementation](https://github.com/Strange-No
 
 Public main owns software. Isolate changes on personal codex branches. Review the merged tree, preserve original parents and keep dated recovery branches available. Private main owns production pointers and installed workflows. Keep acceptance branches isolated from main, reports and site transport. Historical requests remain separate.
 
-Use Python 3.14, the version exercised by Actions. The Sky directory parser supplies a leap-capable reference year before applying the existing season rule. Python 3.15 is outside the production contract until reviewed independently.
+Use Python 3.14, the runtime for both local checks and unattended collection. The Sky directory parser supplies a leap-capable reference year before applying the existing season rule. Python 3.15 is outside the production contract until reviewed independently.
 
-Render both private workflow templates from the same reviewed commit after successful exact-source CI. Replace __APPROVED_SHA__ and __SOFTWARE_RECEIPT__ with the approved SHA and serialized review record (state, sha, tree, python, workflow, run, conclusion). The review record is trusted only as part of an approved private main workflow. Preserve the original CI evidence in the private review. Do not accept dispatch inputs as approval records. Live failing or incomplete CI still blocks. If the exact record is no longer listed, only a matching approved tree, runtime and review can proceed. API errors fail closed. Revoke by marking the installed record revoked in both workflows. Reapprove after code, dependency, CI contract or runtime changes. Recovery needs an approved working tool pin and the reviewed prior snapshot. Roll back the Pages source binding with the matching site version.
+Run [local checks](../ops/repository/local_ci.py) in a clean checkout. Approve the exact commit, tree, runtime and evidence independently. Render the single scheduled private collector from the reviewed template. Existing hosted evidence remains bound to its original revision. Retain the reviewed record in private main and the separate frontend approval in public Pages. Missing, revoked, inconsistent or failed evidence blocks a new installation. Reapprove after changes to code, dependencies, checks or runtime. Revoke an installed approval at the affected consumer and preserve recovery material. See [operations](ORDINARY_UPDATES.md) for checks and recovery.
 
 The independent finalizer retains failure steps and publication age even when collection never starts. Pages checks for artifact visibility before deployment. Investigate stale production separately from stale transport and do not automatically repeat ambiguous publication attempts.
 
@@ -77,10 +77,10 @@ The independent finalizer retains failure steps and publication age even when co
 
 Follow the [ordinary software update procedure](ORDINARY_UPDATES.md). Keep the reviewed application commit separate from its Pages configuration commit. Both production writers use the same bounded queue and the existing publication lock.
 
-1. Verify the signed-off software tree, exact CI and current data parent. Merge approved source first. Install the matching reviewed software in both private workflows without changing the snapshot or schedule. Keep the existing Pages pin.
+1. Verify the signed-off software tree, exact local checks and current data parent. Merge approved source first. Install the matching reviewed software in the private daily workflow without changing the snapshot or schedule. Keep the existing Pages pin.
 2. Wait for the new update to pass ingestion, validation and publication. Check the actual pointer-changing commit, database hash, software SHA, restored snapshot, operation receipt and the independent site transport. A workflow-only commit does not change the pointer version.
 3. Before switching Pages, run the existing build gate against the new pinned checkout and the exact transport bytes. Check for an in-flight deploy and re-read both refs. A scheduled run during the transition can still publish a matching old pair or fail closed before upload. A failed build leaves the previous public site in place. Never edit manifest fields to make them match.
-4. After matching data and transport are available, retain the independently reviewed frontend for compatible exports. For a frontend release, pin its tested SHA after exact CI and interface validation. Use the shared Git pin in the Pages workflow for publish and health, then verify the next natural publish. Independently compare the public manifest and browser hash. If only transport failed, recover it from the published database and repeat the gate. Restore an old Pages pin only with its matching data and transport.
+4. After matching data and transport are available, retain the independently reviewed frontend for compatible exports. For a frontend release, pin its tested SHA after exact local checks and interface validation. Use the shared Git pin in the Pages workflow for publish and health, then verify the next natural publish. Independently compare the public manifest and browser hash. If only transport failed, recover it from the published database and repeat the gate. Restore an old Pages pin only with its matching data and transport.
 
 Count scheduled successes by the application SHA in update receipts. Check each data commit against transport and Pages readback. Keep coverage metrics separate. Manual runs and duplicate attempts never count as new scheduled slots.
 

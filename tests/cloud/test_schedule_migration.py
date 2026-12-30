@@ -21,7 +21,13 @@ class ProductionClock(unittest.TestCase):
         for path, pages in [('ops/cloud/templates/daily.yml', False),
                             ('ops/cloud/workflows/data-platform.json', False),
                             ('.github/workflows/pages.yml', True)]:
-            self.assertEqual(read(path)['on']['schedule'], [{'cron': cron(pages)}])
+            daily = cron(pages)
+            if path.startswith('ops/cloud/templates/'):
+                self.assertEqual(read(path)['on']['schedule'], [{'cron': daily}])
+            else:
+                clock = ' '.join(daily.split()[:2])
+                self.assertEqual(read(path)['on'], {'schedule': [
+                    {'cron': clock + ' ' + part} for part in ('* 1-11 *','1-30 12 *','31 12 *')]})
         self.assertEqual((cron(), cron(True)), ('17 0 * * *', '47 0,1,2 * * *'))
         self.assertEqual(PLAN['first_formal_run'], '2026-10-31T16:00:00+08:00')
         policy = read('ops/cloud/retry-policy.json')

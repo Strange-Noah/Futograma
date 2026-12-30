@@ -4,12 +4,12 @@ These rules apply to every session and automated run. Explicit current owner ins
 
 ## 1. Architecture
 
-GitHub is authoritative. Public **Futograma** owns code, tests, workflow sources, web and sanitized documentation. Private **Futograma-data** owns SQLite versions, manifests, evidence, candidates, receipts, recovery and site transport. GitHub-hosted Actions run collection and deployment independently of each other, any agent and the Mac. Temporary checkouts have no authority.
+GitHub is authoritative. Public **Futograma** owns code, tests, workflow sources, web and sanitized documentation. Private **Futograma-data** owns SQLite versions, manifests, evidence, candidates, receipts, recovery and site transport. Reserve GitHub Actions for operations that must continue while the Mac may be offline. From 2027-01-01 only the scheduled daily collector, its durable receipts and the independent daily Pages delivery with its due health receipt qualify. Run development checks, historical builds, acceptance, special promotion, recovery and manual maintenance locally. Keep push, PR and manual workflow triggers off. Never rerun archived workflows for new work. Temporary checkouts have no authority.
 
 ## 2. Authority and isolation
 
 - Chat has read-only GitHub access. Work may write only to explicitly authorized personal branches, candidates and reporting scopes. Verify workspace binding, real paths, symlinks, permissions, network, approval policy, repository, remote, ref and worktree before dependent operations. Preserve existing changes and conflicts.
-- The sole local project root is `/Users/strangenoah/Desktop/Futbol` for historical recovery and exceptional copies. No unrelated paths. Document unavoidable tool temporary storage and lifetime. Never bypass access limits or expose private facts, raw evidence, credentials or sensitive configuration publicly.
+- The sole local project root is `/Users/strangenoah/Desktop/Futbol` for all local work, including isolated checkouts and temporary copies. No unrelated paths. Document unavoidable tool temporary storage and lifetime. Never bypass access limits or expose private facts, raw evidence, credentials or sensitive configuration publicly.
 - Public main is the stable software line. Private main owns production. Keep production-reports, site and historical branches separate. Use isolated personal branches. Preserve commit ancestry and review changes before merge. Never force-push or remove recovery refs. Preserve teammates’ refs. No production data or pins, protected merges, schedules, deployment changes, settings, other Work sessions, new compute or fees without explicit authority. Check live pointers before proposing changes. Stop only affected operations if a boundary is unclear.
 - No automatic cleanup of recovery sources, original evidence or unresolved conflicts. Copy and verify before separately authorized cleanup. Never change Drive settings without approval.
 
@@ -38,7 +38,7 @@ Follow the [implementation map](docs/ARCHITECTURE.md) and the pinned R1–R6 eng
 
 SOURCE-READY, ordinary export PASS, DATA-ACCEPTED and production promotion are separate. For each newly accepted historical unit automatically project frozen roster and facts, check equivalence including minutes, publish, read back and record in the handoff. Retry pending delivery alone. Remove delivered units from construction. Keep original acceptance and recovery assets.
 
-Pin trusted code and data. Require matching CI, exclusive writers, verified manifests, unchanged parent, atomic pointer update, readback and rollback protection. Keep historical candidates separate from production. Respect existing release approvals.
+Pin trusted code and data. Require owner-reviewed local test evidence bound to the exact commit, tree and runtime for new software pins. Existing approved hosted evidence stays valid for its original pinned revision only. A proposed test receipt conveys no installation authority. Require exclusive writers, verified manifests, unchanged parent, atomic pointer update, readback and rollback protection. Keep historical candidates separate from production. Respect existing release approvals.
 
 ## 6. Startup and handoff
 

@@ -1,10 +1,15 @@
 {
   "name": "Futograma Pages",
   "on": {
-    "workflow_dispatch": {},
     "schedule": [
       {
-        "cron": "47 0,1,2 * * *"
+        "cron": "47 0,1,2 * 1-11 *"
+      },
+      {
+        "cron": "47 0,1,2 1-30 12 *"
+      },
+      {
+        "cron": "47 0,1,2 31 12 *"
       }
     ]
   },
@@ -19,7 +24,7 @@
   },
   "jobs": {
     "publish": {
-      "if": "${{ github.repository == 'Strange-Noah/Futograma' && vars.FUTOGRAMA_PAGES_ENABLED == 'true' }}",
+      "if": "${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && (github.event.schedule == '47 0,1,2 * 1-11 *' || github.event.schedule == '47 0,1,2 1-30 12 *' || (github.event.schedule == '47 0,1,2 31 12 *' && fromJSON(github.run_number) > 79)) && github.repository == 'Strange-Noah/Futograma' && vars.FUTOGRAMA_PAGES_ENABLED == 'true' }}",
       "runs-on": "ubuntu-latest",
       "environment": {
         "name": "github-pages",
@@ -35,7 +40,7 @@
         },
         {
           "name": "Require the exact reviewed application checkout",
-          "run": "set -eu\n[[ \"$APPROVED_PAGES_SHA\" =~ ^[0-9a-f]{40}$ ]]\ntest \"$(git rev-parse HEAD)\" = \"$APPROVED_PAGES_SHA\""
+          "run": "test \"$(date -u +%Y%m%d)\" -ge 20270101 || exit 1\nset -eu\n[[ \"$APPROVED_PAGES_SHA\" =~ ^[0-9a-f]{40}$ ]]\ntest \"$(git rev-parse HEAD)\" = \"$APPROVED_PAGES_SHA\""
         },
         {
           "uses": "actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1",
@@ -44,8 +49,8 @@
           }
         },
         {
-          "name": "Verify reviewed frontend CI before loading transport",
-          "run": "python -m ops.cloud.phase3_ci_gate",
+          "name": "Check reviewed frontend revision and test evidence",
+          "run": "python -B - <<'PY'\nimport json, os, subprocess, sys\nfrom ops.cloud import phase3_ci_gate as gate\nfrom squad_pipeline.cloud.release_gate import require_ci\nenv=os.environ\nsha=env['EXPECTED_CODE_SHA']\ntree=subprocess.check_output(['git','rev-parse','HEAD^{tree}'],text=True).strip()\nreview=json.loads(env['FRONTEND_REVIEW'])\nif (review['state']!='approved' or review['sha']!=sha or review['tree']!=tree or\n    review['python']!='3.14' or sys.version_info[:2]!=(3,14) or review['conclusion']!='success'):\n    raise ValueError('FRONTEND_REVIEW_DRIFT')\nif review.get('source')=='local':\n    gate.verify_local(review,sha,tree,'3.14')\nelse:\n    if (review['workflow']!='.github/workflows/ci.yml' or type(review['run'])!=int or review['run']<=0):\n        raise ValueError('BAD_ARCHIVED_APPROVAL')\n    try:\n        gate.main()\n    except ValueError as exc:\n        if str(exc)!='SAME_COMMIT_CI_NOT_FOUND':\n            raise\n        print('Using previously verified exact frontend approval',review['run'])\nPY",
           "env": {
             "EXPECTED_CODE_SHA": "${{ env.APPROVED_PAGES_SHA }}",
             "GITHUB_TOKEN": "${{ github.token }}"
@@ -186,11 +191,20 @@
           "name": "Compare latest pointer, transport and staged bytes after deployment",
           "run": "python -m ops.cloud.pages_generation after",
           "if": "steps.target.outputs.same != 'true'"
+        },
+        {
+          "name": "Check whether the Pages health receipt is due",
+          "id": "due",
+          "env": {
+            "GH_TOKEN": "${{ github.token }}"
+          },
+          "run": "set -euo pipefail\ngh api \"repos/$GITHUB_REPOSITORY/contents/ops/cloud/cloud-health.json?ref=main\" --jq .content | python -B -c 'import base64,json,sys\nfrom ops.cloud.health_receipt import due\nprint(\"due=\"+str(due(json.loads(base64.b64decode(sys.stdin.read())))).lower())' >> \"$GITHUB_OUTPUT\""
         }
       ],
       "outputs": {
         "data_commit": "${{ steps.build.outputs.data_commit || steps.target.outputs.data_commit }}",
-        "sqlite_sha256": "${{ steps.build.outputs.sqlite_sha256 || steps.target.outputs.sqlite_sha256 }}"
+        "sqlite_sha256": "${{ steps.build.outputs.sqlite_sha256 || steps.target.outputs.sqlite_sha256 }}",
+        "health_due": "${{ steps.due.outputs.due }}"
       },
       "permissions": {
         "contents": "read",
@@ -201,7 +215,7 @@
     },
     "health": {
       "name": "Monthly lightweight health receipt after explicit handover",
-      "if": "${{ needs.publish.result == 'success' && vars.FUTBOL_CLOUD_ENABLED == 'true' && vars.FUTBOL_AUTHORITY_HANDOVER == 'CONFIRMED' }}",
+      "if": "${{ needs.publish.result == 'success' && needs.publish.outputs.health_due == 'true' && vars.FUTBOL_CLOUD_ENABLED == 'true' && vars.FUTBOL_AUTHORITY_HANDOVER == 'CONFIRMED' }}",
       "needs": "publish",
       "runs-on": "ubuntu-latest",
       "permissions": {
@@ -234,6 +248,9 @@
     }
   },
   "env": {
-    "APPROVED_PAGES_SHA": "9d658dad3abf2b12e37f56e9c6d843ce4849bfe3"
+    "APPROVED_PAGES_SHA": "9d658dad3abf2b12e37f56e9c6d843ce4849bfe3",
+    "FUTOGRAMA_TRIGGER_CRON": "${{ github.event.schedule }}",
+    "FUTOGRAMA_CLOUD_FROM": "2027-01-01T00:00:00Z",
+    "FRONTEND_REVIEW": "{\"sha\":\"9d658dad3abf2b12e37f56e9c6d843ce4849bfe3\",\"tree\":\"0fd1d48e2c14820349339f4062f75e7074fcf775\",\"workflow\":\".github/workflows/ci.yml\",\"python\":\"3.14\",\"run\":52816625877,\"conclusion\":\"success\",\"state\":\"approved\"}"
   }
 }

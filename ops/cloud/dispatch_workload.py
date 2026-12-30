@@ -1,4 +1,4 @@
-"""Standby-only manual REST client via an already authenticated gh. Defaults to preflight only."""
+"""Read-only recovery for earlier workload tickets. New jobs run locally."""
 import argparse
 import base64
 from datetime import datetime,timezone
@@ -16,6 +16,8 @@ PATH=BASE+"/actions/workflows/"+WORKFLOW
 
 
 def api(method,path,body=None):
+    if method != "GET":
+        raise PermissionError("LOCAL_OPERATIONS_ONLY")
     args=["gh","api","--method",method,path]
     if body is not None:
         args+=["--input","-"]
@@ -157,6 +159,8 @@ if __name__=="__main__":
     modes.add_argument("--recover",action="store_true")
     parser.add_argument("--wait",type=int,default=0)
     args=parser.parse_args()
+    if args.submit:
+        parser.error("Manual Actions dispatch retired. Use local operations.")
     result=dispatch(api,args.plan_id,datetime.now(timezone.utc),args.submit,args.recover,args.wait)
     print(dump(result))
     if result["state"] not in ("PUBLISHED","DRY_RUN"):

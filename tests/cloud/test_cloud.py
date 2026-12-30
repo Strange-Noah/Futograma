@@ -94,8 +94,8 @@ class CloudTests(unittest.TestCase):
   raw=(ROOT/'ops/cloud/templates/daily.yml').read_text();self.assertNotIn('git push',raw);self.assertNotIn('--force',raw);self.assertIn('site',raw);self.assertIn('Verify public site data',raw)
  def test_workflow_uses_only_pinned_official_actions(self):
   import re
-  for filename in ['ci.yml','daily.yml']:
-   d=json.loads((ROOT/('.github/workflows' if filename=='ci.yml' else 'ops/cloud/templates')/filename).read_text())
+  for filename in ['pages.yml','daily.yml']:
+   d=json.loads((ROOT/('.github/workflows' if filename=='pages.yml' else 'ops/cloud/templates')/filename).read_text())
    for job in d['jobs'].values():
     for step in job['steps']:
      if 'uses' in step:self.assertRegex(step['uses'],r'^actions/[a-z-]+@[a-f0-9]{40}$')
