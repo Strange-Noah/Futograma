@@ -4,7 +4,6 @@ from datetime import datetime,timedelta,timezone
 from unittest.mock import patch
 from fixtures import database
 from squad_pipeline.core import ROOT
-from squad_pipeline.cloud.hosted_guard import require_hosted
 from squad_pipeline.cloud.quality import inspect
 from squad_pipeline.managed_roster import migrate as roster_migrate,add_event,decision
 from squad_pipeline.pending_matches import migrate,observe,due_candidates,classify,key,should_attempt
@@ -13,9 +12,7 @@ from squad_pipeline.live_ingest import connect,apply_sheet
 
 class Phase2Tests(unittest.TestCase):
  def setUp(self):
-  try:require_hosted()
-  except RuntimeError as e:raise unittest.SkipTest(str(e))
-  (ROOT/'.cloud/tests-phase2').mkdir(parents=True,exist_ok=True);self.tmp=tempfile.TemporaryDirectory(dir=ROOT/'.cloud/tests-phase2');self.path=Path(self.tmp.name)/'test.sqlite';database(self.path);self.db=connect(self.path);roster_migrate(self.db);migrate(self.db);self.now=datetime(2026,10,29,9,tzinfo=timezone.utc);self.c=dict(club_id=8456,provider='Sky',catalog_provider_id='test-1',url='https://example.com/controlled-test-1',date='2026-10-24',match_completion_at='2026-10-24T14:00:00+00:00');self.source=[dict(url='https://example.com/official-test',test_only=True)]
+  self.tmp=tempfile.TemporaryDirectory(dir=ROOT);self.path=Path(self.tmp.name)/'test.sqlite';database(self.path);self.db=connect(self.path);roster_migrate(self.db);migrate(self.db);self.now=datetime(2026,10,29,9,tzinfo=timezone.utc);self.c=dict(club_id=8456,provider='Sky',catalog_provider_id='test-1',url='https://example.com/controlled-test-1',date='2026-10-24',match_completion_at='2026-10-24T14:00:00+00:00');self.source=[dict(url='https://example.com/official-test',test_only=True)]
  def tearDown(self):self.db.close();self.tmp.cleanup()
  def add(self,status,start='2026-08-01',pid=1,**kw):return add_event(self.db,8456,pid,status,start,'2026-10-29',self.source,'Controlled synthetic evidence only',**kw)
  def test_loan_in_included(self):self.add('LOAN_IN');self.assertTrue(decision(self.db,8456,1,'2026-10-29')['included'])

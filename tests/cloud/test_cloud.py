@@ -11,10 +11,11 @@ from squad_pipeline.cloud.export import export
 from squad_pipeline.cloud.driver import formal_due,validate_monotonic
 class CloudTests(unittest.TestCase):
  def setUp(self):
-  from squad_pipeline.cloud.hosted_guard import require_hosted
-  try:require_hosted()
-  except RuntimeError as error:raise unittest.SkipTest(str(error))
-  (ROOT/'.cloud/portable-tests').mkdir(parents=True,exist_ok=True);self.tmp=tempfile.TemporaryDirectory(dir=ROOT/'.cloud/portable-tests');self.root=Path(self.tmp.name);self.dbpath=self.root/'synthetic.sqlite';database(self.dbpath);self.gz=self.root/'database.sqlite.gz';pack(self.dbpath,self.gz);self.store=LocalStore(self.root/'store');self.db=sqlite3.connect(self.dbpath);migrate(self.db)
+  # The driver requires its scratch space below .cloud. Use only a fresh fixture.
+  cloud=ROOT/'.cloud'
+  self.assertFalse(cloud.is_symlink())
+  cloud.mkdir(exist_ok=True)
+  self.tmp=tempfile.TemporaryDirectory(dir=cloud);self.root=Path(self.tmp.name);self.dbpath=self.root/'synthetic.sqlite';database(self.dbpath);self.gz=self.root/'database.sqlite.gz';pack(self.dbpath,self.gz);self.store=LocalStore(self.root/'store');self.db=sqlite3.connect(self.dbpath);migrate(self.db)
  def tearDown(self):self.db.close();self.tmp.cleanup()
  def file(self,name='expired.response',age=8):
   rel='squad_pipeline/raw/live/controlled/'+name;p=self.root/rel;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(b'controlled test evidence');register(self.db,self.root,rel,'RAW_RESPONSE',(datetime.now(timezone.utc)-timedelta(days=age)).isoformat(),declared_temporary=True);self.db.commit();return rel,p
@@ -86,7 +87,15 @@ class CloudTests(unittest.TestCase):
  def test_only_explicit_repository_allowed(self):
   for repo in ['', 'main', '../private', 'https://github.com/user/data']:
    with self.assertRaises(ValueError):GitHubStore(repo,'CONTROLLED_TEST_TOKEN')
+ def test_compaction_rejects_non_cloud_storage(self):
+  from contextlib import closing
+  with closing(sqlite3.connect(':memory:')) as db:
+   with self.assertRaisesRegex(RuntimeError,'GITHUB_HOSTED_RUNNER_REQUIRED|ONLY_GITHUB_RUNNER_WORKING_DATABASE'):
+    compact_operational_logs(db)
  def test_old_log_compaction_keeps_minimal_receipt_and_facts(self):
+  from squad_pipeline.cloud.hosted_guard import require_hosted
+  try:require_hosted()
+  except RuntimeError as error:raise unittest.SkipTest(str(error))
   before=inspect(self.dbpath)['tables'];payload=json.dumps(dict(run_id='controlled-old-run',origin='github_actions_automatic',preflight=False,requests=20,results=[dict(club_id=8456,match_id='controlled-fixture',status='NEW_MATCH',match_date='2026-10-24',source={'url':'https://example.com/controlled','sha256':'abc'},unneeded_large_detail='x'*10000)],catalogs=[]));self.db.execute("INSERT INTO live_runs VALUES('controlled-old-run','2020-01-01T00:00:00Z','2020-01-01T00:01:00Z','github_actions_automatic','SUCCESS',?)",(payload,));self.db.commit();r=compact_operational_logs(self.db);self.assertEqual(r['compacted_run_details'],1);receipt=json.loads(self.db.execute("SELECT payload_json FROM live_runs WHERE run_id='controlled-old-run'").fetchone()[0]);self.assertEqual(receipt['results'][0]['match_id'],'controlled-fixture');self.assertNotIn('unneeded_large_detail',receipt['results'][0]);self.assertEqual(before,inspect(self.dbpath)['tables'])
  def test_workflow_schedule_and_serial_publication(self):
   d=json.loads((ROOT/'ops/cloud/templates/daily.yml').read_text());self.assertEqual(d['on']['schedule'],[{'cron':'17 0 * * *'}]);self.assertFalse(d['concurrency']['cancel-in-progress']);self.assertEqual(d['permissions'],{'contents':'read'});self.assertIn('FUTBOL_CLOUD_ENABLED',d['jobs']['collect']['if']);self.assertEqual(d['on']['workflow_dispatch']['inputs']['mode']['default'],'preflight')
