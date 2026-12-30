@@ -316,3 +316,54 @@ class Expansion(unittest.TestCase):
         self.assertEqual(reserve(proof,row,'2025-06-15')['status'],'YOUTH')
         self.assertIsNone(reserve(proof,row,'2025-07-09'))
         self.assertIsNone(reserve(proof,{},'2025-06-15'))
+
+
+class WholeExpansion(unittest.TestCase):
+    def test_calendar_does_not_take_broadcast_clock(self):
+        from ops.cloud.historical_expansion.corroboration import kickoff
+        self.assertEqual(kickoff('2025-01-07','20:45 (21:45 UTC+3 )'),'2025-01-07T18:45:00+00:00')
+        self.assertEqual(kickoff('2025-03-29','9:22 pm EDT ( UTC−4 )'),'2025-03-30T01:22:00+00:00')
+        self.assertEqual(kickoff('2025-06-10','9.45pm','Europe/Athens'),'2025-06-10T18:45:00+00:00')
+        for stamp in ('18:00','12:00 UTC+24','21:00 UTC+5:30','22:00 UTC-3 UTC-7'):
+            with self.assertRaises(ValueError):
+                kickoff('2025-03-29',stamp)
+
+    def test_claim_identity_is_not_only_a_day(self):
+        from ops.cloud.historical_expansion.assessment import Assessment, pair
+        x=Assessment.__new__(Assessment)
+        x.index={1:[['match','2025-03-08',pair(['A','B']),90,'SENIOR','1-1']]}
+        x.alias={}
+        x.listed={}
+        x.external={1:[]}
+        x.mark=lambda *a:True
+        self.assertTrue(x.resolve(1,'2025-03-07',['B','A'],'url'))
+        self.assertFalse(x.resolve(1,'2025-03-08',['A','C'],'url'))
+        self.assertFalse(x.resolve(1,'2025-03-06',['A','B'],'url'))
+        self.assertFalse(x.resolve(1,'2025-03-08',['A U21','B U21'],'url'))
+        x.index[1]*=2
+        self.assertFalse(x.resolve(1,'2025-03-08',['A','B'],'url'))
+
+    def test_fulltime_minutes_and_missing_bench_stat(self):
+        from ops.cloud.historical_expansion.youth import parse
+        import json
+        panel=dict(eventStatus='PostEvent',tournamentName='UEFA U21 Championship',
+                   homeTeam=dict(name=dict(fullName='A U21')),awayTeam=dict(name=dict(fullName='B U21')),
+                   playerStats=[])
+        for team in ('A U21','B U21'):
+            for n in range(12):
+                panel['playerStats'].append(dict(urn=team+str(n),teamName=team,
+                     name=dict(shirt=str(n)),position='Substitute' if n==11 else 'Defender',
+                     stats=[] if n==11 else [dict(dataField='minsPlayed',statValue=90)]))
+        def sample():
+            page=dict(data={'match-lineups?test':dict(data=panel,props=dict(urn='event'))})
+            return ('"startDate":"2025-01-15T19:00:00Z" A U21 0 , B U21 1 at Full time window.__INITIAL_DATA__='+
+                    json.dumps(json.dumps(page))).encode()
+        game,rows=parse(sample())
+        self.assertEqual(game['score'],'0-1')
+        self.assertIsNone(rows[11]['minutes'])
+        panel['playerStats'][2]['urn']=panel['playerStats'][1]['urn']
+        with self.assertRaisesRegex(ValueError,'DUPLICATE_PLAYER'):
+            parse(sample())
+        panel['eventStatus']='InPlay'
+        with self.assertRaisesRegex(ValueError,'UNFINISHED'):
+            parse(sample())

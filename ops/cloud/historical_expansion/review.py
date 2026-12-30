@@ -12,7 +12,8 @@ import sqlite3
 from squad_pipeline.international_store import digest
 from squad_pipeline.reconstruction.calendar import fifa_windows
 from squad_pipeline.reconstruction.engine import run
-from squad_pipeline.reconstruction.retained_adapter import RetainedAdapter
+from ops.cloud.historical_frozen_scope import FrozenAdapter, verify_scope
+from ops.cloud.historical_coverage import stable_receipt, execution
 from squad_pipeline.source_interface import EvidenceStore, SourceService
 from ops.cloud.historical_audit_scope import HistoricalScope
 from ops.cloud.historical_workload.engine import resume
@@ -25,6 +26,19 @@ from .rosters import canonical
 def encode(x):
     return json.dumps(x,sort_keys=True,ensure_ascii=False,separators=(',',':'))
 
+
+def freeze_unit(db,unit,cid,start,stop):
+    w=dict(club_id=cid,start=start,end_exclusive=stop)
+    people=defaultdict(list)
+    for p,d in db.execute('select player_id,local_date from squad_observations join matches using(match_id) where club_id=? and local_date>=? and local_date<? order by 2,1',(cid,start,stop)):
+        people[str(p)].append(d)
+    fc=db.execute("select count(*) from intake_obligations where unit=?",(unit,)).fetchone()[0]
+    c=db.execute("select count(*) from intake_sides s join appearance_audit a using(unit,native) where unit=? and a.review='[]' and s.review='[]' and s.unknown=0 and s.starters=11 and exists(select 1 from directory_audit d where d.native=s.native and d.club_id=s.club_id and d.review='[]')",(unit,)).fetchone()[0]
+    require(c==fc and c>0,'UNVERIFIED_ROSTER')
+    obj=dict(unit_key=unit,unit=w,players={p:dict(observed_dates=x)for p,x in people.items()},player_ids=sorted(map(int,people)),observed_population_accepted=True,missing_squads=[],unresolved_source_entities=[],verified_full_squads=c,catalogue_fixtures=fc,required_squads=fc)
+    obj['freeze_sha256']=digest(obj)
+    verify_scope(db,obj,w)
+    return obj
 
 def engine_reports(source,work,views,units):
     calendar=read(work/'fifa-calendar.json')
@@ -39,14 +53,27 @@ def engine_reports(source,work,views,units):
             windows=fifa_windows(body,calendar['url'],calendar['observed_at'],start,cutoff)
             scope=HistoricalScope(cid,start,cutoff,views[unit])
             service=SourceService(store,'historical-review',set(),max_calls=0)
-            adapter=RetainedAdapter(db,temp,cid,windows,source_service=service,historical_scope=scope)
+            freeze=freeze_unit(db,unit,cid,start,stop)
+            adapter=FrozenAdapter(db,temp,cid,windows,source_service=service)
+            adapter.bind(freeze,freeze['unit'])
             db.execute('BEGIN')
             try:
                 result=run(db,adapter,start,cutoff,mode='INCREMENTAL',max_attempts=None)
             finally:
                 db.rollback()
             require(result['stages']==['R1','R2','R5','R3_R4','R6'],'AUDIT_ORDER')
-            yield unit,cid,dict(stages=result['stages'],calendar=calendar['sha256'],
+            dependency=digest([freeze['freeze_sha256'],calendar['sha256'],views[unit],
+                [list(row) for row in db.execute("select * from intake_assignment where cid=? and day>=? and day<? order by pid,day,domain,mid",(cid,start,stop))]])
+            keys=sorted(adapter.sheets)
+            verified=verify_scope(db,freeze,freeze['unit'])
+            require(len(keys)==len(verified),'SHEET_SET')
+            result['execution']=execution(result,freeze['player_ids'],keys,adapter.coverage['observed'],
+                                         keys,len(windows),freeze['freeze_sha256'],dependency)
+            try:
+                receipt=stable_receipt(result,dependency,freeze['freeze_sha256'])
+            except ValueError as exc:
+                receipt=dict(blocked=str(exc))
+            yield unit,cid,dict(receipt=receipt,freeze=freeze,execution=result['execution'],stages=result['stages'],calendar=calendar['sha256'],
                          windows=[[w['start'],w['end'],w['kind'],w['competition']] for w in result['windows']],
                          scope=scope.coverage,metrics=result['metrics'],certified=result['completeness_certified'],
                          findings=[{k:x.get(k) for k in ('player','trigger','canonical','domain','state','on',
@@ -92,6 +119,8 @@ def examine(db,job):
     views=resume(db,'views')
     units=[tuple(row) for row in db.execute('select unit,club_id,start,end_exclusive from intake_units order by 1')]
     db.execute('create table intake_audit(unit text primary key,fingerprint text,report text)')
+    from .assessment import Assessment
+    assessment=Assessment(db,job)
     issues=Issues()
     sides={}
     for u,c,mid,day,n,review,unused,sha in db.execute('''select s.unit,s.club_id,s.match_id,m.local_date,
@@ -116,11 +145,19 @@ def examine(db,job):
                 else:
                     issues.add('MATCH_REVIEW',mid,u,pid,x['trigger'],x['interval'])
         db.execute('insert into intake_audit values(?,?,?)',(u,digest(report),encode(report)))
-        issues.add('ACCEPTANCE',u,u,None,'STABLE_REVIEW_AND_INDEPENDENT_GATE')
+        if report['receipt'].get('blocked'):
+            issues.add('ACCEPTANCE',u,u,None,report['receipt']['blocked'])
         for p,v in views[u].items():
-            if any(r[2]=='FIRST_TEAM' for r in v['periods']):
-                issues.add('NATIONAL_SCOPE',p,u,p,'ELIGIBILITY_LEVELS_AND_WINDOWS')
-    collect(db,job,issues,units)
+            assessment.scope(u,p,v,report['windows'],issues)
+            flags=[]
+            if ('NATIONAL_SCOPE',p) in issues.cases:
+                flags.append('NATIONAL_SCOPE_REVIEW')
+            if v['unattributed']:
+                flags.append('MANAGEMENT_REVIEW' if any(row[3]!=0 for row in v['unattributed']) else 'UNUSED_ONLY_UNASSIGNED')
+            if v['missing_minutes']:
+                flags.append('MINUTES_REVIEW')
+            db.execute('update intake_review set status=? where unit=? and player_id=?',(encode(flags),u,p))
+    collect(db,job,issues,units,assessment)
     issues.store(db)
     print('review',len(units),Counter(t for t,k in issues.cases))
 
@@ -133,7 +170,7 @@ def locator(day,teams,token):
     return token
 
 
-def collect(db,job,issues,units):
+def collect(db,job,issues,units,assessment):
     clubs=defaultdict(set)
     for cid,pid in db.execute('select distinct club_id,player_id from squad_observations'):
         clubs[int(pid)].add(cid)
@@ -142,6 +179,11 @@ def collect(db,job,issues,units):
     for cid,pid,day,domain,mid,n,status in db.execute('select cid,pid,day,domain,mid,minutes,state from intake_assignment'):
         if status not in ('UNKNOWN','CONFLICT','RETURN_UNVERIFIED'):
             continue
+        if domain=='C' and n==0 and db.execute("""select 1 from player_match_minutes where club_id=? and
+                    player_id=? and match_id=? and participation_status='UNUSED_SUBSTITUTE' and minutes=0""",
+                    (cid,pid,mid)).fetchone():
+            assessment.mark(pid,day,mid,'UNUSED_SUBSTITUTE_REGISTRATION_UNCONFIRMED',dict(club=cid))
+            continue
         if domain=='N' and (pid,day) in mapping:
             continue
         for u,c,a,b in units:
@@ -149,6 +191,8 @@ def collect(db,job,issues,units):
                 issues.add('MANAGEMENT',str(cid)+'/'+str(pid),u,pid,domain+'_'+status,[day,domain,mid],n)
     def lead(pid,day,sides,url,reason):
         pid=int(pid)
+        if assessment.resolve(pid,day,sides,url):
+            return
         key=locator(day,sides,url)
         chosen=mapping.get((pid,day))
         for u,c,a,b in units:

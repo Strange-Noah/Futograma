@@ -182,7 +182,12 @@ def derive(db,job):
     periods.apply(db,job,events)
     replay(db,job,reports,bindings)
     from . import rosters, registersheets
+    from . import corroboration
+    corroboration.prepare(db,job)
+    from .youth import supplement
+    supplement(db,job,events)
     registersheets.consume(db,job)
+    corroboration.adjudicate(db,job,events)
     rosters.reconcile(db,job)
     club, national = defaultdict(list), defaultdict(list)
     names = {str(k):v for k,v in db.execute('select player_id,display_name from players')}

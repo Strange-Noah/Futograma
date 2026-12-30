@@ -93,9 +93,9 @@ def promote(db, mid, pid, team, day, role, minutes, proof):
         return 'PARTIAL'
     from squad_pipeline.minute_policy import select
     from squad_pipeline.quality_pipeline import verify_participation
-    reported = proof.get('provider')=='FotMob' and proof.get('reported') is True
+    reported = proof.get('provider') in ('FotMob','BBC') and proof.get('reported') is True
     if minutes is not None and not unknown:
-        require(select([dict(status=role, minutes=minutes, provider='FotMob' if reported else 'DERIVED_CLOCK')])['accepted'], 'CLOCK')
+        require(select([dict(status=role, minutes=minutes, provider=proof['provider'] if reported else 'DERIVED_CLOCK')])['accepted'], 'CLOCK')
     scope = 'RETAINED_PLAYER_HISTORY' if profile else 'MATCH_REPORT'
     claim = dict(match_id=mid, player_id=pid, represented_team_key=team,
                  participation_status=role, minutes=minutes, derived_minutes=minutes, reported_minutes=None,

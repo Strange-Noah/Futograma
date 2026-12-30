@@ -427,6 +427,7 @@ def allocation(db,club,national,events):
     periods={(cid,str(pid)):json.loads(body) for cid,pid,body in db.execute('select cid,pid,body from intake_intervals')}
     careers={(cid,str(pid),k):json.loads(body) for cid,pid,k,body in db.execute(
                 'select club_id,player_id,state,proof from intake_careers')}
+    reviewed={(c,str(p),d):json.loads(t) for c,p,d,t in db.execute('select cid,pid,day,proof from intake_decisions')}
     notes=defaultdict(dict)
     for cid,pid in sorted(club):
         signals=defaultdict(list)
@@ -440,7 +441,8 @@ def allocation(db,club,national,events):
             if state in POSITIVE:
                 state='INCLUDED'
             elif state=='UNKNOWN':
-                if all(x[1]=='N' for x in rows):
+                decision=reviewed.get((cid,pid,day))
+                if not decision and all(x[1]=='N' for x in rows):
                     decision=outside(proof,careers.get((cid,pid,'DATED_INTERIOR'),{}),day,spans,cid)
                 if not decision:
                     decision=reserve(proof,careers.get((cid,pid,'SENIOR_MATCHDAYS'),{}),day)
