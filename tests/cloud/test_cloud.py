@@ -95,7 +95,7 @@ class CloudTests(unittest.TestCase):
  def test_workflow_uses_only_pinned_official_actions(self):
   import re
   for filename in ['ci.yml','daily.yml']:
-   d=json.loads((ROOT/('.github/workflows' if filename=='ci.yml' else 'ops/cloud/templates')/filename).read_text())
+   d=json.loads((ROOT/'ops/cloud/templates'/filename).read_text())
    for job in d['jobs'].values():
     for step in job['steps']:
      if 'uses' in step:self.assertRegex(step['uses'],r'^actions/[a-z-]+@[a-f0-9]{40}$')
