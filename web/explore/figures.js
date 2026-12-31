@@ -128,18 +128,18 @@ function createAtlas(M, stamp, pairs={}){
     const [yl,yh]=bounds(all.map(Y),byMinute?15:1.5,byMinute?55:5.5,stepY);
     const x0=112,x1=1054,y0=216,y1=770;
     const X=v=>x0+(x1-x0)*(v-xl)/(xh-xl),P=v=>y1-(y1-y0)*(v-yl)/(yh-yl);
-    const yTitle=byMinute?'相邻两场转移的分钟份额':'相邻两场平均更换的外场首发人数';
+    const yTitle=byMinute?'相邻两场转移的分钟份额':'相邻两场的首发阵容平均相差几人';
     let s=label(x0,179,yTitle,21,ink,'start',true);
     for(let k=xl;k<=xh;k+=3)s+=line(X(k),y0,X(k),y1)+label(X(k),y1+33,k+'%',19,muted,'middle');
     for(let k=yl;k<=yh;k+=stepY)s+=line(x0,P(k),x1,P(k))+label(x0-18,P(k)+7,byMinute?k+'%':k.toFixed(1),19,muted,'end');
     s+=label((x0+x1)/2,860,'累计分钟排名第 11 位及以后的球员，合计分到多少时间？',21,ink,'middle',true);
     const points=all.map(d=>({x:X(d.x),y:P(Y(d)),c:teal,r:10,name:d.name,
       attr:'data-team="'+esc(d.t.club)+'" style="cursor:pointer"',
-      tip:d.name+'  ·  '+d.games+' 场  /  '+d.n+' 对\n前十以外 '+pct(d.x)+'　首发更换 '+d.y.toFixed(2)+' 人　分钟转移 '+pct(d.minutes)}));
+      tip:d.name+'  ·  '+d.games+' 场  /  '+d.n+' 对\n前十以外 '+pct(d.x)+'　首发相差 '+d.y.toFixed(2)+' 人　分钟转移 '+pct(d.minutes)}));
     s+=marks(points,[x0-4,y0-14,x1+11,y1+4],19);
     const x=1110;
     s+=bar(x,157,464,650,soft)+label(x+23,199,'俱乐部',19,muted)+label(x+299,199,'前十外',18,muted,'end')+
-      label(x+383,199,byMinute?'转移':'换首发',17,muted,'end')+label(x+444,199,'对数',18,muted,'end');
+      label(x+383,199,byMinute?'转移':'相差',17,muted,'end')+label(x+444,199,'对数',18,muted,'end');
     all.forEach((d,i)=>{
       const yy=253+i*58;
       s+=dash(x+21,yy-35,423)+label(x+23,yy,d.name,d.name.length>16?18:20,ink,'start',true)+
@@ -148,9 +148,9 @@ function createAtlas(M, stamp, pairs={}){
     s+=label(x+23,767,'每对由赛程中相邻的两场比赛组成。',18,muted);
     if(!all.length)s+=label(570,493,'暂无可比较的相邻比赛',24,muted,'middle');
     const scope='两轴均排除国内杯赛，遇到杯赛断开相邻关系。';
-    return sheet(byMinute?'分钟分给了谁，场与场之间变了多少？':'哪些球队常换首发，也让更多人踢上球？',period(ts[0]),
+    return sheet(byMinute?'分钟分给了谁，场与场之间变了多少？':'首发阵容变化与全队分钟分配',period(ts[0]),
       '每个点代表一支球队。越往右，前十名以外的球员分到的时间越多。越往上，'+(byMinute?'相邻场次的分钟分配变化越大。':'相邻场次的首发变化越多。'),'',
-      s,scope+(byMinute?'分钟转移量为两场每名球员分钟占比差的绝对值之和的一半。':'每场有 10 名外场首发。更换人数包含伤停、停赛等原因。'),964);
+      s,scope+(byMinute?'分钟转移量为两场每名球员分钟占比差的绝对值之和的一半。':'每场有 10 名外场首发。差异包含伤停、停赛等原因。'),964);
   }
   function switches(t,x,y,cap){
     const groups=Array.from({length:11},()=>[]);
@@ -166,83 +166,229 @@ function createAtlas(M, stamp, pairs={}){
         const yy=bottom-11-j*dy;
         const game=t.gs.find(g=>g.i===e.b.i);
         const prev=t.full.find(g=>g.i===e.a.i);
-        s+='<g '+hint((prev?match(prev):e.a.date)+'\n'+match(game)+'\n换了 '+i+' 名外场首发')+'>'+dot(xx,yy,radius,e.cup?orange:teal)+'</g>';
+        s+='<g '+hint((prev?match(prev):e.a.date)+'\n'+match(game)+'\n首发阵容相差 '+i+' 人')+'>'+dot(xx,yy,radius,e.cup?orange:teal)+'</g>';
       });
     });
     const summary=a=>a.length?num(mean(a.map(changed)))+' 人  /  '+a.length+' 对':'无样本';
     return s+label(x,y+269,'无国内杯',16,muted)+label(x+84,y+269,summary(t.field.noCup),19,teal,'start',true)+
       label(x+256,y+269,'涉国内杯',16,muted)+label(x+340,y+269,summary(t.field.cupEdges),19,orange,'start',true);
   }
-  function peers(t,x,y){
-    const q=pairing(t);
-    let s=meta(t,x,y);
-    if(!q)return s+label(x,y+116,'本期没有经核对的同位置组合',18,muted);
-    s+=label(x,y+78,q.role,18,muted);
-    const right=[x+289,x+382,x+475];
-    const kinds=['L','C','U'];
-    const count=k=>t.gs.filter(g=>g.k===k).length;
-    kinds.forEach((k,i)=>s+=label(right[i]-26,y+78,codes[k],17,muted,'middle'));
-    q.players.forEach((u,j)=>{
-      const yy=y+119+87*j,c=[teal,purple][j];
-      s+=label(x,yy,u.name,u.name.length>18?18:20,ink,'start',true)+
-        label(x,yy+29,roleLabel[u.group]+'   ·   '+u.sum.toLocaleString('en-US')+' 分',16,c,'start',true);
-      kinds.forEach((k,i)=>{
-        const a=u.rows.filter(r=>r.g.k===k),b=a.filter(r=>r.start).length,n=count(k),xx=right[i]-26;
-        s+=label(xx,yy,n?b+' / '+n:'—',19,ink,'middle',true);
-        if(n)s+=bar(xx-35,yy+16,70,9,faint)+bar(xx-35,yy+16,70*b/n,9,c)+
-          bar(xx-38,yy-19,76,52,'transparent',hint(u.name+' · '+codes[k]+'　'+total(a.map(r=>r.y||0))+' 分钟\n首发 '+b+' 次，球队比赛 '+n+' 场'));
-      });
-    });
-    return s;
-  }
+  const signed=v=>Math.abs(v)<.05?'0.0':(v>0?'+':'−')+Math.abs(v).toFixed(1);
   function allocation(t){
     const {list}=shares(t);
     const a=total(list.map(v=>v.L)),b=total(list.map(v=>v.U));
     if(!a||!b)return [];
-    return list.filter(d=>d.L||d.U).map(d=>({...d,l:100*d.L/a,u:100*d.U/b}));
+    return list.filter(d=>d.L||d.U).map(d=>{
+      const l=100*d.L/a,u=100*d.U/b;
+      return {...d,l,u,level:(l+u)/2,delta:u-l};
+    });
   }
-  function pitch(t,x,y,size,focus,small){
+  function distributionScale(ts){
+    const rows=ts.flatMap(allocation);
+    return {xl:Math.max(10,...rows.map(d=>Math.ceil(d.level-.05))),yl:Math.max(8,...rows.map(d=>Math.ceil(Math.abs(d.delta))))};
+  }
+  function pitch(t,x,y,w,h,focus,small,scale,chosen=[]){
     const items=allocation(t);
-    if(!items.length)return label(x+size/2,y+size/2,'暂无联赛或欧冠分钟',18,muted,'middle');
-    const span=Math.max(12,...items.map(d=>Math.ceil(Math.max(d.l,d.u))));
-    const X=v=>x+size*v/span,Y=v=>y+size-size*v/span;
-    let s='';
-    for(const v of [0,span/2,span]){
-      s+=line(X(v),y,X(v),y+size)+line(x,Y(v),x+size,Y(v));
-      if(!small)s+=label(X(v),y+size+28,v+'%',17,muted,'middle')+label(x-15,Y(v)+6,v+'%',17,muted,'end');
+    if(!items.length)return label(x+w/2,y+h/2,'暂无联赛或欧冠分钟',small?15:18,muted,'middle');
+    const {xl,yl}=scale;
+    const X=v=>x+w*v/xl,Y=v=>y+h/2-v*h/(2*yl);
+    let s=bar(x,y,w,h,'#fafcfc');
+    for(const k of [0,xl/2,xl]){
+      s+=line(X(k),y,X(k),y+h)+label(X(k),y+h+(small?21:29),k+'%',small?14:17,muted,'middle');
     }
-    s+=line(x,Y(0),X(span),y,gray,1.7,'6 5');
-    const sorted=items.sort((a,b)=>(+(b.p===focus)- +(a.p===focus))||Math.abs(b.u-b.l)-Math.abs(a.u-a.l));
-    const points=sorted.map(d=>({
-      x:X(d.l),y:Y(d.u),name:d.name,r:d.p===focus?10:small?4.8:6.8,c:d.p===focus?ink:d.u>d.l?purple:teal,
-      tip:d.name+'\n联赛 '+d.L+' 分钟  ·  '+pct(d.l)+'\n欧冠 '+d.U+' 分钟  ·  '+pct(d.u),
-      attr:'data-focusid="'+esc(d.p)+'" data-team="'+esc(t.club)+'" style="cursor:pointer"'
-    }));
-    s+=marks(points,[x-5,y-6,x+size+10,y+size+2],small?14:17,small?0:10);
-    if(small){
-      const order=items.slice().sort((a,b)=>(b.u-b.l)-(a.u-a.l));
-      for(const d of new Set([order[0],order.at(-1)])){
-        if(Math.abs(d.u-d.l)<1e-8)continue;
-        s+='<circle pointer-events="none" cx="'+X(d.l)+'" cy="'+Y(d.u)+'" r="9" fill="none" stroke="'+(d.u>d.l?purple:teal)+'" stroke-width="2"/>';
-      }
-      s+=label(x-11,y+4,'12%',13,muted,'end')+label(x+size,y+21,'12%',13,muted,'middle')+label(x,y+21,'0',13,muted,'middle');
+    for(const k of [-yl,-yl/2,0,yl/2,yl]){
+      s+=line(x,Y(k),x+w,Y(k),k?faint:ink,k?1:1.7);
+      if(!small||k===0||Math.abs(k)===yl)s+=label(x-(small?8:15),Y(k)+5,(k>0?'+':'')+k,small?14:17,muted,'end');
     }
-    return s;
+    const slots=chosen.map(d=>d.p);
+    const sorted=items.sort((a,b)=>+(b.p===focus)- +(a.p===focus)||
+        +slots.includes(b.p)- +slots.includes(a.p)||Math.abs(b.delta)-Math.abs(a.delta));
+    const points=sorted.map(d=>{
+      const i=slots.indexOf(d.p);
+      return {x:X(d.level),y:Y(d.delta),name:d.name,r:d.p===focus?10:small?(i<0?4.7:8.2):6.7,
+        c:d.p===focus?ink:small?([purple,teal][i]||'#9aadb4'):d.delta>=0?purple:teal,
+        tip:d.name+'\n联赛 '+d.L+' 分钟  ·  '+pct(d.l)+'\n欧冠 '+d.U+' 分钟  ·  '+pct(d.u)+'\n欧冠减联赛 '+signed(d.delta)+' 个百分点',
+        attr:'data-focusid="'+esc(d.p)+'" data-team="'+esc(t.club)+'" style="cursor:pointer"'};
+    });
+    if(small&&chosen.length===2)s+=line(X(chosen[0].level),Y(chosen[0].delta),X(chosen[1].level),Y(chosen[1].delta),ink,1.3,'4 3');
+    return s+marks(points,[x-4,y-7,x+w+12,y+h+3],small?14:17,small?0:10);
   }
-  function squad(t,x,y){
+  function squad(t,x,y,cap,ctx){
     let s=meta(t,x,y);
     const arr=allocation(t);
     if(!arr.length)return s+label(x,y+124,'暂无可比分钟',18,muted);
-    const a=[...arr].sort((a,b)=>(b.u-b.l)-(a.u-a.l));
-    s+=pitch(t,x+41,y+77,212,null,true);
-    const v=[['欧冠占比更高',a[0],purple],['联赛占比更高',a.at(-1),teal]];
-    v.forEach(([title,d,c],j)=>{
-      if(Math.abs(d.u-d.l)<1e-8)return;
-      const h=y+104+j*123;
-      s+=label(x+278,h,title,17,c)+label(x+278,h+30,d.name,d.name.length>21?14:d.name.length>18?16:18,ink,'start',true)+
-        label(x+278,h+59,pct(d.l)+'    /    '+pct(d.u),18,muted);
+    const q=pairing(t);
+    const chosen=q?q.players.map(u=>arr.find(d=>d.p===u.p)).filter(Boolean):[];
+    const share=total(arr.map(d=>Math.abs(d.delta)))/2;
+    s+=pitch(t,x+32,y+83,207,192,null,true,ctx.scale,chosen);
+    const X=x+267;
+    s+=label(X,y+82,q?q.role:'全队',17,muted)+label(x+cell,y+82,'占比差总量 '+pct(share),15,muted,'end');
+    if(!q)return s+label(X,y+153,'本期无指定组合',17,muted);
+    const count=k=>t.gs.filter(g=>g.k===k).length;
+    s+='<g data-duo="'+esc(t.club)+'" style="cursor:pointer">'+bar(X-3,y+91,224,217,'transparent');
+    q.players.forEach((u,i)=>{
+      const d=arr.find(a=>a.p===u.p),H=y+117+i*106,c=[purple,teal][i];
+      const starts=k=>u.rows.filter(r=>r.g.k===k&&r.start).length;
+      s+=dot(X+6,H-6,6.6,c)+label(X+20,H,u.name,u.name.length>18?16:18,ink,'start',true);
+      if(!d){s+=label(X,H+29,'两项赛事均无分钟',16,muted);return;}
+      s+=label(X,H+27,pct(d.l)+'   /   '+pct(d.u),17,ink)+label(x+cell,H+27,signed(d.delta),19,c,'end',true)+
+        label(X,H+53,'首发   '+starts('L')+'/'+count('L')+'    ·    '+starts('U')+'/'+count('U'),16,muted);
     });
-    return s;
+    return s+'</g>';
+  }
+  // The two players can share a starting XI. Constrain only rows with observed
+  // opportunities for both and remove direct or inferred constraints for either.
+  function pairStats(t,players,k){
+    const rows=t.gs.filter(g=>g.k===k).map(g=>players.map(u=>g.rows.get(u.p)));
+    return [rows,rows.filter(rs=>rs.every(r=>r?.managed&&r.y!=null&&!r.forced&&!r.inferred))].map(rs=>({
+      n:rs.length,together:rs.filter(r=>r.every(x=>x?.start)).length,
+      p:players.map((u,i)=>({start:rs.filter(r=>r[i]?.start).length,
+        min:total(rs.map(r=>r[i]?.y||0)),miss:rs.filter(r=>r[i]?.forced||r[i]?.inferred).length}))
+    }));
+  }
+  function pairReport(t,players){
+    const left=margin;
+    const cs=[teal,purple];
+    let s=dash(left,153,W-2*left,ink);
+    const title=players[0].name+'   /   '+players[1].name;
+    const cols=[left,544,1094];
+    ['对照范围',...players.map(u=>u.name)].forEach((v,i)=>s+=label(cols[i],209,v,v.length>20?24:28,ink,'start',true));
+    for(const [i,k] of ['L','U'].entries()){
+      const cs0=cs[i],top=261+257*i;
+      const [base,fair]=pairStats(t,players,k);
+      s+=bar(left,top,1528,44,soft)+label(left+12,top+30,codes[k],21,cs0,'start',true)+
+        label(540,top+30,'两人共同首发 '+base.together+' 场',19,muted)+label(1094,top+30,'球队共 '+base.n+' 场',19,muted);
+      [base,fair].forEach((d,j)=>{
+        const y=top+93+j*81;
+        s+=label(left+12,y,j?'同时纳入，扣除明确和推定缺席':'全部比赛',20,ink)+label(left+416,y,d.n+' 场',21,ink,'end',true);
+        d.p.forEach((r,i)=>{
+          const x=cols[i+1];
+          s+=bar(x,y-17,212,19,soft)+bar(x,y-17,d.n?212*r.start/d.n:0,19,cs0)+
+            label(x+240,y,d.n?r.start+' / '+d.n+' 首发':'—',20,ink,'start',true)+
+            label(x+480,y,d.n?r.min+' 分钟':'—',20,ink,'end');
+        });
+      });
+    }
+    s+=dash(left,765,1528)+label(left,815,'两项赛事中的外场分钟占比',24,ink,'start',true);
+    const arr=allocation(t);
+    players.forEach((u,i)=>{
+      const d=arr.find(a=>a.p===u.p);
+      const x=cols[i+1];
+      if(d)s+=label(x,814,pct(d.l)+'    /    '+pct(d.u),22,ink,'start',true)+label(x+480,814,signed(d.delta)+' 个百分点',20,muted,'end');
+    });
+    return sheet(title,period(t),clubNames[t.club]+'    ·    横条表示首发场次占比。下排只比较两人均在统计范围内，且都没有明确客观缺席或推定伤病的场次。','',s,
+      '底部按照全部比赛计算，依次为联赛与欧冠分钟占比。未核实的缺席仍然保留。相同常用位置的球员可以同时首发。',935);
+  }
+  function aba(t,days=6){
+    const triples=[];
+    const full=t.full;
+    for(let i=1;i+1<full.length;i++){
+      const a=full[i-1],b=full[i],c=full[i+1];
+      if((t.h&&t.h!==b.h)||![a,b,c].every(g=>g.out))continue;
+      const gaps=[b.day-a.day,c.day-b.day];
+      if(gaps.some(d=>d<1||d>days))continue;
+      const common=[],middle=[];
+      for(const [p,r] of a.out.rows){
+        if(!r.start||!c.out.rows.get(p)?.start)continue;
+        common.push(p);
+        const v=b.out.rows.get(p);
+        if(v?.start)continue;
+        const group=!v||!v.managed||v.y==null?'unknown':v.forced||v.inferred?'forced':
+          v.role==='UNUSED_SUBSTITUTE'&&v.y===0?'unused':v.role==='SUBSTITUTE_USED'?'sub':'unknown';
+        middle.push({p,group,y:v?.y??null,status:v?.status});
+      }
+      const n=key=>middle.filter(r=>r.group===key).length;
+      triples.push({a,b,c,common,middle,n:middle.length,unused:n('unused'),sub:n('sub'),forced:n('forced'),unknown:n('unknown'),
+        cup:[a,b,c].some(g=>g.k==='C'),pattern:a.k+b.k+c.k});
+    }
+    return triples;
+  }
+  function abaPanel(t,x,y,cap,ctx){
+    const rows=ctx.runs.get(t);
+    const counts=Array.from({length:11},()=>[]);
+    const color=p=>p==='ULU'?purple:p==='LUL'?teal:gray;
+    for(const r of rows)counts[r.n].push(r);
+    const left=x+24,dx=(cell-48)/10,bottom=y+213,dy=Math.min(17,137/ctx.high);
+    let s=bar(x,y,cell,2,ink)+label(x,y+38,clubNames[t.club],24,ink,'start',true)+
+      label(x+cell,y+37,rows.length+' 组',18,muted,'end')+dash(x+5,bottom,cell-10);
+    counts.forEach((v,i)=>{
+      const xx=left+i*dx;
+      s+=label(xx,bottom+26,i,17,muted,'middle');
+      v.sort((a,b)=>a.pattern.localeCompare(b.pattern)).forEach((r,j)=>{
+        const note=[r.a,r.b,r.c].map(match).join('\n')+'\n前后均首发 '+r.common.length+' 人，居中未首发 '+r.n+' 人'+
+          '\n未用 '+r.unused+'　替补登场 '+r.sub+'　受限 '+r.forced+'　其他 '+r.unknown;
+        s+='<g '+hint(note)+' data-run="'+r.b.i+'" style="cursor:pointer">'+dot(xx,bottom-10-j*dy,dy*.41,color(r.pattern))+'</g>';
+      });
+    });
+    const avg=f=>rows.length?num(mean(rows.map(f)))+' 人':'—';
+    return s+label(x,y+280,'中间未首发',17,muted)+label(x+105,y+280,avg(r=>r.n),20,ink,'start',true)+
+      label(x+245,y+280,'其中替补未上',17,muted)+label(x+cell,y+280,avg(r=>r.unused),20,ink,'end',true);
+  }
+  function outcomes(ts,ctx){
+    let s=key(50,180,teal,'替补未上')+key(292,180,purple,'替补登场')+key(533,180,orange,'明确缺席或推定伤病')+key(870,180,gray,'其他或待核');
+    const rows=ts.map(t=>({t,rs:ctx.runs.get(t)}));
+    const vals=r=>['unused','sub','forced','unknown'].map(k=>total(r.rs.map(d=>d[k])));
+    const max=Math.max(4,...rows.map(v=>Math.ceil(total(vals(v))/Math.max(v.rs.length,1))));
+    const end=300+rows.length*66;
+    const X=347,span=667;
+    for(let i=0;i<=max;i++){
+      const x=X+span*i/max;
+      s+=line(x,266,x,end-19)+label(x,243,i+' 人',17,muted,'middle');
+    }
+    s+=label(46,243,'俱乐部',19,muted)+label(287,243,'组数',19,muted,'end');
+    const headers=['未上','登场','受限','其他','合计'];
+    headers.forEach((v,i)=>s+=label(1120+i*109,243,v,18,muted,'end'));
+    rows.forEach(({t,rs},i)=>{
+      const y=292+i*66;
+      s+=label(46,y,clubNames[t.club],20,ink,'start',true)+label(287,y,rs.length,18,muted,'end');
+      const a=vals({rs});
+      let x=X;
+      [...a,total(a)].forEach((n,j)=>{
+        const v=rs.length?n/rs.length:null;
+        const w=v?span*v/max:0;
+        if(j<4&&w>0){s+=bar(x,y-21,w,26,[teal,purple,orange,gray][j]);x+=w;}
+        s+=label(1120+j*109,y,v==null?'—':v.toFixed(2),19,j===4?ink:muted,'end',j===4);
+      });
+    });
+    return sheet('中间那场，多少人替补登场，多少人没上？',period(ts[0]),
+      '前后两场均首发、中间未首发的球员，按中间场状态拆分。每列为每组三场的平均人数。','',s,
+      '三场连续，间隔各为 1–6 天，排除涉及国内杯赛的组合。受限含明确客观缺席及推定伤病。各列独立四舍五入。',end+62);
+  }
+  function rankSeries(t){
+    const a=shares({gs:t.gs.filter(g=>g.k!=='C')});
+    if(!a.sum)return [];
+    let n=0;
+    return Array.from({length:22},(_,i)=>{
+      n+=a.list[i]?.n||0;
+      return 100*n/a.sum;
+    });
+  }
+  function reference(ts){
+    const series=ts.map(rankSeries).filter(a=>a.length);
+    if(!series.length)return {mid:[],ylim:10};
+    const mid=series[0].map((_,i)=>{
+      const vals=series.map(a=>a[i]).sort((a,b)=>a-b);
+      return .5*(vals[Math.floor((vals.length-1)/2)]+vals[Math.floor(vals.length/2)]);
+    });
+    const ylim=Math.max(12,...series.flatMap(a=>a.map((v,i)=>4*Math.ceil(Math.abs(v-mid[i])/4))));
+    return {mid,ylim};
+  }
+  function ranks(t,x,y,cap,ctx){
+    let s=meta({...t,gs:t.gs.filter(g=>g.out&&g.k!=='C')},x,y);
+    const a=rankSeries(t),{mid,ylim}=ctx.rank;
+    if(!a.length)return s+label(x,y+128,'暂无数据',18,muted);
+    const zero=y+151,dx=20,X=i=>x+54+i*dx,k=76/ylim;
+    for(const v of [-ylim,0,ylim])s+=label(x+34,zero-v*k+5,(v>0?'+':'')+v,14,muted,'end')+
+      dash(x+42,zero-v*k,447,v?faint:ink);
+    for(const i of [0,4,9,14,19])s+=label(X(i),y+250,i+1,16,i===9?ink:muted,'middle',i===9);
+    a.forEach((v,i)=>{
+      const d=v-mid[i],xx=X(i),yy=zero-Math.max(0,d*k);
+      s+=bar(xx-7,yy,14,Math.abs(d)*k,d>0?orange:teal);
+      if(i===9)s+=line(xx,zero-80,xx,zero+80,ink,1,'3 3')+dot(xx,zero-d*k,5,ink);
+      s+=bar(xx-9,zero-82,18,164,'transparent',hint('前 '+(i+1)+' 人占比 '+pct(v)+'\n相同人数中位数 '+pct(mid[i])+'\n差值 '+signed(d)+' 个百分点'));
+    });
+    return s+label(x,y+290,'前十人占比',17,muted)+label(x+112,y+290,pct(a[9]),21,ink,'start',true)+
+      label(x+cell,y+290,'相差 '+signed(a[9]-mid[9])+' 个百分点',18,ink,'end');
   }
   function grid(ts,kind){
     if(!ts.length||ts.some(t=>t.season!==ts[0].season||!t.h||t.h!==ts[0].h))throw Error('Choose a single half-season');
@@ -252,22 +398,37 @@ function createAtlas(M, stamp, pairs={}){
       for(const e of t.field.edges)counts[changed(e)]++;
       return counts;
     }));
+    const ctx={high:1};
+    if(kind==='roster')ctx.scale=distributionScale(ts);
+    if(kind==='ranks')ctx.rank=reference(ts);
+    if(kind==='aba'||kind==='outcomes'){
+      ctx.runs=new Map(ts.map(t=>[t,aba(t).filter(e=>!e.cup)]));
+      for(const rows of ctx.runs.values()){
+        const a=Array(11).fill(0);
+        for(const r of rows)ctx.high=Math.max(ctx.high,++a[r.n]);
+      }
+      if(kind==='outcomes')return outcomes(ts,ctx);
+    }
     const params={
-      rotation:['一场通常换几名首发？','横轴是更换的外场首发人数。一个点代表一对相邻比赛，点越多越常见。',
+      rotation:['相邻两场的首发阵容相差几人？','横轴为上一场首发、本场未首发的人数。一个点代表一对相邻比赛，点越多越常见。',
         key(980,119,teal,'两场都没有国内杯赛')+key(1281,119,orange,'至少一场为国内杯赛'),
-        '下方列出每类比赛平均更换的人数和比赛对数。一次大轮换后恢复原阵容，会出现两个点。下半程接续上半程末战。',switches,305],
-      players:['同位置的两个人，谁在哪项赛事首发？','每栏为个人首发次数 / 球队比赛数。横条长度表示该球员首发的比例。','',
-        '姓名下为联赛角色和全赛事总分钟。角色按扣除明确客观缺席后的联赛首发率划分。位置取常用位置，两人可同时出场。',peers,276],
-      roster:['联赛和欧冠，谁分到的时间更多？','每点一人。横轴为联赛分钟占比，纵轴为欧冠分钟占比。虚线表示两项占比相等。',
-        key(1020,119,purple,'欧冠占比高')+key(1280,119,teal,'联赛占比高'),
-        '两轴均为 0–12%。空心圈标出两个方向上差距最大的球员，右侧依次为联赛 / 欧冠占比。分母为本队该赛事的外场分钟。',squad,346],
+        '下方列出两次首发阵容平均相差的人数和比赛对数。一次大轮换后恢复原阵容，会出现两个点。下半程接续上半程末战。',switches,305],
+      roster:['联赛和欧冠，哪些球员的分工有差别？','横轴为两项分钟占比的平均值。纵轴为欧冠减联赛，单位是百分点。上方偏欧冠，下方偏联赛。',
+        label(1574,119,'右侧依次为联赛 / 欧冠',18,muted,'end'),
+        '每点一人，彩色点是同位置示例。分钟占比的分母为全队该赛事外场分钟。占比差总量为全体球员占比差绝对值之和的一半。',squad,338],
+      aba:['前后两场都首发，中间一场有几人没首发？','一个点代表连续三场，横轴为符合条件的人数。点越靠右，中间场差异越大。',
+        key(976,119,purple,'欧冠 · 联赛 · 欧冠')+key(1222,119,teal,'联赛 · 欧冠 · 联赛')+key(1465,119,gray,'其他'),
+        '两段间隔各为 1–6 天，三场均无国内杯赛。下方为每组平均人数，含伤停等客观缺席。按中间一场归期，同一场可在相邻组合中出现。',abaPanel,316],
+      ranks:['前几名球员占了多少时间？','横轴为累计到第几名。纵轴为本队前几名分钟占比减去各队同一排名的中位数，单位为百分点。',
+        key(1174,119,orange,'高于中位数')+key(1390,119,teal,'低于中位数'),
+        '排除国内杯赛，再按累计分钟排序。黑点标出前十人的占比差。当前各队前十人分钟占比的中位数为 '+pct(ctx.rank?.mid[9])+'。',ranks,331],
       depth:['出场时间集中在谁身上？','每柱代表一人，占本队外场总分钟的比例从高到低排列。竖线标出前 10 人。',
         compLegend(1128,119),
         '六场有效人数取连续六场内个人分钟份额平方和的倒数，再按窗口平均。越高表示更多人分担了出场时间。',depth,270]
     }[kind];
     const [title,sub,legend,foot,draw,rowHeight]=params;
     const y0=157,rows=Math.ceil(ts.length/3);
-    const body=ts.map((t,i)=>draw(t,margin+(i%3)*step,y0+Math.floor(i/3)*rowHeight,cap)).join('');
+    const body=ts.map((t,i)=>draw(t,margin+(i%3)*step,y0+Math.floor(i/3)*rowHeight,cap,ctx)).join('');
     return sheet(title,period(ts[0]),sub,legend,body,foot,y0+rowHeight*rows+69);
   }
   function dossier(t,u){
@@ -275,15 +436,15 @@ function createAtlas(M, stamp, pairs={}){
     const f=t.field,{head}=shares(t),left=46,right=815;
     const player=u.rows.filter(r=>r.y!=null);
     const nums=[['正式比赛',t.gs.length+' 场'],['全赛事前十人占比',pct(head)],['六场有效人数',num(f.depth)],
-      ['不涉国内杯的相邻场次',f.noCup.length+' 对'],['上述场次平均换首发',f.noCup.length?num(mean(f.noCup.map(changed)))+' 人':'—']];
+      ['不涉国内杯的相邻场次',f.noCup.length+' 对'],['首发阵容平均相差',f.noCup.length?num(mean(f.noCup.map(changed)))+' 人':'—']];
     let s=dash(left,151,W-left*2,ink);
     nums.forEach(([tag,v],i)=>{
       const x=[left,292,618,939,1280][i];
       s+=label(x,190,tag,20,muted)+label(x,237,v,34,ink,'start',true);
     });
     s+=dash(left,269,W-left*2)+label(left,328,'队内用人分布',26,ink,'start',true)+key(354,324,purple,'欧冠占比高')+key(551,324,teal,'联赛占比高')+
-      label(114,387,'欧冠分钟占比',19,muted)+pitch(t,114,416,610,u.p,false)+
-      label(419,1096,'联赛分钟占比',19,muted,'middle')+bar(768,302,1,829,faint);
+      label(114,387,'欧冠占比 − 联赛占比（百分点）',19,muted)+pitch(t,114,416,610,610,u.p,false,distributionScale([t]))+
+      label(419,1096,'联赛和欧冠分钟占比的平均值',19,muted,'middle')+bar(768,302,1,829,faint);
     s+=label(right,328,u.name,u.name.length>21?23:30,ink,'start',true)+label(1574,326,roleLabel[u.group]+'   /   联赛首发率 '+pct(u.rate==null?null:100*u.rate),19,muted,'end');
     s+=label(right,392,u.sum.toLocaleString('en-US')+' 分钟',28,teal,'start',true)+
        label(1066,391,'首发 '+u.start+' 场     替补出场 '+player.filter(r=>r.role==='SUBSTITUTE_USED').length+' 场     零分钟 '+u.omitted+' 场',21,ink);
@@ -312,8 +473,8 @@ function createAtlas(M, stamp, pairs={}){
     s+=label(right,1084,'剔除明确客观缺席和推定伤病。另有 '+(eligible.length-prior.length)+' 场窗口无记录或分钟缺失。',17,muted)+
        label(right,1120,'赛前计入已知国家队分钟。每档样本量见右侧，少量场次宜逐场核对。',17,muted);
     return sheet(clubNames[t.club]+'   /   队内分工与个人负荷',period(t),
-      '左图每点一名球员，虚线表示在两项赛事中分到的时间比例相同。深色点标出所选球员，未在两项赛事出场者不画点。','',s,
+      '左图每点一名球员，零线上方欧冠占比更高，下方联赛占比更高。深色点标出所选球员，未在两项赛事出场者不画点。','',s,
       '分钟占比以全队对应赛事的外场分钟为分母。右上联赛首发率剔除明确客观缺席。缺席原因待核的零分钟保留在统计内。',1230);
   }
-  return {grid,dossier,shares,changed,summary,pairing,scatter,allocation};
+  return {grid,dossier,shares,changed,summary,pairing,scatter,allocation,aba,rankSeries,reference,pairStats,pairReport};
 }

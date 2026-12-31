@@ -159,6 +159,7 @@ function compare(t){
   return title('双人对比',seasonTitle(t))+
     note(atlas.pairing(t)?.players.every(u=>u===a||u===b)?'常用位置　'+esc(atlas.pairing(t).role)+'。两人可能同时出场。':'自选对比。可在下方切换球员。')+
     '<div class="choices">'+sel('a','球员 A',people)+sel('b','球员 B',people)+windowSel()+'</div>'+
+    '<div class="graph atlas">'+atlas.pairReport(t,[a,b])+'</div>'+
     panel('两人在什么赛事出场？','横条共用同一刻度。右列显示首发次数及纳入统计的比赛数。',contrast(t,a,b)+
       table(['球员','联赛角色','联赛场均','国内杯场均','欧冠场均','欧冠 − 联赛'],[summary(a),summary(b)]))+
     '<details class="methods"><summary>展开双人逐场负荷和连续三场用人</summary>'+
@@ -168,7 +169,7 @@ function compare(t){
 const statuses={STARTER:'首发',SUBSTITUTE_USED:'替补出场',UNUSED_SUBSTITUTE:'替补未上',NOT_IN_MATCHDAY_SQUAD:'未入名单 · 原因待核',
   INJURY:'伤病',ILLNESS:'疾病',MEDICAL:'医疗',FITNESS:'身体状态',INJURY_INFERRED:'推定伤病',SUSPENSION:'停赛',
   INELIGIBLE:'无资格',NOT_REGISTERED:'未注册',INTERNATIONAL_DUTY:'国家队',REST:'休息',PERSONAL:'个人原因',
-  DEVELOPMENT_SQUAD:'梯队',TACTICAL:'战术',TOURNAMENT_OMISSION:'赛事未入选',TRAINING_CAMP:'集训',SEPARATE_TRAINING:'单独训练'};
+  DEVELOPMENT_SQUAD:'梯队',TACTICAL:'战术',TOURNAMENT_OMISSION:'赛事未入选',TRAINING_CAMP:'集训',SEPARATE_TRAINING:'单独训练',DISCIPLINARY:'纪律原因',PRE_ARRIVAL:'未到队',TRANSFER_TALKS:'转会谈判'};
 function profile(t,u,back=false){
   const nav=back?title(esc(u.name),'<button data-back="1">← 返回上页</button>'):'';
   return nav+'<div class="graph atlas">'+atlas.dossier(t,u)+'</div>'+
@@ -394,16 +395,16 @@ function render(){
     const u=p.find(v=>v.p===s.focus)||p[0];
     s.focus=u?.p??'';
     const ts=clubs.map(c=>team(c,s.season,s.h));
-    const charts=[['scatter','球队散点 · 首发更换'],['minutes','球队散点 · 分钟分配'],['rotation','一场换几人'],['roster','球员散点 · 联赛与欧冠'],
-      ['depth','全队分钟分布'],['sheet','球队与个人汇总']];
-    if(ts.some(t=>atlas.pairing(t)))charts.splice(3,0,['players','同位置双人对照']);
+    const charts=[['scatter','球队散点 · 首发差异'],['roster','联赛与欧冠 · 同位置对照'],
+      ['rotation','相邻两场 · 首发差几人'],['aba','连续三场 · 中间未首发'],['outcomes','连续三场 · 中间场状态'],
+      ['ranks','分钟分布 · 与中位数比较'],['depth','全队分钟分布'],['minutes','球队散点 · 分钟分配'],['sheet','球队与个人汇总']];
     if(!charts.some(([k])=>k===s.kind))s.kind='scatter';
     $('filters').innerHTML=whenSelect+sel('kind','图表',charts)+
       (sheet?clubSelect+sel('focus','查看球员',p.map(v=>[v.p,v.name])):'');
-    const how=sheet?'点图中球员切换个人汇总，逐场记录在图下方。':
+    const how=s.kind==='aba'?'点任一圆点，查看连续三场的阵容和分钟。':s.kind==='roster'?'点彩色名字所在区域查看双人对照，点散点查看个人汇总。':sheet?'点图中球员切换个人汇总，逐场记录在图下方。':
       ['scatter','minutes','roster'].includes(s.kind)?'点图中的圆点查看对应球队和球员，悬停可读数值。':'悬停可读明细。';
     const plot=sheet?(u?profile(t,u):note('本期暂无球员。')):'<div class="graph atlas">'+atlas.grid(ts,s.kind)+'</div>';
-    $('body').innerHTML=note(how)+plot;
+    $('body').innerHTML=note(how)+plot+(s.kind==='aba'?'<div id="runDetails"></div>':'');
     return;
   }
   $('filters').innerHTML=(tab==='multi'?'':clubSelect)+whenSelect+
@@ -435,6 +436,30 @@ document.addEventListener('change',e=>{
 });
 let fromPage=false,previousY=0;
 document.addEventListener('click',e=>{
+  const combo=e.target.closest('[data-duo]');
+  if(combo){
+    state.club=combo.dataset.duo;
+    const q=atlas.pairing(team(state.club,state.season,state.h));
+    if(q){[state.a,state.b]=q.players.map(u=>u.p);location.hash='compare';}
+    return;
+  }
+  const markRun=e.target.closest('[data-run]');
+  if(markRun){
+    const id=+markRun.dataset.run;
+    const g=M.games.find(g=>g.i===id);
+    const t=team(g.club,state.season,state.h);
+    const r=atlas.aba(t).find(e=>e.b.i===id);
+    if(r){
+      const desc=g=>g.date+'   '+esc(g.home)+' – '+esc(g.away);
+      const info=[r.a,r.b,r.c].map(desc).join('　 /　');
+      const key=(g,p)=>{const w=g.out.rows.get(p);return w?esc(statuses[w.status]||w.status)+'  '+(w.y??'—'):'无记录';};
+      const ids=[...r.middle.map(d=>d.p),...r.common.filter(p=>r.b.out.rows.get(p)?.start)];
+      $('runDetails').innerHTML=panel(esc(clubNames[g.club])+'　·　前后两场共同首发 '+r.common.length+' 人，中间未首发 '+r.n+' 人',info,
+        table(['球员','第一场','中间场','第三场'],ids.map(p=>[esc(M.names[p]),key(r.a,p),key(r.b,p),key(r.c,p)])));
+      $('runDetails').scrollIntoView?.({block:'nearest'});
+    }
+    return;
+  }
   const mark=e.target.closest('[data-team]');
   if(mark){
     const c=mark.dataset.team,id=mark.dataset.focusid||'';

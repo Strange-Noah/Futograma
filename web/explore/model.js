@@ -6,7 +6,7 @@ function createStudy(input) {
     'GER_CUP','GER_SUPER_CUP','FRA_CUP','FRA_SUPER_CUP','ITA_CUP','ITA_SUPER_CUP']);
   const international=new Set(['UEFA_SC','FIFA_CWC','FIFA_IC','UEFA_UEL','UEFA_UECL']);
   const forced=new Set(['SUSPENSION','INJURY','ILLNESS','MEDICAL','FITNESS','INELIGIBLE',
-    'INTERNATIONAL_DUTY','NOT_REGISTERED','PERSONAL','TRAINING_CAMP','TOURNAMENT_OMISSION']);
+    'INTERNATIONAL_DUTY','NOT_REGISTERED','PERSONAL','TRAINING_CAMP','TOURNAMENT_OMISSION','DISCIPLINARY','TRANSFER_TALKS','PRE_ARRIVAL']);
   const group=code=>league.has(code)?'L':cups.has(code)?'C':code==='UEFA_UCL'?'U':international.has(code)?'I':'?';
   const mean=a=>a.length?a.reduce((u,v)=>u+v,0)/a.length:null;
   const total=a=>a.reduce((s,v)=>s+v,0);

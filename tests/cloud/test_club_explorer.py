@@ -173,7 +173,7 @@ assert.deepEqual(atlas.shares(half).list.map(u=>[u.p,u.n]),[['a',180],['b',90]])
 const review=createAtlas(model,'demo',{'x/2026':{role:'LW',ids:['a','b']}});
 assert.equal(atlas.pairing(half),null);
 assert.deepEqual(review.pairing(half).players.map(u=>u.p),['a','b']);
-assert.match(review.grid([half],'players'),/LW/);
+assert.match(review.grid([half],'roster'),/暂无联赛或欧冠|暂无可比分钟/);
 assert.equal(atlas.summary(half).y,1);
 assert.equal(atlas.summary(half).x,0);
 assert.equal(atlas.summary(half).n,1);
@@ -188,7 +188,39 @@ assert.equal(atlas.summary(sandwich).games,3);
 assert.equal(atlas.allocation(sandwich).length,2);
 assert.equal(atlas.allocation(sandwich)[0].u,50);
 assert.equal(atlas.allocation(sandwich)[0].l,75);
-for(const svg of [...['depth','rotation','players','roster','scatter','minutes'].map(k=>atlas.grid([half],k)),
+assert.equal(atlas.allocation(sandwich)[0].level,62.5);
+assert.equal(atlas.allocation(sandwich)[0].delta,-25);
+assert.match(review.grid([sandwich],'roster'),/LW/);
+assert.match(review.pairReport(sandwich,sandwich.field.players),/共同首发/);
+assert.ok(atlas.aba(sandwich).every(r=>r.cup));
+assert.deepEqual(atlas.aba(half),[]);
+assert.equal(atlas.rankSeries(sandwich)[9],100);
+const three=JSON.parse(JSON.stringify(leagueCup));
+three.games.forEach((g,i)=>{
+  g[0]=['2025-12-29','2026-01-02','2026-01-06','2026-01-15'][i];
+  g[2]=i%2?'ENG_PL':'UEFA_UCL';
+});
+const mid=three.rows.find(r=>r[0]===1&&r[1]==='a');
+for(const [kind,minutes,role,status,reason] of [
+  ['unused',0,'UNUSED_SUBSTITUTE','UNUSED_SUBSTITUTE',''],
+  ['sub',0,'SUBSTITUTE_USED','SUBSTITUTE_USED',''],
+  ['sub',22,'SUBSTITUTE_USED','SUBSTITUTE_USED',''],
+  ['forced',0,'NOT_IN_MATCHDAY_SQUAD','SUSPENSION','DIRECT'],
+  ['forced',0,'NOT_IN_MATCHDAY_SQUAD','INJURY_INFERRED','INFERRED'],
+  ['unknown',0,'NOT_IN_MATCHDAY_SQUAD','NOT_IN_MATCHDAY_SQUAD','OPEN']]){
+  mid.splice(2,4,minutes,role,status,reason);
+  const test=createStudy(three),period=test.team('x',2025,2);
+  const runs=atlas.aba(period);
+  assert.equal(runs.length,1);
+  assert.equal(runs[0].pattern,'ULU');
+  assert.equal(runs[0].n,1);
+  assert.equal(runs[0][kind],1);
+  assert.equal(atlas.aba(test.team('x',2025,1)).length,0);
+  const pairs=atlas.pairStats(period,period.field.players,'L');
+  assert.equal(pairs[0].n,2);
+  assert.equal(pairs[1].n,kind==='forced'?1:2);
+}
+for(const svg of [...['depth','rotation','roster','scatter','minutes','aba','outcomes','ranks'].map(k=>atlas.grid([half],k)),
                   atlas.dossier(half,half.field.players[0])]){
   assert.match(svg,/不含门将/);
   assert.doesNotMatch(svg,/NaN|undefined|Infinity/);
