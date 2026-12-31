@@ -7,6 +7,16 @@ from .acquisition import robots_rules,NoRedirect
 OUT=BASE/'audit/live_deployment';RAW=BASE/'raw/live';UA='FutbolResearch/1.0 (personal football participation research)'
 HOSTS={'torlytics.de','www.skysports.com','sport.sky.de','www.fcbarcelona.com','www.fcbarcelona.es','www.liverpoolfc.com','www.premierleague.com','www.inter.it','fcbayern.com','www.mancity.com','www.psg.fr','www.laliga.com','www.bvb.de','www.bundesliga.com','www.tottenhamhotspur.com','media.slbenfica.pt','arsenal-fc.shorthandstories.com'}
 CLUB_FEEDS={8456:('manchester-city','manchester-city'),9825:('arsenal','arsenal'),9823:('fc-bayern-muenchen','bayern-munich'),9847:('paris-saint-germain','paris-saint-germain'),8634:('fc-barcelona','barcelona'),8636:('inter','inter-milan')}
+def access_challenge(body):
+ """Reject interstitials before persisting successful receipts or HTTP validators."""
+ if not body:
+  return False
+ page = body.lower()
+ return (b'cf-chl-' in page or
+         (b'turnstile' in page and b'challenge' in page and b'noindex' in page
+          and b'__next_data__' not in page) or
+         re.search(br'<title[^>]*>[^<]*(?:access denied|just a moment|verify)', page) is not None)
+
 class Client:
  def __init__(self,run_id,budget=60,transport=None,sleeper=time.sleep,storage_root=None,allowed_hosts=None,timeout=18):
   if type(timeout) is not int or not 1<=timeout<=45:raise ValueError('INVALID_SOURCE_TIMEOUT')
@@ -55,6 +65,10 @@ class Client:
    else:
     with path.open('xb') as archived:archived.write(body)
    rec=dict(transport_mode='TEST_TRANSPORT' if self.transport else 'REAL_HTTP',run_id=self.run_id,url=url,purpose=purpose,request_timestamp=started,response_timestamp=now(),http_status=code,headers=h,path=str(path.relative_to(self.root)),sha256=sha,size=len(body),attempt=attempt+1,error=error,conditional_headers={k:v for k,v in headers.items() if k.startswith('If-')},status='SUCCESS' if code in [200,304] else 'SOURCE_UNAVAILABLE')
+   if code==200 and access_challenge(body):
+    rec.update(status='SOURCE_UNAVAILABLE',error='ACCESS_CHALLENGE')
+    self.blocked.add(host)
+    if self.cache.pop(url,None) is not None:self._write(self.cachepath,self.cache)
    self._write(path.with_suffix('.metadata.json'),rec);self.records.append(rec)
    log=self.output_dir/'http_requests.jsonl'
    if self.isolated_storage and not log.resolve().is_relative_to(self.root):raise ValueError('SOURCE_STORAGE_BOUNDARY')
@@ -82,7 +96,7 @@ class Client:
       if original.get('url')==url and original.get('sha256')==cached['sha256'] and original.get('http_status')==200:
        rec['reused_source']=original
    else:rec['status']='SOURCE_UNAVAILABLE';rec['error']='304 cached body missing/hash mismatch'
-  elif code==200 and len(body)<=6000000:
+  elif code==200 and rec['status']=='SUCCESS' and len(body)<=6000000:
    self.cache[url]=dict(path=rec['path'],sha256=sha,etag=h.get('ETag') or h.get('Etag'),last_modified=h.get('Last-Modified'));self._write(self.cachepath,self.cache)
   if len(body)>6000000:rec['status']='VALIDATION_FAILED';rec['error']='BODY_SIZE_LIMIT'
   self._write(path.with_suffix('.metadata.json'),rec)
@@ -93,14 +107,18 @@ class Client:
   if host in self.blocked:return dict(url=url,purpose=purpose,status='SOURCE_UNAVAILABLE',error='HOST_ACCESS_DENIED_THIS_RUN'),b''
   if host not in self.rules:
    r,b=self.raw('https://'+host+'/robots.txt','robots',conditional=False)
-   if r['http_status']==200:self.rules[host]=b.decode('utf-8','replace')
+   if r['http_status']==200 and r['status']=='SUCCESS':self.rules[host]=b.decode('utf-8','replace')
    elif r['http_status'] in [404,410]:self.rules[host]=''
    else:return dict(url=url,purpose=purpose,status='SOURCE_UNAVAILABLE',error='ROBOTS_UNAVAILABLE',robots=r),b''
   allowed,delay=robots_rules(self.rules[host],url,UA)
   if not allowed:return dict(url=url,purpose=purpose,status='SOURCE_UNAVAILABLE',error='ROBOTS_DISALLOWED'),b''
   if delay>2:self.sleep(max(0,self.last.get(host,-1e8)+delay-time.monotonic()))
   r,b=self.raw(url,purpose,conditional)
-  if r['status']=='SUCCESS' and (not b or re.search(r'<title[^>]*>[^<]*(?:access denied|just a moment|verify)',b.decode('utf-8','replace'),re.I) or b'cf-chl-' in b):r['status']='SOURCE_UNAVAILABLE';r['error']='EMPTY_OR_ACCESS_CHALLENGE'
+  if r['status']=='SUCCESS' and (not b or access_challenge(b)):
+   r['status']='SOURCE_UNAVAILABLE';r['error']='EMPTY_OR_ACCESS_CHALLENGE'
+   if b:
+    self.blocked.add(host)
+    if self.cache.pop(url,None) is not None:self._write(self.cachepath,self.cache)
   if r.get('path'):self._write((self.root/r['path']).with_suffix('.metadata.json'),r)
   return r,b
 

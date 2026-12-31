@@ -162,6 +162,8 @@ def tor(raw, url):
 
 
 def fot(raw, url):
+    from .availability import extract
+    unavailable = [[], []]
     d = payload(raw)  # decode before binding a fixture
     g, h, c = d["general"], d.get("header",{}), d["content"]
     native = str(g["matchId"])
@@ -182,6 +184,7 @@ def fot(raw, url):
         side = l.get(k) or {}
         if str(l.get("matchId")) != native or str(side.get("id")) != ids[i]:
             continue
+        unavailable[i] = extract(side)
         for section,role in (("starters","starters"),("subs","bench")):
             for p in side.get(section) or []:
                 if not isinstance(p,dict):
@@ -217,7 +220,8 @@ def fot(raw, url):
                 country=g.get("countryCode"),label=g.get("leagueName"),
                 score=status.get("scoreStr"),final=bool(g.get("finished") and status.get("finished")),
                 duration={"FT":90,"AET":120}.get(code),kickoff=g["matchTimeUTCDate"],
-                national=national==[True,True],sides=sides)
+                national=national==[True,True],sides=sides,
+                **({"absence_panel":unavailable} if any(unavailable) and national==[False,False] else {}))
 
 
 def personal(d, m):

@@ -106,8 +106,11 @@ def run(scope, db, evidence, clock, *, atomic=False, live=None, attempt=None, st
             return
         if f.get("personal") and not f.get("national") and not set(f["ids"]) & club_ids:
             return
+        panel=f.pop("absence_panel",None)
         f["source"]=rec
         f["claim"]=record(db,rec,loc,f)
+        if panel and f["provider"]=="FotMob" and loc=="content.lineup":
+            record(db,rec,"unavailability/"+f["claim"],dict(panel=panel))
         observations.append(f)
 
     from .offers import Feedback

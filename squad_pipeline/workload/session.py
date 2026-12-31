@@ -210,6 +210,9 @@ def fingerprints(db):
     business=key(facts(db),rows("club_management_events","club_id,player_id,status,effective_from,end_exclusive,observed_on,verification_status"),
         rows("wl_national","pid,team,start,stop"),rows("wl_nt_scope","pid,first_day,last_day"),
         rows("matches","match_id,kickoff,match_state,result"),rows("players","player_id,display_name"))
+    from .availability import effective_inputs
+    panels=effective_inputs(db)
+    if panels:business=key(business,panels)
     outside=rows("wl_external_service","pid,team,start,stop")
     if outside:business=key(business,outside)
     if 'wl_observed' in tables:

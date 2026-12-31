@@ -177,4 +177,6 @@ def current(db, old, prior, evidence):
                                      source="Production",source_url=url,digest=h,locator=loc or "en_appearances",
                                      club_id=c,evidence_type="DATABASE",external_player_id=None))
         out.append(row)
+    from .availability import update
+    update(db,out,fixtures,clubs,sheets,evidence)
     return out,pending,list(sheets.values())

@@ -7,13 +7,13 @@ import json
 from pathlib import Path
 import re
 import tarfile
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 from datetime import date, timedelta
 
 from .visibility import classify, visible
 from ..cloud.quality import sha
 from ..core import ROOT
-from ..live_sources import Client, HOSTS as PUBLIC_HOSTS
+from ..live_sources import Client, HOSTS as PUBLIC_HOSTS, access_challenge
 from ..source_redirects import fetch_fixture_discovery
 from ..international_discovery import payload
 from .discovery import directories, players, team
@@ -55,7 +55,7 @@ def daily(path,tag):
         for f in tar:
             if f.isfile() and f.name.startswith("metadata/") and f.name.endswith(".metadata.json"):
                 m=json.load(tar.extractfile(f))
-                if m.get("http_status")==200 and m.get("path"):
+                if m.get("http_status")==200 and m.get("path") and m.get("status","SUCCESS")=="SUCCESS":
                     refs.setdefault(m["path"],[]).append(m)
     with tarfile.open(path,"r|*") as tar:
         for f in tar:
@@ -66,7 +66,8 @@ def daily(path,tag):
                 for rec in refs.pop(f.name):
                     if hashlib.sha256(data).hexdigest()!=rec["sha256"]:
                         raise RuntimeError("archive_digest")
-                    yield dict(rec,asset=tag),data
+                    if not access_challenge(data):
+                        yield dict(rec,asset=tag),data
     if refs:
         raise RuntimeError("archive_incomplete")
 
@@ -83,7 +84,9 @@ def reviewed(store, work, assets):
             for line in f:
                 kind,r,s=json.loads(line)
                 if r.get("http_status",200)==200 and r.get("transport_mode")!="TEST_TRANSPORT":
-                    yield dict(r,asset=tag),base64.b64decode(s,validate=True)
+                    data=base64.b64decode(s,validate=True)
+                    if not access_challenge(data):
+                        yield dict(r,asset=tag),data
 
 
 def retained(db):
@@ -100,7 +103,8 @@ def retained(db):
         if hashlib.sha256(raw).hexdigest()!=digest:
             raise RuntimeError("retained_digest")
         record=source.get("reused_source") or source
-        if record.get("http_status",200)!=200 or record.get("transport_mode")=="TEST_TRANSPORT":
+        if (record.get("http_status",200)!=200 or record.get("transport_mode")=="TEST_TRANSPORT"
+                or access_challenge(raw)):
             continue
         yield dict(record,url=url,sha256=digest,asset="cloud_evidence_blobs"),raw
 
@@ -134,6 +138,10 @@ class Evidence:
 
     def request(self,url,kind):
         if url in self.seen:
+            return
+        blocked=getattr(self.client,"blocked",None)
+        if isinstance(blocked,(set,frozenset)) and urlsplit(url).netloc in blocked:
+            self.health["deferred:host_rejected:"+kind]+=1
             return
         if self.client.calls>=self.client.budget:
             self.health["deferred:"+kind]+=1
@@ -200,6 +208,7 @@ class Evidence:
                 else:continue
                 if len(b)>6000000 or hashlib.sha256(b).hexdigest()!=h:raise RuntimeError('local_digest')
                 seen.add(h)
+                if access_challenge(b):continue
                 self.health['retained:'+attr]+=1
                 yield dict(row,asset=self.tag),b
         for h,stamp,asset in self.db.execute("""select digest,acquired,asset from wl_response
@@ -211,7 +220,8 @@ class Evidence:
             b=gzip.decompress(blob)
             if hashlib.sha256(b).hexdigest()!=h:raise RuntimeError('retained_digest')
             seen.add(h)
-            yield dict(url=url,sha256=h,acquired_at=stamp,asset=asset),b
+            if not access_challenge(b):
+                yield dict(url=url,sha256=h,acquired_at=stamp,asset=asset),b
 
     def targeted(self):
         _,queue=claim_due(self.db,self.scope)
