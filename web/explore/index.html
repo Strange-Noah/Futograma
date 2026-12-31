@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Futograma · 出场时间与轮换</title>
+<style>/*STYLE*/</style>
+</head>
+<body>
+<header><div class="top">
+<a class="brand" href="#home" aria-label="Futograma 球队首页"><svg width="33" height="33" viewBox="0 0 36 36" aria-hidden="true"><path d="M2 2H34L30 11H16L14 16H26L22 24H11L7 34H2Z" fill="#0b7164"/></svg>Futograma</a>
+<nav id="nav"></nav><small id="stamp"></small>
+</div></header>
+<main>
+<div id="filters"></div>
+<div id="body"></div>
+<details class="methods"><summary>统计口径与数据范围</summary>
+<p>所有图表限定到一个赛季或该季的一个半程。比赛按数据库日期排序。全年从 7 月开始，7 至 12 月为上半程，1 至 6 月为下半程。世俱杯按实际比赛日归期。界面保留数据库的球队、赛事和球员原名。</p>
+<p>球员表使用交付库核定的一线队赛历。单场征召只计当日，发展队任务和归属待核日期不补零。未进名单和未用替补的已核零分钟进入统计，未知分钟不补零。赛前负荷使用交付库纳入负荷的前 7、14 或 28 个完整自然日记录，含国家队和已知旧队分钟。未覆盖的转会前历史不补算。窗口没有可观测记录时，已知分钟合计为零，实际负荷未知。切换半程不会清空个人历史。</p>
+<p>联赛角色取所选赛季或半程内的联赛首发比例，排除有直接伤停等客观缺席记录的比赛。至少 6 场才分组，达到 2/3 为常规主力，达到 1/4 为轮换首发，其余为低首发。分组用于描述联赛用人，欧冠角色可能不同。三连赛的分组图另按赛前记录动态分组。双人对比默认展示联赛与欧冠场均差异方向最分化的两人，要求联赛至少 6 场且欧冠至少 4 场，样本不足时默认按累计分钟取前两人。</p>
+<p>明确缺席包括伤病、疾病、医疗、身体状态、停赛、资格与注册限制、国家队征召、集训、个人事由及赛事未入选。推定伤病单列。筛选只作用于球员场均、配对与散点，累计分钟、实际轮换幅度和赛前历史始终保留。其余缺席原因可能尚未核实。</p>
+<p>球队轮换幅度取同赛季相邻两场全体实际出场球员（含临时上场的梯队球员）分钟份额之差的绝对值之和的一半，按后一场归期。跨半程保留相邻关系。六场有效人数取六场合计分钟份额平方和的倒数，再对以所选时段内比赛为终点的赛季内窗口取平均。它描述实际分担，不评价球员水平。</p>
+<p>国内杯赛包含各国超级杯和社区盾。国际俱乐部赛事包含欧冠、欧洲超级杯、洲际杯与世俱杯。国家队只计入赛前负荷。所有图表描述已观察到的使用差异，不作为教练动机的判定依据。</p>
+<p id="version"></p></details>
+</main>
+<div id="tip" hidden></div>
+<script id="source" type="application/json">/*DATA*/</script>
+<script>/*MODEL*/</script>
+<script>/*VIEW*/</script>
+</body></html>

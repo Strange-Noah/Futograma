@@ -1,0 +1,92 @@
+"""Produce a private standalone exploration from one delivered Futograma archive."""
+import argparse
+import gzip
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+
+VISUALS = Path(__file__).resolve().parents[1] / 'web' / 'explore'
+
+
+def read_data(db):
+    db.execute("PRAGMA query_only=ON")
+    db.execute("PRAGMA trusted_schema=OFF")
+    db.execute("PRAGMA temp_store=MEMORY")
+    if db.execute("PRAGMA quick_check").fetchall() != [('ok',)]:
+        raise ValueError('Invalid database')
+    generation, as_of = db.execute("SELECT generation,as_of FROM inputs").fetchone()
+    clubs = dict(db.execute("SELECT CAST(club_id AS TEXT),club_name FROM en_clubs"))
+    players = dict(db.execute("SELECT CAST(player_key AS TEXT),player_name FROM en_players"))
+    fixtures, rows, seen = [], [], set()
+    keys = {}
+    senior = {}
+    for mid, club, player, day, scope in db.execute("""
+        SELECT match_id, CAST(club_id AS TEXT), CAST(player_key AS TEXT),
+               match_day, first_team_scope FROM en_first_team_calendar"""):
+        key = (mid, club, player, day)
+        if key in senior or scope not in ('FIRST_TEAM','MATCHDAY_ONLY'):
+            raise ValueError('Invalid senior calendar')
+        senior[key] = 2 if scope == 'MATCHDAY_ONLY' else 1
+    # All observed recipients contribute to the team minute distribution.
+    # Club opportunities use the dated managed senior subset only.
+    for row in db.execute("""
+        SELECT c.domain,c.match_id,c.match_day,c.competition_code,c.competition_name,
+               c.home_team,c.away_team,f.score,CAST(c.club_id AS TEXT),CAST(c.player_key AS TEXT),
+               c.minutes,c.role_code,c.status_code,c.reason_status,c.in_workload
+          FROM en_player_calendar c
+          LEFT JOIN en_fixtures f USING (domain,match_id)
+         ORDER BY c.match_day,c.kickoff,c.match_id,c.player_key"""):
+        domain, mid, date, code, name, home, away, score, cid, player, minutes, role, status, reason, load = row
+        managed = senior.pop((mid,cid,player,date),0) if domain == 'C' else 0
+        if domain == 'N':
+            cid = None
+        if player not in players or (domain == 'C' and cid not in clubs):
+            raise ValueError('Unbound identities')
+        if (domain, mid, player) in seen:
+            raise ValueError('Duplicate player appearance')
+        seen.add((domain, mid, player))
+        if minutes is not None and not 0 <= minutes <= 150:
+            raise ValueError('Invalid minutes')
+        side = (domain, mid, cid)
+        if side not in keys:
+            keys[side] = len(fixtures)
+            fixtures.append([date, cid, code, name, home, away, score])
+        rows.append([keys[side],player,minutes,role,status,reason,load,managed])
+    if senior:
+        raise ValueError('Unmatched senior calendar keys')
+    return dict(generation=generation, asOf=as_of, clubs=clubs, names=players, games=fixtures, rows=rows)
+
+
+def build(source, target, expected=None):
+    raw = Path(source).read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if expected and expected != digest:
+        raise ValueError('Archive digest mismatch')
+    db = sqlite3.connect(':memory:')
+    try:
+        db.deserialize(gzip.decompress(raw))
+        data = read_data(db)
+    finally:
+        db.close()
+    data['digest'] = digest
+    markup = (VISUALS/'index.html').read_text(encoding='utf8')
+    markup = markup.replace('/*STYLE*/', (VISUALS/'style.css').read_text(encoding='utf8'))
+    for name in ['model','view']:
+        markup = markup.replace('/*' + name.upper() + '*/', (VISUALS/(name+'.js')).read_text(encoding='utf8'))
+    payload = json.dumps(data, ensure_ascii=False, separators=(',',':'), allow_nan=False)
+    if markup.count('/*DATA*/') != 1:
+        raise ValueError('Template contract')
+    markup = markup.replace('/*DATA*/', payload.replace('<', r'\u003c'))
+    with Path(target).open('x', encoding='utf8') as f:
+        f.write(markup)
+    return {k:data[k] for k in ('generation','asOf','digest')}
+
+
+if __name__ == '__main__':
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('archive')
+    p.add_argument('output')
+    p.add_argument('--sha256')
+    args = p.parse_args()
+    print(json.dumps(build(args.archive,args.output,args.sha256)))
