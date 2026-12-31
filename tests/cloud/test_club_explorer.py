@@ -8,15 +8,38 @@ import subprocess
 import tempfile
 import unittest
 
-from analysis.club_explorer import build
+from analysis.club_explorer import build, reviewed_tags, split_roles
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class ClubExplorer(unittest.TestCase):
+    def test_tagged_goalkeepers(self):
+        data = {'schema': 'futograma-gk-v1', 'players': {
+            'p': {'position': 'GK', 'name': 'One', 'source': 'https://example.org/one'},
+            's': {'position': 'GK', 'name': 'Two', 'source': 'https://example.org/two'}}}
+        tags = reviewed_tags(data, {'p': 'One', 's': 'Two', 'x': 'One'})
+        self.assertEqual(set(tags), {'p', 's'})
+        with self.assertRaises(ValueError):
+            reviewed_tags(data, {'p': 'Changed'})
+        games = [['', 'a'], ['', 'a'], ['', 'a']]
+        rows = [[i,str(j),90,'STARTER'] for i in range(3) for j in range(10)]
+        rows.extend([[0,'p',17,'STARTER'],[0,'s',71,'SUBSTITUTE_USED'],
+                     [1,'x',90,'STARTER'],[2,'s',90,'STARTER']])
+        z = split_roles(games, rows, tags)['a']
+        self.assertEqual(z['goal'], ['p','s'])
+        self.assertEqual(z['starters'], {0:'p', 2:'s'})
+        self.assertEqual(z['usable'], [0,2])
+        self.assertIn('x', z['field'])
+        data['players']['p']['source'] = 'javascript:untrusted'
+        with self.assertRaises(ValueError):
+            reviewed_tags(data, {'p':'One'})
+
     def test_private_export(self):
         with tempfile.TemporaryDirectory(dir=ROOT) as d:
             src, dst = Path(d)/'in.gz', Path(d)/'out.html'
+            positions = Path(d)/'profiles.json'
+            positions.write_text(json.dumps(dict(schema='futograma-gk-v1',reviewed='2027-01-01',players={})))
             db = sqlite3.connect(':memory:')
             db.executescript("""
                 CREATE TABLE inputs(generation,as_of);
@@ -41,9 +64,9 @@ class ClubExplorer(unittest.TestCase):
             src.write_bytes(gzip.compress(db.serialize()))
             db.close()
             with self.assertRaises(ValueError):
-                build(src, dst, 'wrong-digest')
+                build(src, dst, 'wrong-digest', keepers=positions)
             self.assertFalse(dst.exists())
-            meta = build(src, dst, hashlib.sha256(src.read_bytes()).hexdigest())
+            meta = build(src, dst, hashlib.sha256(src.read_bytes()).hexdigest(), keepers=positions)
             self.assertEqual(meta['generation'], 5)
             page = dst.read_text(encoding='utf8')
             self.assertNotIn('A</script>', page)
@@ -55,7 +78,7 @@ class ClubExplorer(unittest.TestCase):
             self.assertEqual(len(data['games']), 1)
             self.assertEqual(data['rows'][0][2], 0)
             with self.assertRaises(FileExistsError):
-                build(src, dst)
+                build(src, dst, keepers=positions)
 
     def test_model(self):
         script = (ROOT/'web/explore/model.js').read_text(encoding='utf8')
@@ -91,13 +114,23 @@ assert.equal(u.avg('I'),90);
 assert.equal(u.avg('L'),45);
 assert.equal(u.section('I').length,1);
 assert.equal(u.open,1);
-const obs=(x,y)=>({pre:{14:{total:x}},y});
-const example=m.associations([{used:[obs(0,20),obs(10,10)]},
-                              {used:[obs(30,50),obs(40,40)]}],14);
-assert.equal(example.between.r,1);
-assert.equal(example.within.r,-1);
-assert.equal(example.within.slope,-90);
-assert.equal(m.associations([],14).within.r,null);
+assert.equal(u.rows[0].gap,3);
+assert.equal(u.rows[0].pre[7].played,3);
+assert.equal(t.field.edges.length,0);
+const fake={names:{g:'G',h:'H',a:'A',b:'B'},clubs:{x:'X'},games:[],rows:[],
+  positions:{x:{goal:['g','h'],field:['a','b'],starters:{0:'g',1:'h',2:'h',3:'h'},usable:[0,1,3]}}};
+for(let i=0;i<4;i++){
+  fake.games.push(['2026-08-0'+(i+1),'x','ENG_PL','L','X','Y','']);
+  for(const [id,y] of [[i?'h':'g',90],['a',i?45:90],['b',i?45:0]])
+    fake.rows.push([i,id,y,y?'STARTER':'UNUSED_SUBSTITUTE','','',1,1]);
+}
+const z=createStudy(fake).team('x',2026);
+assert.equal(z.field.edges.length,1); // Never reconnect across the missing game.
+assert.equal(z.field.noR,50);
+assert.equal(z.keeperPairs.length,3);
+assert.equal(z.keeperPairs.filter(p=>p.changed).length,1);
+assert.equal(z.field.players.length,2);
+assert.deepEqual(z.field.noCup[0].losses.map(l=>l.p),['a']);
 assert.equal(u.pairs.length,2);
 assert.equal(u.pairs[0].change,-90);
 assert.equal(u.pairs[1].change,-45);

@@ -9,7 +9,44 @@ import sqlite3
 VISUALS = Path(__file__).resolve().parents[1] / 'web' / 'explore'
 
 
-def read_data(db):
+def reviewed_tags(metadata, players):
+    """Load the private, locally reviewed position map by canonical key only."""
+    from urllib.parse import urlparse
+    if metadata.get('schema') != 'futograma-gk-v1':
+        raise ValueError('Unsupported position map')
+    tags = metadata['players']
+    for p, info in tags.items():
+        url = urlparse(info['source'])
+        if (info['position'] != 'GK' or url.scheme != 'https' or not url.hostname or
+                url.username or url.password or not info.get('name')):
+            raise ValueError('Invalid goalkeeper entry')
+        if p in players and info['name'] != players[p]:
+            raise ValueError('Recheck changed player identity')
+    return {p: info['source'] for p, info in tags.items() if p in players}
+
+
+def split_roles(games, rows, profiles):
+    """Player position is fixed. Do not infer a substitution or fill missing minutes."""
+    rosters, starting = {}, {}
+    for i, p, _, role, *_ in rows:
+        club = games[i][1]
+        if club is None:
+            continue
+        rosters.setdefault(club, set()).add(p)
+        starting.setdefault(club, {}).setdefault(i, set())
+        if role == 'STARTER':
+            starting[club][i].add(p)
+    report = {}
+    for club, players in rosters.items():
+        goal = players.intersection(profiles)
+        starters = {i: next(iter(xi & goal)) for i, xi in starting[club].items()
+                    if len(xi) == 11 and len(xi & goal) == 1}
+        report[club] = dict(starters=starters, goal=sorted(goal),
+                            field=sorted(players-goal), usable=sorted(starters))
+    return report
+
+
+def read_data(db, metadata):
     db.execute("PRAGMA query_only=ON")
     db.execute("PRAGMA trusted_schema=OFF")
     db.execute("PRAGMA temp_store=MEMORY")
@@ -55,10 +92,13 @@ def read_data(db):
         rows.append([keys[side],player,minutes,role,status,reason,load,managed])
     if senior:
         raise ValueError('Unmatched senior calendar keys')
-    return dict(generation=generation, asOf=as_of, clubs=clubs, names=players, games=fixtures, rows=rows)
+    profiles = reviewed_tags(metadata, players)
+    return dict(generation=generation, asOf=as_of, clubs=clubs, names=players, games=fixtures, rows=rows,
+                profiles=profiles, reviewed=metadata['reviewed'],
+                positions=split_roles(fixtures, rows, profiles))
 
 
-def build(source, target, expected=None):
+def build(source, target, expected=None, *, keepers):
     raw = Path(source).read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
     if expected and expected != digest:
@@ -66,7 +106,7 @@ def build(source, target, expected=None):
     db = sqlite3.connect(':memory:')
     try:
         db.deserialize(gzip.decompress(raw))
-        data = read_data(db)
+        data = read_data(db, json.loads(Path(keepers).read_text(encoding="utf8")))
     finally:
         db.close()
     data['digest'] = digest
@@ -88,5 +128,6 @@ if __name__ == '__main__':
     p.add_argument('archive')
     p.add_argument('output')
     p.add_argument('--sha256')
+    p.add_argument('--keepers', required=True, help='Reviewed private GK position tags')
     args = p.parse_args()
-    print(json.dumps(build(args.archive,args.output,args.sha256)))
+    print(json.dumps(build(args.archive,args.output,args.sha256,keepers=args.keepers)))

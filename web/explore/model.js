@@ -38,15 +38,19 @@ function createStudy(input) {
     list.sort((a,b)=>a.g.day-b.g.day||a.g.i-b.g.i);
     for(let i=0;i<list.length;i++) {
       const r=list[i];if(!r.g.club||!r.managed)continue;
-      r.pre={};
+      r.pre={};r.gap=null;
+      for(let j=i-1;j>=0;j--){
+        const a=list[j];
+        if(a.load&&a.y>0&&a.g.day<r.g.day){r.gap=r.g.day-a.g.day;break;}
+      }
       for(const w of [7,14,28]) {
-        const z={club:0,national:0,n:0,missing:0};
+        const z={club:0,national:0,played:0,n:0,missing:0};
         for(let j=i-1;j>=0;j--) {
           const a=list[j],gap=r.g.day-a.g.day;
           if(gap>w)break;
           if(gap===0||!a.load)continue;
           if(!known(a)){z.missing++;continue;}
-          z[a.g.k==='N'?'national':'club']+=a.y;z.n++;
+          z[a.g.k==='N'?'national':'club']+=a.y;z.n++;if(a.y>0)z.played++;
         }
         z.total=z.club+z.national;r.pre[w]=z;
       }
@@ -55,6 +59,21 @@ function createStudy(input) {
   const calendar=games.filter(g=>g.club!==null).sort((a,b)=>a.day-b.day||a.i-b.i);
   const seasons=[...new Set(calendar.map(g=>g.season))].sort((a,b)=>b-a);
   const clubs=Object.keys(input.clubs).sort((a,b)=>input.clubs[a].localeCompare(input.clubs[b]));
+  // Keep original minutes for personal histories and audit. Only the team share
+  // denominator is rebuilt. Preserve missing positions as gaps in the schedule.
+  const position=new Map();
+  for(const c of clubs){
+    const z=input.positions?.[c]||{};
+    const goal=new Set(z.goal),field=new Set(z.field),ok=new Set(z.usable);
+    position.set(c,p=>goal.has(p)?'goal':field.has(p)?'field':'unknown');
+    for(const g of calendar.filter(m=>m.club===c)){
+      g.keeper=z.starters?.[g.i]??null;
+      if(!ok.has(g.i)||!g.keeper||!goal.has(g.keeper)||!g.rows.get(g.keeper)?.start)continue;
+      const rows=new Map([...g.rows].filter(([p])=>field.has(p)));
+      const sum=total([...rows.values()].map(r=>r.y));
+      if(g.complete&&sum>0)g.out={rows,sum,complete:true,k:g.k,date:g.date,i:g.i};
+    }
+  }
   const frac=(g,p)=>(g.rows.get(p)?.y??0)/g.sum;
   const has=g=>g&&g.complete&&g.sum>0;
   function change(a,b) {
@@ -86,6 +105,7 @@ function createStudy(input) {
     const players=[];
     for(const u of by.values()){
       if(!u.rows.length)continue;
+      u.position=position.get(club)(u.p);
       // Descriptive role uses only the chosen period.
       const leagueRows=u.rows.filter(r=>r.g.k==='L'&&known(r)&&!r.forced);
       u.base=leagueRows.length;u.rate=mean(leagueRows.map(r=>+r.start));u.group=bin(u.base,u.rate);
@@ -130,7 +150,30 @@ function createStudy(input) {
         }
       }
     }
-    const result={club,season,h,full,gs,players,edges,noCup,cupEdges,allR:rate(edges),noR:rate(noCup),
+    const fieldEdges=[],keeperPairs=[],fieldDepth=[];
+    let possible=0;
+    for(let i=0;i<full.length;i++){
+      const b=full[i],a=full[i-1];
+      if(!a||(h&&h!==b.h))continue;
+      possible++;
+      const transition=change(a.out,b.out);
+      if(transition)fieldEdges.push(transition);
+      if(a.keeper&&b.keeper)keeperPairs.push({a,b,changed:a.keeper!==b.keeper,
+        cup:a.k==='C'||b.k==='C'});
+      if(i>=5){
+        const six=full.slice(i-5,i+1).map(g=>g.out);
+        if(six.every(has)){
+          const mins=new Map();
+          for(const g of six)for(const [p,r] of g.rows)mins.set(p,(mins.get(p)||0)+r.y);
+          fieldDepth.push(total(six.map(g=>g.sum))**2/total([...mins.values()].map(n=>n*n)));
+        }
+      }
+    }
+    const fieldNo=fieldEdges.filter(e=>!e.cup),fieldCup=fieldEdges.filter(e=>e.cup);
+    const field={club,season,h,gs,edges:fieldEdges,noCup:fieldNo,cupEdges:fieldCup,
+      noR:rate(fieldNo),cupR:rate(fieldCup),allR:rate(fieldEdges),depth:mean(fieldDepth),
+      depthValues:fieldDepth,possible,players:players.filter(p=>p.position==='field')};
+    const result={field,keeperPairs,club,season,h,full,gs,players,edges,noCup,cupEdges,allR:rate(edges),noR:rate(noCup),
       cupR:rate(cupEdges),depth:mean(depth),depthValues:depth,cupCount:gs.filter(g=>g.k==='C').length,
       uclCount:gs.filter(g=>g.k==='U').length};
     cache.set(key,result);return result;
@@ -142,7 +185,7 @@ function createStudy(input) {
     const results=[];
     for(const k of ['C','U'])for(const role of ['core','regular','reserve']){
       const diffs=[];
-      const avg=t=>mean(t.players.flatMap(u=>u.pairs.filter(v=>v.role===role&&v.k===k).map(v=>v.change)));
+      const avg=t=>mean((t.field?.players??t.players).flatMap(u=>u.pairs.filter(v=>v.role===role&&v.k===k).map(v=>v.change)));
       for(const t of first.ts){
         const other=second.ts.find(r=>r.club===t.club);
         if(!other)continue;
@@ -167,23 +210,5 @@ function createStudy(input) {
     });
     return results;
   }
-  function associations(users,w){
-    function centered(points) {
-      const mx=mean(points.map(p=>p[0])),my=mean(points.map(p=>p[1]));
-      let xx=0,xy=0,yy=0;
-      for(const [x,y] of points){
-        xx+=(x-mx)**2;xy+=(x-mx)*(y-my);yy+=(y-my)**2;
-      }
-      return {mx,my,xx,xy,yy,n:points.length};
-    }
-    const parts=users.map(u=>centered(u.used.map(r=>[r.pre[w].total,r.y]))).filter(z=>z.n>0);
-    const between=centered(parts.map(p=>[p.mx,p.my]));
-    const within={};
-    for(const k of ['xx','xy','yy','n'])within[k]=total(parts.map(p=>p[k]));
-    function fit({xx,xy,yy,n}){
-      return {n,r:xx>0&&yy>0?xy/Math.sqrt(xx*yy):null,slope:xx>0?90*xy/xx:null};
-    }
-    return {between:fit(between),within:fit(within)};
-  }
-  return {team,tests,associations,clubs,names,hist,seasons,clubNames:input.clubs,games:calendar,mean,total,change,pick};
+  return {team,tests,clubs,names,hist,seasons,clubNames:input.clubs,games:calendar,mean,total,change,pick};
 }
