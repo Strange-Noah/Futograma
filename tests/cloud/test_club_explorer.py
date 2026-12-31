@@ -62,6 +62,17 @@ class ClubExplorer(unittest.TestCase):
                    'SUBSTITUTE_USED','NOT_APPLICABLE',0,'outside','YOUTH','');
             """)
             src.write_bytes(gzip.compress(db.serialize()))
+            db.executescript("""
+                CREATE VIEW en_complete_player_calendar AS
+                  SELECT c.*, p.player_name FROM en_player_calendar c JOIN en_players p USING(player_key)
+                  UNION ALL SELECT 'C','m','2026-10-29','ENG_PL','L','X','Y',5,'c',0,
+                    'UNUSED_SUBSTITUTE','UNUSED_SUBSTITUTE','NOT_APPLICABLE',0,'managed','FIRST_TEAM','','C';
+                DROP VIEW en_first_team_calendar;
+                CREATE VIEW en_first_team_calendar AS SELECT *, 'FIRST_TEAM' first_team_scope
+                  FROM en_complete_player_calendar WHERE scope='managed';
+            """)
+            newer = Path(d)/'new.gz'
+            newer.write_bytes(gzip.compress(db.serialize()))
             db.close()
             with self.assertRaises(ValueError):
                 build(src, dst, 'wrong-digest', keepers=positions)
@@ -80,9 +91,19 @@ class ClubExplorer(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 build(src, dst, keepers=positions)
 
+            complete = Path(d)/'complete.html'
+            build(newer, complete, keepers=positions)
+            page = complete.read_text(encoding='utf8')
+            self.assertNotIn('/*FIGURES*/', page)
+            data = json.loads(page.split('type="application/json">')[1].split('</script>')[0])
+            self.assertEqual(data['names']['c'], 'C')
+            self.assertEqual([r[-1] for r in data['rows']], [1, 0, 1])
+            self.assertNotIn('profiles', data)
+
     def test_model(self):
         script = (ROOT/'web/explore/model.js').read_text(encoding='utf8')
-        for file in ['model.js', 'view.js']:
+        script += '\n' + (ROOT/'web/explore/figures.js').read_text(encoding='utf8')
+        for file in ['model.js', 'figures.js', 'view.js']:
             subprocess.run(['node', '--check', 'web/explore/'+file], cwd=ROOT, check=True)
         subprocess.run(['node', '-'], cwd=ROOT, input=script+r"""
 const assert=require('node:assert/strict');
@@ -130,6 +151,17 @@ assert.equal(z.field.noR,50);
 assert.equal(z.keeperPairs.length,3);
 assert.equal(z.keeperPairs.filter(p=>p.changed).length,1);
 assert.equal(z.field.players.length,2);
+const model=createStudy(fake), atlas=createAtlas(model,'demo'), half=model.team('x',2026,1);
+assert.throws(()=>atlas.grid([z],'depth'),/single half/);
+assert.throws(()=>atlas.grid([half,model.team('x',2026,2)],'rotation'),/single half/);
+assert.throws(()=>atlas.grid([half,model.team('x',2025,1)],'rotation'),/single half/);
+assert.throws(()=>atlas.dossier(half,half.players.find(u=>u.p==='g')),/Select one/);
+assert.deepEqual(atlas.shares(half).list.map(u=>[u.p,u.n]),[['a',180],['b',90]]);
+for(const svg of [...['depth','rotation','players'].map(k=>atlas.grid([half],k)),
+                  atlas.dossier(half,half.field.players[0])]){
+  assert.match(svg,/不含门将/);
+  assert.doesNotMatch(svg,/NaN|undefined|Infinity/);
+}
 assert.deepEqual(z.field.noCup[0].losses.map(l=>l.p),['a']);
 assert.equal(u.pairs.length,2);
 assert.equal(u.pairs[0].change,-90);

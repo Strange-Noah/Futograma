@@ -3,9 +3,11 @@
 const $=id=>document.getElementById(id);
 const input=JSON.parse($('source').textContent),M=createStudy(input);
 const {team,clubs,clubNames,seasons,mean,total}=M;
-const state={club:clubs[0],season:seasons[0],h:0,mode:'all',w:14,order:'sum',a:'',b:'',
-  scope:'noCup',show:'all',role:'split',lens:'player',subject:'',roster:'period',game:'',comp:'all',many:new Set(clubs)};
-const tabs={home:'球队',compare:'双人对比',events:'逐场负荷',club:'队内轮换',multi:'多队同图',keepers:'门将标签'};
+const atlas=createAtlas(M,'G'+input.generation+'    /    '+input.asOf);
+const complete=seasons.find(y=>[1,2].every(h=>M.games.some(g=>g.season===y&&g.h===h)));
+const state={club:clubs[0],season:complete??seasons[0],h:1,mode:'all',w:14,order:'sum',a:'',b:'',
+  scope:'noCup',show:'all',role:'split',lens:'player',subject:'',kind:'rotation',focus:'',game:'',comp:'all',many:new Set(clubs)};
+const tabs={gallery:'图集',home:'球队',compare:'双人对比',events:'逐场负荷',club:'队内轮换',multi:'多队同图'};
 const roles={core:'常规主力',regular:'轮换首发',reserve:'低首发',sample:'样本不足'};
 const ink='#172f39',gray='#536972',teal='#077468',blue='#5255b2',red='#c15b36',line='#dae3e1';
 const colors={core:teal,regular:blue,reserve:red,sample:'#879497'};
@@ -50,16 +52,16 @@ function home(t){
   const p=t.players,choose=k=>p.find(u=>u.p===state[k])?.name;
   const sort={sum:u=>u.sum,rate:u=>u.rate,league:u=>u.avg('L'),cup:u=>u.avg('C'),ucl:u=>u.avg('U'),
     gap:u=>diff(u.avg('U'),u.avg('L'))};
-  const ordered=['field','goal','unknown'].flatMap(pos=>by(p.filter(u=>u.position===pos),sort[state.order]));
+  const ordered=by(p,sort[state.order]);
   const select=sel('order','排序依据',entries({sum:'累计分钟',rate:'联赛首发率',league:'联赛场均',cup:'国内杯场均',ucl:'欧冠场均',gap:'欧冠 − 联赛'}));
   const jump=`<a class="primary" style="padding:8px 15px;border-radius:5px" href="#compare">比较两人 →</a>`;
   return title(seasonTitle(t),select)+
     metrics([['正式比赛',t.gs.length],['一线队球员',p.length],['国内杯赛',t.cupCount],['欧冠',t.uclCount],['外场六场有效人数',fmt(t.field.depth)]])+
-    panel('球员用量','点姓名查看逐场记录和单场征召。用 A 和 B 选择对比对象。各赛事列为场均分钟，含已核实的零分钟。每场赛前负荷可在「逐场负荷」查看。标记 GK 的球员单独统计。',
+    panel('球员用量','点姓名查看逐场记录和单场征召。用 A 和 B 选择对比对象。各赛事列为场均分钟，含已核实的零分钟。每场赛前负荷可在「逐场负荷」查看。',
       `<div class="line"><b>A　${esc(choose('a'))}　　B　${esc(choose('b'))}</b>${jump}</div>`+
       table(['球员','比较','联赛角色','联赛首发率','总分钟','联赛','国内杯','欧冠','其他国际','欧冠 − 联赛','零分钟','明确 / 推定缺席'],
         ordered.map(u=>[person(u),['a','b'].map(k=>button('pick'+k,u.p,k.toUpperCase(),state[k]===u.p)).join(' '),playerLabel(u),pct(u.rate==null?null:100*u.rate),'<b>'+u.sum+'</b>',...['L','C','U','I'].map(k=>fmt(u.avg(k))),tdDelta(diff(u.avg('U'),u.avg('L'))),u.omitted,u.forced+' / '+u.inferred])))+
-    note('按外场和门将分组，每组内独立排序。角色只用所选时段的联赛记录。首发率剔除明确客观缺席。破折号代表无可用场次。');
+    note('角色只用所选时段的联赛记录。首发率剔除明确客观缺席。破折号代表无可用场次。');
 }
 
 function contrast(t,a,b){
@@ -164,10 +166,10 @@ function compare(t){
 const statuses={STARTER:'首发',SUBSTITUTE_USED:'替补出场',UNUSED_SUBSTITUTE:'替补未上',NOT_IN_MATCHDAY_SQUAD:'未入名单 · 原因待核',
   INJURY:'伤病',ILLNESS:'疾病',MEDICAL:'医疗',FITNESS:'身体状态',INJURY_INFERRED:'推定伤病',SUSPENSION:'停赛',
   INELIGIBLE:'无资格',NOT_REGISTERED:'未注册',INTERNATIONAL_DUTY:'国家队',REST:'休息',PERSONAL:'个人原因',
-  DEVELOPMENT_SQUAD:'梯队',TACTICAL:'战术',TOURNAMENT_OMISSION:'赛事未入选',TRAINING_CAMP:'集训'};
+  DEVELOPMENT_SQUAD:'梯队',TACTICAL:'战术',TOURNAMENT_OMISSION:'赛事未入选',TRAINING_CAMP:'集训',SEPARATE_TRAINING:'单独训练'};
 function raw(t,u){
   return title(esc(u.name),'<button data-back="1">← 返回上页</button>')+
-    note(seasonTitle(t)+(u.position==='goal'?' · GK  '+sourceLink(u.p):'')+' · 一线队统计范围内比赛，保留零分钟、伤停与未明原因。')+
+    note(seasonTitle(t)+' · 一线队统计范围内比赛，保留零分钟、伤停与未明原因。')+
     '<a href="#events">查看逐场负荷 →</a>'+metrics([['总分钟',u.sum],['首发',u.start],['明确缺席',u.forced],['推定伤病',u.inferred],['原因待核',u.open]])+
     panel('逐场记录','右侧为赛前各窗口总分钟，括号内为其中国家队分钟。',table(['日期','赛事','对阵','一线队归属','出场状态','分钟','赛前 7 天','赛前 14 天','赛前 28 天'],u.rows.map(r=>{
       const g=r.g;return [g.date,esc(g.name),esc([g.home,g.score,g.away].join('  ')),r.callup?'单场征召':'一线队',esc(statuses[r.status]||r.status),r.y??'—',
@@ -231,14 +233,12 @@ function distribution(t){
   return svg('distribution',86+n*29,s,'球员累计分钟分布');
 }
 function club(t){
-  const teamData=t;
-  t=teamData.field;
+  t=t.field;
   const slots={noCup:'两场均非国内杯赛',cupEdges:'至少一场国内杯赛',edges:'全部相邻比赛'};
   const e=t[state.scope];
   return title(seasonTitle(t))+
     metrics([['外场 · 全部相邻场次',pct(t.allR)],['均非国内杯赛',pct(t.noR)],['涉及国内杯赛',pct(t.cupR)],['六场有效人数',fmt(t.depth)]])+
-    panel('外场球员的分钟分配','按有效比赛的外场分钟排序，绿色标出前 10 人。无法分离门将分钟的 '+t.gs.filter(g=>!g.out).length+' 场不进入分布，未纳入 '+(t.possible-t.edges.length)+' 对相邻比赛。',distribution(t))+
-    panel('门将用人',keeperNote,keeperTable(teamData))+
+    panel('外场球员的分钟分配','按有效比赛的外场分钟排序，绿色标出前 10 人。外场分钟待核的 '+t.gs.filter(g=>!g.out).length+' 场不进入分布，未纳入 '+(t.possible-t.edges.length)+' 对相邻比赛。',distribution(t))+
     '<div class="controls">'+sel('scope','比赛范围',entries(slots))+sel('show','列出球员',[['all','全部有贡献者'],['top','前 12 人']])+'</div>'+
     panel('哪些外场球员的份额降了？　'+pct(mean(e.map(x=>x.r))),e.length+' 对相邻比赛。把每次减少的份额按球员和下一场状态分解，再除以总对数。图例是外场球员各项贡献，单位为百分点。',losses(t)+note('其他零分钟包含未用替补、原因未明等。外场份额变化包含被迫缺席，无法单独证明主动轮休。'))+
     panel('同一外场球员在联赛之间多踢了多少？',triplet+' 单位为分钟，× 后为三场组合数。',playerSwings(t));
@@ -298,69 +298,7 @@ function pressure(groups){
   return svg('pressure',72+lines.length*61,s,'各半程目标赛事与两侧联赛分钟差');
 }
 
-const playerLabel=u=>u.position==='goal'?'门将 GK':u.position==='unknown'?'位置待核':roles[u.group];
-const keeperNote='按球员资料标记 GK。联赛、国内杯、欧冠和其他国际比赛分别列出首发次数，临场换人保留实际分钟。';
-function sourceLink(p){
-  const url=input.profiles?.[p];
-  if(!url||!url.startsWith('https://'))return '—';
-  return '<a target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" href="'+esc(url)+'">'+esc(new URL(url).hostname.replace(/^www[.]/,''))+' ↗</a>';
-}
-function keeperIndex(){
-  const teams=clubs.map(c=>team(c,state.season,state.h));
-  const all=state.roster==='index';
-  const rows=[],ids=new Set();
-  for(const t of teams){
-    const keys=input.positions[t.club].goal;
-    if(all){
-      for(const p of keys.slice().sort((a,b)=>M.names[a].localeCompare(M.names[b]))){
-        ids.add(p);
-        rows.push([esc(clubNames[t.club]),esc(M.names[p]),'<b>GK</b>',sourceLink(p)]);
-      }
-    }else{
-      for(const u of by(t.players.filter(u=>u.position==='goal'),u=>u.start)){
-        ids.add(u.p);
-        rows.push([esc(clubNames[t.club]),person(u),'<b>GK</b>',
-          ...['L','C','U','I'].map(k=>u.rows.filter(r=>r.g.k===k&&r.start).length),
-          u.start,u.rows.filter(r=>!r.start&&r.y>0).length,u.sum,sourceLink(u.p)]);
-      }
-    }
-  }
-  return title(all?'九队门将标签索引':'九队门将　'+when(),sel('roster','查看范围',[['period','本期一线队'],['index','所有已标记门将']]))+
-    panel(ids.size+' 名门将　·　'+rows.length+' 条球队记录',
-      (all?'这里列出库内全部门将标签，包含青年队与历史替补。跨队球员按各队分别列出，不合并统计出场。':
-       '仅列本期一线队赛历内的门将，保留零分钟。名单顺序按俱乐部和首发数排列。各赛事列为首发次数。')+
-      '球员资料只用于核对常规位置。所属球队、赛季及分钟均来自交付库。资料核对日 '+esc(input.reviewed)+'。',
-      table(all?['球队','球员','位置','球员资料']:['球队','球员','位置','联赛','国内杯','欧冠','其他国际','全部首发','替补出场','分钟','球员资料'],rows));
-}
-const switches=ps=>ps.length?ps.filter(x=>x.changed).length+' / '+ps.length:'—';
-function keeperTable(t){
-  const goalIds=[...new Set([...t.players.filter(x=>x.position==='goal').map(x=>x.p),...t.gs.map(g=>g.keeper).filter(Boolean)])];
-  const counts=(p,k)=>t.gs.filter(g=>g.keeper===p&&g.k===k).length;
-  const vals=goalIds.map(p=>{
-    const u=t.players.find(x=>x.p===p);
-    const starts=t.gs.filter(g=>g.keeper===p).length;
-    return [u?person(u):esc(M.names[p]),...['L','C','U','I'].map(k=>counts(p,k)),starts,
-      t.gs.filter(g=>g.keeper!==p&&g.rows.get(p)?.y>0).length,total(t.gs.map(g=>g.rows.get(p)?.y||0))];
-  });
-  return table(['门将 GK','联赛首发','国内杯首发','欧冠首发','其他国际首发','首发合计','替补出场','总分钟'],vals)+
-    note('更换首发门将 / 可比较相邻场次　全部 '+switches(t.keeperPairs)+'　·　两场均非国内杯赛 '+switches(t.keeperPairs.filter(x=>!x.cup))+'　·　涉及国内杯赛 '+switches(t.keeperPairs.filter(x=>x.cup))+'。'+
-    '首发位置待核 '+t.gs.filter(g=>!g.keeper).length+' 场。含本期一线队零分钟门将和实际首发者。');
-}
-function keeperChart(ts){
-  ts=by(ts,t=>t.field.noR);
-  let s=txt(14,22,'球队',14,gray)+txt(251,22,'两场均非国内杯赛',15,teal,'start',true)+txt(548,22,'涉及国内杯赛',15,blue,'start',true)+txt(931,22,'全部',14,gray,'end')+txt(1056,22,'缺失对数',14,gray,'end');
-  ts.forEach((t,i)=>{
-    const y=62+i*40;
-    s+=ln(12,y-26,1064,y-26)+txt(14,y,clubNames[t.club],16,ink,'start',true);
-    [false,true].forEach((cup,j)=>{
-      const ps=t.keeperPairs.filter(x=>x.cup===cup),x=251+j*297,c=j?blue:teal;
-      if(ps.length)s+=rect(x,y-12,176,12,'#e8eeed')+rect(x,y-12,176*ps.filter(x=>x.changed).length/ps.length,12,c);
-      s+=txt(x+252,y,switches(ps),15,c,'end',true);
-    });
-    s+=txt(931,y,switches(t.keeperPairs),15,ink,'end',true)+txt(1056,y,t.field.possible-t.keeperPairs.length,14,gray,'end');
-  });
-  return svg('keepers',45+40*ts.length,s,'首发门将变动次数与相邻比赛对数');
-}
+const playerLabel=u=>roles[u.group];
 function eventChart(rows,fixture=false,id='events'){
   if(!rows.length)return note('没有符合条件的记录。');
   const w=state.w,high=Math.max(90,...rows.map(r=>r.pre[w].total)),top=Math.max(90,...rows.map(r=>r.y));
@@ -387,7 +325,7 @@ function eventChart(rows,fixture=false,id='events'){
 }
 function events(t){
   const people=t.players,one=state.lens==='player';
-  if(!people.some(u=>u.p===state.subject))state.subject=people.find(u=>u.position==='field')?.p||people[0].p;
+  if(!people.some(u=>u.p===state.subject))state.subject=people[0].p;
   const u=people.find(v=>v.p===state.subject);
   const codes=new Map(u.rows.map(r=>[r.g.code,r.g.name]));
   if(!codes.has(state.comp))state.comp='all';
@@ -402,10 +340,8 @@ function events(t){
     const rows=u.used.filter(r=>state.comp==='all'||r.g.code===state.comp);
     content=panel(esc(u.name)+'　·　'+esc(codes.get(state.comp)||'全部赛事'),description,eventChart(rows));
   }else{
-    for(const [pos,label] of [['field','外场球员'],['goal','门将 GK'],['unknown','位置待核']]){
-      const rows=people.filter(v=>v.position===pos).flatMap(v=>v.used.filter(r=>r.g===chosen));
-      if(rows.length)content+=panel(label,description,eventChart(by(rows,r=>r.pre[state.w].total),true,pos==='field'?'events':'events-'+pos));
-    }
+    const rows=people.flatMap(v=>v.used.filter(r=>r.g===chosen));
+    content=panel('外场球员',description,eventChart(by(rows,r=>r.pre[state.w].total),true));
   }
   return title(seasonTitle(t))+'<div class="controls">'+controls+'</div>'+content;
 }
@@ -426,36 +362,45 @@ function multi(){
     panel('外场球员换得多，还是用的人多？',
       '按两场都不涉及国内杯赛的轮换幅度排序。“非杯”指均非国内杯赛，“涉杯”指至少一场为国内杯赛。六场有效人数越多，分钟分配越分散。',clubPlot(ts.map(t=>t.field))+
       note('外场分钟不完整的比赛与涉及它的相邻对均剔除。'+(ts.filter(t=>t.field.possible>t.field.edges.length).map(t=>esc(clubNames[t.club])+' 剔除 '+(t.field.possible-t.field.edges.length)+' 对').join('，')||'当前选择无剔除。')))+
-    panel('门将单列　·　首发更换次数 / 可比较的相邻场次','按球员常规位置标记 GK。相邻两场的首发门将不同，记一次更换。',keeperChart(ts))+
     panel((groups.length>1?'上、下半程的杯赛用人有何变化？':'哪些人在杯赛多踢了？')+'　'+when(),
       triplet+' 只比较可判定的外场球员。角色取三场开始前本赛季最近至多 10 场联赛，至少 6 场。每人每组三场计一次。总场数和赛事场数按球队计算，供各角色共同参照。',
       sel('role','赛前联赛角色',entries({split:'三个首发层级',...roles,all:'全部球员'}))+pressure(groups)+pairedResults(groups));
 }
 function render(){
   const [page,clubId,y,h,id]=location.hash.slice(1).split('/').map(v=>decodeURIComponent(v));
-  const tab=page==='raw'?'raw':Object.hasOwn(tabs,page)?page:'home';
+  const tab=page==='raw'?'raw':Object.hasOwn(tabs,page)?page:'gallery';
   $('nav').innerHTML=entries(tabs).map(([k,v])=>`<a class="${k===tab?'active':''}" href="#${k}">${v}</a>`).join('');
   $('tip').hidden=true;
-  if(tab==='keepers'&&state.roster==='index'){
-    $('filters').innerHTML='';
-    $('body').innerHTML=keeperIndex();return;
-  }
   if(tab==='raw'){
-    const t=team(clubId,+y,+h),u=t.players.find(v=>v.p===id);
+    const t=team(clubId,+y,+h),u=t.field.players.find(v=>v.p===id);
     $('filters').innerHTML='';
     $('body').innerHTML=u?raw(t,u):'<a href="#home">回到球队</a>';
     return;
   }
   const s=state;
   const hs=[[1,'上半程'],[2,'下半程']].filter(([h])=>M.games.some(g=>g.season===s.season&&g.h===h));
-  if(hs.length===2)hs.unshift([0,s.season===seasons[0]?'赛季至今':'整个赛季']);
+  if(hs.length===2&&tab!=='gallery')hs.unshift([0,s.season===seasons[0]?'赛季至今':'整个赛季']);
   if(!hs.some(([h])=>h===s.h))s.h=hs[0][0];
-  $('filters').innerHTML=(tab==='multi'||tab==='keepers'?'':sel('club','俱乐部',clubs.map(c=>[c,clubNames[c]])))+
-    sel('season','赛季',seasons.map(y=>[y,yr(y)]))+sel('h','时段',hs)+
-    (tab==='keepers'?'':sel('mode','球员场均与配对',[['all','计入全部零分钟'],['direct','剔除明确客观缺席'],['strict','再剔除推定伤病']]));
-  const t=team(s.club,s.season,s.h,s.mode);
+  const clubSelect=sel('club','俱乐部',clubs.map(c=>[c,clubNames[c]]));
+  const whenSelect=sel('season','赛季',seasons.map(y=>[y,yr(y)]))+sel('h','时段',hs);
+  if(tab==='gallery'){
+    const sheet=s.kind==='sheet';
+    const t=team(s.club,s.season,s.h),p=t.field.players;
+    const u=p.find(v=>v.p===s.focus)||p[0];
+    s.focus=u?.p??'';
+    $('filters').innerHTML=whenSelect+sel('kind','图表',[
+      ['rotation','逐场轮换幅度'],['depth','全队分钟分布'],['players','主力与轮换首发'],['sheet','球队与球员单页']
+    ])+(sheet?clubSelect+sel('focus','逐场球员',p.map(v=>[v.p,v.name])):'');
+    const plot=sheet?(u?atlas.dossier(t,u):''):atlas.grid(clubs.map(c=>team(c,s.season,s.h)),s.kind);
+    $('body').innerHTML=plot?'<div class="graph atlas">'+plot+'</div>':note('该时段暂无球员记录。');
+    return;
+  }
+  $('filters').innerHTML=(tab==='multi'?'':clubSelect)+whenSelect+
+    sel('mode','球员场均与配对',[['all','计入全部零分钟'],['direct','剔除明确客观缺席'],['strict','再剔除推定伤病']]);
+  const study=team(s.club,s.season,s.h,s.mode);
+  const t={...study,players:study.field.players};
   prepare(t);
-  $('body').innerHTML=tab==='keepers'?keeperIndex():tab==='multi'?multi():!t.players.length?note('所选时段暂无数据。'):{home,compare,events,club}[tab](t);
+  $('body').innerHTML=tab==='multi'?multi():!t.players.length?note('所选时段暂无数据。'):{home,compare,events,club}[tab](t);
 }
 function setChoice(k,v){
   if(k==='a'||k==='b'){
@@ -469,7 +414,7 @@ function refresh(){
   render();
   if(window.scrollY!==top)window.scrollTo(0,top);
 }
-$('stamp').textContent='G'+input.generation+'　'+input.asOf;
+$('stamp').textContent='不含门将　·　G'+input.generation+'　'+input.asOf;
 $('version').textContent='离线快照 · G'+input.generation+' · '+input.asOf+' · SHA-256 '+input.digest;
 document.addEventListener('change',e=>{
   if(!e.target.matches('select'))return;

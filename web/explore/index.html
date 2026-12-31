@@ -5,7 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
 <title>Futograma · 出场时间与轮换</title>
-<style>/*STYLE*/</style>
+<style>/*STYLE*/
+.atlas{background:white}.atlas svg{min-width:1050px}.atlas [data-tip]:hover{stroke-width:1}</style>
 </head>
 <body>
 <header><div class="top">
@@ -22,12 +23,13 @@
 <p>明确缺席包括伤病、疾病、医疗、身体状态、停赛、资格与注册限制、国家队征召、集训、个人事由及赛事未入选。推定伤病单列。筛选只作用于球员场均、配对与逐场负荷表，累计分钟、实际轮换幅度和赛前历史始终保留。其余缺席原因可能尚未核实。</p>
 <p>外场轮换幅度取同赛季相邻两场全体实际出场的外场球员（含临时上场的梯队球员）分钟份额之差的绝对值之和的一半，按后一场归期。跨半程保留相邻关系。外场六场有效人数取六场合计外场分钟份额平方和的倒数，再对以所选时段内比赛为终点的赛季内窗口取平均。它描述实际分担，不评价球员水平。</p>
 <p>国内杯赛包含各国超级杯和社区盾。国际俱乐部赛事包含欧冠、欧洲超级杯、洲际杯与世俱杯。国家队只计入赛前负荷。所有图表描述已观察到的使用差异，不作为教练动机的判定依据。</p>
-<p>按球员资料中的常规位置统一标记 GK，沿用球员唯一编号，不单独判定客串位置。门将更换比较相邻两场的首发人选。门将的所有分钟单独统计，不要求加总到固定时长。若首发阵容中已标记门将的人数不等于一，暂不计算涉及该场的外场份额变化与门将更换。</p>
+<p>全部图表不含门将。按球员常规位置排除。首发名单不完整或无法核对位置时，暂停计算涉及该场的球队分钟份额指标。</p>
 <p>过往窗口按已知出场累计，间隔按上一次已知出场日期计算。赛事场均仅为用量概览，逐场负荷页保留本场和赛前明细。</p>
 <p id="version"></p></details>
 </main>
 <div id="tip" hidden></div>
 <script id="source" type="application/json">/*DATA*/</script>
 <script>/*MODEL*/</script>
+<script>/*FIGURES*/</script>
 <script>/*VIEW*/</script>
 </body></html>

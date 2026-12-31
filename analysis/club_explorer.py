@@ -55,6 +55,16 @@ def read_data(db, metadata):
     generation, as_of = db.execute("SELECT generation,as_of FROM inputs").fetchone()
     clubs = dict(db.execute("SELECT CAST(club_id AS TEXT),club_name FROM en_clubs"))
     players = dict(db.execute("SELECT CAST(player_key AS TEXT),player_name FROM en_players"))
+    # Complete calendar includes subsequently reviewed substitutes. Some have
+    # not yet appeared in the older identity table. Never drop these rows.
+    calendar = 'en_complete_player_calendar' if db.execute(
+        "SELECT 1 FROM sqlite_master WHERE name='en_complete_player_calendar'"
+    ).fetchone() else 'en_player_calendar'
+    if calendar == 'en_complete_player_calendar':
+        for key, name in db.execute(
+                "SELECT DISTINCT CAST(player_key AS TEXT),player_name FROM en_complete_player_calendar"):
+            if not name or players.setdefault(key, name) != name:
+                raise ValueError('Conflicting calendar identity')
     fixtures, rows, seen = [], [], set()
     keys = {}
     senior = {}
@@ -67,11 +77,11 @@ def read_data(db, metadata):
         senior[key] = 2 if scope == 'MATCHDAY_ONLY' else 1
     # All observed recipients contribute to the team minute distribution.
     # Club opportunities use the dated managed senior subset only.
-    for row in db.execute("""
+    for row in db.execute(f"""
         SELECT c.domain,c.match_id,c.match_day,c.competition_code,c.competition_name,
                c.home_team,c.away_team,f.score,CAST(c.club_id AS TEXT),CAST(c.player_key AS TEXT),
                c.minutes,c.role_code,c.status_code,c.reason_status,c.in_workload
-          FROM en_player_calendar c
+          FROM {calendar} c
           LEFT JOIN en_fixtures f USING (domain,match_id)
          ORDER BY c.match_day,c.kickoff,c.match_id,c.player_key"""):
         domain, mid, date, code, name, home, away, score, cid, player, minutes, role, status, reason, load = row
@@ -109,10 +119,11 @@ def build(source, target, expected=None, *, keepers):
         data = read_data(db, json.loads(Path(keepers).read_text(encoding="utf8")))
     finally:
         db.close()
+    data.pop('profiles')  # Keep private source links in the local review file.
     data['digest'] = digest
     markup = (VISUALS/'index.html').read_text(encoding='utf8')
     markup = markup.replace('/*STYLE*/', (VISUALS/'style.css').read_text(encoding='utf8'))
-    for name in ['model','view']:
+    for name in ['model','figures','view']:
         markup = markup.replace('/*' + name.upper() + '*/', (VISUALS/(name+'.js')).read_text(encoding='utf8'))
     payload = json.dumps(data, ensure_ascii=False, separators=(',',':'), allow_nan=False)
     if markup.count('/*DATA*/') != 1:
