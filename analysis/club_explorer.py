@@ -108,7 +108,28 @@ def read_data(db, metadata):
                 positions=split_roles(fixtures, rows, profiles))
 
 
-def build(source, target, expected=None, *, keepers):
+def reviewed_pairs(records, data):
+    """A pair is an editorial selection for one club-season, never a match fact."""
+    from urllib.parse import urlparse
+    out = {}
+    for item in records:
+        c, season, label = item['club'], item['season'], item['role']
+        ref = urlparse(item['source'])
+        if not isinstance(season, int) or c not in data['clubs'] or not label.strip():
+            raise ValueError('Invalid position scope')
+        key = f'{c}/{season}'
+        players = item['players']
+        ids = [p['id'] for p in players]
+        if (ref.scheme != 'https' or not ref.netloc or key in out or
+                len(ids) != 2 or len(set(ids)) != 2 or
+                not set(ids).issubset(data['positions'][c]['field']) or
+                any(data['names'][p['id']] != p['name'] for p in players)):
+            raise ValueError('Invalid pair or identity mismatch')
+        out[key] = {'role': label, 'ids': ids}
+    return out
+
+
+def build(source, target, expected=None, *, keepers, pairs=None):
     raw = Path(source).read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
     if expected and expected != digest:
@@ -120,6 +141,8 @@ def build(source, target, expected=None, *, keepers):
     finally:
         db.close()
     data.pop('profiles')  # Keep private source links in the local review file.
+    if pairs is not None:
+        data['pairs'] = reviewed_pairs(json.loads(Path(pairs).read_text(encoding='utf8')), data)
     data['digest'] = digest
     markup = (VISUALS/'index.html').read_text(encoding='utf8')
     markup = markup.replace('/*STYLE*/', (VISUALS/'style.css').read_text(encoding='utf8'))
@@ -140,5 +163,6 @@ if __name__ == '__main__':
     p.add_argument('output')
     p.add_argument('--sha256')
     p.add_argument('--keepers', required=True, help='Reviewed private GK position tags')
+    p.add_argument('--pairs', help='Private same-position examples by season and club')
     args = p.parse_args()
-    print(json.dumps(build(args.archive,args.output,args.sha256,keepers=args.keepers)))
+    print(json.dumps(build(args.archive,args.output,args.sha256,keepers=args.keepers,pairs=args.pairs)))

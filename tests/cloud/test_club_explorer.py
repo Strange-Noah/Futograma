@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import unittest
 
-from analysis.club_explorer import build, reviewed_tags, split_roles
+from analysis.club_explorer import build, reviewed_pairs, reviewed_tags, split_roles
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -34,6 +34,19 @@ class ClubExplorer(unittest.TestCase):
         data['players']['p']['source'] = 'javascript:untrusted'
         with self.assertRaises(ValueError):
             reviewed_tags(data, {'p':'One'})
+
+    def test_position_pairs(self):
+        data = {'clubs': {'z': 'Z'}, 'names': {'a':'A', 'b':'B', 'g':'G'},
+                'positions': {'z': {'field': ['a','b']}}}
+        row = dict(club='z', season=2025, role='LW', source='https://example.org/two',
+                   players=[dict(id='a', name='A'), dict(id='b', name='B')])
+        parsed = reviewed_pairs([row], data)
+        self.assertEqual(parsed, {'z/2025': {'role':'LW', 'ids':['a','b']}})
+        for items in ([row,row], [dict(row,source='file:///example')],
+                      [dict(row,players=[row['players'][0],dict(id='g',name='G')])],
+                      [dict(row,players=[row['players'][0],dict(id='b',name='B2')])]):
+            with self.assertRaises(ValueError):
+                reviewed_pairs(items, data)
 
     def test_private_export(self):
         with tempfile.TemporaryDirectory(dir=ROOT) as d:
@@ -157,7 +170,25 @@ assert.throws(()=>atlas.grid([half,model.team('x',2026,2)],'rotation'),/single h
 assert.throws(()=>atlas.grid([half,model.team('x',2025,1)],'rotation'),/single half/);
 assert.throws(()=>atlas.dossier(half,half.players.find(u=>u.p==='g')),/Select one/);
 assert.deepEqual(atlas.shares(half).list.map(u=>[u.p,u.n]),[['a',180],['b',90]]);
-for(const svg of [...['depth','rotation','players'].map(k=>atlas.grid([half],k)),
+const review=createAtlas(model,'demo',{'x/2026':{role:'LW',ids:['a','b']}});
+assert.equal(atlas.pairing(half),null);
+assert.deepEqual(review.pairing(half).players.map(u=>u.p),['a','b']);
+assert.match(review.grid([half],'players'),/LW/);
+assert.equal(atlas.summary(half).y,1);
+assert.equal(atlas.summary(half).x,0);
+assert.equal(atlas.summary(half).n,1);
+assert.throws(()=>atlas.scatter([half,z]),/single reporting/);
+const leagueCup=JSON.parse(JSON.stringify(fake));
+leagueCup.games[1][2]='ENG_FA_CUP';
+leagueCup.games[2][2]='UEFA_UCL';
+leagueCup.positions.x.usable=[0,1,2,3];
+const sandwich=createStudy(leagueCup).team('x',2026,1);
+assert.equal(atlas.summary(sandwich).n,1);
+assert.equal(atlas.summary(sandwich).games,3);
+assert.equal(atlas.allocation(sandwich).length,2);
+assert.equal(atlas.allocation(sandwich)[0].u,50);
+assert.equal(atlas.allocation(sandwich)[0].l,75);
+for(const svg of [...['depth','rotation','players','roster','scatter','minutes'].map(k=>atlas.grid([half],k)),
                   atlas.dossier(half,half.field.players[0])]){
   assert.match(svg,/不含门将/);
   assert.doesNotMatch(svg,/NaN|undefined|Infinity/);
