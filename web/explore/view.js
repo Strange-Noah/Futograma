@@ -170,9 +170,21 @@ const statuses={STARTER:'首发',SUBSTITUTE_USED:'替补出场',UNUSED_SUBSTITUT
   INJURY:'伤病',ILLNESS:'疾病',MEDICAL:'医疗',FITNESS:'身体状态',INJURY_INFERRED:'推定伤病',SUSPENSION:'停赛',
   INELIGIBLE:'无资格',NOT_REGISTERED:'未注册',INTERNATIONAL_DUTY:'国家队',REST:'休息',PERSONAL:'个人原因',
   DEVELOPMENT_SQUAD:'梯队',TACTICAL:'战术',TOURNAMENT_OMISSION:'赛事未入选',TRAINING_CAMP:'集训',SEPARATE_TRAINING:'单独训练',DISCIPLINARY:'纪律原因',PRE_ARRIVAL:'未到队',TRANSFER_TALKS:'转会谈判'};
+function startRates(u){
+  const eligible=u.rows.filter(r=>r.y!=null&&!r.forced&&!r.inferred);
+  const valid=eligible.filter(r=>r.pre[14].n&&!r.pre[14].missing);
+  const bins=['不足 90','90 – 179','180 – 269','270 及以上'].map((label,i)=>{
+    const rows=valid.filter(r=>Math.min(3,Math.floor(r.pre[14].total/90))===i);
+    const n=rows.length,starts=rows.filter(r=>r.start).length;
+    return [label,starts,n,n?pct(100*starts/n):'—'];
+  });
+  return '<details class="methods" id="startRates"><summary>赛前 14 天分钟与本场首发率</summary>'+
+    note('全部赛事合计，剔除明确客观缺席和推定伤病。另有 '+(eligible.length-valid.length)+' 场缺少可用窗口。各档样本可能很少，赛程和球员角色也会影响结果。')+
+    table(['赛前累计分钟','首发场次','可用场次','首发率'],bins)+'</details>';
+}
 function profile(t,u,back=false){
   const nav=back?title(esc(u.name),'<button data-back="1">← 返回上页</button>'):'';
-  return nav+'<div class="graph atlas">'+atlas.dossier(t,u)+'</div>'+
+  return nav+'<div class="graph atlas">'+atlas.dossier(t,u)+'</div>'+startRates(u)+
     '<details class="methods" id="records"><summary>展开 '+esc(u.name)+' 的逐场记录和赛前负荷</summary>'+
     '<a href="#events" data-events="'+esc(u.p)+'">按赛事或单场比赛筛选 →</a>'+
     panel('逐场记录','右侧为赛前各窗口总分钟，括号内为其中国家队分钟。',table(['日期','赛事','对阵','一线队归属','出场状态','分钟','赛前 7 天','赛前 14 天','赛前 28 天'],u.rows.map(r=>{
@@ -181,29 +193,22 @@ function profile(t,u,back=false){
     })))+note('* 表示窗口内有分钟未核实的记录。† 表示窗口内没有已知记录。')+'</details>';
 }
 
-const lossTypes=[['played','仍上场，份额减少',teal],['zero','其他零分钟',blue],['forced','明确缺席',red],['inferred','推定伤病','#dc9f45'],['outside','无对应记录','#a5b0b4']];
 function losses(t){
   const edges=t[state.scope],n=edges.length;if(!n)return note('这一组没有可用的相邻比赛。');
   const data=new Map();
-  for(const e of edges)for(const {p,size,type} of e.losses){
+  for(const e of edges)for(const {p,size} of e.losses){
     if(!data.has(p))data.set(p,{p,sum:0});
-    const a=data.get(p);a[type]=(a[type]||0)+size/n;a.sum+=size/n;
+    data.get(p).sum+=size/n;
   }
   const sorted=by([...data.values()],d=>d.sum),rows=state.show==='all'?sorted:sorted.slice(0,12);
   const scale=650/Math.max(.1,...rows.map(d=>d.sum));
-  let s=lossTypes.map(([k,label,c],i)=>key([14,288,516,700,881][i],24,c,label+'  '+fmt(total(sorted.map(d=>d[k]||0)),2))).join('');
-  s+=ln(12,44,1066,44)+txt(15,71,'球员',14,gray)+txt(320,71,'相邻比赛减少的分钟份额',14,gray)+txt(1060,71,'百分点',14,gray,'end');
+  let s=txt(15,27,'球员',14,gray)+txt(320,27,'相邻比赛减少的分钟份额',14,gray)+txt(1060,27,'百分点',14,gray,'end');
   rows.forEach((d,i)=>{
-    const y=100+29*i;
+    const y=60+29*i;
     s+=txt(15,y,M.names[d.p],M.names[d.p].length>27?13:15)+txt(1060,y,fmt(d.sum,2),15,ink,'end',true);
-    let x=320;
-    for(const [k,label,c] of lossTypes){
-      if(!d[k])continue;
-      s+=rect(x,y-14,d[k]*scale,17,c,hint(M.names[d.p]+' · '+label+'  '+fmt(d[k],2)+' 个百分点'));
-      x+=d[k]*scale;
-    }
+    s+=rect(320,y-14,d.sum*scale,17,teal,hint(M.names[d.p]+'  '+fmt(d.sum,2)+' 个百分点'));
   });
-  return svg('losses',92+rows.length*29,s,'按球员拆分轮换幅度');
+  return svg('losses',52+rows.length*29,s,'每名球员减少的分钟份额');
 }
 function playerSwings(t){
   const cells=t.players.map(u=>{
@@ -236,16 +241,30 @@ function distribution(t){
   });
   return svg('distribution',86+n*29,s,'球员累计分钟分布');
 }
-function club(t){
-  t=t.field;
+function club(study){
+  const runs=atlas.aba(study).filter(r=>!r.cup);
+  const t=study.field;
+  const avg=f=>runs.length?fmt(mean(runs.map(f)))+' 人':'—';
+  const changes=runs.filter(r=>r.n>0).length;
+  const trios=runs.map(r=>{
+    const match=g=>esc(g.date.slice(5).replace('-','/')+'  '+(g.home===clubNames[t.club]?g.away:g.home));
+    return [match(r.a),match(r.b),match(r.c),r.common.length,
+      '<button class="link" data-run="'+r.b.i+'">'+r.n+' 人　查看</button>'];
+  });
   const slots={noCup:'两场均非国内杯赛',cupEdges:'至少一场国内杯赛',edges:'全部相邻比赛'};
   const e=t[state.scope];
   return title(seasonTitle(t))+
-    metrics([['外场 · 全部相邻场次',pct(t.allR)],['均非国内杯赛',pct(t.noR)],['涉及国内杯赛',pct(t.cupR)],['六场有效人数',fmt(t.depth)]])+
+    metrics([['连续三场（ABA）',runs.length+' 组'],['前后均首发，平均',avg(r=>r.common.length)],['其中中间未首发',avg(r=>r.n)],['出现此情况',changes+' 组'],['六场有效人数',fmt(t.depth)]])+
+    (runs.length?'<details class="methods"><summary>按连续三场查看中间场用人（ABA）</summary>'+
+      note('相邻间隔各为 1–6 天，三场均不涉及国内杯赛。选择一行可查球员、分钟和缺席记录。')+
+      table(['第一场','中间场','第三场','前后均首发','中间未首发'],trios)+
+      '<div id="runDetails" aria-live="polite"></div></details>':note('本期没有符合条件的连续三场比赛。'))+
     panel('外场球员的分钟分配','按有效比赛的外场分钟排序，绿色标出前 10 人。外场分钟待核的 '+t.gs.filter(g=>!g.out).length+' 场不进入分布，未纳入 '+(t.possible-t.edges.length)+' 对相邻比赛。',distribution(t))+
+    '<details class="methods" id="shareChanges"><summary>相邻两场的分钟份额变化（AB）</summary>'+
+    metrics([['全部相邻场次',pct(t.allR)],['均非国内杯赛',pct(t.noR)],['涉及国内杯赛',pct(t.cupR)]])+
     '<div class="controls">'+sel('scope','比赛范围',entries(slots))+sel('show','列出球员',[['all','全部有贡献者'],['top','前 12 人']])+'</div>'+
-    panel('哪些外场球员的份额降了？　'+pct(mean(e.map(x=>x.r))),e.length+' 对相邻比赛。把每次减少的份额按球员和下一场状态分解，再除以总对数。图例是外场球员各项贡献，单位为百分点。',losses(t)+note('其他零分钟包含未用替补、原因未明等。外场份额变化包含被迫缺席，无法单独证明主动轮休。'))+
-    panel('同一外场球员在联赛之间多踢了多少？',triplet+' 单位为分钟，× 后为三场组合数。',playerSwings(t));
+    panel('哪些外场球员的份额降了？　'+pct(mean(e.map(x=>x.r))),e.length+' 对相邻比赛。将每名球员减少的分钟份额相加，再除以总对数。',losses(t)+note('份额减少可能来自伤停、替补或其他原因。'))+
+    '</details>'+panel('同一外场球员在联赛之间多踢了多少？',triplet+' 单位为分钟，× 后为三场组合数。',playerSwings(t));
 }
 function clubPlot(ts){
   const sorted=by(ts,t=>t.noR);
@@ -364,10 +383,10 @@ function multi(){
   return title('多队同图　'+when(),'<button data-many="all">全选</button><button data-many="single">只看当前球队</button>')+
     '<div class="controls">'+clubs.map(c=>button('toggle',c,clubNames[c],state.many.has(c))).join('')+'</div>'+
     '<div class="graph atlas">'+atlas.scatter(ts)+'</div>'+
-    panel('外场球员的分钟份额变化',
+    '<details class="methods"><summary>相邻两场的分钟份额变化（AB）</summary>'+panel('外场球员的分钟份额变化',
       '按两场都不涉及国内杯赛的轮换幅度排序。“非杯”指均非国内杯赛，“涉杯”指至少一场为国内杯赛。六场有效人数越多，分钟分配越分散。',clubPlot(ts.map(t=>t.field))+
       note('外场分钟不完整的比赛与涉及它的相邻对均剔除。'+(ts.filter(t=>t.field.possible>t.field.edges.length).map(t=>esc(clubNames[t.club])+' 剔除 '+(t.field.possible-t.field.edges.length)+' 对').join('，')||'当前选择无剔除。')))+
-    panel((groups.length>1?'上、下半程的杯赛用人有何变化？':'哪些人在杯赛多踢了？')+'　'+when(),
+    '</details>'+panel((groups.length>1?'上、下半程的杯赛用人有何变化？':'哪些人在杯赛多踢了？')+'　'+when(),
       triplet+' 只比较可判定的外场球员。角色取三场开始前本赛季最近至多 10 场联赛，至少 6 场。每人每组三场计一次。总场数和赛事场数按球队计算，供各角色共同参照。',
       sel('role','赛前联赛角色',entries({split:'三个首发层级',...roles,all:'全部球员'}))+pressure(groups)+pairedResults(groups));
 }
@@ -396,7 +415,7 @@ function render(){
     s.focus=u?.p??'';
     const ts=clubs.map(c=>team(c,s.season,s.h));
     const charts=[['scatter','球队散点 · 首发差异'],['roster','联赛与欧冠 · 同位置对照'],
-      ['rotation','相邻两场 · 首发差几人'],['aba','连续三场 · 中间未首发'],['outcomes','连续三场 · 中间场状态'],
+      ['aba','连续三场 · 中间未首发（ABA）'],
       ['ranks','分钟分布 · 与中位数比较'],['depth','全队分钟分布'],['minutes','球队散点 · 分钟分配'],['sheet','球队与个人汇总']];
     if(!charts.some(([k])=>k===s.kind))s.kind='scatter';
     $('filters').innerHTML=whenSelect+sel('kind','图表',charts)+
@@ -404,7 +423,11 @@ function render(){
     const how=s.kind==='aba'?'点任一圆点，查看连续三场的阵容和分钟。':s.kind==='roster'?'点彩色名字所在区域查看双人对照，点散点查看个人汇总。':sheet?'点图中球员切换个人汇总，逐场记录在图下方。':
       ['scatter','minutes','roster'].includes(s.kind)?'点图中的圆点查看对应球队和球员，悬停可读数值。':'悬停可读明细。';
     const plot=sheet?(u?profile(t,u):note('本期暂无球员。')):'<div class="graph atlas">'+atlas.grid(ts,s.kind)+'</div>';
-    $('body').innerHTML=note(how)+plot+(s.kind==='aba'?'<div id="runDetails"></div>':'');
+    const secondary=s.kind==='aba'?'<div id="runDetails" aria-live="polite"></div>'+
+      '<details class="methods" id="adjacent"><summary>对照相邻两场的首发差异（AB）</summary>'+
+      note('每个点代表相邻两场。与三场图不同，这里也单列涉及国内杯赛的比赛对，且不限制间隔天数。')+
+      '<div class="graph atlas">'+atlas.grid(ts,'rotation')+'</div></details>':'';
+    $('body').innerHTML=note(how)+plot+secondary;
     return;
   }
   $('filters').innerHTML=(tab==='multi'?'':clubSelect)+whenSelect+
@@ -423,7 +446,9 @@ function setChoice(k,v){
 }
 function refresh(){
   const top=window.scrollY;
+  const expanded=$('shareChanges')?.open;
   render();
+  if(expanded&&$('shareChanges'))$('shareChanges').open=true;
   if(window.scrollY!==top)window.scrollTo(0,top);
 }
 $('stamp').textContent='不含门将　·　G'+input.generation+'　'+input.asOf;
@@ -445,6 +470,7 @@ document.addEventListener('click',e=>{
   }
   const markRun=e.target.closest('[data-run]');
   if(markRun){
+    $('tip').hidden=true;
     const id=+markRun.dataset.run;
     const g=M.games.find(g=>g.i===id);
     const t=team(g.club,state.season,state.h);

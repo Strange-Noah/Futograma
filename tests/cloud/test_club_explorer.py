@@ -108,10 +108,41 @@ class ClubExplorer(unittest.TestCase):
             build(newer, complete, keepers=positions)
             page = complete.read_text(encoding='utf8')
             self.assertNotIn('/*FIGURES*/', page)
+            self.assertIn('<details class="methods" id="adjacent">', page)
+            self.assertNotIn("['outcomes'", page)
+            self.assertNotIn("['rotation','相邻两场", page)
+            self.assertIn('<details class="methods" id="startRates">', page)
             data = json.loads(page.split('type="application/json">')[1].split('</script>')[0])
             self.assertEqual(data['names']['c'], 'C')
             self.assertEqual([r[-1] for r in data['rows']], [1, 0, 1])
             self.assertNotIn('profiles', data)
+
+    def test_league_contrasts(self):
+        subprocess.run(['node','-'], cwd=ROOT, input=r"""
+const assert=require('node:assert/strict');
+const {playerContrasts,summarize}=require('./analysis/load_contrasts.js');
+const {createStudy}=require('./web/explore/model.js');
+const data={clubs:{c:'Club'},names:{g:'G',p:'P'},games:[],rows:[],
+  positions:{c:{goal:['g'],field:['p'],starters:{},usable:[]}}};
+function game(date,mins,code='ENG_PL',flag=false){
+  const i=data.games.push([date,'c',code,code,'Home','Away',''])-1;
+  data.rows.push([i,'p',mins,mins?'STARTER':'UNUSED_SUBSTITUTE',flag?'INJURY':'',flag?'DIRECT':'',1,1]);
+}
+game('2025-12-30',90,'ENG_FA_CUP');
+game('2026-01-03',0);
+game('2026-01-30',0,'ENG_FA_CUP',true);
+game('2026-02-03',70);
+game('2026-02-28',0,'ENG_FA_CUP');
+game('2026-03-05',80);
+const t=createStudy(data).team('c',2025,2);
+const stats=summarize([t]);
+assert.deepEqual([stats.players,stats.pairs,stats.loadGap,stats.minuteDifference,stats.startDifferencePP],
+                 [1,1,90,-70,-100]);
+assert.equal(playerContrasts(t,{excludeRecentAbsences:true}).length,0);
+assert.equal(summarize([t],{minDifference:91}).minuteDifference,null);
+assert.throws(()=>summarize([t,{...t,h:1}]),/Mixed/);
+assert.throws(()=>playerContrasts({...t,h:0}),/one half/);
+""",text=True,check=True)
 
     def test_model(self):
         script = (ROOT/'web/explore/model.js').read_text(encoding='utf8')
@@ -174,6 +205,14 @@ const review=createAtlas(model,'demo',{'x/2026':{role:'LW',ids:['a','b']}});
 assert.equal(atlas.pairing(half),null);
 assert.deepEqual(review.pairing(half).players.map(u=>u.p),['a','b']);
 assert.match(review.grid([half],'roster'),/暂无联赛或欧冠|暂无可比分钟/);
+const peak=atlas.peaks(half.field.players.find(p=>p.p==='a'));
+assert.deepEqual(peak.map(z=>z.value.total),[180,180,180]);
+assert.equal(peak[0].best.g.i,3);
+const windows=(v,missing=0)=>Object.fromEntries([7,14,28].map(w=>[w,{n:1,total:v,missing}]));
+const u1={rows:[{y:0,pre:windows(340)},{y:90,pre:windows(290,1)},
+                {y:15,pre:windows(210)},{y:90,pre:windows(210)}]};
+assert.equal(atlas.peaks(u1)[1].best.y,15);
+assert.equal(atlas.peaks({rows:[]})[0].best,null);
 assert.equal(atlas.summary(half).y,1);
 assert.equal(atlas.summary(half).x,0);
 assert.equal(atlas.summary(half).n,1);
@@ -220,7 +259,7 @@ for(const [kind,minutes,role,status,reason] of [
   assert.equal(pairs[0].n,2);
   assert.equal(pairs[1].n,kind==='forced'?1:2);
 }
-for(const svg of [...['depth','rotation','roster','scatter','minutes','aba','outcomes','ranks'].map(k=>atlas.grid([half],k)),
+for(const svg of [...['depth','rotation','roster','scatter','minutes','aba','ranks'].map(k=>atlas.grid([half],k)),
                   atlas.dossier(half,half.field.players[0])]){
   assert.match(svg,/不含门将/);
   assert.doesNotMatch(svg,/NaN|undefined|Infinity/);

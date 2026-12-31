@@ -212,3 +212,5 @@ function createStudy(input) {
   }
   return {team,tests,clubs,names,hist,seasons,clubNames:input.clubs,games:calendar,mean,total,change,pick};
 }
+
+if(typeof module!=='undefined'&&module.exports)module.exports={createStudy};

@@ -324,36 +324,6 @@ function createAtlas(M, stamp, pairs={}){
     return s+label(x,y+280,'中间未首发',17,muted)+label(x+105,y+280,avg(r=>r.n),20,ink,'start',true)+
       label(x+245,y+280,'其中替补未上',17,muted)+label(x+cell,y+280,avg(r=>r.unused),20,ink,'end',true);
   }
-  function outcomes(ts,ctx){
-    let s=key(50,180,teal,'替补未上')+key(292,180,purple,'替补登场')+key(533,180,orange,'明确缺席或推定伤病')+key(870,180,gray,'其他或待核');
-    const rows=ts.map(t=>({t,rs:ctx.runs.get(t)}));
-    const vals=r=>['unused','sub','forced','unknown'].map(k=>total(r.rs.map(d=>d[k])));
-    const max=Math.max(4,...rows.map(v=>Math.ceil(total(vals(v))/Math.max(v.rs.length,1))));
-    const end=300+rows.length*66;
-    const X=347,span=667;
-    for(let i=0;i<=max;i++){
-      const x=X+span*i/max;
-      s+=line(x,266,x,end-19)+label(x,243,i+' 人',17,muted,'middle');
-    }
-    s+=label(46,243,'俱乐部',19,muted)+label(287,243,'组数',19,muted,'end');
-    const headers=['未上','登场','受限','其他','合计'];
-    headers.forEach((v,i)=>s+=label(1120+i*109,243,v,18,muted,'end'));
-    rows.forEach(({t,rs},i)=>{
-      const y=292+i*66;
-      s+=label(46,y,clubNames[t.club],20,ink,'start',true)+label(287,y,rs.length,18,muted,'end');
-      const a=vals({rs});
-      let x=X;
-      [...a,total(a)].forEach((n,j)=>{
-        const v=rs.length?n/rs.length:null;
-        const w=v?span*v/max:0;
-        if(j<4&&w>0){s+=bar(x,y-21,w,26,[teal,purple,orange,gray][j]);x+=w;}
-        s+=label(1120+j*109,y,v==null?'—':v.toFixed(2),19,j===4?ink:muted,'end',j===4);
-      });
-    });
-    return sheet('中间那场，多少人替补登场，多少人没上？',period(ts[0]),
-      '前后两场均首发、中间未首发的球员，按中间场状态拆分。每列为每组三场的平均人数。','',s,
-      '三场连续，间隔各为 1–6 天，排除涉及国内杯赛的组合。受限含明确客观缺席及推定伤病。各列独立四舍五入。',end+62);
-  }
   function rankSeries(t){
     const a=shares({gs:t.gs.filter(g=>g.k!=='C')});
     if(!a.sum)return [];
@@ -401,13 +371,12 @@ function createAtlas(M, stamp, pairs={}){
     const ctx={high:1};
     if(kind==='roster')ctx.scale=distributionScale(ts);
     if(kind==='ranks')ctx.rank=reference(ts);
-    if(kind==='aba'||kind==='outcomes'){
+    if(kind==='aba'){
       ctx.runs=new Map(ts.map(t=>[t,aba(t).filter(e=>!e.cup)]));
       for(const rows of ctx.runs.values()){
         const a=Array(11).fill(0);
         for(const r of rows)ctx.high=Math.max(ctx.high,++a[r.n]);
       }
-      if(kind==='outcomes')return outcomes(ts,ctx);
     }
     const params={
       rotation:['相邻两场的首发阵容相差几人？','横轴为上一场首发、本场未首发的人数。一个点代表一对相邻比赛，点越多越常见。',
@@ -430,6 +399,14 @@ function createAtlas(M, stamp, pairs={}){
     const y0=157,rows=Math.ceil(ts.length/3);
     const body=ts.map((t,i)=>draw(t,margin+(i%3)*step,y0+Math.floor(i/3)*rowHeight,cap,ctx)).join('');
     return sheet(title,period(ts[0]),sub,legend,body,foot,y0+rowHeight*rows+69);
+  }
+  function peaks(u){
+    const played=u.rows.filter(r=>r.y>0);
+    return [7,14,28].map(days=>{
+      const known=played.filter(r=>r.pre[days].n&&!r.pre[days].missing);
+      const best=known.reduce((a,b)=>!a||b.pre[days].total>a.pre[days].total?b:a,null);
+      return {days,best,value:best?.pre[days]??null,n:known.length};
+    });
   }
   function dossier(t,u){
     if(!u||!t.field.players.includes(u))throw Error('Select one player in this half-season');
@@ -462,19 +439,24 @@ function createAtlas(M, stamp, pairs={}){
     });
     const inferred=player.filter(r=>r.y===0&&r.inferred).length,forced=player.filter(r=>r.y===0&&r.forced).length;
     s+=label(right,713,'零分钟中，明确客观缺席 '+forced+' 场，推定伤病 '+inferred+' 场，其他 '+(u.omitted-inferred-forced)+' 场。',18,muted)+dash(right,745,759);
-    s+=label(right,794,'赛前 14 天踢了多久，这场还会首发吗？',24,ink,'start',true);
-    const eligible=player.filter(r=>!r.forced&&!r.inferred),prior=eligible.filter(r=>r.pre[14].n&&!r.pre[14].missing);
-    s+=label(right,835,'赛前累计分钟',17,muted)+label(1455,835,'首发 / 场次',17,muted,'end')+label(1566,835,'首发率',17,muted,'end');
-    ['不足 90','90 – 179','180 – 269','270 及以上'].forEach((v,i)=>{
-      const z=prior.filter(r=>Math.min(3,Math.floor(r.pre[14].total/90))===i),n=z.filter(r=>r.start).length,y=882+i*50;
-      s+=label(right,y,v,19,ink)+bar(966,y-17,341,17,soft)+bar(966,y-17,z.length?341*n/z.length:0,17,teal)+
-        label(1455,y,z.length?n+' / '+z.length:'—',20,ink,'end')+label(1566,y,z.length?pct(100*n/z.length):'—',19,ink,'end');
+    s+=label(right,798,'出场前的最高累计分钟',24,ink,'start',true);
+    const rows=peaks(u),ceiling=Math.max(90,...rows.map(d=>d.value?.total||0));
+    s+=label(right,847,'赛前窗口',17,muted)+label(944,847,'已知总分钟',17,muted)+
+       label(1302,847,'其中国家队',17,muted,'end')+label(1468,847,'本场日期',17,muted,'end')+label(1570,847,'本场分钟',17,muted,'end');
+    rows.forEach(({days,best,value:z,n},i)=>{
+      const y=904+i*61;
+      s+=label(right,y,days+' 天',21,ink,'start',true);
+      if(!best){s+=label(944,y,'无可用记录',18,muted);return;}
+      s+=bar(944,y-18,172,17,soft)+bar(944,y-18,172*z.total/ceiling,17,teal)+
+         label(1184,y,z.total,21,teal,'end',true)+label(1302,y,z.national,19,ink,'end')+
+         label(1468,y,best.g.date,19,ink,'end')+label(1570,y,best.y,19,ink,'end',true)+
+         bar(right,y-32,760,48,'transparent',hint(match(best.g)+'\n赛前 '+days+' 天内，俱乐部 '+z.club+' 分钟，国家队 '+z.national+' 分钟。可比较 '+n+' 场。'));
     });
-    s+=label(right,1084,'剔除明确客观缺席和推定伤病。另有 '+(eligible.length-prior.length)+' 场窗口无记录或分钟缺失。',17,muted)+
-       label(right,1120,'赛前计入已知国家队分钟。每档样本量见右侧，少量场次宜逐场核对。',17,muted);
+    s+=label(right,1084,'只看本期实际踢过的比赛。累计赛前完整自然日，排除本场。并列取最早一场。',17,muted)+
+       label(right,1120,'窗口可以跨半程。没有已知记录或存在未核分钟时跳过该窗口。',17,muted);
     return sheet(clubNames[t.club]+'   /   队内分工与个人负荷',period(t),
       '左图每点一名球员，零线上方欧冠占比更高，下方联赛占比更高。深色点标出所选球员，未在两项赛事出场者不画点。','',s,
       '分钟占比以全队对应赛事的外场分钟为分母。右上联赛首发率剔除明确客观缺席。缺席原因待核的零分钟保留在统计内。',1230);
   }
-  return {grid,dossier,shares,changed,summary,pairing,scatter,allocation,aba,rankSeries,reference,pairStats,pairReport};
+  return {grid,dossier,shares,changed,summary,pairing,scatter,allocation,aba,rankSeries,reference,pairStats,pairReport,peaks};
 }
