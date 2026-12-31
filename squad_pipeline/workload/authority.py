@@ -57,7 +57,7 @@ class Ledger:
             if actual!=pointer or seen!=updated:raise
         if self.store.read()!=(new,pointer,updated):raise StaleWriter('interrupt_changed')
 
-    def complete(self,token,pointer,child=None,proof=None):
+    def complete(self,token,pointer,child=None,proof=None,*,calendar=None):
         expected,n,binding=token
         if self.approval(binding) is not True or binding.get("origin") not in ("mac-formal","hosted","takeover"):
             raise PermissionError("writer_approval")
@@ -72,7 +72,7 @@ class Ledger:
         done[binding["window"]]=dict(owner=binding,proof=proof,version=(child or live)["current"]["version"])
         final=dict(state,owner=None,completed=done)
         try:
-            after=self.store.swap(head,final,child)
+            after=self.store.swap(head,final,child,**({"calendar":calendar} if calendar is not None else {}))
         except (OSError,TimeoutError):
             after,actual,seen=self.store.read()
             if seen!=final or actual!=(child or live):
@@ -96,15 +96,25 @@ class GitAuthority:
         state=json.loads(base64.b64decode(row["content"])) if row else {}
         return head,pointer,state
 
-    def swap(self,head,ledger,pointer):
+    def swap(self,head,ledger,pointer,*,calendar=None):
         s=self.store
         commit=s.api("GET",s.base+"/git/commits/"+head)
         files={LEDGER:ledger}
         if pointer is not None:
             files["current.json"]=pointer
-        tree=s.api("POST",s.base+"/git/trees",dict(base_tree=commit["tree"]["sha"],
-             tree=[dict(path=k,mode="100644",type="blob",content=dump(v)+"\n") for k,v in files.items()]))
+        entries=[dict(path=k,mode="100644",type="blob",content=dump(v)+"\n") for k,v in files.items()]
+        if calendar is not None:
+            from .calendar_delivery import DATABASE,MANIFEST
+            if set(calendar)!={DATABASE,MANIFEST} or ledger.get("owner") is not None:
+                raise ValueError("invalid_calendar_transaction")
+            entries.extend(dict(path=k,mode="100644",type="blob",sha=v) for k,v in calendar.items())
+        elif pointer is not None:
+            raise ValueError("calendar_required")
+        tree=s.api("POST",s.base+"/git/trees",dict(base_tree=commit["tree"]["sha"],tree=entries))
         new=s.api("POST",s.base+"/git/commits",dict(message="Record workload window",parents=[head],tree=tree["sha"]))
+        for path,oid in (calendar or {}).items():
+            if s.api("GET",s.base+"/contents/"+path+"?ref="+new["sha"])["sha"]!=oid:
+                raise ValueError("calendar_commit_readback")
         s.api("PATCH",s.base+"/git/refs/heads/main",dict(sha=new["sha"],force=False))
         return new["sha"]
 

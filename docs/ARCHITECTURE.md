@@ -10,6 +10,30 @@ Read [AGENTS](../AGENTS.md) first. Authorized operators read the private data re
 
 The [production schedule](../ops/cloud/runtime.json) uses Asia/Shanghai plan dates. From 2027-01-01, unattended daily collection is due at 08:17 and the independent Pages opportunities are 08:47, 09:47 and 10:47. Check each installed workflow at the actual run head. See the [cutover procedure](ORDINARY_UPDATES.md) for the transition between the legacy Variable and the reviewed Git pin.
 
+## Frontend database
+
+Read the single gzip-compressed SQLite database at `Strange-Noah/Futograma-data` on
+`main`, path `database/Futograma.sqlite.gz`. Fetch the private file through an
+authenticated backend. For verification resolve main once and read
+`database/manifest.json` at the same commit. Check both SHA-256 digests and
+the production generation. The raw Release is the recovery input for writers.
+
+Use `en_player_calendar` by (domain, match_id, player_key). The club and
+national views split the two domains. Read `role_code`, `status_code`,
+`reason_status`, `minutes`, and `issues` together. A null participation flag
+means selection is pending. An open injury interval is unconfirmed after
+the last positive report. An inferred absence starts at a dated injury and
+stops before the first subsequent confirmed squad selection in either domain.
+Keep direct reasons, conflicts and scope exceptions separate from inference.
+
+The scheduled writer verifies the previous archive against the parent, rebuilds
+current facts and checks the combined history before publishing. Its single
+non-forced ledger commit includes the delivery and any changed production
+pointer. No-change windows verify the archive and advance the check date.
+See [the builder](../squad_pipeline/workload/calendar_delivery.py) and
+[the transaction](../squad_pipeline/workload/authority.py). A recovery must
+restore a matching pointer and delivery pair.
+
 ## Execution boundaries
 
 ```mermaid

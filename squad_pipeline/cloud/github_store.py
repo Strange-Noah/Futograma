@@ -1,4 +1,4 @@
-"""GitHub Release assets hold SQLite; only a small CAS manifest enters the data repository's Git history."""
+"""Release assets hold the writable snapshot. A fenced Git tree carries the consumer copy."""
 import os,re,json,base64,urllib.request,urllib.error,urllib.parse
 from pathlib import Path
 from datetime import datetime,timezone,timedelta
@@ -28,7 +28,7 @@ class GitHubStore:
   if data is not None:headers['Content-Type']='application/json'
   req=urllib.request.Request('https://api.github.com'+path,data=json.dumps(data).encode() if data is not None else None,headers=headers,method=method)
   try:
-   with urllib.request.urlopen(req,timeout=40) as r:body=r.read(16000000);return json.loads(body) if body else None
+   with urllib.request.urlopen(req,timeout=40) as r:body=r.read(64000000 if "/git/blobs/" in path else 16000000);return json.loads(body) if body else None
   except urllib.error.HTTPError as e:
    if allow404 and e.code==404:return None
    if e.code in [409,422] and '/git/refs/' in path:raise StaleWriter('DATA_REF_COMPARE_AND_SWAP_REJECTED') from None
@@ -84,7 +84,7 @@ class GitHubStore:
   remote_digest=asset.get('digest')
   if remote_digest and remote_digest!='sha256:'+sha(path):raise UploadFailed('ASSET_REPORTED_DIGEST_MISMATCH')
   return asset
- def publish(self,snapshot,compressed,expected_head,code_commit,allow_bootstrap=False,*,fence=None):
+ def publish(self,snapshot,compressed,expected_head,code_commit,allow_bootstrap=False,*,fence=None,calendar_as_of=None):
   if not re.fullmatch(r'[a-f0-9]{40}',code_commit):raise ValueError('REAL_CODE_COMMIT_SHA_REQUIRED')
   head,old=self.head()
   if head!=expected_head:raise StaleWriter('BASE_HEAD_ALREADY_STALE')
@@ -104,7 +104,9 @@ class GitHubStore:
   if fence is not None:
    ledger,token=fence
    if expected_head!=token[0] or code_commit!=token[2]["app"]:raise StaleWriter("publication_binding")
-   actual=ledger.complete(token,old,pointer,proof=m["database"]["sha256"])
+   from ..workload.calendar_delivery import stage
+   calendar=stage(self,expected_head,checkdb,old,pointer,calendar_as_of)
+   actual=ledger.complete(token,old,pointer,proof=m["database"]["sha256"],calendar=calendar)
    return actual,pointer
   # Commit has exactly the expected parent. A concurrent descendant makes force=false reject it.
   commit=self.api('GET',self.base+'/git/commits/'+expected_head);blob=self.api('POST',self.base+'/git/blobs',dict(content=base64.b64encode((json.dumps(pointer,ensure_ascii=False,indent=2)+'\n').encode()).decode(),encoding='base64'));tree=self.api('POST',self.base+'/git/trees',dict(base_tree=commit['tree']['sha'],tree=[dict(path='current.json',mode='100644',type='blob',sha=blob['sha'])]));new=self.api('POST',self.base+'/git/commits',dict(message='data: '+m['version'],tree=tree['sha'],parents=[expected_head]));self.api('PATCH',self.base+'/git/refs/heads/'+urllib.parse.quote(self.ref,safe='/'),dict(sha=new['sha'],force=False));actual,p=self.head()

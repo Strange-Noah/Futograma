@@ -154,7 +154,11 @@ def main():
   ev=dict(asset=uploaded['id'],tag=daily['evidence_tag'],sha256=sha(work/'evidence-readback.tar.gz'),
           business=after['business'],recovery=after['recovery'],parent=pointer['current']['database']['sha256'])
   proof=key(fence[1][2],ev)
-  settled=fence[0].complete(fence[1],pointer,proof=proof)
+  from ..workload.calendar_delivery import stage
+  from zoneinfo import ZoneInfo
+  as_of=datetime.fromisoformat(daily['club_recovery']['phases'][-1]['until']).astimezone(ZoneInfo('Asia/Shanghai')).date().isoformat()
+  calendar=stage(store,base,restored,pointer,pointer,as_of)
+  settled=fence[0].complete(fence[1],pointer,proof=proof,calendar=calendar)
   return output(work,dict(status='WINDOW_COMPLETE_NO_CHANGE',publish_site=False,settlement=settled,
                           evidence=ev,proof=proof,network_exit=code,validation=monotonic))
  db=sqlite3.connect(working);db.row_factory=sqlite3.Row;migrate(db);latest=json.loads((BASE/'audit/live_deployment/latest_run.json').read_text());records=[];log=BASE/'audit/live_deployment/http_requests.jsonl'
