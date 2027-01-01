@@ -22,13 +22,19 @@ def coverage(side, tolerance):
     return duration, total, compact(sorted((r['player_key'], r['minutes']) for r in keepers))
 
 
+def managed_policy(db):
+    # Archives with only a tolerance were evaluated against first-team rows.
+    return any(r[1] == 'scope' for r in db.execute('PRAGMA table_info(en_keeper_policy)'))
+
+
 def waivers(db, tolerance):
     sides = defaultdict(list)
     for r in db.execute("""SELECT c.*, k.player_key IS NOT NULL AS keeper
             FROM en_complete_player_calendar c LEFT JOIN en_keeper_identity k USING(player_key,player_name)
             WHERE c.domain='C' AND c.in_matchday_squad=1"""):
         sides[r['club_id'], r['match_id'], r['match_day']].append(r)
-    for r in db.execute("""SELECT c.* FROM en_first_team_calendar c
+    source = "en_player_calendar" if managed_policy(db) else "en_first_team_calendar"
+    for r in db.execute(f"""SELECT c.* FROM {source} c
             JOIN en_keeper_identity k USING(player_key,player_name)
             WHERE c.domain='C' AND c.scope='managed' AND c.requires_scope_review=0
               AND c.in_matchday_squad=0 AND c.played=0 AND c.minutes=0
@@ -50,18 +56,28 @@ def configured(db):
 def apply_keepers(db, policy=None):
     """Run after the ordinary projection, including on each daily refresh."""
     if policy is not None:
-        if configured(db):
-            raise ValueError('duplicate_keeper_policy')
         n = policy['tolerance']
+        scope = policy.get('scope', 'first_team')
+        if scope not in ('first_team', 'managed'):
+            raise ValueError('keeper_scope')
         if type(n) is not int or not 0 <= n <= 3:
             raise ValueError('keeper_tolerance')
-        db.execute("""CREATE TABLE en_keeper_policy(
-            tolerance INTEGER NOT NULL CHECK(tolerance BETWEEN 0 AND 3)) STRICT""")
-        db.execute("INSERT INTO en_keeper_policy VALUES(?)", (n,))
-        db.execute("""CREATE TABLE en_keeper_zero(
-            club_id INTEGER,match_id TEXT,match_day TEXT,player_key TEXT,
-            duration INTEGER,keeper_minutes REAL,witnesses TEXT,
-            PRIMARY KEY(club_id,match_id,player_key)) STRICT""")
+        if configured(db):
+            # Only a one-way scope expansion is valid on an existing review.
+            if (managed_policy(db) or scope != 'managed'
+                    or db.execute('SELECT tolerance FROM en_keeper_policy').fetchone()[0] != n):
+                raise ValueError('duplicate_keeper_policy')
+        else:
+            db.execute("""CREATE TABLE en_keeper_policy(
+                tolerance INTEGER NOT NULL CHECK(tolerance BETWEEN 0 AND 3)) STRICT""")
+            db.execute("INSERT INTO en_keeper_policy VALUES(?)", (n,))
+            db.execute("""CREATE TABLE en_keeper_zero(
+                club_id INTEGER,match_id TEXT,match_day TEXT,player_key TEXT,
+                duration INTEGER,keeper_minutes REAL,witnesses TEXT,
+                PRIMARY KEY(club_id,match_id,player_key)) STRICT""")
+        if scope == 'managed':
+            db.execute("""ALTER TABLE en_keeper_policy ADD COLUMN scope TEXT NOT NULL
+                         DEFAULT 'managed' CHECK(scope='managed')""")
     if not configured(db):
         return
     (tolerance,), = db.execute("SELECT tolerance FROM en_keeper_policy")

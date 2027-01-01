@@ -1,8 +1,9 @@
 """Regulation time, substitutions, conflicting evidence and external returns."""
 import json
+import sqlite3
 import unittest
 
-from squad_pipeline.workload.calendar_keeper import coverage
+from squad_pipeline.workload.calendar_keeper import apply_keepers, check_keepers, coverage
 from squad_pipeline.workload.calendar_status import project, OUT
 from squad_pipeline.workload.omissions import boundaries
 from tests.cloud.test_player_calendar import LABELS, event, row
@@ -48,6 +49,60 @@ class CoverageTests(unittest.TestCase):
         project([target], [event(1)], LABELS)
         self.assertEqual(target['reason_status'], 'DIRECT')
         self.assertEqual(target['reason_basis'], 'DATABASE')
+
+    def test_managed_keeper_policy_extends_only_eligible_club_rows(self):
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE en_keeper_identity(player_key TEXT,player_name TEXT);
+            CREATE TABLE en_player_calendar(
+                player_key TEXT,player_name TEXT,scope TEXT,domain TEXT,club_id INTEGER DEFAULT 1,
+                match_id TEXT DEFAULT 'm',match_day TEXT DEFAULT '2026-10-01',
+                role_code TEXT DEFAULT 'NOT_IN_MATCHDAY_SQUAD',requires_scope_review INTEGER DEFAULT 0,
+                started INTEGER DEFAULT 0,played INTEGER DEFAULT 0,in_matchday_squad INTEGER DEFAULT 0,
+                minutes REAL DEFAULT 0,source_minutes REAL,injury_period TEXT DEFAULT 'NONE',
+                reason_candidates TEXT DEFAULT '[]',reason_code TEXT DEFAULT 'UNKNOWN',
+                reason_status TEXT DEFAULT 'UNSPECIFIED',reason_basis TEXT DEFAULT 'UNSPECIFIED',
+                issues TEXT DEFAULT 'REASON_UNSPECIFIED',absence_reason TEXT);
+            CREATE VIEW en_first_team_calendar AS
+                SELECT * FROM en_player_calendar WHERE player_key='senior';
+            CREATE VIEW en_complete_player_calendar AS SELECT * FROM en_player_calendar;
+        """)
+        for r in side(90, [17,71]):
+            db.execute("""INSERT INTO en_player_calendar
+                (player_key,player_name,scope,domain,role_code,minutes,source_minutes,
+                 started,played,in_matchday_squad)
+                VALUES(?,?,'managed','C',?,?,?,?,1,1)""",
+                (r['player_key'],r['player_key'],'STARTER' if r['started'] else 'SUBSTITUTE_USED',
+                 r['minutes'],r['minutes'],r['started']))
+        for name, scope, domain in [('senior','managed','C'), ('academy','managed','C'),
+                                    ('away','outside','C'), ('pending','pending','C'),
+                                    ('international','managed','N'), ('conflict','managed','C')]:
+            db.execute('INSERT INTO en_player_calendar(player_key,player_name,scope,domain) VALUES(?,?,?,?)',
+                       (name,name,scope,domain))
+        db.execute("UPDATE en_player_calendar SET requires_scope_review=1 WHERE player_key='conflict'")
+        db.execute("""INSERT INTO en_keeper_identity SELECT player_key,player_name
+                      FROM en_player_calendar WHERE played=0 OR player_key LIKE 'k%'""")
+        apply_keepers(db, {'tolerance':2})
+        check_keepers(db)
+        self.assertEqual([r[0] for r in db.execute('SELECT player_key FROM en_keeper_zero')],['senior'])
+        for invalid in [{'scope':'managed','tolerance':1}, {'scope':'all','tolerance':2}]:
+            with self.assertRaises(ValueError):
+                apply_keepers(db, invalid)
+        upgrade = {'scope':'managed','tolerance':2}
+        apply_keepers(db, upgrade)
+        with self.assertRaises(ValueError):
+            apply_keepers(db, upgrade)
+        apply_keepers(db)
+        check_keepers(db)
+        self.assertEqual({tuple(r) for r in db.execute(
+            'SELECT player_key,keeper_minutes FROM en_keeper_zero')}, {('senior',88),('academy',88)})
+        self.assertEqual(sum(r[0] for r in db.execute(
+            "SELECT minutes FROM en_player_calendar WHERE player_key LIKE 'k%'")),88)
+        db.execute("DELETE FROM en_keeper_zero WHERE player_key='academy'")
+        with self.assertRaisesRegex(ValueError,'keeper_coverage'):
+            check_keepers(db)
 
     def test_youth_return_is_not_a_senior_appearance(self):
         rows = [row(i) for i in range(1,5)]
