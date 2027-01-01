@@ -11,16 +11,7 @@
       {
         "cron": "47 0,1,2 31 12 *"
       }
-    ],
-    "workflow_dispatch": {
-      "inputs": {
-        "revision": {
-          "description": "Exact reviewed Pages revision",
-          "type": "string",
-          "required": true
-        }
-      }
-    }
+    ]
   },
   "permissions": {
     "contents": "read",
@@ -33,7 +24,7 @@
   },
   "jobs": {
     "publish": {
-      "if": "${{ (github.event_name == 'schedule' && github.ref == 'refs/heads/main' && (github.event.schedule == '47 0,1,2 * 1-11 *' || github.event.schedule == '47 0,1,2 1-30 12 *' || (github.event.schedule == '47 0,1,2 31 12 *' && fromJSON(github.run_number) > 79)) && github.repository == 'Strange-Noah/Futograma' && vars.FUTOGRAMA_PAGES_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && github.repository == 'Strange-Noah/Futograma' && github.ref == 'refs/heads/main' && github.actor == 'Strange-Noah' && github.run_attempt == 1 && vars.FUTOGRAMA_PAGES_ENABLED == 'true' && inputs.revision == 'f8083d818f9524a58cf11486bfc7979b5a1a36dc') }}",
+      "if": "${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && (github.event.schedule == '47 0,1,2 * 1-11 *' || github.event.schedule == '47 0,1,2 1-30 12 *' || (github.event.schedule == '47 0,1,2 31 12 *' && fromJSON(github.run_number) > 79)) && github.repository == 'Strange-Noah/Futograma' && vars.FUTOGRAMA_PAGES_ENABLED == 'true' }}",
       "runs-on": "ubuntu-latest",
       "environment": {
         "name": "github-pages",
@@ -224,7 +215,7 @@
     },
     "health": {
       "name": "Monthly lightweight health receipt after explicit handover",
-      "if": "${{ github.event_name == 'schedule' && needs.publish.result == 'success' && needs.publish.outputs.health_due == 'true' && vars.FUTBOL_CLOUD_ENABLED == 'true' && vars.FUTBOL_AUTHORITY_HANDOVER == 'CONFIRMED' }}",
+      "if": "${{ needs.publish.result == 'success' && needs.publish.outputs.health_due == 'true' && vars.FUTBOL_CLOUD_ENABLED == 'true' && vars.FUTBOL_AUTHORITY_HANDOVER == 'CONFIRMED' }}",
       "needs": "publish",
       "runs-on": "ubuntu-latest",
       "permissions": {
