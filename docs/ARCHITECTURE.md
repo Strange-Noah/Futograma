@@ -8,7 +8,7 @@ Read [AGENTS](../AGENTS.md) first. Authorized operators read the private data re
 2. `codex/historical-cloud-handoff-20261125:historical-handoff.json` selects the separate historical snapshot, code and checkpoint. Follow its matrix, acceptance and static delivery references for the requested scope. Compare the latest request and receipt to any older next-action text. Check running writers before resuming.
 3. Read older reports only to resolve a specific discrepancy. Keep permanent policy in AGENTS, implementation here, active state in private pointers and dated evidence with its original version.
 
-The [production schedule](../ops/cloud/runtime.json) uses Asia/Shanghai plan dates. From 2027-01-01, unattended daily collection is due at 08:17 and the independent Pages opportunities are 08:47, 09:47 and 10:47. Check each installed workflow at the actual run head. See the [cutover procedure](ORDINARY_UPDATES.md) for the transition between the legacy Variable and the reviewed Git pin.
+The [production schedule](../ops/cloud/runtime.json) uses Asia/Shanghai plan dates. From 2027-01-02, collection runs on Mondays and Thursdays at 08:17 with independent Pages opportunities at 08:47, 09:47 and 10:47 on those days. The installed application and Pages pins stay unchanged. For runs using the earlier reporting pin, use the workflow schedule and event timestamps to verify plan dates. Its daily timing estimates can be absent or misleading. Check each installed workflow at the actual run head. See the [cutover procedure](ORDINARY_UPDATES.md) for the transition between the legacy Variable and the reviewed Git pin.
 
 ## Frontend database
 

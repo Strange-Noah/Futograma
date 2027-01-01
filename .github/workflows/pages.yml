@@ -3,13 +3,7 @@
   "on": {
     "schedule": [
       {
-        "cron": "47 0,1,2 * 1-11 *"
-      },
-      {
-        "cron": "47 0,1,2 1-30 12 *"
-      },
-      {
-        "cron": "47 0,1,2 31 12 *"
+        "cron": "47 0,1,2 * * 1,4"
       }
     ]
   },
@@ -24,7 +18,7 @@
   },
   "jobs": {
     "publish": {
-      "if": "${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && (github.event.schedule == '47 0,1,2 * 1-11 *' || github.event.schedule == '47 0,1,2 1-30 12 *' || (github.event.schedule == '47 0,1,2 31 12 *' && fromJSON(github.run_number) > 79)) && github.repository == 'Strange-Noah/Futograma' && vars.FUTOGRAMA_PAGES_ENABLED == 'true' }}",
+      "if": "${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.event.schedule == '47 0,1,2 * * 1,4' && github.repository == 'Strange-Noah/Futograma' && vars.FUTOGRAMA_PAGES_ENABLED == 'true' }}",
       "runs-on": "ubuntu-latest",
       "environment": {
         "name": "github-pages",

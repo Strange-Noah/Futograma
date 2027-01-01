@@ -55,7 +55,7 @@
       "9847": "https://www.uefa.com/uefachampionsleague/clubs/52747--paris/squad/"
     }
   },
-  "effective_from": "2026-12-19",
+  "effective_from": "2027-01-02",
   "pages_hours": [
     8,
     9,
@@ -73,6 +73,21 @@
       ],
       "pages_minute": 30,
       "through": "2026-12-18"
+    },
+    {
+      "daily_hour": 8,
+      "daily_minute": 17,
+      "pages_hours": [
+        8,
+        9,
+        10
+      ],
+      "pages_minute": 47,
+      "through": "2027-01-01"
     }
+  ],
+  "iso_weekdays": [
+    1,
+    4
   ]
 }

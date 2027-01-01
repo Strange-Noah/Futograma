@@ -92,22 +92,19 @@ class LocalEvidence(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 release_ops.checked_parent(old,bad,self.sha,False)
 
-    def test_daily_only_calendar(self):
-        for name,job,slots,limit in [('ops/cloud/workflows/data-platform.json','operate','17 0',324),
-                                    ('.github/workflows/pages.yml','publish','47 0,1,2',79)]:
+    def test_two_weekdays_only(self):
+        for name,jobs,clock in [('ops/cloud/workflows/data-platform.json',('operate', 'production_receipt'),'17 0'),
+                                ('.github/workflows/pages.yml',('publish',),'47 0,1,2')]:
             w=json.loads(Path(name).read_bytes())
-            self.assertEqual(list(w['on']),['schedule'])
+            expr=clock+' * * 1,4'
+            self.assertEqual(w['on'],{'schedule':[{'cron':expr}]})
             self.assertNotIn('inputs.',json.dumps(w))
             self.assertNotIn('workflow_dispatch',json.dumps(w))
             self.assertEqual(w['env']['FUTOGRAMA_CLOUD_FROM'],'2027-01-01T00:00:00Z')
-            condition=w['jobs'][job]['if']
-            self.assertIn("github.event_name == 'schedule'",condition)
-            self.assertIn(f"github.event.schedule == '{slots} 31 12 *' && fromJSON(github.run_number) > {limit}",condition)
-            self.assertIn('20270101',w['jobs'][job]['steps'][1]['run'])
-            def covered(d):
-                return sum(1 for expr in w['on']['schedule'] if
-                           expr['cron'] == slots+' '+('* 1-11 *' if d.month<12 else
-                               '1-30 12 *' if d.day<31 else '31 12 *'))
-            for offset in range(1462):
-                self.assertEqual(covered(date(2026,12,31)+timedelta(days=offset)),1)
+            for name in jobs:
+                job=w['jobs'][name]
+                self.assertIn("github.event_name == 'schedule'",job['if'])
+                self.assertIn(f"github.event.schedule == '{expr}'",job['if'])
+                self.assertEqual(job['if'].count("github.event.schedule"),1)
+                self.assertIn('20270101',job['steps'][1]['run'])
         self.assertEqual(list(Path('.github/workflows').glob('*.yml')), [Path('.github/workflows/pages.yml')])
