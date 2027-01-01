@@ -20,7 +20,7 @@ CATALOGUES = {
     'bayern': ('https://fcbayern.com/en/sitemap.xml',),
     'inter': ('https://www.inter.it/sitemap-news-detail-it.xml', '/it/notizie'),
     'barcelona': ('/en/sitemap/index.xml','/en/football/first-team/news','/en/football/first-team/players'),
-    'manchestercity': ('/news/mens','/players/mens'),
+    'manchestercity': ('/news/mens','/players/mens','/news/eds-academy'),
     'arsenal': ('/en/sitemap/news-1.xml','/en/sitemap/news-2.xml'),
     'parissaintgermain': ('/en/teams/first-team','/en/news'),
 }
@@ -111,7 +111,16 @@ def related(flow,club,needs,ids):
             continue
         if h in SECONDARY and not path.startswith(SECONDARY[h]):
             continue
-        if h in SECONDARY or re.search(r'/(?:en/news|news/mens|content|en/football/first-team/news|it/notizie|en/teams/first-team)/',path):
+        if h in SECONDARY or re.search(r'/(?:en/news|news/mens|news/eds-academy|content|en/football/first-team/news|it/notizie|en/teams/first-team)/',path):
+            # Academy paths serve dated delivery tasks, including prior seasons.
+            # Do not pass them through the current-senior article filters.
+            if re.search(r'eds-academy|u-?(?:19|21|23)s?-|youth-league|juvenil|primavera',path):
+                token = norm(path.rstrip('/').rsplit('/',1)[-1])
+                roster = {i for index in (people,matches) for word,group in index.items()
+                          if word in token for i in group if needs[i]['field']=='omission'}
+                if roster:
+                    yield u,'parallel_sheet',origin,roster
+                continue
             if re.search(r'20\d\d[-/]20\d\d|20\d\d20\d\d',path) and str(season)+str(season+1) not in norm(path):continue
             yr=re.search(r'/news/(20\d\d)/(\d\d)/',path)
             if yr and not flow.scope.start[:7]<=yr[1]+'-'+yr[2]<=flow.scope.end[:7]:continue
@@ -161,15 +170,14 @@ def omission_offers(flow, needs):
                 continue
             path = urlsplit(u).path
             if (path.startswith(SECONDARY.get(host, ())) or
-                    re.match(r'^/(?:en/news|news/mens|content|en/football/first-team/news|it/notizie|en/teams/first-team|en/bundesliga/news)/',path)):
+                    re.match(r'^/(?:en/news|news/mens|news/eds-academy|content|en/football/first-team/news|it/notizie|en/teams/first-team|en/bundesliga/news)/',path)):
                 yield u, 'absence_report', 'calendar', {uid}
     for club, ids in grouped.items():
         entry = flow.clubs[club]
         host, paths = ROOTS[entry['canonical_slug']]
-        if host in SECONDARY:
-            for path in paths:
-                yield 'https://'+host+path, 'catalog', 'directory', ids
-            yield from related(flow,entry,needs,ids)
+        for path in paths:
+            yield 'https://'+host+path, 'catalog', 'directory', ids
+        yield from related(flow,entry,needs,ids)
 
 
 def advance(flow):
@@ -220,10 +228,30 @@ def advance(flow):
     # Empty or denied groups cannot end a phase with work still available.
     # Detail requests own their attempts. Do not submit them again below.
     # Give a newly discovered official index a first pass before more old detail.
+    primary = {'https://'+host+paths[0] for host,paths in ROOTS.values()}
     roots = [x for x in pending if 'catalog' in x[1]['bindings']
-             and urlsplit(x[0]).netloc in SECONDARY]
-    if roots:
-        pending = roots
+             and (urlsplit(x[0]).netloc in SECONDARY or
+                  x[0] in primary and any(needs[i]['field']=='omission'
+                                          for i in x[1]['bindings']['catalog']))]
+    # Do not spend the official reserve on older detail before reading the articles.
+    # Only direct calendar bindings compete here. Retain general work as a fallback.
+    articles = [job for job in pending if any(
+        parser in ('absence_report','parallel_sheet','availability','fixture_news')
+        and any(needs[i]['field']=='omission' for i in ids)
+        for parser,ids in job[1]['bindings'].items())]
+    # Keep some room for deferred raw work when many historic links resurface.
+    slots = min(20,live.client.budget//10) - getattr(flow,'calendar_calls',0)
+    preferred = (roots or articles) if slots > 0 else []
+    if preferred:
+        # One pass per host before using a second article from the same provider.
+        counts = defaultdict(int)
+        def order(job):
+            host = urlsplit(job[0]).netloc
+            counts[host] += 1
+            capabilities = job[1]['bindings']
+            priority = (0 if 'absence_report' in capabilities or 'parallel_sheet' in capabilities else 1)
+            return counts[host],priority
+        pending = sorted(preferred,key=order)[:slots]
     else:
         out.extend(live.targeted())
     if out:return out
@@ -232,6 +260,8 @@ def advance(flow):
         if url in live.seen:continue
         count=live.client.calls
         pair=live.route(url,'official_'+active[0][0])
+        if preferred:
+            flow.calendar_calls = getattr(flow,'calendar_calls',0) + max(1,live.client.calls-count)
         flow.history.add(url)
         digest=pair[0]['sha256'] if pair else None
         flow.trace.append([url,sorted(j['origins']),j['impact'],digest])
@@ -245,7 +275,7 @@ def advance(flow):
                     (url,parser,dep,scope.stamp,'received' if pair else 'unavailable',digest,
                      (scope.until+timedelta(hours=24)).isoformat()))
         if pair:out.append(pair)
-    if roots and not out and live.client.calls < live.client.budget:
+    if preferred and not out and live.client.calls < live.client.budget:
         # These URLs are now in history. Continue with non-index work after denials.
         return advance(flow)
     return out

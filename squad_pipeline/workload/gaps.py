@@ -82,6 +82,46 @@ def expected(db,scope):
     yield from derive(sides,list(national_fields(db,scope)))
 
 
+# The daily writer records new fixtures outside the legacy provider register.
+# A canonical row can veto a conflicting mapping but cannot supply proof alone.
+NATIONAL_BINDINGS = """
+    WITH candidates(native,mid,admitted) AS (
+        SELECT provider_match_id,match_id,1 FROM international_match_provider_ids
+          WHERE provider='FotMob' {legacy}
+        UNION ALL SELECT f.native,f.mid,b.claim IS NOT NULL FROM wl_fixture f
+          LEFT JOIN wl_binding b ON b.claim=f.evidence AND b.mid=f.mid AND b.domain=f.domain
+            AND b.native=f.native AND b.source=f.source
+            AND NOT EXISTS (SELECT 1 FROM wl_superseded s WHERE s.old=b.claim)
+          WHERE f.domain='NATIONAL' AND f.source='FotMob' {writer}
+        UNION ALL SELECT provider_match_id,match_id,0 FROM canonical_fixture_sources
+          WHERE domain='NATIONAL' AND provider='FotMob' {legacy}
+    ), bound AS (
+        SELECT native,min(mid) AS match_id FROM candidates
+        GROUP BY native HAVING count(DISTINCT mid)=1 AND max(admitted)=1
+    )
+"""
+
+
+def national_fixture(db, native):
+    sql = NATIONAL_BINDINGS.format(legacy="AND provider_match_id=?1",writer="AND f.native=?1")
+    return one(db,sql+"SELECT match_id FROM bound",(str(native),))
+
+
+def national_fact(db, native, day, team, pid):
+    mid = national_fixture(db, native)
+    if not mid:
+        return None
+    rows = list(db.execute("""SELECT a.participation_status,a.minutes
+        FROM international_appearances a JOIN international_matches m USING(match_id)
+        JOIN football_team_provider_ids t ON t.team_key=a.represented_team_key
+        WHERE a.match_id=? AND m.madrid_date=? AND a.player_id=?
+        AND a.represented_team_key IN (m.home_team_key,m.away_team_key)
+        AND (t.valid_from IS NULL OR t.valid_from<=m.madrid_date)
+        AND (t.end_exclusive IS NULL OR t.end_exclusive>m.madrid_date)
+        AND t.provider='FotMob' AND t.provider_team_id=?""",(mid,day,pid,str(team))))
+    return rows[0] if len(rows)==1 else None
+
+
 def national_fields(db,scope):
     from .membership import classify
     for m,t,p,n,day in db.execute("""SELECT a.match_id,represented_team_key,player_id,minutes,madrid_date
@@ -94,11 +134,13 @@ def national_fields(db,scope):
         FROM international_appearances a JOIN international_matches b USING(match_id) WHERE madrid_date BETWEEN ? AND ?""",(scope.start,scope.end)):
         if n is None or state=="APPEARED":
             yield ["NATIONAL",m,t,p,"minutes" if n is None else "role"],1,[state,n]
-    for m,t,p in db.execute("""SELECT DISTINCT i.match_id,f.team_key,x.pid FROM wl_national x
-      JOIN international_match_provider_ids i ON i.provider='FotMob'
-      JOIN international_matches b ON b.match_id=i.match_id
+    bindings = NATIONAL_BINDINGS.format(legacy="",writer="")
+    for m,t,p in db.execute(bindings+"""SELECT DISTINCT b.match_id,f.team_key,x.pid FROM wl_national x
+      JOIN bound i JOIN international_matches b ON b.match_id=i.match_id
       JOIN football_team_provider_ids f ON f.provider='FotMob' AND f.provider_team_id=x.team
       AND f.team_key IN (b.home_team_key,b.away_team_key)
+      AND (f.valid_from IS NULL OR f.valid_from<=b.madrid_date)
+      AND (f.end_exclusive IS NULL OR f.end_exclusive>b.madrid_date)
       WHERE b.madrid_date BETWEEN ? AND ? AND x.start<=b.madrid_date AND b.madrid_date<x.stop
       AND NOT EXISTS (SELECT 1 FROM international_appearances a WHERE a.match_id=b.match_id AND a.player_id=x.pid)""",(scope.start,scope.end)):
         yield ["NATIONAL",m,t,p,"participation"],2,[m,p]
@@ -368,9 +410,7 @@ def windows(db,pid,spans,first,last,stamp):
             state,items,source=calendar(db,"national",team,lo,hi,stamp)
             todo=[]
             for r in items:
-                hit=db.execute("""SELECT participation_status,minutes FROM international_appearances a
-                    JOIN international_match_provider_ids i USING(match_id) WHERE i.provider='FotMob'
-                    AND i.provider_match_id=? AND a.player_id=?""",(str(r["native"]),pid)).fetchone()
+                hit=national_fact(db,r["native"],r["date"],team,pid)
                 if not hit or not proved(*hit):
                     todo.append(r["native"])
             out.append(dict(team=team,start=lo,through=hi,catalog=state,expected=len(items) if state.startswith("VERIFIED") else None,

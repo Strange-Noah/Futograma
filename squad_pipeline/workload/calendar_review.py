@@ -38,7 +38,9 @@ def signature(rows):
     """Only an exact reviewed fixture and set of named selections can be replayed."""
     return key(sorted((r['club_id'], r['match_id'], r['match_day'], r['kickoff'],
                        r['home_team'], r['away_team'], r['competition_code'],
-                       r['player_key'], r['player_name'], r['role_code'], r['minutes'])
+                       r['player_key'], r['player_name'], r['role_code'],
+                       # Match SQLite's REAL affinity even before the delivery insert.
+                       float(r['minutes']) if type(r['minutes']) is int else r['minutes'])
                       for r in rows if r['role_code'] in IN))
 
 
@@ -153,7 +155,13 @@ def candidate(db, plan):
         index = {(r['match_id'],r['club_id'],r['player_key']):r for r in rows}
         counter = max(e['evidence_id'] for e in evidence)
         seen = set()
-        for request in plan['reasons']:
+        requests = list(plan['reasons'])
+        if any('evidence_type' in r for r in requests):
+            raise ValueError('unexpected_evidence_type')
+        if plan.get('reports'):
+            from .omissions import expand
+            requests.extend(expand(queue(db),plan['reports']))
+        for request in requests:
             token = request['match_id'],request['club_id'],request['player_key']
             row = index[token]
             if row['domain']=='N':
@@ -173,10 +181,12 @@ def candidate(db, plan):
                 evidence.append(dict(evidence_id=counter,player_key=token[2],anchor_day=row['match_day'],
                                      code=request['code'],source=urlsplit(u).hostname,source_url=u,
                                      locator=request['basis'],match_id=token[0],club_id=token[1],
-                                     evidence_type='MATCH_REPORT' if row['domain']=='C' else 'NATIONAL_SQUAD'))
+                                     evidence_type=('NATIONAL_SQUAD' if row['domain']=='N' else
+                                                    'PARALLEL_SHEET' if request.get('evidence_type')=='PARALLEL_SHEET'
+                                                    else 'MATCH_REPORT')))
         spans = project(rows,evidence,labels)
         if any(index[r['match_id'],r['club_id'],r['player_key']]['status_code']!=r['code']
-               for r in plan['reasons']):
+               for r in requests):
             raise ValueError('review_disagreement')
         for table, batch in [('en_player_calendar', rows),('en_calendar_evidence',evidence),
                              ('en_injury_intervals',spans)]:

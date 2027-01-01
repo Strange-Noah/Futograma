@@ -529,6 +529,9 @@ def run(scope, db, evidence, clock, *, atomic=False, live=None, attempt=None, st
                 coverage=matrix,observed=len(touched),profiles=len(profiles),sources=dict(checks),
                 failures=dict(failures),changes=dict(changes),delta=diff)
     if flow:
+        if getattr(live, 'omissions', None):
+            from .omissions import review_leads
+            result['calendar_review'] = review_leads(flow)
         result.update(rounds=rounds,official_requests=flow.trace,field_evaluations=flow.ledger)
     if live is not None:
         result.update(checkpoint=stage.tag if stage else None,national_calendar=live.national,directory=live.directory,

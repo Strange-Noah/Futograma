@@ -17,7 +17,7 @@ from ..live_sources import Client, HOSTS as PUBLIC_HOSTS, access_challenge
 from ..source_redirects import fetch_fixture_discovery
 from ..international_discovery import payload
 from .discovery import directories, players, team
-from .gaps import claim_due, attempted, scan
+from .gaps import claim_due, attempted, scan, national_fixture
 from .membership import priority, roster
 from . import one, dump, key, instant, MADRID
 
@@ -131,6 +131,18 @@ def retained(db):
                 or access_challenge(raw)):
             continue
         yield dict(record,url=url,sha256=digest,asset="cloud_evidence_blobs"),raw
+
+
+def profile_limit(budget, teams):
+    """Allow one canonical redirect per known team without starving profiles."""
+    return max(int(budget * .65), min(int(budget * .84), int(budget * .90) - 2 * teams))
+
+
+def detail_limit(budget, teams):
+    """Trim older alternative routes first, preserving the ordinary profile share."""
+    share = int(budget*.84) - int(budget*.65)
+    # Round up to a whole number of two-hop requests.
+    return max(budget//2, min(int(budget*.65), profile_limit(budget,teams) - share - share%2))
 
 
 def profile_order(candidates):
@@ -337,8 +349,11 @@ class Evidence:
             take-=1
             if pair:
                 yield pair
+        known = one(db,"SELECT count(DISTINCT team) FROM wl_national WHERE stop>?",(scope.start,))
+        cap = (detail_limit(self.client.budget,known) if scope.mode=='daily'
+               else int(self.client.budget*.65))
         for link in sorted(detail,key=detail.get):
-            if self.client.calls>=int(self.client.budget*0.65):
+            if self.client.calls>=cap:
                 break
             if link not in self.done and link not in self.seen:
                 pair=self.route(link,"match_detail")
@@ -371,8 +386,10 @@ class Evidence:
         for native in sorted(squad_ids):
             candidates.setdefault("https://www.fotmob.com/players/"+native,("",0,0,None))
         team_urls={"https://www.fotmob.com/teams/"+str(t)+"/fixtures" for t, in db.execute("SELECT DISTINCT team FROM wl_national WHERE stop>?",(scope.start,))}
+        cap = (profile_limit(self.client.budget, known) if scope.mode == 'daily'
+               else self.client.budget * .84)
         for url in profile_order(candidates):
-            if self.client.calls>=self.client.budget*0.84:break
+            if self.client.calls >= cap:break
             pid=candidates[url][-1]
             if scope.mode=="backfill" and url in self.done:
                 self.health["profiles_reused"]+=1
@@ -392,8 +409,12 @@ class Evidence:
             except (ValueError,KeyError,TypeError,AttributeError):
                 self.health["profile_incomplete"]+=1
         matches = {}
+        reserve = min(20, self.client.budget // 10) if getattr(self,'omissions',None) else 0
+        # Leave detail capacity, but accommodate teams learned in this batch.
+        stop = min(self.client.budget - reserve, int(self.client.budget*.90) +
+                   (2*max(0,len(team_urls)-known) if scope.mode=='daily' else 0))
         for url in national_order(db, team_urls):
-            if self.client.calls>=self.client.budget*0.9:break
+            if self.client.calls>=stop:break
             calls = self.client.calls
             pair=self.route(url,"national_calendar")
             native=url.split("/")[-2]
@@ -412,13 +433,12 @@ class Evidence:
                     self.national[native]=len(hints)
                     for m in hints:
                         href=m["url"]
-                        mid=one(db,"SELECT match_id FROM international_match_provider_ids WHERE provider='FotMob' AND provider_match_id=?",(m["native"],))
+                        mid=national_fixture(db,m["native"])
                         if detail_due(db,scope,queue,mid,href,m["date"],since,due):
                             matches[href] = min(matches.get(href, 2),
                                                 0 if m["date"] >= since else 1 if mid is None else 2)
                 except (ValueError,KeyError,TypeError,AttributeError):
                     self.health["national_unverified"]+=1
-        reserve = min(20, self.client.budget // 10) if getattr(self,'omissions',None) else 0
         for href in sorted(matches, key=matches.get):
             if self.client.calls >= self.client.budget - reserve:
                 break
