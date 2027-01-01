@@ -127,6 +127,8 @@ def refresh(db, source, pointer, as_of, parent):
         meta = pointer["current"]
         db.execute("""UPDATE inputs SET current=?,generation=?,version=?,current_sha256=?,application=?,as_of=?""",
                    (parent,str(pointer["generation"]),meta["version"],meta["database"]["sha256"],meta["code_commit"],as_of))
+        from .calendar_roles import apply_roles
+        apply_roles(db)
         summary=check(db)
     return summary
 

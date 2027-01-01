@@ -150,6 +150,10 @@ def candidate(db, plan):
             db.execute('INSERT INTO en_reviewed_sheet VALUES(?,?,?)',
                        (item['club_id'],item['match_id'],dump(item)))
         review_sheets(db,rows)
+        for code, label in [('DEVELOPMENT_DUTY','Released for development team duty'),
+                            ('FINAL_SQUAD_CUT','Named as the extra player outside the final squad')]:
+            if any(r['code']==code for r in plan.get('reports', ())):
+                db.execute("INSERT OR IGNORE INTO en_calendar_labels VALUES (?,?)", (code,label))
         labels = dict(db.execute('SELECT * FROM en_calendar_labels'))
         evidence = read_rows(db,'SELECT * FROM en_calendar_evidence ORDER BY evidence_id')
         index = {(r['match_id'],r['club_id'],r['player_key']):r for r in rows}
@@ -158,9 +162,11 @@ def candidate(db, plan):
         requests = list(plan['reasons'])
         if any('evidence_type' in r for r in requests):
             raise ValueError('unexpected_evidence_type')
-        if plan.get('reports'):
-            from .omissions import expand
-            requests.extend(expand(queue(db),plan['reports']))
+        if plan.get('reports') or plan.get('development'):
+            from .omissions import development_matches, expand
+            tasks = queue(db)
+            reports, _ = development_matches(tasks, plan.get('development', ()))
+            requests.extend(expand(tasks, [*plan.get('reports', ()), *reports]))
         for request in requests:
             token = request['match_id'],request['club_id'],request['player_key']
             row = index[token]
@@ -192,6 +198,8 @@ def candidate(db, plan):
                              ('en_injury_intervals',spans)]:
             db.execute('DELETE FROM '+table)
             insert(db,table,batch)
+        from .calendar_roles import apply_roles
+        apply_roles(db, plan.get('roles', ()))
         return check(db)
 
 

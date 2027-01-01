@@ -52,6 +52,16 @@ def mentions(text, names):
                 break
 
 
+def grouped_mentions(text, targets):
+    """Locate each list locally, including short names. Never infer an absence from a label alone."""
+    labels = r"absents?|out|choix de l['’]entraîneur|non convoqués(?: \(choix\))?"
+    pattern = r"\b(?:" + labels + r")\s*[:–—-]\s*([^.;!?\n]{1,280})"
+    for group in re.finditer(pattern, text, re.I):
+        for row, mention, _ in mentions(group[1], targets):
+            start = group.start(1) + mention.start()
+            yield row, (start,start+len(mention[0]))
+
+
 def review_leads(flow):
     """Produce locators for review only. Publication time is not the match date."""
     tasks = getattr(flow.live, 'omissions', {})
@@ -92,7 +102,9 @@ def review_leads(flow):
             targets = by_day.get((host,day))
             if not targets:
                 continue
+            grouped = {r['player_key']:span for r,span in grouped_mentions(text, targets)}
             for row, mention, short in mentions(text, targets):
+                offset = mention.span()
                 opponent = row['away_team'] if row['home_team']==row['club_name'] else row['home_team']
                 name = row['player_name']
                 statement = None if short else availability(text, name, opponent)
@@ -106,6 +118,9 @@ def review_leads(flow):
                     kind = 'PARALLEL_ROSTER_REVIEW'
                 elif statement:
                     kind = 'SUSPENSION_REVIEW' if statement[1] in SUSPENSION else 'ABSENCE_REVIEW'
+                elif fixture and row['player_key'] in grouped:
+                    kind = 'GROUPED_ABSENCE_REVIEW'
+                    offset = grouped[row['player_key']]
                 elif not short and url in row['reports']:
                     kind = 'SHARED_REPORT_REVIEW'
                 elif fixture and CUE.search(text[max(0,mention.start()-75):mention.end()+100]):
@@ -118,7 +133,7 @@ def review_leads(flow):
                     continue
                 found.append(dict(**{k:row[k] for k in FIXTURE},player_key=row['player_key'],
                                   name=name,kind=kind,published=stamp,url=url,digest=rec['sha256'],
-                                  offset=list(mention.span())))
+                                  offset=list(offset)))
     return dict(tasks=len(tasks), fixtures=len({k[:2] for k in tasks}), leads=found)
 
 
@@ -147,3 +162,44 @@ def expand(tasks, reports):
             yield dict(match_id=k[1], club_id=k[0], player_key=k[2], name=player['name'],
                        day=target['match_day'], urls=report['urls'], code=code, basis=basis,
                        evidence_type='PARALLEL_SHEET' if youth else 'MATCH_REPORT')
+
+
+def development_matches(tasks, appearances):
+    """Join reviewed reserve appearances by club, player and local day, independent of opponent.
+
+    Return exact-day reports separately from adjacent scheduling leads. An offset is
+    never a claim that a player was unavailable or assigned to a particular role.
+    """
+    by_player = defaultdict(list)
+    for ident, row in tasks.items():
+        by_player[ident[0], ident[2]].append(row)
+    reports, nearby, used = [], [], set()
+    for item in appearances:
+        day = date.fromisoformat(item['day'])
+        club, player = item['club_id'], item['player_key']
+        if ((club, player, day) in used or item['selection'] not in ('STARTER', 'APPEARED', 'BENCH')
+                or not DEVELOPMENT.search(item['squad']) or not item['opponent'].strip()
+                or not item['basis'].strip() or not item['urls']
+                or any(urlsplit(u).scheme != 'https' or not urlsplit(u).hostname for u in item['urls'])):
+            raise ValueError('development_appearance')
+        used.add((club, player, day))
+        rows = [r for r in by_player[club, player]
+                if r['player_name']==item['name'] and r['club_name']==item['club_name']]
+        matches = [r for r in rows if r['match_day']==item['day']]
+        if len(matches) > 1:
+            raise ValueError('ambiguous_development_day')
+        if matches:
+            row, = matches
+            fixture = {k:row[k] for k in FIXTURE}
+            reports.append(dict(fixture, code='DEVELOPMENT_SQUAD', urls=item['urls'],
+                                source_day=item['day'], basis=item['basis'],
+                                squad=item['squad']+' v '+item['opponent'],
+                                players=[dict(player_key=player, name=item['name'],
+                                              selection=item['selection'])]))
+        else:
+            for r in rows:
+                offset = (day-date.fromisoformat(r['match_day'])).days
+                if abs(offset)==1:
+                    nearby.append(dict(match_id=r['match_id'],match_day=r['match_day'],
+                                       offset=offset,observation=item))
+    return reports, nearby
