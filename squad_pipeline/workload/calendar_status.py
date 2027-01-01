@@ -23,7 +23,7 @@ def project(rows, evidence, labels):
             direct[event["match_id"], event["player_key"]].append(event)
     for row in rows:
         key = row["player_key"]
-        if row.get("reason_basis") == "KEEPER_MINUTES":
+        if row.get("reason_basis") in ("KEEPER_MINUTES", "NO_HALF_APPEARANCE"):
             row["reason_basis"] = "UNSPECIFIED"
         role = row["role_code"]
         timelines[key].append(row)

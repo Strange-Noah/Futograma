@@ -58,7 +58,9 @@ def replace_current(db, source, pending, sheets):
 
 def check(db):
     from .calendar_keeper import check_keepers
+    from .calendar_half import check_halves
     check_keepers(db)
+    check_halves(db)
     if db.execute("PRAGMA integrity_check").fetchone()[0]!="ok" or db.execute("PRAGMA foreign_key_check").fetchone():
         raise ValueError("calendar_integrity")
     tests = {
@@ -135,7 +137,9 @@ def refresh(db, source, pointer, as_of, parent):
                    (parent,str(pointer["generation"]),meta["version"],meta["database"]["sha256"],meta["code_commit"],as_of))
         from .calendar_keeper import apply_keepers
         from .calendar_roles import apply_roles, check_cuts
+        from .calendar_half import apply_halves
         apply_keepers(db)
+        apply_halves(db)
         check_cuts(db)
         apply_roles(db)
         summary=check(db)
@@ -230,7 +234,13 @@ def stage(store, head, path, before, pointer, as_of):
                     or sha(path)!=source or digest(gzip.decompress(raw))!=manifest["sqlite_sha256"]
                     or check(db)!=manifest["status_counts"]):
                 raise ValueError("calendar_baseline")
-        data,meta=raw,dict(manifest,checked_through=as_of)
+            from .calendar_half import configured, period
+            rollover = configured(db) and period(day) != period(as_of)
+        if rollover:
+            data,meta=build(raw,path,before,pointer,as_of,head)
+            meta["checked_through"]=as_of
+        else:
+            data,meta=raw,dict(manifest,checked_through=as_of)
     else:
         data,meta=build(raw,path,before,pointer,as_of,head)
         meta["checked_through"]=as_of

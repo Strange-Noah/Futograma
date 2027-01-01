@@ -8,6 +8,39 @@ from urllib.parse import urlsplit
 from .offers import ROOTS, safe
 
 
+def fixture_terms(opponent):
+    """Only distinctive whole words or full aliases can identify the other side."""
+    from .sources import norm
+    words = [norm(w) for w in opponent.split()]
+    generic = {'paris','club','city','united','real','saint','athletic','bayern','munich',
+               'inter','milan','london','football','manchester','borussia','olympique'}
+    aliases = {'manchesterunited': {'manutd','manunited','manchesterutd'},
+               'tottenhamhotspur': {'spurs'}, 'wolverhamptonwanderers': {'wolves'}}
+    full = ''.join(words)
+    terms = {w for w in words if len(w) >= 4 and w not in generic}
+    if len(words) > 1 or full in ('bayern', 'inter', 'milan', 'paris'):
+        terms.add(full)
+    return terms | aliases.get(full, set())
+
+
+def address_terms(path):
+    from .sources import norm
+    words = [norm(w) for w in re.split(r'[-_.]+', path.rstrip('/').rsplit('/', 1)[-1])]
+    return {''.join(words[i:j]) for i in range(len(words))
+            for j in range(i+1, min(len(words), i+4)+1)}
+
+
+def article_tasks(path, ids, needs):
+    """Use the same date tolerance as review_leads, including month boundaries."""
+    stamp = re.search(r'/news/(20\d\d)/(0[1-9]|1[0-2])/', path)
+    if not stamp:
+        return ids
+    month = stamp[1] + '-' + stamp[2]
+    return {i for i in ids if any(
+        (date.fromisoformat(needs[i]['first_seen']) + timedelta(days=d)).isoformat()[:7] == month
+        for d in (-1, 0, 1))}
+
+
 def match_days(needs, ids):
     # Use the fixture slug, never the sitemap update or article publication day.
     days = defaultdict(set)

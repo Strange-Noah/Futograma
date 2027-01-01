@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from . import instant, key, dump
 from .offers import VERSION, ROOTS, plan, safe, profile_id, article_url
-from .fixture_links import city_offers
+from .fixture_links import address_terms, article_tasks, city_offers, fixture_terms
 from .routing import Routes
 from .sources import norm
 
@@ -89,9 +89,17 @@ def calendar_order(jobs, needs):
         if dated:
             medical = bool(re.search('medic|injur|absence',url))
             return (0 if medical else 1, -len(dated))
-        if groups.get('absence_report') or groups.get('parallel_sheet'):
+        if groups.get('parallel_sheet'):
             return (2,0)
-        return (3,0)
+        # A shared URL may document someone else's absence. Prefer explicit names and fixtures.
+        if any(groups.get(p) for p in ('absence_report','availability','fixture_news')):
+            terms = address_terms(urlsplit(url).path)
+            ids = set().union(*groups.values())
+            if any(needs[i].get('name') and norm(needs[i]['name']) in terms for i in ids):
+                return (2,0)
+            if any(fixture_terms(needs[i].get('opponent') or '') & terms for i in ids):
+                return (3,0)
+        return (4,0)
     counts = defaultdict(int)
     def turn(job):
         host = urlsplit(job[0]).netloc
@@ -150,7 +158,10 @@ def related(flow,club,needs,ids):
                 if not row:continue
                 g=json.loads(row[1])
                 opponent=g.get('away_team' if row[0]==c else 'home_team')
-            if opponent:
+            if calendar and opponent:
+                for word in fixture_terms(opponent):
+                    matches[word].add(uid)
+            elif opponent:
                 for word in [opponent,*opponent.split()]:
                     if len(norm(word))>=4 and norm(word) not in ('paris','club','city','united','real','saint','athletic','bayern','munich','barcelona','inter','milan','london','football'):
                         matches[norm(word)].add(uid)
@@ -161,7 +172,8 @@ def related(flow,club,needs,ids):
         if h in hosts and origin=='registration_index' and safe(u,h) and any(needs[i]['field']=='management' for i in ids):
             yield u,'dated_registration',origin,ids
         if h=='www.bundesliga.com' and slug=='bayern' and '/de/bundesliga/spieltag/' in u and safe(u,h):
-            if u.endswith('/liveticker') and str(season)+'-'+str(season+1) in u and club['torlytics_slug'] in u:
+            if (not calendar and u.endswith('/liveticker') and str(season)+'-'+str(season+1) in u
+                    and club['torlytics_slug'] in u):
                 yield u,'match_report',origin,ids
         if h=='www.fotmob.com':
             pid=profile_id(u)
@@ -186,11 +198,15 @@ def related(flow,club,needs,ids):
                     eligible = seasons.get(tag[1]+tag[2],set())
                     if not eligible:
                         continue
+                eligible = article_tasks(path, eligible, needs)
+                if not eligible:
+                    continue
                 u = article_url(u)
             if re.search(r'eds-academy|u-?(?:19|21|23)s?-|youth-league|juvenil|primavera',path):
                 token = norm(path.rstrip('/').rsplit('/',1)[-1])
+                terms = address_terms(path) if calendar else token
                 roster = {i for index in (people,matches) for word,group in index.items()
-                          if word in token for i in group if needs[i]['field']=='omission'}
+                          if word in terms for i in group if needs[i]['field']=='omission'}
                 roster &= eligible
                 if roster:
                     yield u,'parallel_sheet',origin,roster
@@ -199,13 +215,23 @@ def related(flow,club,needs,ids):
             yr=re.search(r'/news/(20\d\d)/(\d\d)/',path)
             if not calendar and yr and not flow.scope.start[:7]<=yr[1]+'-'+yr[2]<=flow.scope.end[:7]:continue
             token=norm(path.rsplit('/',2)[-2] if path.endswith('/') else path.split('/')[-1])
-            if re.search('women|wsl-|feminin',path):continue
-            if h=='www.premierleague.com' and not re.search(r'arsenal|man-city|manchester-city|guardiola|arteta|squad-list',path):continue
+            if re.search(r'women|wsl-|feminin',path) or (calendar and re.search(r'[-/]wsl/?$',path)):
+                continue
+            if h=='www.premierleague.com':
+                # This host also covers the opponents' unrelated fixtures.
+                if calendar:
+                    owner = {'manchestercity': {'mancity','manchestercity','guardiola'},
+                             'arsenal': {'arsenal','arsenals','arteta'}}[slug]
+                    if not owner.intersection(address_terms(path)):
+                        continue
+                elif not re.search(r'arsenal|man-city|manchester-city|guardiola|arteta|squad-list',path):
+                    continue
             if not calendar and h=='fcbayern.com' and (not yr or int(yr[2])<7):continue
             if not calendar and h=='www.psg.fr' and str(season)+str(season+1) not in token:continue
             if h=='www.psg.fr' and not re.search('point-medical|medical-update|line-up|groupe-|onze-de-depart|contrat|signe|rejoint',path):continue
-            who={i for w,group in people.items() if w in token for i in group}
-            games={i for w,group in matches.items() if w in token for i in group}
+            terms = address_terms(path) if calendar else token
+            who={i for w,group in people.items() if w in terms for i in group}
+            games={i for w,group in matches.items() if w in terms for i in group}
             who &= eligible
             games &= eligible
             medical=re.search(r'medical|medico|parte-medico|convocatoria|baja-|no-estara|injur|ruled-out|sidelin|absen|out-with|suspensi|team-news|unavailable|squad-for|press-conference|misses|comeback|situation|condizioni|update-on|sustains|returns-to',path)

@@ -1,9 +1,10 @@
 """Official catalogues and offline third-party locators have separate trust boundaries."""
 from collections import defaultdict
+import sqlite3
 from types import SimpleNamespace as NS
 import unittest
 
-from squad_pipeline.workload.calendar_sources import audit
+from squad_pipeline.workload.calendar_sources import audit, compare
 from squad_pipeline.workload.paths import omission_offers
 from squad_pipeline.workload.omissions import mentions
 
@@ -33,6 +34,27 @@ class Sources(unittest.TestCase):
         _, hit, short = next(mentions(text, tasks))
         self.assertTrue(short)
         self.assertEqual(hit.start(), text.rindex('Norgard'))
+
+    def test_control_group_and_targeted_followup(self):
+        db = sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE en_calendar_evidence(club_id,match_id,player_key,evidence_type,source_url);
+            CREATE TABLE en_player_calendar(club_id,match_id,player_key,player_name,domain);
+            INSERT INTO en_calendar_evidence VALUES (1,'a','2','MATCH_REPORT','url'),
+                (1,'b','3','MATCH_REPORT','url');
+            INSERT INTO en_player_calendar VALUES (1,'a','2','Named Player','C'),(1,'b','3','Other','C');
+        """)
+        first = dict(player_key='1', player_name='Missing Person', home_team='Home', away_team='Away',
+                     match_day='2000-02-01', competition_code='Cup', reports=['url','url'])
+        result = compare(db, {(1,'a','1'):first,(1,'c','1'):dict(first,reports=[])},
+                         [dict(url='url', text='Named Player was absent')])
+        self.assertEqual(result['comparison']['control'], dict(links=1,with_text=1,with_name=1))
+        self.assertEqual(result['comparison']['open'], dict(links=1,with_text=1,with_name=0))
+        self.assertEqual([v['state'] for v in result['targets']],
+                         ['OTHER_SUBJECT_OR_PARTIAL','NO_SHARED_REPORT'])
+        self.assertTrue(all('Missing Person' in v['query'] for v in result['targets']))
 
     def test_ambiguous_and_mononym(self):
         tasks = {(1, 'a', p): dict(player_name=n, player_key=p, reports=['report'])
@@ -80,6 +102,26 @@ class Sources(unittest.TestCase):
         self.assertFalse(any('other.test' in u or '?' in u for u,_ in offers))
         self.flow.live.routes.held.add(self.centre)
         self.assertNotIn((report,'calendar_index'), self.offers())
+
+    def test_shared_league_needs_both_teams(self):
+        for row in self.flow.live.omissions.values():
+            row['away_team'] = 'Arsenal'
+        base = 'https://www.premierleague.com/en/news/1/'
+        unrelated = base + 'arsenal-team-news-for-liverpool-match'
+        both = base + 'arsenal-v-man-city-team-news'
+        self.flow.retained.update((unrelated, both, both + '-wsl'))
+        out = self.offers()
+        self.assertIn((both, 'fixture_news'), out)
+        self.assertFalse(any(u != both and u.startswith(base) for u, _ in out))
+
+    def test_whole_words_and_month_boundaries(self):
+        from squad_pipeline.workload.fixture_links import article_tasks, address_terms, fixture_terms
+        self.assertFalse(fixture_terms('Bayer Leverkusen') & address_terms('/fc-bayern-press-conference'))
+        self.assertFalse(fixture_terms('Manchester United') & address_terms('/chelsea-v-manchester-city'))
+        self.assertTrue(fixture_terms('Manchester United') & address_terms('/chelsea-v-man-utd'))
+        tasks = {i:dict(first_seen=day) for i,day in enumerate(
+            ('1999-12-31','2000-01-01','2000-02-01','2000-02-02','2001-01-01'))}
+        self.assertEqual(article_tasks('/en/news/2000/01/report',set(tasks),tasks),{0,1,2})
 
     def test_away_academy_opponent_and_nearby_only(self):
         report = self.host + '/news/eds-academy/unrelated-v-youth-match-report'

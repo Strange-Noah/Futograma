@@ -204,7 +204,9 @@ def candidate(db, plan):
             insert(db,table,batch)
         from .calendar_keeper import apply_keepers
         from .calendar_roles import apply_roles, check_cuts
+        from .calendar_half import apply_halves
         apply_keepers(db, plan.get('keeper_policy'))
+        apply_halves(db, plan.get('half_policy'))
         check_cuts(db, plan.get('cuts', ()))
         apply_roles(db, plan.get('roles', ()))
         return check(db)

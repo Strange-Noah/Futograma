@@ -102,6 +102,7 @@ def check_keepers(db):
     expected = set(waivers(db, tolerance))
     actual = set(map(tuple, db.execute("SELECT * FROM en_keeper_zero")))
     marked = set(map(tuple, db.execute("""SELECT club_id,match_id,match_day,player_key
-        FROM en_player_calendar WHERE reason_status='NOT_REQUIRED' OR reason_basis='KEEPER_MINUTES'""")))
+        FROM en_player_calendar WHERE (reason_status='NOT_REQUIRED' AND reason_basis IS NOT 'NO_HALF_APPEARANCE')
+            OR reason_basis='KEEPER_MINUTES'""")))
     if actual != expected or {r[:4] for r in expected} != marked:
         raise ValueError('keeper_coverage')
