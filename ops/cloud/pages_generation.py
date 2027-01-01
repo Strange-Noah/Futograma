@@ -32,6 +32,10 @@ def check(phase):
     state=delivery(json.loads((pointer/'current.json').read_bytes()),head,transport,staged,datetime.now(timezone.utc))
     if hashlib.sha256((site/'browser.json').read_bytes()).hexdigest()!=transport['browser_sha256']:
         raise ValueError('TRANSPORT_BYTES_CHANGED')
+    from ops.cloud.club_pages import render
+    assets = render(pointer/'database', json.loads((pointer/'current.json').read_bytes()))
+    if any((Path('.cloud/pages')/name).read_bytes()!=raw for name,raw in assets.items()):
+        raise ValueError('CLUB_DATA_OR_ASSETS_CHANGED')
     state.update(phase=phase,readback=phase=='after',delivered_latest=phase=='after' and state['consistent'])
     print(json.dumps(state))
     if not state['consistent']:
