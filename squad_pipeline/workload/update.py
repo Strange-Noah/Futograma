@@ -35,6 +35,14 @@ class RunScope:
         return self.until.astimezone(MADRID).date().isoformat()
 
 
+def conflicting_shirt(side, pid, items):
+    """A second identity on an occupied number needs review, never an automatic alias."""
+    numbers = {str(row.get("shirt") or "") for _, _, row, _ in items
+               if row.get("role") in ("starters", "bench")}
+    return {other for other, _, shirt in side if other != pid and shirt in numbers
+            and shirt.isdecimal() and int(shirt)>0}
+
+
 def snapshot(db):
     result={dump([domain,m,str(t),str(p)]):[s,n] for domain,m,t,p,s,n in db.execute("""
         SELECT 'CLUB',match_id,club_id,player_id,participation_status,minutes FROM player_match_minutes
@@ -401,6 +409,10 @@ def run(scope, db, evidence, clock, *, atomic=False, live=None, attempt=None, st
                             continue
                         if retired(db,team,mid,pid):
                             checks['retired_duplicate']+=1
+                            continue
+                        peers = conflicting_shirt(reg.sides[team,mid],pid,items)
+                        if any(fact(db,domain,mid,team,p) for p in peers):
+                            gap('identity_review',[mid,team,pid],'occupied_shirt',[claims,sorted(peers)])
                             continue
                     rows=select_actor_versions(db,items)
                     state,n,method=decide(rows)

@@ -1,0 +1,220 @@
+"""Match-specific review of the delivery copy. Never write to the source release."""
+from collections import defaultdict
+from urllib.parse import urlsplit
+import json
+
+from . import key, dump
+from .calendar_status import IN, OUT
+
+
+def queue(db):
+    """One task per open club omission. Retain historical fixtures and shared reports."""
+    links = defaultdict(set)
+    for c, m, u in db.execute("""SELECT club_id,match_id,source_url FROM en_calendar_evidence
+            WHERE evidence_type='MATCH_REPORT' AND source_url LIKE 'https://%'"""):
+        links[c, m].add(u)
+    result = {}
+    for row in db.execute("""SELECT * FROM en_absence_queue
+            ORDER BY club_id,match_day,match_id,player_key"""):
+        c, m, p = row['club_id'], row['match_id'], row['player_key']
+        k = (c, m, p)
+        if k in result:
+            raise ValueError('duplicate_absence_task')
+        result[k] = dict(row, reports=sorted(links[c, m]))
+    return result
+
+
+def report(db):
+    tasks = queue(db)
+    return dict(omissions=len(tasks), history=sum(r['dataset']=='history' for r in tasks.values()),
+                fixtures=len({(c, m) for c, m, _ in tasks}),
+                reports=len({u for r in tasks.values() for u in r['reports']}),
+                zero_start=sum(r['season_starts']==0 for r in tasks.values()),
+                national_pending=db.execute("""SELECT count(*) FROM en_player_calendar
+                    WHERE domain='N' AND role_code='UNKNOWN'""").fetchone()[0])
+
+
+def signature(rows):
+    """Only an exact reviewed fixture and set of named selections can be replayed."""
+    return key(sorted((r['club_id'], r['match_id'], r['match_day'], r['kickoff'],
+                       r['home_team'], r['away_team'], r['competition_code'],
+                       r['player_key'], r['player_name'], r['role_code'], r['minutes'])
+                      for r in rows if r['role_code'] in IN))
+
+
+def check_side(side, review):
+    if signature(side) not in (review['before'], review['after']):
+        raise ValueError('sheet_review_changed')
+    kept = [r for r in side if r['player_key'] != review['hold']]
+    selected = [r for r in kept if r['role_code'] in IN]
+    if (signature(kept) != review['after'] or len(selected) != review['size']
+            or sum(r['role_code']=='STARTER' for r in selected) != 11
+            or len({r['player_key'] for r in selected}) != len(selected)
+            or any(r['minutes'] is None for r in selected)
+            or sum(r['minutes'] for r in selected) != review['minutes']):
+        raise ValueError('sheet_review_conflict')
+    return kept
+
+
+def review_sheets(db, rows):
+    """Replay approved, fixture-limited exclusions only on the derived database."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='en_reviewed_sheet'").fetchone():
+        return
+    groups = defaultdict(list)
+    for r in rows:
+        if r['domain']=='C' and r['dataset']=='current':
+            groups[r['club_id'], r['match_id']].append(r)
+    held = set()
+    for club, mid, raw in db.execute("SELECT club_id,match_id,decision FROM en_reviewed_sheet"):
+        data = json.loads(raw)
+        score, = db.execute("SELECT score FROM en_fixtures WHERE domain='C' AND match_id=?", (mid,)).fetchone()
+        if score != data['score'] or data['club_id'] != club or data['match_id'] != mid:
+            raise ValueError('sheet_fixture_changed')
+        side = groups[club, mid]
+        kept = check_side(side, data)
+        if len(kept) != len(side):
+            extra, = [r for r in side if r['player_key']==data['hold']]
+            if extra['scope']!='pending' or extra['role_code'] not in ('UNUSED_SUBSTITUTE','SUBSTITUTE_USED'):
+                raise ValueError('sheet_hold_requires_review')
+            held.add((club, mid, data['hold']))
+            for table, col in [('source_appearances','player_key'),('source_workload','player_key'),
+                               ('en_participation','player_id')]:
+                clause = " WHERE dataset='current' AND domain='C' AND club_id=? AND match_id=? AND "+col+"=?"
+                args = (club, mid, data['hold'] if col=='player_key' else data['player_id'])
+                record, = db.execute("SELECT * FROM "+table+clause, args)
+                if (record['role_code'], record['minutes']) != (extra['role_code'],extra['minutes']):
+                    raise ValueError('sheet_hold_source_changed')
+                db.execute('INSERT OR IGNORE INTO en_sheet_audit VALUES(?,?,?,?,?)',
+                           (club, mid, table, key(dict(record)), dump(dict(record))))
+                db.execute('DELETE FROM '+table+clause, args)
+        for r in kept:
+            if (r['scope']=='managed' and r['role_code']=='UNKNOWN'
+                    and r['source_role_code']=='NO_RECORD' and r['minutes'] is None):
+                r.update(role_code=OUT, minutes=0, minutes_basis='SQUAD_ZERO',
+                         appearance_basis='COMPLETE_TEAM_SHEET', reason_basis='UNSPECIFIED')
+        db.execute('INSERT OR REPLACE INTO en_squad_evidence VALUES(?,?,?,?,?,?,?,?)',
+                   (club, mid, key(data), data['size'], kept[0]['match_day'],
+                    'OfficialClub', 'en_reviewed_sheet', data['urls'][0]))
+    rows[:] = [r for r in rows if (r['club_id'],r['match_id'],r['player_key']) not in held]
+
+
+def national_review(row, request):
+    """Resolve an unobserved window slot only. Positive selections need their own proof."""
+    if (row['role_code'] != 'UNKNOWN' or row['scope'] != 'review' or row['team_basis'] != 'WINDOW'
+            or row['source_role_code'] != 'NO_RECORD' or row['observations'] or row['in_workload']
+            or row['minutes'] is not None or row['source_minutes'] is not None
+            or any(row[k] != request[k] for k in ('domain','home_team','away_team','represented_team',
+                                                   'competition_name','kickoff'))):
+        raise ValueError('national_review_changed')
+    role = request.get('role', OUT)
+    if role == 'STARTER':
+        if request['code'] != role or len({urlsplit(u).hostname for u in request['urls']}) < 2:
+            raise ValueError('national_start_proof')
+        row.update(role_code=role, minutes=None, minutes_basis='UNKNOWN',
+                   appearance_basis='REVIEWED_NATIONAL_SQUAD')
+    elif role == OUT and request['code'] not in IN:
+        row.update(role_code=OUT, minutes=0, minutes_basis='SQUAD_ZERO',
+                   appearance_basis='REVIEWED_NATIONAL_SQUAD', reason_basis='UNSPECIFIED')
+    else:
+        raise ValueError('national_review_role')
+
+
+def protect(old, rows):
+    """Do not silently erase a confirmed omission when a sheet changes."""
+    for row in rows:
+        if row['domain']!='C' or row['role_code']!='UNKNOWN':
+            continue
+        prev = old.get(('C',row['match_id'],row['player_key']))
+        if prev and prev['role_code']==OUT and prev['appearance_basis']=='COMPLETE_TEAM_SHEET':
+            raise ValueError('changed_squad_requires_review:'+row['match_id'])
+
+
+def candidate(db, plan):
+    """Apply reviewed evidence to a disposable copy of an exact calendar version."""
+    from .calendar_delivery import read_rows, insert, check
+    from .calendar_status import project
+    if list(db.execute('SELECT version,current_sha256 FROM inputs').fetchone()) != plan['input']:
+        raise ValueError('review_parent')
+    with db:
+        db.execute('''CREATE TABLE IF NOT EXISTS en_reviewed_sheet(
+            club_id INTEGER, match_id TEXT, decision TEXT, PRIMARY KEY(club_id,match_id))''')
+        db.execute('''CREATE TABLE IF NOT EXISTS en_sheet_audit(
+            club_id INTEGER,match_id TEXT,source_table TEXT,proof TEXT,record TEXT,
+            PRIMARY KEY(club_id,match_id,source_table,proof))''')
+        rows = read_rows(db,'SELECT * FROM en_player_calendar')
+        for item in plan['sheets']:
+            if len({urlsplit(u).hostname for u in item['urls'] if u.startswith('https://')})<2:
+                raise ValueError('sheet_sources')
+            db.execute('INSERT INTO en_reviewed_sheet VALUES(?,?,?)',
+                       (item['club_id'],item['match_id'],dump(item)))
+        review_sheets(db,rows)
+        labels = dict(db.execute('SELECT * FROM en_calendar_labels'))
+        evidence = read_rows(db,'SELECT * FROM en_calendar_evidence ORDER BY evidence_id')
+        index = {(r['match_id'],r['club_id'],r['player_key']):r for r in rows}
+        counter = max(e['evidence_id'] for e in evidence)
+        seen = set()
+        for request in plan['reasons']:
+            token = request['match_id'],request['club_id'],request['player_key']
+            row = index[token]
+            if row['domain']=='N':
+                national_review(row, request)
+            elif row['role_code']!=OUT or request['code'] in IN | {OUT}:
+                raise ValueError('review_requires_omission')
+            if (token in seen or row['match_day']!=request['day']
+                    or row['player_name']!=request['name'] or request['code'] not in labels
+                    or request['code'] in {'UNKNOWN','INJURY_INFERRED'}
+                    or not request['urls'] or not request['basis']):
+                raise ValueError('review_target')
+            seen.add(token)
+            for u in sorted(set(request['urls'])):
+                if not u.startswith('https://') or not urlsplit(u).hostname:
+                    raise ValueError('review_source')
+                counter += 1
+                evidence.append(dict(evidence_id=counter,player_key=token[2],anchor_day=row['match_day'],
+                                     code=request['code'],source=urlsplit(u).hostname,source_url=u,
+                                     locator=request['basis'],match_id=token[0],club_id=token[1],
+                                     evidence_type='MATCH_REPORT' if row['domain']=='C' else 'NATIONAL_SQUAD'))
+        spans = project(rows,evidence,labels)
+        if any(index[r['match_id'],r['club_id'],r['player_key']]['status_code']!=r['code']
+               for r in plan['reasons']):
+            raise ValueError('review_disagreement')
+        for table, batch in [('en_player_calendar', rows),('en_calendar_evidence',evidence),
+                             ('en_injury_intervals',spans)]:
+            db.execute('DELETE FROM '+table)
+            insert(db,table,batch)
+        return check(db)
+
+
+def main():
+    """Reproduce a review offline. Refuse to overwrite an existing file."""
+    import argparse
+    from contextlib import closing
+    import gzip
+    from pathlib import Path
+    from .calendar_delivery import opened, check, digest
+    args = argparse.ArgumentParser(description=main.__doc__)
+    for name in ('archive','decisions','output'):
+        args.add_argument(name, type=Path)
+    opt = args.parse_args()
+    raw = opt.archive.read_bytes()
+    plan = json.loads(opt.decisions.read_bytes())
+    if digest(raw) != plan['archive_sha256']:
+        raise ValueError('review_archive')
+    with closing(opened(raw)) as db:
+        before = report(db)
+        counts = candidate(db, plan)
+        db.execute('VACUUM')
+        data = db.serialize()
+        output = gzip.compress(data, compresslevel=6, mtime=0)
+    with closing(opened(output)) as copy:
+        if check(copy) != counts:
+            raise ValueError('review_readback')
+        result = dict(before=before, after=report(copy), status_counts=counts,
+                      sqlite_sha256=digest(data), archive_sha256=digest(output))
+    with opt.output.open('xb') as f:
+        f.write(output)
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == '__main__':
+    main()

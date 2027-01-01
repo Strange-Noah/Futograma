@@ -10,6 +10,12 @@ from .offers import VERSION, ROOTS, plan, safe, profile_id
 from .routing import Routes
 from .sources import norm
 
+SECONDARY = {
+    'www.realmadrid.com': ('/en-US/news/football/first-team/', '/es-ES/noticias/futbol/primer-equipo/'),
+    'www.liverpoolfc.com': ('/news/',),
+    'www.atleticodemadrid.com': ('/noticias/', '/postpartidos/'),
+}
+
 CATALOGUES = {
     'bayern': ('https://fcbayern.com/en/sitemap.xml',),
     'inter': ('https://www.inter.it/sitemap-news-detail-it.xml', '/it/notizie'),
@@ -62,17 +68,23 @@ def related(flow,club,needs,ids):
             if dom=='CLUB' and c!=club['club_id']:continue
             if n['field']=='actor':
                 name=json.loads(n['subject'])[3]
+            elif n['field']=='omission':
+                name=n['name']
             else:name=flow.names.get(p,'')
             if name:
                 for word in (name,name.split()[-1]):
                     if len(norm(word))>=4:people[norm(word)].add(uid)
                 for x in flow.provider_ids[p]:native[str(x)].add(uid)
-            subjects[dom,m].add(uid)
+            if n['field']!='omission':
+                subjects[dom,m].add(uid)
             if dom!='CLUB':continue
-            row=flow.db.execute('select home_id,metadata_json from matches where match_id=?',(m,)).fetchone()
-            if not row:continue
-            g=json.loads(row[1])
-            opponent=g.get('away_team' if row[0]==c else 'home_team')
+            if n['field']=='omission':
+                opponent=n['opponent']
+            else:
+                row=flow.db.execute('select home_id,metadata_json from matches where match_id=?',(m,)).fetchone()
+                if not row:continue
+                g=json.loads(row[1])
+                opponent=g.get('away_team' if row[0]==c else 'home_team')
             if opponent:
                 for word in [opponent,*opponent.split()]:
                     if len(norm(word))>=4 and norm(word) not in ('paris','club','city','united','real','saint','athletic','bayern','munich','barcelona','inter','milan','london','football'):
@@ -97,7 +109,9 @@ def related(flow,club,needs,ids):
         if re.fullmatch(r'/en/sitemap/(articles/[1-6]/sitemap|news-[1-6])\.xml',path):
             yield u,'catalog',origin,ids
             continue
-        if re.search(r'/(?:en/news|news/mens|content|en/football/first-team/news|it/notizie|en/teams/first-team)/',path):
+        if h in SECONDARY and not path.startswith(SECONDARY[h]):
+            continue
+        if h in SECONDARY or re.search(r'/(?:en/news|news/mens|content|en/football/first-team/news|it/notizie|en/teams/first-team)/',path):
             if re.search(r'20\d\d[-/]20\d\d|20\d\d20\d\d',path) and str(season)+str(season+1) not in norm(path):continue
             yr=re.search(r'/news/(20\d\d)/(\d\d)/',path)
             if yr and not flow.scope.start[:7]<=yr[1]+'-'+yr[2]<=flow.scope.end[:7]:continue
@@ -109,10 +123,10 @@ def related(flow,club,needs,ids):
             if h=='www.psg.fr' and not re.search('point-medical|medical-update|line-up|groupe-|onze-de-depart|contrat|signe|rejoint',path):continue
             who={i for w,group in people.items() if w in token for i in group}
             games={i for w,group in matches.items() if w in token for i in group}
-            medical=re.search(r'medical|medico|injur|ruled-out|sidelin|absen|out-with|suspensi|team-news|unavailable|squad-for|press-conference|misses|comeback|situation|condizioni|update-on|sustains|returns-to',path)
+            medical=re.search(r'medical|medico|parte-medico|convocatoria|baja-|no-estara|injur|ruled-out|sidelin|absen|out-with|suspensi|team-news|unavailable|squad-for|press-conference|misses|comeback|situation|condizioni|update-on|sustains|returns-to',path)
             if medical and (who or games or 'point-medical' in path or ('team-news' in path and h=='www.mancity.com')):
                 yield u,'availability',origin,who|games or ids
-            if games and re.search(r'line-?up|starting|match-report|formazioni|(?:^|-)xi-|groupe|onze-de-depart|press-conference|squad|team-news|convocati',path):
+            if games and re.search(r'postpartidos|alineacion|once-inicial|convocatoria|line-?up|starting|match-report|formazioni|(?:^|-)xi-|groupe|onze-de-depart|press-conference|squad|team-news|convocati',path):
                 yield u,'fixture_news',origin,games
             if who and any(needs[i]['field'] in ('management','actor','identity_review') for i in who) and re.search('academy|debut|first-team|contrat|contract|recrue|joins|loan|transfer|signs|squad|ceduto|accordo|prestito',path):
                 yield u,'club_report',origin,who
@@ -124,12 +138,48 @@ def related(flow,club,needs,ids):
                 yield u,'saved_sheet','fixture_binding',group
 
 
+def omission_offers(flow, needs):
+    """Read-only leads, disjoint from raw participation tasks and their retry policy."""
+    grouped = defaultdict(set)
+    for (club, mid, player), item in getattr(flow.live, 'omissions', {}).items():
+        if club not in flow.clubs or (flow.scope.clubs and club not in flow.scope.clubs):
+            continue
+        slug = flow.clubs[club]['canonical_slug']
+        if slug not in ROOTS:
+            continue
+        uid = key('omission', club, mid, player)
+        urgent = item['run_games'] >= 2 and item['season_starts'] >= 15 and not item['known_goalkeeper']
+        opponent = item['away_team'] if item['home_team']==item['club_name'] else item['home_team']
+        needs[uid] = dict(field='omission', first_seen=item['match_day'], name=item['player_name'],
+                          opponent=opponent,
+                          dependency=key(uid, item['match_day'], item['evidence_ids'], item['reports']),
+                          affected=dump({dump(['CLUB',mid,club,player]): [[], 2 if urgent else 4]}))
+        host, _ = ROOTS[slug]
+        grouped[club].add(uid)
+        for u in item['reports']:
+            if not safe(u, host):
+                continue
+            path = urlsplit(u).path
+            if (path.startswith(SECONDARY.get(host, ())) or
+                    re.match(r'^/(?:en/news|news/mens|content|en/football/first-team/news|it/notizie|en/teams/first-team|en/bundesliga/news)/',path)):
+                yield u, 'absence_report', 'calendar', {uid}
+    for club, ids in grouped.items():
+        entry = flow.clubs[club]
+        host, paths = ROOTS[entry['canonical_slug']]
+        if host in SECONDARY:
+            for path in paths:
+                yield 'https://'+host+path, 'catalog', 'directory', ids
+            yield from related(flow,entry,needs,ids)
+
+
 def advance(flow):
     db,scope,live=flow.db,flow.scope,flow.live
     live.routes=Routes(db)
     needs={r['id']:r for r in db.execute('select * from wl_need')}
     leads(flow,needs)
-    jobs=plan(needs,flow.discover(needs))
+    offers = list(flow.discover(needs))
+    offers.extend(omission_offers(flow,needs))
+    jobs=plan(needs,offers)
     pending=[]
     out=[]
     policy=key(sorted(live.routes.network),sorted(live.routes.held))
@@ -169,7 +219,13 @@ def advance(flow):
     if out or flow.dirty:return out
     # Empty or denied groups cannot end a phase with work still available.
     # Detail requests own their attempts. Do not submit them again below.
-    out.extend(live.targeted())
+    # Give a newly discovered official index a first pass before more old detail.
+    roots = [x for x in pending if 'catalog' in x[1]['bindings']
+             and urlsplit(x[0]).netloc in SECONDARY]
+    if roots:
+        pending = roots
+    else:
+        out.extend(live.targeted())
     if out:return out
     for url,j,active in pending:
         if live.client.calls>=live.client.budget:break
@@ -189,4 +245,7 @@ def advance(flow):
                     (url,parser,dep,scope.stamp,'received' if pair else 'unavailable',digest,
                      (scope.until+timedelta(hours=24)).isoformat()))
         if pair:out.append(pair)
+    if roots and not out and live.client.calls < live.client.budget:
+        # These URLs are now in history. Continue with non-index work after denials.
+        return advance(flow)
     return out

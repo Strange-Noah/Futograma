@@ -12,6 +12,9 @@ from . import gaps
 
 # Approved catalogue roots, never article or fixture locators.
 ROOTS={
+    'realmadrid':('www.realmadrid.com',('/en-US/news/football/first-team','/es-ES/noticias/futbol/primer-equipo')),
+    'atleticomadrid':('www.atleticodemadrid.com',('/noticias-primer-equipo/',)),
+    'liverpool':('www.liverpoolfc.com',('/news','/sitemap-news.xml')),
     'arsenal':('www.premierleague.com',('/sitemap_index.xml','/en/players')),
     'inter':('www.inter.it',('/sitemap.xml','/it/squadra/under-23','/en/news','/en/news/category/team')),
     'bayern':('www.bundesliga.com',tuple('/sitemaps/en/sitemap-'+s+'.xml' for s in ('matches','news','player'))),

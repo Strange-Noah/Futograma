@@ -113,10 +113,13 @@ def refresh(db, source, pointer, as_of, parent):
     active,pending,proofs = current(source,old,sheets,events)
     rows = history+active
     labels = dict(db.execute("SELECT * FROM en_calendar_labels"))
-    spans = project(rows,events,labels)
+    from .calendar_review import review_sheets, protect
     with db:
         db.execute("DELETE FROM en_player_calendar")
         replace_current(db,source,pending,proofs)
+        review_sheets(db,rows)
+        protect(old,rows)
+        spans = project(rows,events,labels)
         for table,batch in [("en_calendar_evidence",events),("en_injury_intervals",spans),
                             ("en_player_calendar",rows)]:
             db.execute("DELETE FROM "+table)
@@ -168,19 +171,43 @@ def blob(store, oid):
     return data
 
 
-def stage(store, head, path, before, pointer, as_of):
-    """No reference mutation. Only verified blob IDs go to the ledger transaction."""
+def parent_calendar(store, head, before, as_of):
+    """Read a verified prior archive once per immutable parent and blob."""
     def at(key):
         return store.api("GET",store.base+"/contents/"+key+"?ref="+head)
     manifest=json.loads(base64.b64decode(at(MANIFEST)["content"]))
     previous=at(DATABASE)["sha"]
-    raw=blob(store,previous)
+    cache = getattr(store, "_calendar_cache", None)
+    if cache is None or cache[:2] != (head, previous):
+        raw = blob(store,previous)
+        if hasattr(store, "__dict__"):
+            store._calendar_cache = (head, previous, raw)
+    else:
+        raw = cache[2]
     if (manifest["path"]!=DATABASE or digest(raw)!=manifest["archive_sha256"]
             or manifest["source_sha256"]!=before["current"]["database"]["sha256"]
             or manifest["version"]!=before["current"]["version"]
             or manifest["generation"]!=before["generation"]
             or date.fromisoformat(as_of)<date.fromisoformat(manifest.get("checked_through",manifest["as_of"]))):
         raise ValueError("calendar_unbound")
+    return previous, raw, manifest
+
+
+def intake(store, head, before, as_of):
+    from .calendar_review import queue
+    _, raw, meta = parent_calendar(store, head, before, as_of)
+    if digest(gzip.decompress(raw)) != meta["sqlite_sha256"]:
+        raise ValueError("calendar_intake_digest")
+    with closing(opened(raw)) as db:
+        if tuple(db.execute("SELECT version,current_sha256,generation FROM inputs").fetchone()) != (
+                meta["version"], meta["source_sha256"], str(meta["generation"])):
+            raise ValueError("calendar_intake_version")
+        return queue(db)
+
+
+def stage(store, head, path, before, pointer, as_of):
+    """No reference mutation. Only verified blob IDs go to the ledger transaction."""
+    previous, raw, manifest = parent_calendar(store, head, before, as_of)
     if before == pointer:
         # A routine check without new facts must not rewrite the entire SQLite archive.
         with closing(opened(raw)) as db:
@@ -196,6 +223,9 @@ def stage(store, head, path, before, pointer, as_of):
     else:
         data,meta=build(raw,path,before,pointer,as_of,head)
         meta["checked_through"]=as_of
+    from .calendar_review import report
+    with closing(opened(data)) as verified:
+        meta["absence_review"] = report(verified)
     files={}
     for key,value in ((DATABASE,data),(MANIFEST,(compact(meta)+"\n").encode())):
         if key==DATABASE and value==raw:

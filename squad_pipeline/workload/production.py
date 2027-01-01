@@ -111,6 +111,9 @@ def process(database,work,*,store,pointer,base,isolated=False,plan=None,at=None,
             client=Client(uid+"-"+mode,budget=160 if mode=="backfill" else 750,
                           allowed_hosts=set(HOSTS)|{"www.fotmob.com"})
             live=Evidence(db,scope,client,asset)
+            if mode == "daily" and event == "schedule" and not isolated:
+                from .calendar_delivery import intake
+                live.omissions = intake(store, base, pointer, scope.end)
             def inputs():
                 if mode=="backfill":
                     # Current scope, then prior response bodies, before requesting missing detail.
