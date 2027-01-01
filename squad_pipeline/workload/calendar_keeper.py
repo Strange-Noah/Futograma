@@ -53,31 +53,36 @@ def configured(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE name='en_keeper_policy'").fetchone()
 
 
+def install_policy(db, policy):
+    """Preserve legacy CREATE text verbatim for archives pinned by their gzip digest."""
+    n = policy['tolerance']
+    scope = policy.get('scope', 'first_team')
+    if scope not in ('first_team', 'managed'):
+        raise ValueError('keeper_scope')
+    if type(n) is not int or not 0 <= n <= 3:
+        raise ValueError('keeper_tolerance')
+    if configured(db):
+        # Only a one-way scope expansion is valid on an existing review.
+        if (managed_policy(db) or scope != 'managed'
+                or db.execute('SELECT tolerance FROM en_keeper_policy').fetchone()[0] != n):
+            raise ValueError('duplicate_keeper_policy')
+    else:
+        db.execute("""CREATE TABLE en_keeper_policy(
+            tolerance INTEGER NOT NULL CHECK(tolerance BETWEEN 0 AND 3)) STRICT""")
+        db.execute("INSERT INTO en_keeper_policy VALUES(?)", (n,))
+        db.execute("""CREATE TABLE en_keeper_zero(
+            club_id INTEGER,match_id TEXT,match_day TEXT,player_key TEXT,
+            duration INTEGER,keeper_minutes REAL,witnesses TEXT,
+            PRIMARY KEY(club_id,match_id,player_key)) STRICT""")
+    if scope == 'managed':
+        db.execute("""ALTER TABLE en_keeper_policy ADD COLUMN scope TEXT NOT NULL
+                         DEFAULT 'managed' CHECK(scope='managed')""")
+
+
 def apply_keepers(db, policy=None):
     """Run after the ordinary projection, including on each daily refresh."""
     if policy is not None:
-        n = policy['tolerance']
-        scope = policy.get('scope', 'first_team')
-        if scope not in ('first_team', 'managed'):
-            raise ValueError('keeper_scope')
-        if type(n) is not int or not 0 <= n <= 3:
-            raise ValueError('keeper_tolerance')
-        if configured(db):
-            # Only a one-way scope expansion is valid on an existing review.
-            if (managed_policy(db) or scope != 'managed'
-                    or db.execute('SELECT tolerance FROM en_keeper_policy').fetchone()[0] != n):
-                raise ValueError('duplicate_keeper_policy')
-        else:
-            db.execute("""CREATE TABLE en_keeper_policy(
-                tolerance INTEGER NOT NULL CHECK(tolerance BETWEEN 0 AND 3)) STRICT""")
-            db.execute("INSERT INTO en_keeper_policy VALUES(?)", (n,))
-            db.execute("""CREATE TABLE en_keeper_zero(
-                club_id INTEGER,match_id TEXT,match_day TEXT,player_key TEXT,
-                duration INTEGER,keeper_minutes REAL,witnesses TEXT,
-                PRIMARY KEY(club_id,match_id,player_key)) STRICT""")
-        if scope == 'managed':
-            db.execute("""ALTER TABLE en_keeper_policy ADD COLUMN scope TEXT NOT NULL
-                         DEFAULT 'managed' CHECK(scope='managed')""")
+        install_policy(db, policy)
     if not configured(db):
         return
     (tolerance,), = db.execute("SELECT tolerance FROM en_keeper_policy")
