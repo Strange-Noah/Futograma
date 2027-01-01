@@ -146,7 +146,7 @@ def build(source, target, expected=None, *, keepers, pairs=None):
     data['digest'] = digest
     markup = (VISUALS/'index.html').read_text(encoding='utf8')
     markup = markup.replace('/*STYLE*/', (VISUALS/'style.css').read_text(encoding='utf8'))
-    for name in ['model','figures','view']:
+    for name in ['model','figures','plots','view']:
         markup = markup.replace('/*' + name.upper() + '*/', (VISUALS/(name+'.js')).read_text(encoding='utf8'))
     payload = json.dumps(data, ensure_ascii=False, separators=(',',':'), allow_nan=False)
     if markup.count('/*DATA*/') != 1:

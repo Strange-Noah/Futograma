@@ -108,6 +108,11 @@ class ClubExplorer(unittest.TestCase):
             build(newer, complete, keepers=positions)
             page = complete.read_text(encoding='utf8')
             self.assertNotIn('/*FIGURES*/', page)
+            self.assertNotIn('/*PLOTS*/', page)
+            self.assertNotIn('<img ', page)
+            self.assertNotIn('<image ', page)
+            self.assertIn('function createPlots(', page)
+            self.assertIn('id="drawer"', page)
             self.assertIn('<details class="methods" id="adjacent">', page)
             self.assertNotIn("['outcomes'", page)
             self.assertNotIn("['rotation','相邻两场", page)
@@ -147,7 +152,7 @@ assert.throws(()=>playerContrasts({...t,h:0}),/one half/);
     def test_model(self):
         script = (ROOT/'web/explore/model.js').read_text(encoding='utf8')
         script += '\n' + (ROOT/'web/explore/figures.js').read_text(encoding='utf8')
-        for file in ['model.js', 'figures.js', 'view.js']:
+        for file in ['model.js', 'figures.js', 'plots.js', 'view.js']:
             subprocess.run(['node', '--check', 'web/explore/'+file], cwd=ROOT, check=True)
         subprocess.run(['node', '-'], cwd=ROOT, input=script+r"""
 const assert=require('node:assert/strict');
@@ -203,6 +208,25 @@ assert.throws(()=>atlas.dossier(half,half.players.find(u=>u.p==='g')),/Select on
 assert.deepEqual(atlas.shares(half).list.map(u=>[u.p,u.n]),[['a',180],['b',90]]);
 const review=createAtlas(model,'demo',{'x/2026':{role:'LW',ids:['a','b']}});
 assert.equal(atlas.pairing(half),null);
+const stats=atlas.profileStats(half);
+assert.equal(stats.L.get('a').min,225);
+assert.equal(stats.L.get('a').rank,1);
+assert.equal(stats.L.get('b').off,1);
+assert.equal(stats.U.get('a').share,null);
+assert.equal(stats.U.get('a').min,null);
+assert.equal(stats.L.get('a').rate,100);
+assert.equal(stats.L.get('b').rate,75);
+assert.equal(stats.L.get('a').share,100*180/270);
+const starter={managed:true,start:true,y:80};
+const off={managed:true,start:false,y:0};
+const joint=[
+  [0,starter,starter],[1,starter,off],[2,off,starter],[3,off,off],
+  [4,{...off,forced:true},starter],[5,starter,{...off,inferred:true}],
+  [6,starter,{...off,managed:false}],[7,starter,{...off,y:null}],[8,off,undefined]
+];
+assert.deepEqual(atlas.jointStarts(joint,false),{n:6,counts:[1,2,2,1]});
+assert.deepEqual(atlas.jointStarts(joint,true),{n:4,counts:[1,1,1,1]});
+assert.deepEqual(atlas.jointStarts([],true),{n:0,counts:[0,0,0,0]});
 assert.deepEqual(review.pairing(half).players.map(u=>u.p),['a','b']);
 assert.match(review.grid([half],'roster'),/暂无联赛或欧冠|暂无可比分钟/);
 const peak=atlas.peaks(half.field.players.find(p=>p.p==='a'));

@@ -458,5 +458,38 @@ function createAtlas(M, stamp, pairs={}){
       '左图每点一名球员，零线上方欧冠占比更高，下方联赛占比更高。深色点标出所选球员，未在两项赛事出场者不画点。','',s,
       '分钟占比以全队对应赛事的外场分钟为分母。右上联赛首发率剔除明确客观缺席。缺席原因待核的零分钟保留在统计内。',1230);
   }
-  return {grid,dossier,shares,changed,summary,pairing,scatter,allocation,aba,rankSeries,reference,pairStats,pairReport,peaks};
+  // Aggregates are independent of individual screens and their interactive filters.
+  const subset=(u,k)=>u.rows.filter(r=>k==='all'||r.g.k===k);
+  const usable=r=>r?.managed&&r.y!=null;
+  const both=(r,z)=>usable(r)&&usable(z)&&!r.forced&&!z.forced&&!r.inferred&&!z.inferred;
+  const minutes=list=>list.some(r=>r.y!=null)?total(list.filter(r=>r.y!=null).map(r=>r.y)):null;
+  const byMinutes=(t,k)=>shares({gs:t.gs.filter(g=>k==='all'||g.k===k)});
+  const snapshots=new WeakMap();
+  function profileStats(t){
+    if(snapshots.has(t))return snapshots.get(t);
+    const sets={};
+    for(const k of [...Object.keys(codes),'all']){
+      const d=byMinutes(t,k);
+      sets[k]=new Map(t.field.players.map(u=>{
+        const rows=subset(u,k),observed=rows.filter(r=>r.y!=null),eligible=observed.filter(r=>!r.forced&&!r.inferred);
+        const starts=observed.filter(r=>r.start).length;
+        const has=rows.some(r=>r.g.out);
+        const i=d.list.findIndex(v=>v.p===u.p);
+        return [u.p,{min:minutes(rows),share:d.sum&&has?100*(d.list[i]?.n||0)/d.sum:null,
+          starts:observed.length?starts:null,rate:eligible.length?100*eligible.filter(r=>r.start).length/eligible.length:null,
+          off:observed.filter(r=>r.y===0).length,subs:observed.filter(r=>r.role==='SUBSTITUTE_USED').length,
+          rank:i<0?null:1+d.list.findIndex(v=>v.n===d.list[i].n),missing:rows.length-observed.length}];
+      }));
+    }
+    snapshots.set(t,sets);return sets;
+  }
+  function jointStarts(list,strict){
+    const counts=[0,0,0,0];
+    for(const [,a,b] of list){
+      if(!usable(a)||!usable(b)||(strict&&!both(a,b)))continue;
+      counts[(a.start?0:2)+(b.start?0:1)]++;
+    }
+    return {n:total(counts),counts};
+  }
+  return {profileStats,subset,usable,jointStarts,grid,dossier,shares,changed,summary,pairing,scatter,allocation,aba,rankSeries,reference,pairStats,pairReport,peaks};
 }
