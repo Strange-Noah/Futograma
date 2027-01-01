@@ -70,6 +70,25 @@ def grouped_mentions(text, targets):
             yield row, (start,start+len(mention[0]))
 
 
+def report_day(url, body):
+    """A league news page may expose only a dated visible masthead."""
+    stamp = publication(body)
+    if (not re.fullmatch(r'https://www\.premierleague\.com/en/news/\d+/[\w-]+/?', url)
+            or '"datePublished"' in body and not stamp):
+        return stamp
+    markers = re.findall(r'<time\s+class="date\s*"\s+datetime="([^"]+)">\s*([^<]+?)\s*</time>', body)
+    if not markers:
+        return stamp
+    if len(markers) != 1 or markers[0][0] != markers[0][1]:
+        return None
+    match = re.fullmatch(r'(\d{1,2}) ([A-Z][a-z]{2}) (\d{4})', markers[0][0])
+    if not match:
+        return None
+    month = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split().index(match[2]) + 1
+    day = date(int(match[3]), month, int(match[1])).isoformat()
+    return day if not stamp or stamp == day else None
+
+
 def review_leads(flow):
     """Produce locators for review only. Publication time is not the match date."""
     tasks = getattr(flow.live, 'omissions', {})
@@ -98,7 +117,7 @@ def review_leads(flow):
                 r'<link[^>]+rel="canonical"[^>]+href="([^"]+)"',body)} != {url.rstrip('/')}:
             continue
         try:
-            stamp = publication(body)
+            stamp = report_day(url, body)
         except ValueError:
             continue
         if not stamp or stamp > min(flow.scope.end, rec['acquired_at'][:10]):

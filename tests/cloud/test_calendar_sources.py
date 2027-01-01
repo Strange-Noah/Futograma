@@ -56,6 +56,17 @@ class Sources(unittest.TestCase):
                          ['OTHER_SUBJECT_OR_PARTIAL','NO_SHARED_REPORT'])
         self.assertTrue(all('Missing Person' in v['query'] for v in result['targets']))
 
+    def test_visible_publication_date_is_scoped_to_the_league(self):
+        from squad_pipeline.workload.omissions import report_day
+        url = 'https://www.premierleague.com/en/news/23/example'
+        tag = '<time class="date "\n datetime="11 Dec 2000">\n 11 Dec 2000 </time>'
+        self.assertEqual(report_day(url, tag), '2000-12-11')
+        self.assertIsNone(report_day(url.replace('/news/', '/players/'), tag))
+        self.assertIsNone(report_day(url, tag + tag))
+        self.assertIsNone(report_day(url, tag.replace('11 Dec', '12 Dec', 1)))
+        self.assertIsNone(report_day(url, tag + '{"datePublished":"2000-12-12"}'))
+        self.assertIsNone(report_day(url, tag + '{"datePublished":"2000-12-12","datePublished":"2000-12-11"}'))
+
     def test_ambiguous_and_mononym(self):
         tasks = {(1, 'a', p): dict(player_name=n, player_key=p, reports=['report'])
                  for p, n in [('1','M. Ross'),('2','B. Ross'),('3','Alan')]}
