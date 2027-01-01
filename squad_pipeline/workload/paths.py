@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 
 from . import instant, key, dump
 from .offers import VERSION, ROOTS, plan, safe, profile_id, article_url
+from .fixture_links import city_offers
 from .routing import Routes
 from .sources import norm
 
@@ -253,6 +254,8 @@ def omission_offers(flow, needs):
         host, paths = ROOTS[entry['canonical_slug']]
         for path in paths:
             yield 'https://'+host+path, 'catalog', 'directory', ids
+        if entry['canonical_slug'] == 'manchestercity':
+            yield from city_offers(flow, needs, ids)
         yield from dated_offers(flow,host,needs,ids)
         yield from related(flow,entry,needs,ids)
 

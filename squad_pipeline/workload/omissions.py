@@ -24,9 +24,12 @@ CUE = re.compile(
 SQUAD = re.compile(r'\b(?:le groupe|squad list|convocatoria|travelling squad)\b',re.I)
 
 
+NAME_FOLD = str.maketrans('ØøŁł‐‑–', 'OoLl---')
+
+
 def folded(text):
     # One output character per original code point, preserving review offsets.
-    return ''.join(unicodedata.normalize('NFD', c)[0] if c not in '’‘' else "'" for c in text)
+    return ''.join(unicodedata.normalize('NFD', c)[0] if c not in '’‘' else "'" for c in text).translate(NAME_FOLD)
 
 
 def mentions(text, names):
@@ -46,7 +49,12 @@ def mentions(text, names):
         if last != full and len(last)>=5 and len(owners[last.lower()])==1:
             terms.append(last)
         for term in terms:
-            mention = re.search(r'(?<!\w)'+re.escape(term)+r'(?!\w)',plain,re.I)
+            # A short surname is not the first or last component of another
+            # player's compound surname on the opposing side.
+            pattern = r'(?<!\w)'+re.escape(term)+r'(?!\w)'
+            if term != full:
+                pattern = r'(?<!-)' + pattern + r'(?!-\w)'
+            mention = re.search(pattern,plain,re.I)
             if mention:
                 yield row, mention, term!=full or len(full.split())==1
                 break
