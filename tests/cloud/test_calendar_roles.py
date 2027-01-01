@@ -121,3 +121,17 @@ class Roles(unittest.TestCase):
         self.assertEqual([story[i:j] for _,(i,j) in hits],['First','Second'])
         self.assertGreater(hits[1][1][0],story.index('Absents'))
         self.assertFalse(list(grouped_mentions('First, Second', names)))
+
+    def test_exact_final_cut_excludes_substitutions_and_list_changes(self):
+        from squad_pipeline.workload.calendar_roles import verify_cut
+        proof = dict(day='2024-04-01', proof='s', count=2)
+        review = dict(day=proof['day'], sheet_proof='s', reviewed_squad=['a','b','p'],
+                      final_squad=['a','b'],player_key='p')
+        verify_cut(review,{'a','b'},proof)
+        for roster in (['a','p'],['a','b','x'],['a','b','p','p']):
+            with self.assertRaises(ValueError):
+                verify_cut(dict(review,reviewed_squad=roster),{'a','b'},proof)
+        with self.assertRaises(ValueError):
+            verify_cut(review,{'a','p'},proof)
+        with self.assertRaises(ValueError):
+            verify_cut(review,{'a','b'},dict(proof,proof='new'))

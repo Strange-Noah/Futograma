@@ -172,3 +172,42 @@ def apply_roles(db, additions=()):
             raise ValueError('role_without_targets')
         db.execute('INSERT INTO en_role_reviews VALUES(?,?,?)',(rid,dump(review),dump(fresh[rid])))
     db.executemany('INSERT INTO en_role_assessments VALUES(?,?,?,?,?,?,?)', sorted(records))
+
+
+def verify_cut(review, final, proof):
+    """The extra player must be the only difference between two complete lists."""
+    roster = review['reviewed_squad']
+    if (not final or not proof or review['sheet_proof'] != proof['proof']
+            or review['day'] != proof['day'] or len(final) != proof['count']
+            or sorted(final) != review['final_squad']
+            or review['player_key'] in final
+            or sorted([*final,review['player_key']]) != roster):
+        raise ValueError('changed_squad_cut')
+
+
+def check_cuts(db, additions=()):
+    """Replay set differences on refresh without treating travel as positive senior selection."""
+    exists = db.execute("SELECT 1 FROM sqlite_master WHERE name='en_squad_cut_review'").fetchone()
+    if not exists and not additions:
+        return
+    if not exists:
+        db.execute("""CREATE TABLE en_squad_cut_review(
+            club_id INTEGER,match_id TEXT,review TEXT NOT NULL,PRIMARY KEY(club_id,match_id)) STRICT""")
+    for item in additions:
+        db.execute('INSERT INTO en_squad_cut_review VALUES(?,?,?)',
+                   (item['club_id'],item['match_id'],dump(item)))
+    for club, mid, payload in db.execute("SELECT * FROM en_squad_cut_review"):
+        item = json.loads(payload)
+        args = club,mid
+        proof = db.execute('SELECT * FROM en_squad_evidence WHERE club_id=? AND match_id=?',args).fetchone()
+        team = list(db.execute("""SELECT * FROM en_player_calendar
+                                  WHERE domain='C' AND club_id=? AND match_id=?""",args))
+        verify_cut(item, sheet(team,proof), proof)
+        targets = [r for r in team if r['player_key']==item['player_key']]
+        links = {r[0] for r in db.execute("""SELECT source_url FROM en_calendar_evidence
+            WHERE club_id=? AND match_id=? AND player_key=? AND code='FINAL_SQUAD_CUT'""",
+                                          (*args,item['player_key']))}
+        if ((item['club_id'],item['match_id']) != args or not item['urls'] or set(item['urls']) != links
+                or len(targets)!=1 or targets[0]['player_name']!=item['name']
+                or targets[0]['role_code']!=OUT or targets[0]['status_code']!='FINAL_SQUAD_CUT'):
+            raise ValueError('squad_cut_binding')

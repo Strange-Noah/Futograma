@@ -198,7 +198,8 @@ def candidate(db, plan):
                              ('en_injury_intervals',spans)]:
             db.execute('DELETE FROM '+table)
             insert(db,table,batch)
-        from .calendar_roles import apply_roles
+        from .calendar_roles import apply_roles, check_cuts
+        check_cuts(db, plan.get('cuts', ()))
         apply_roles(db, plan.get('roles', ()))
         return check(db)
 
