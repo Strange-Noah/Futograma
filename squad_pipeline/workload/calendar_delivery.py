@@ -57,6 +57,8 @@ def replace_current(db, source, pending, sheets):
 
 
 def check(db):
+    from .calendar_keeper import check_keepers
+    check_keepers(db)
     if db.execute("PRAGMA integrity_check").fetchone()[0]!="ok" or db.execute("PRAGMA foreign_key_check").fetchone():
         raise ValueError("calendar_integrity")
     tests = {
@@ -75,8 +77,12 @@ def check(db):
             WHERE c.player_key IS NULL OR c.in_workload!=1 OR c.source_minutes IS NOT w.minutes
             OR c.source_role_code IS NOT w.role_code""",
         "interval": """SELECT 1 FROM en_injury_intervals e WHERE end_exclusive IS NOT
-            (SELECT min(match_day) FROM en_player_calendar c WHERE c.player_key=e.player_key AND
-             c.in_matchday_squad=1 AND c.match_day>e.start_anchor)""",
+            (SELECT min(d) FROM (
+                SELECT player_key,match_day d FROM en_player_calendar WHERE in_matchday_squad=1
+                OR (reason_code='DEVELOPMENT_SQUAD' AND reason_basis='PARALLEL_SHEET')
+                UNION ALL SELECT player_key,anchor_day FROM en_calendar_evidence
+                WHERE evidence_type='EXTERNAL_SELECTION') s
+             WHERE s.player_key=e.player_key AND s.d>e.start_anchor)""",
         "evidence": """SELECT 1 FROM en_player_calendar c,json_each(c.evidence_ids) j
             LEFT JOIN en_calendar_evidence e ON j.value=e.evidence_id
             WHERE e.player_key IS NOT c.player_key""",
@@ -127,7 +133,9 @@ def refresh(db, source, pointer, as_of, parent):
         meta = pointer["current"]
         db.execute("""UPDATE inputs SET current=?,generation=?,version=?,current_sha256=?,application=?,as_of=?""",
                    (parent,str(pointer["generation"]),meta["version"],meta["database"]["sha256"],meta["code_commit"],as_of))
+        from .calendar_keeper import apply_keepers
         from .calendar_roles import apply_roles, check_cuts
+        apply_keepers(db)
         check_cuts(db)
         apply_roles(db)
         summary=check(db)

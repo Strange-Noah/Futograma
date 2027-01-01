@@ -203,3 +203,32 @@ def development_matches(tasks, appearances):
                     nearby.append(dict(match_id=r['match_id'],match_day=r['match_day'],
                                        offset=offset,observation=item))
     return reports, nearby
+
+
+def boundaries(tasks, items):
+    """Use verified dates beyond the fixture feed only as interval evidence."""
+    for item in items:
+        target = tasks.get((item['club_id'], item['match_id'], item['player_key']))
+        if (not target or target['player_name'] != item['name']
+                or any(item[k] != target[k] for k in FIXTURE)
+                or not item['basis'].strip() or not item['urls']):
+            raise ValueError('boundary_target')
+        day = date.fromisoformat(item['day'])
+        match = date.fromisoformat(item['match_day'])
+        if item['kind'] == 'DATED_UPDATE':
+            if day > match or item['code'] != 'INJURY':
+                raise ValueError('boundary_injury')
+        elif (item['kind'] != 'EXTERNAL_SELECTION' or day <= match
+              or item['code'] not in ('STARTER','SUBSTITUTE_USED','UNUSED_SUBSTITUTE')
+              or not item['team'].strip() or not item['opponent'].strip()
+              or item['team'] in (item['opponent'],target['club_name'])):
+            raise ValueError('boundary_selection')
+        locator = item['basis']
+        if item['kind'] == 'EXTERNAL_SELECTION':
+            locator += ' / '+item['team']+' v '+item['opponent']+' / '+item['code']
+        for url in sorted(set(item['urls'])):
+            if not url.startswith('https://') or not urlsplit(url).hostname:
+                raise ValueError('boundary_source')
+            yield dict(player_key=item['player_key'],club_id=item['club_id'],match_id=None,
+                       evidence_type=item['kind'],anchor_day=item['day'],code=item['code'],
+                       source=urlsplit(url).hostname,source_url=url,locator=locator)

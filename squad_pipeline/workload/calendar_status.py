@@ -23,6 +23,8 @@ def project(rows, evidence, labels):
             direct[event["match_id"], event["player_key"]].append(event)
     for row in rows:
         key = row["player_key"]
+        if row.get("reason_basis") == "KEEPER_MINUTES":
+            row["reason_basis"] = "UNSPECIFIED"
         role = row["role_code"]
         timelines[key].append(row)
         items = direct[row["match_id"], key]
@@ -57,19 +59,36 @@ def project(rows, evidence, labels):
                 continue
         confirmations[item["player_key"]].append(item)
 
+    outside = defaultdict(list)
+    for item in evidence:
+        if item["evidence_type"] == "EXTERNAL_SELECTION":
+            if item.get("match_id") or item["code"] not in IN:
+                raise ValueError("invalid_external_selection")
+            outside[item["player_key"]].append(dict(match_day=item["anchor_day"],
+                domain="EXTERNAL", match_id=None, role_code=item["code"]))
+
     intervals = []
     for key, events in sorted(confirmations.items()):
         seq = sorted(timelines[key], key=lambda r: (r["match_day"], r["kickoff"] or "", r["match_id"]))
         returns = [r for r in seq if r["role_code"] in IN]
+        # A verified reserve selection is a return, even when the senior club
+        # did not call the player up. Never reuse a senior match ID for it.
+        returns.extend(dict(match_day=r["match_day"], domain="DEVELOPMENT",
+                            match_id=None, role_code=r["reason_code"]) for r in seq
+                       if r["reason_code"] == "DEVELOPMENT_SQUAD" and r["reason_basis"] == "PARALLEL_SHEET")
+        returns.extend(outside[key])
+        returns.sort(key=lambda r: r["match_day"])
         spans = {}
         for event in sorted(events, key=lambda v: v["anchor_day"]):
             day = event["anchor_day"]
             back = next((r for r in returns if r["match_day"] > day), {})
             end = back.get("match_day")
+            boundary = ("RIGHT_CENSORED" if not end else "NEXT_SQUAD"
+                        if back["domain"] in ("N","C") else back["domain"] + "_SQUAD")
             span = spans.setdefault(end, dict(
                 player_key=key, start_anchor=day, end_exclusive=end,
                 return_domain=back.get("domain"), return_match=back.get("match_id"),
-                return_role=back.get("role_code"), boundary="NEXT_SQUAD" if end else "RIGHT_CENSORED",
+                return_role=back.get("role_code"), boundary=boundary,
                 evidence_ids=[], projected_games=0))
             span["last_confirmation"] = day
             span["evidence_ids"].append(event["evidence_id"])

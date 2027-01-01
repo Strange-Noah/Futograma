@@ -162,11 +162,15 @@ def candidate(db, plan):
         requests = list(plan['reasons'])
         if any('evidence_type' in r for r in requests):
             raise ValueError('unexpected_evidence_type')
-        if plan.get('reports') or plan.get('development'):
+        if plan.get('reports') or plan.get('development') or plan.get('boundaries'):
             from .omissions import development_matches, expand
             tasks = queue(db)
             reports, _ = development_matches(tasks, plan.get('development', ()))
             requests.extend(expand(tasks, [*plan.get('reports', ()), *reports]))
+            from .omissions import boundaries
+            for event in boundaries(tasks, plan.get('boundaries', ())):
+                counter += 1
+                evidence.append(dict(event, evidence_id=counter))
         for request in requests:
             token = request['match_id'],request['club_id'],request['player_key']
             row = index[token]
@@ -198,7 +202,9 @@ def candidate(db, plan):
                              ('en_injury_intervals',spans)]:
             db.execute('DELETE FROM '+table)
             insert(db,table,batch)
+        from .calendar_keeper import apply_keepers
         from .calendar_roles import apply_roles, check_cuts
+        apply_keepers(db, plan.get('keeper_policy'))
         check_cuts(db, plan.get('cuts', ()))
         apply_roles(db, plan.get('roles', ()))
         return check(db)
