@@ -2,6 +2,7 @@
 from collections import defaultdict
 from datetime import date, timedelta
 import re
+import unicodedata
 from urllib.parse import urlsplit
 
 from .calendar_status import OUT
@@ -14,6 +15,41 @@ from .visibility import visible
 DEVELOPMENT = re.compile(r'\b(?:u-?(?:18|19|21|23)|youth league|eds|juvenil|primavera)\b', re.I)
 SUSPENSION = {'issuspendedfor', 'estsuspendupour', 'erasqualificatoper'}
 FIXTURE = ('club_id','match_id','match_day','home_team','away_team','kickoff','competition_code')
+
+
+CUE = re.compile(
+    r'\b(?:rested|injur(?:ed|y)|ruled out|illness|suspended|unavailable|left out|'
+    r'forfait|absent[es]?|soins|repos|suspendu|blessé|baja|molestias|lesión|'
+    r'descanso|sancionado|infortunio|squalificato|verletzt|geschont)\b', re.I)
+SQUAD = re.compile(r'\b(?:le groupe|squad list|convocatoria|travelling squad)\b',re.I)
+
+
+def folded(text):
+    # One output character per original code point, preserving review offsets.
+    return ''.join(unicodedata.normalize('NFD', c)[0] if c not in '’‘' else "'" for c in text)
+
+
+def mentions(text, names):
+    """A short match is a locator only, never an assertion about identity."""
+    owners = defaultdict(set)
+    for row in names:
+        parts = row['player_name'].split()
+        if parts:
+            owners[folded(parts[-1]).lower()].add(row['player_key'])
+    plain = folded(text)
+    for row in names:
+        full = folded(row['player_name']).strip()
+        if len(full)<4:
+            continue
+        last = full.split()[-1]
+        terms = [full]
+        if last != full and len(last)>=5 and len(owners[last.lower()])==1:
+            terms.append(last)
+        for term in terms:
+            mention = re.search(r'(?<!\w)'+re.escape(term)+r'(?!\w)',plain,re.I)
+            if mention:
+                yield row, mention, term!=full or len(full.split())==1
+                break
 
 
 def review_leads(flow):
@@ -53,19 +89,26 @@ def review_leads(flow):
         youth = DEVELOPMENT.search(text)
         for delta in (0, 1, -1):
             day = (date.fromisoformat(stamp)+timedelta(days=delta)).isoformat()
-            for row in by_day.get((host,day),()):
+            targets = by_day.get((host,day))
+            if not targets:
+                continue
+            for row, mention, short in mentions(text, targets):
                 opponent = row['away_team'] if row['home_team']==row['club_name'] else row['home_team']
                 name = row['player_name']
-                mention = re.search(r'(?<!\w)'+re.escape(name)+r'(?!\w)',text,re.I)
-                if not mention or len(name.split()) < 2:
-                    continue
-                statement = availability(text, name, opponent)
-                if youth and not delta and norm(opponent) in norm(text):
+                statement = None if short else availability(text, name, opponent)
+                fixture = len(norm(opponent))>=4 and norm(opponent) in norm(text)
+                if youth and not delta and fixture and not short:
                     kind = 'DEVELOPMENT_SHEET_REVIEW'
                 elif statement:
                     kind = 'SUSPENSION_REVIEW' if statement[1] in SUSPENSION else 'ABSENCE_REVIEW'
-                elif url in row['reports']:
+                elif not short and url in row['reports']:
                     kind = 'SHARED_REPORT_REVIEW'
+                elif fixture and CUE.search(text[max(0,mention.start()-75):mention.end()+100]):
+                    kind = 'CONTEXT_REVIEW'
+                elif (fixture and not delta and SQUAD.search(text)
+                      and re.search(r'\b\d{1,3}\s*[-–]\s*$',text[max(0,mention.start()-10):mention.start()])):
+                    # A travelling list can differ from the final team sheet.
+                    kind = 'SQUAD_LIST_REVIEW'
                 else:
                     continue
                 found.append(dict(**{k:row[k] for k in FIXTURE},player_key=row['player_key'],

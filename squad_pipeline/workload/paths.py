@@ -6,7 +6,7 @@ import re
 from urllib.parse import urlsplit
 
 from . import instant, key, dump
-from .offers import VERSION, ROOTS, plan, safe, profile_id
+from .offers import VERSION, ROOTS, plan, safe, profile_id, article_url
 from .routing import Routes
 from .sources import norm
 
@@ -42,6 +42,63 @@ def leads(flow,needs):
                         impact=0,affected=dump({dump(['CLUB',m,c,None]):[[source,name,shirt],2]}))
 
 
+def dated_offers(flow, host, needs, ids):
+    """An index modification date is a scheduling hint only. Read the actual page."""
+    from datetime import date
+    by_day = defaultdict(set)
+    for uid in ids:
+        day = date.fromisoformat(needs[uid]['first_seen'])
+        for offset in (-1, 0, 1):
+            by_day[(day + timedelta(days=offset)).isoformat()].add(uid)
+    for url, (rec, body) in getattr(flow, 'bodies', {}).items():
+        if urlsplit(url).netloc != host or not url.endswith('.xml'):
+            continue
+        if not hasattr(flow,'dated_index'):
+            flow.dated_index = {}
+        cache = url, rec['sha256']
+        if cache not in flow.dated_index:
+            candidates = []
+            for block in re.findall(r'<url\b[^>]*>(.*?)</url>',body,re.S):
+                loc = re.search(r'<loc>\s*([^<]+?)\s*</loc>',block)
+                date_hint = re.search(r'<lastmod>\s*(\d{4}-\d\d-\d\d)',block)
+                if not loc or not date_hint or not safe(loc[1],host):
+                    continue
+                path = urlsplit(loc[1]).path
+                if not re.match(r'^/(?:content|news/(?:eds-academy|mens)|en/football/first-team/news)/',path):
+                    continue
+                if re.search(r'handball|feminin|women|photos?|videos?|tickets|highlights|integrale-',path):
+                    continue
+                if re.search(r'point-medical|medical-update|injur|absence|team-news|le-groupe-|squad-for|'
+                             r'compte-rendu-.*(?:espoirs|u19)|eds-academy/.*report',path):
+                    candidates.append((article_url(loc[1]),date_hint[1]))
+            flow.dated_index[cache] = candidates
+        for addr, day in flow.dated_index[cache]:
+            if day in by_day:
+                yield addr,'calendar_index',rec['sha256'],by_day[day]
+
+
+def calendar_order(jobs, needs):
+    """Rank within each provider before assigning round-robin positions."""
+    def relevance(job):
+        url, info, active = job
+        active_parsers = {p for p,_ in active}
+        groups = {p:{i for i in ids if needs[i]['field']=='omission'}
+                  for p,ids in info['bindings'].items() if p in active_parsers}
+        dated = groups.get('calendar_index',set())
+        if dated:
+            medical = bool(re.search('medic|injur|absence',url))
+            return (0 if medical else 1, -len(dated))
+        if groups.get('absence_report') or groups.get('parallel_sheet'):
+            return (2,0)
+        return (3,0)
+    counts = defaultdict(int)
+    def turn(job):
+        host = urlsplit(job[0]).netloc
+        counts[host] += 1
+        return counts[host],relevance(job)
+    return sorted(sorted(jobs,key=relevance),key=turn)
+
+
 def related(flow,club,needs,ids):
     slug=club['canonical_slug']
     host=ROOTS[slug][0]
@@ -61,6 +118,13 @@ def related(flow,club,needs,ids):
         flow.provider_ids=defaultdict(set)
         for (provider,n),ps in Registry(flow.db,{}).ids.items():
             if provider=='FotMob' and len(ps)==1:flow.provider_ids[next(iter(ps))].add(n)
+    calendar = bool(ids) and all(needs[i]['field']=='omission' for i in ids)
+    seasons = defaultdict(set)
+    if calendar:
+        for uid in ids:
+            day = needs[uid]['first_seen']
+            start = int(day[:4]) - (int(day[5:7]) < 7)
+            seasons[str(start)+str(start+1)].add(uid)
     for uid in sorted(ids):
         n=needs[uid]
         for k in json.loads(n['affected']):
@@ -114,26 +178,38 @@ def related(flow,club,needs,ids):
         if h in SECONDARY or re.search(r'/(?:en/news|news/mens|news/eds-academy|content|en/football/first-team/news|it/notizie|en/teams/first-team)/',path):
             # Academy paths serve dated delivery tasks, including prior seasons.
             # Do not pass them through the current-senior article filters.
+            eligible = ids
+            if calendar:
+                tag = re.search(r'(20\d\d)[-/]?(20\d\d)',path)
+                if tag and int(tag[2])==int(tag[1])+1:
+                    eligible = seasons.get(tag[1]+tag[2],set())
+                    if not eligible:
+                        continue
+                u = article_url(u)
             if re.search(r'eds-academy|u-?(?:19|21|23)s?-|youth-league|juvenil|primavera',path):
                 token = norm(path.rstrip('/').rsplit('/',1)[-1])
                 roster = {i for index in (people,matches) for word,group in index.items()
                           if word in token for i in group if needs[i]['field']=='omission'}
+                roster &= eligible
                 if roster:
                     yield u,'parallel_sheet',origin,roster
                 continue
-            if re.search(r'20\d\d[-/]20\d\d|20\d\d20\d\d',path) and str(season)+str(season+1) not in norm(path):continue
+            if not calendar and re.search(r'20\d\d[-/]20\d\d|20\d\d20\d\d',path) and str(season)+str(season+1) not in norm(path):continue
             yr=re.search(r'/news/(20\d\d)/(\d\d)/',path)
-            if yr and not flow.scope.start[:7]<=yr[1]+'-'+yr[2]<=flow.scope.end[:7]:continue
+            if not calendar and yr and not flow.scope.start[:7]<=yr[1]+'-'+yr[2]<=flow.scope.end[:7]:continue
             token=norm(path.rsplit('/',2)[-2] if path.endswith('/') else path.split('/')[-1])
             if re.search('women|wsl-|feminin',path):continue
             if h=='www.premierleague.com' and not re.search(r'arsenal|man-city|manchester-city|guardiola|arteta|squad-list',path):continue
-            if h=='fcbayern.com' and (not yr or int(yr[2])<7):continue
-            if h=='www.psg.fr' and str(season)+str(season+1) not in token:continue
+            if not calendar and h=='fcbayern.com' and (not yr or int(yr[2])<7):continue
+            if not calendar and h=='www.psg.fr' and str(season)+str(season+1) not in token:continue
             if h=='www.psg.fr' and not re.search('point-medical|medical-update|line-up|groupe-|onze-de-depart|contrat|signe|rejoint',path):continue
             who={i for w,group in people.items() if w in token for i in group}
             games={i for w,group in matches.items() if w in token for i in group}
+            who &= eligible
+            games &= eligible
             medical=re.search(r'medical|medico|parte-medico|convocatoria|baja-|no-estara|injur|ruled-out|sidelin|absen|out-with|suspensi|team-news|unavailable|squad-for|press-conference|misses|comeback|situation|condizioni|update-on|sustains|returns-to',path)
-            if medical and (who or games or 'point-medical' in path or ('team-news' in path and h=='www.mancity.com')):
+            if medical and (who or games or not calendar and (
+                    'point-medical' in path or ('team-news' in path and h=='www.mancity.com'))):
                 yield u,'availability',origin,who|games or ids
             if games and re.search(r'postpartidos|alineacion|once-inicial|convocatoria|line-?up|starting|match-report|formazioni|(?:^|-)xi-|groupe|onze-de-depart|press-conference|squad|team-news|convocati',path):
                 yield u,'fixture_news',origin,games
@@ -171,12 +247,13 @@ def omission_offers(flow, needs):
             path = urlsplit(u).path
             if (path.startswith(SECONDARY.get(host, ())) or
                     re.match(r'^/(?:en/news|news/mens|news/eds-academy|content|en/football/first-team/news|it/notizie|en/teams/first-team|en/bundesliga/news)/',path)):
-                yield u, 'absence_report', 'calendar', {uid}
+                yield article_url(u), 'absence_report', 'calendar', {uid}
     for club, ids in grouped.items():
         entry = flow.clubs[club]
         host, paths = ROOTS[entry['canonical_slug']]
         for path in paths:
             yield 'https://'+host+path, 'catalog', 'directory', ids
+        yield from dated_offers(flow,host,needs,ids)
         yield from related(flow,entry,needs,ids)
 
 
@@ -236,7 +313,8 @@ def advance(flow):
     # Do not spend the official reserve on older detail before reading the articles.
     # Only direct calendar bindings compete here. Retain general work as a fallback.
     articles = [job for job in pending if any(
-        parser in ('absence_report','parallel_sheet','availability','fixture_news')
+        parser in ('absence_report','parallel_sheet','availability','fixture_news','calendar_index')
+        and any(parser==p for p,_ in job[2])
         and any(needs[i]['field']=='omission' for i in ids)
         for parser,ids in job[1]['bindings'].items())]
     # Keep some room for deferred raw work when many historic links resurface.
@@ -244,14 +322,7 @@ def advance(flow):
     preferred = (roots or articles) if slots > 0 else []
     if preferred:
         # One pass per host before using a second article from the same provider.
-        counts = defaultdict(int)
-        def order(job):
-            host = urlsplit(job[0]).netloc
-            counts[host] += 1
-            capabilities = job[1]['bindings']
-            priority = (0 if 'absence_report' in capabilities or 'parallel_sheet' in capabilities else 1)
-            return counts[host],priority
-        pending = sorted(preferred,key=order)[:slots]
+        pending = calendar_order(preferred,needs)[:slots]
     else:
         out.extend(live.targeted())
     if out:return out

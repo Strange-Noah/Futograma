@@ -26,6 +26,61 @@ class OmissionReview(unittest.TestCase):
         self.report = dict(self.game,players=self.players,source_day='2000-01-01',squad='Example U19',
                            urls=[self.url],code='DEVELOPMENT_SQUAD',basis='Named starting eleven')
 
+    def test_dated_historical_calendar_and_canonical_address(self):
+        from squad_pipeline.workload.offers import links
+        for row in self.tasks.values():
+            row.update(season_starts=0,run_games=2,known_goalkeeper=False,evidence_ids='[]')
+        scope = SimpleNamespace(start='2002-07-01',end='2003-01-01',clubs=(1,))
+        base = 'https://www.psg.fr/'
+        url = base+'content/point-medical-visiting-1999-2000'
+        current = url.replace('1999-2000','2002-2003')
+        other = base+'content/le-groupe-elsewhere'
+        sitemap = base+'sitemap.xml'
+        raw = ''.join('<url><loc>'+u+'</loc><lastmod>'+day+'</lastmod></url>'
+                      for u,day in [(url+'/', '1999-12-31'), (other,'1999-12-30'),
+                                    (url+'?bad','2000-01-01'), ('https://other.test/a','2000-01-01')])
+        self.assertEqual(list(links(sitemap,raw)),[url,other])
+        flow = SimpleNamespace(scope=scope,clubs={1:dict(canonical_slug='parissaintgermain',club_id=1)},
+                               bodies={sitemap:(dict(sha256='abc'),raw)},provider_ids=defaultdict(set),
+                               retained=set(),found={url:'source',current:'source'},
+                               live=SimpleNamespace(omissions=self.tasks))
+        offers = list(omission_offers(flow,{}))
+        self.assertEqual([(u,len(ids)) for u,cap,_,ids in offers if cap=='calendar_index'],[(url,2)])
+        self.assertEqual([u for u,cap,_,_ in offers if cap=='availability'],[url])
+
+    def test_preference_within_host_and_fairness(self):
+        from squad_pipeline.workload.paths import calendar_order
+        def job(url,cap):
+            return ('https://'+url,dict(bindings={cap:{'n'}}),[(cap,'dep')])
+        a = job('a.test/first','fixture_news')
+        b = job('b.test/second','parallel_sheet')
+        c = job('a.test/medical','calendar_index')
+        self.assertEqual(calendar_order([a,b,c],{'n':dict(field='omission')}),[c,b,a])
+
+    def test_short_names_and_travel_roster_are_only_review_leads(self):
+        row = self.tasks[1,'game','0']
+        row['player_name'] = 'First Álvarez'
+        scope = SimpleNamespace(end='2001-02-01',clubs=(),until=datetime(2001,2,1,tzinfo=timezone.utc))
+        rec = dict(acquired_at='2001-01-01T00:00:00Z',sha256='digest')
+        routes = SimpleNamespace(held=set(),wrong=set())
+        flow = SimpleNamespace(scope=scope,clubs={1:dict(canonical_slug='manchestercity')},
+                               live=SimpleNamespace(omissions=self.tasks,routes=routes))
+        def find(line):
+            raw = ('<link rel="canonical" href="'+self.url+'">'
+                   '<script>{"datePublished":"2000-01-01"}</script><p>'+line+'</p>')
+            flow.bodies = {self.url:(rec,raw)}
+            return review_leads(flow)['leads']
+        lead, = find("Visiting United away. Alvarez rested.")
+        self.assertEqual(lead['kind'],'CONTEXT_REVIEW')
+        self.assertEqual(find("Visiting United. Alvarezson rested."),[])
+        self.assertEqual(find("Other team. Alvarez rested."),[])
+        lead, = find("Le groupe pour Visiting United. 13 - Alvarez")
+        self.assertEqual(lead['kind'],'SQUAD_LIST_REVIEW')
+        self.tasks[1,'game','1']['player_name'] = 'Second Alvarez'
+        self.assertEqual(find("Visiting United. Alvarez rested."),[])
+        self.assertEqual(row['reason_basis'],'UNSPECIFIED')
+
+
     def test_real_affinity_on_rebuilt_unused_substitute(self):
         row = dict(self.game,player_name='Name',player_key='p',role_code='UNUSED_SUBSTITUTE',minutes=0)
         self.assertEqual(signature([row]),signature([dict(row,minutes=0.0)]))

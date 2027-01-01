@@ -70,12 +70,20 @@ def plan(needs,offers):
     return sorted(jobs.items(),key=lambda t:(t[1]['rank'],-t[1]['impact'],t[1]['age'],t[0]))
 
 
+def article_url(url):
+    # The club lists /content/ articles with a trailing slash but serves the
+    # slash-free canonical path. Never follow a redirect to another resource.
+    if url.startswith('https://www.psg.fr/content/') and url.endswith('/') and url[-2]!='/':
+        return url[:-1]
+    return url
+
+
 def links(url,body):
     host=urlsplit(url).netloc
     for v in re.findall(r'<loc>\s*([^<]+?)\s*</loc>|href="([^"]+)"',body):
         u=urljoin(url,v[0] or v[1])
         if safe(u,host):
-            yield u
+            yield article_url(u)
 
 
 class Feedback:
