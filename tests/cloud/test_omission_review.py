@@ -81,6 +81,24 @@ class OmissionReview(unittest.TestCase):
         self.assertEqual(row['reason_basis'],'UNSPECIFIED')
 
 
+    def test_medical_and_parallel_reports_require_manual_review(self):
+        self.tasks[1,'game','0']['player_name'] = 'First Player'
+        scope = SimpleNamespace(end='2001-02-01',clubs=(),until=datetime(2001,2,1,tzinfo=timezone.utc))
+        routes = SimpleNamespace(held=set(),wrong=set())
+        flow = SimpleNamespace(scope=scope,clubs={1:dict(canonical_slug='parissaintgermain')},
+                               live=SimpleNamespace(omissions=self.tasks,routes=routes),bodies={})
+        def add(slug, day, body):
+            url = 'https://www.psg.fr/content/'+slug
+            rec = dict(acquired_at='2001-01-01T00:00:00Z',sha256='digest')
+            flow.bodies[url] = rec, ('<link rel="canonical" href="'+url+'">'
+                '<script>{"datePublished":"'+day+'"}</script><p>'+body+'</p>')
+        add('point-medical','1999-12-31','Visiting United. Après un choc, First Player reste en salle.')
+        add('u19-compte-rendu','2000-01-02','U19 vs Another Club. ONZE DE DÉPART Player.')
+        add('u19-match-report','2000-01-04','U19 vs Another Club. First Player.')
+        self.assertEqual([x['kind'] for x in review_leads(flow)['leads']],
+                         ['CONTEXT_REVIEW','PARALLEL_ROSTER_REVIEW'])
+        self.assertTrue(all(x['reason_basis']=='UNSPECIFIED' for x in self.tasks.values()))
+
     def test_real_affinity_on_rebuilt_unused_substitute(self):
         row = dict(self.game,player_name='Name',player_key='p',role_code='UNUSED_SUBSTITUTE',minutes=0)
         self.assertEqual(signature([row]),signature([dict(row,minutes=0.0)]))

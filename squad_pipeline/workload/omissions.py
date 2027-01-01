@@ -12,14 +12,14 @@ from .offers import ROOTS, safe
 from .sources import article, norm
 from .visibility import visible
 
-DEVELOPMENT = re.compile(r'\b(?:u-?(?:18|19|21|23)|youth league|eds|juvenil|primavera)\b', re.I)
+DEVELOPMENT = re.compile(r'\b(?:u-?(?:18|19|21|23)|youth league|eds|espoirs|juvenil|primavera)\b', re.I)
 SUSPENSION = {'issuspendedfor', 'estsuspendupour', 'erasqualificatoper'}
 FIXTURE = ('club_id','match_id','match_day','home_team','away_team','kickoff','competition_code')
 
 
 CUE = re.compile(
     r'\b(?:rested|injur(?:ed|y)|ruled out|illness|suspended|unavailable|left out|'
-    r'forfait|absent[es]?|soins|repos|suspendu|blessé|baja|molestias|lesión|'
+    r'forfait|malade|choc|touché|en salle|absent[es]?|soins|repos|suspendu|blessé|baja|molestias|lesión|'
     r'descanso|sancionado|infortunio|squalificato|verletzt|geschont)\b', re.I)
 SQUAD = re.compile(r'\b(?:le groupe|squad list|convocatoria|travelling squad)\b',re.I)
 
@@ -99,6 +99,11 @@ def review_leads(flow):
                 fixture = len(norm(opponent))>=4 and norm(opponent) in norm(text)
                 if youth and not delta and fixture and not short:
                     kind = 'DEVELOPMENT_SHEET_REVIEW'
+                elif (youth and re.search(r'compte-rendu|match-report|line-?up',url)
+                      and (not short or re.search(r'onze de départ|starting (?:xi|eleven)',text[:mention.start()],re.I))):
+                    # Publication can be later than kickoff, and the development
+                    # team may face another club. Verify the side and date separately.
+                    kind = 'PARALLEL_ROSTER_REVIEW'
                 elif statement:
                     kind = 'SUSPENSION_REVIEW' if statement[1] in SUSPENSION else 'ABSENCE_REVIEW'
                 elif not short and url in row['reports']:

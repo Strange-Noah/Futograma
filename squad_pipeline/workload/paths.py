@@ -69,7 +69,7 @@ def dated_offers(flow, host, needs, ids):
                 if re.search(r'handball|feminin|women|photos?|videos?|tickets|highlights|integrale-',path):
                     continue
                 if re.search(r'point-medical|medical-update|injur|absence|team-news|le-groupe-|squad-for|'
-                             r'compte-rendu-.*(?:espoirs|u19)|eds-academy/.*report',path):
+                             r'compte-rendu-.*(?:espoirs|u19)|(?:espoirs|u19).*compte-rendu|eds-academy/.*report',path):
                     candidates.append((article_url(loc[1]),date_hint[1]))
             flow.dated_index[cache] = candidates
         for addr, day in flow.dated_index[cache]:
