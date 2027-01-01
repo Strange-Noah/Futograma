@@ -73,7 +73,8 @@ def plan(needs,offers):
 def article_url(url):
     # The club lists /content/ articles with a trailing slash but serves the
     # slash-free canonical path. Never follow a redirect to another resource.
-    if url.startswith('https://www.psg.fr/content/') and url.endswith('/') and url[-2]!='/':
+    if (re.fullmatch(r'https://www\.psg\.fr/(?:[a-z]{2}/)?content/(?:[\w.-]+/)+', url)
+            and safe(url, 'www.psg.fr')):
         return url[:-1]
     return url
 

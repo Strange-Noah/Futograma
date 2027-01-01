@@ -125,6 +125,16 @@ class Sources(unittest.TestCase):
         self.assertIn((both, 'fixture_news'), out)
         self.assertFalse(any(u != both and u.startswith(base) for u, _ in out))
 
+    def test_localized_content_uses_the_same_canonical_path(self):
+        from squad_pipeline.workload.offers import article_url
+        for prefix in ('','pt/','en/'):
+            u = 'https://www.psg.fr/' + prefix + 'content/team-news/'
+            self.assertEqual(article_url(u), u[:-1])
+            self.assertEqual(article_url(u + '/'), u + '/')
+            self.assertEqual(article_url(u + '?key=value'), u + '?key=value')
+            other = u.replace('www.psg.fr', 'example.com')
+            self.assertEqual(article_url(other), other)
+
     def test_whole_words_and_month_boundaries(self):
         from squad_pipeline.workload.fixture_links import article_tasks, address_terms, fixture_terms
         self.assertFalse(fixture_terms('Bayer Leverkusen') & address_terms('/fc-bayern-press-conference'))
