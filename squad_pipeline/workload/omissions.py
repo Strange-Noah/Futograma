@@ -205,7 +205,9 @@ def development_matches(tasks, appearances):
         day = date.fromisoformat(item['day'])
         club, player = item['club_id'], item['player_key']
         if ((club, player, day) in used or item['selection'] not in ('STARTER', 'APPEARED', 'BENCH')
-                or not DEVELOPMENT.search(item['squad']) or not item['opponent'].strip()
+                or not (DEVELOPMENT.search(item['squad'])
+                        or re.fullmatch(r'.+ (?:II|B|Atl[eèé]tic|Reserves)', item['squad'], re.I))
+                or not item['opponent'].strip()
                 or not item['basis'].strip() or not item['urls']
                 or any(urlsplit(u).scheme != 'https' or not urlsplit(u).hostname for u in item['urls'])):
             raise ValueError('development_appearance')

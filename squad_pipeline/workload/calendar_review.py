@@ -24,6 +24,39 @@ def queue(db):
     return result
 
 
+def development_queue(db):
+    """Additional unresolved managed players eligible for a parallel team sheet.
+
+    Keep the senior queue, news searches and injury boundaries independently scoped.
+    A development roster label alone never supplies a reason for a missed game.
+    """
+    result = {}
+    for row in db.execute("""SELECT * FROM en_club_calendar
+            WHERE first_team_scope='DEVELOPMENT' AND domain='C' AND scope='managed'
+              AND requires_scope_review=0 AND role_code=? AND played=0 AND minutes=0
+              AND in_matchday_squad=0 AND reason_status='UNSPECIFIED'
+              AND reason_basis='UNSPECIFIED' AND reason_code='UNKNOWN'
+              AND injury_period='NONE' AND issues='REASON_UNSPECIFIED'
+              AND reason_candidates='[]'
+            ORDER BY club_id,match_day,match_id,player_key""", (OUT,)):
+        k = row['club_id'], row['match_id'], row['player_key']
+        if k in result:
+            raise ValueError('duplicate_development_task')
+        result[k] = dict(row)
+    return result
+
+
+def parallel_reviews(db, tasks, appearances):
+    """Use the wider population only for reviewed same-day appearances."""
+    from .omissions import development_matches, expand
+    additional = development_queue(db)
+    if tasks.keys() & additional.keys():
+        raise ValueError('overlapping_development_task')
+    targets = {**tasks, **additional}
+    reports, _ = development_matches(targets, appearances)
+    yield from expand(targets, reports)
+
+
 def report(db):
     tasks = queue(db)
     return dict(omissions=len(tasks), history=sum(r['dataset']=='history' for r in tasks.values()),
@@ -163,11 +196,11 @@ def candidate(db, plan):
         if any('evidence_type' in r for r in requests):
             raise ValueError('unexpected_evidence_type')
         if plan.get('reports') or plan.get('development') or plan.get('boundaries'):
-            from .omissions import development_matches, expand
+            from .omissions import boundaries, expand
             tasks = queue(db)
-            reports, _ = development_matches(tasks, plan.get('development', ()))
-            requests.extend(expand(tasks, [*plan.get('reports', ()), *reports]))
-            from .omissions import boundaries
+            requests.extend(expand(tasks, plan.get('reports', ())))
+            if plan.get('development'):
+                requests.extend(parallel_reviews(db, tasks, plan['development']))
             for event in boundaries(tasks, plan.get('boundaries', ())):
                 counter += 1
                 evidence.append(dict(event, evidence_id=counter))
