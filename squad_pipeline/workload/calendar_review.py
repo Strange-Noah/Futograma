@@ -46,13 +46,17 @@ def development_queue(db):
     return result
 
 
-def parallel_reviews(db, tasks, appearances):
-    """Use the wider population only for reviewed same-day appearances."""
-    from .omissions import development_matches, expand
+def reviewed_targets(db, tasks):
+    """Join scopes for explicit rosters and dated boundaries, never for general news."""
     additional = development_queue(db)
     if tasks.keys() & additional.keys():
         raise ValueError('overlapping_development_task')
-    targets = {**tasks, **additional}
+    return {**tasks, **additional}
+
+
+def parallel_reviews(targets, appearances):
+    """Bind only reviewed same-day appearances."""
+    from .omissions import development_matches, expand
     reports, _ = development_matches(targets, appearances)
     yield from expand(targets, reports)
 
@@ -199,8 +203,10 @@ def candidate(db, plan):
             from .omissions import boundaries, expand
             tasks = queue(db)
             requests.extend(expand(tasks, plan.get('reports', ())))
+            if plan.get('development') or plan.get('boundaries'):
+                tasks = reviewed_targets(db, tasks)
             if plan.get('development'):
-                requests.extend(parallel_reviews(db, tasks, plan['development']))
+                requests.extend(parallel_reviews(tasks, plan['development']))
             for event in boundaries(tasks, plan.get('boundaries', ())):
                 counter += 1
                 evidence.append(dict(event, evidence_id=counter))
