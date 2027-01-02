@@ -33,6 +33,48 @@ def first_team_targets(tasks):
     return {k: r for k, r in tasks.items() if r['management_code'] == 'FIRST_TEAM'}
 
 
+def review_fingerprints(db, tasks):
+    """Only the same player, match, squad proof and evidence can stay deferred."""
+    proofs = {(club, mid): proof for club, mid, proof in db.execute(
+        'SELECT club_id,match_id,proof FROM en_squad_evidence')}
+    fields = ('match_day', 'kickoff', 'home_team', 'away_team', 'competition_code',
+              'player_name', 'role_code', 'reason_basis', 'reason_candidates',
+              'evidence_ids', 'external_squad_status', 'reports')
+    return {k: key(k, proofs.get(k[:2]), [row[f] for f in fields])
+            for k, row in tasks.items()}
+
+
+def defer_omissions(db, decisions):
+    """Record an explicit review decision without changing the factual queue."""
+    if not decisions:
+        return
+    tasks = first_team_targets(queue(db))
+    prints = review_fingerprints(db, tasks)
+    records = []
+    for item in decisions:
+        ident = item['club_id'], item['match_id'], item['player_key']
+        row = tasks.get(ident)
+        if (not row or row['player_name'] != item['player_name']
+                or row['match_day'] != item['match_day']):
+            raise ValueError('deferred_omission_binding')
+        records.append((*ident, prints[ident]))
+    db.execute("""CREATE TABLE IF NOT EXISTS en_deferred_omissions(
+        club_id INTEGER,match_id TEXT,player_key TEXT,review_fingerprint TEXT NOT NULL,
+        PRIMARY KEY(club_id,match_id,player_key)) STRICT""")
+    db.executemany('INSERT INTO en_deferred_omissions VALUES(?,?,?,?)', records)
+
+
+def scheduled_targets(db, tasks):
+    """Skip discretionary searches for unchanged deferrals. Keep raw intake intact."""
+    active = first_team_targets(tasks)
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='en_deferred_omissions'").fetchone():
+        return active
+    frozen = {(c, m, p): fingerprint for c, m, p, fingerprint in db.execute(
+        'SELECT club_id,match_id,player_key,review_fingerprint FROM en_deferred_omissions')}
+    prints = review_fingerprints(db, active)
+    return {k: row for k, row in active.items() if frozen.get(k) != prints[k]}
+
+
 def development_queue(db):
     """Additional unresolved managed players eligible for a parallel team sheet.
 
@@ -72,7 +114,10 @@ def parallel_reviews(targets, appearances):
 
 def report(db):
     tasks = queue(db)
-    return dict(omissions=len(tasks), history=sum(r['dataset']=='history' for r in tasks.values()),
+    senior = len(first_team_targets(tasks))
+    scheduled = len(scheduled_targets(db, tasks))
+    return dict(first_team=senior, deferred=senior-scheduled, scheduled=scheduled,
+                omissions=len(tasks), history=sum(r['dataset']=='history' for r in tasks.values()),
                 fixtures=len({(c, m) for c, m, _ in tasks}),
                 reports=len({u for r in tasks.values() for u in r['reports']}),
                 zero_start=sum(r['season_starts']==0 for r in tasks.values()),
@@ -257,6 +302,7 @@ def candidate(db, plan):
         apply_halves(db, plan.get('half_policy'))
         check_cuts(db, plan.get('cuts', ()))
         apply_roles(db, plan.get('roles', ()))
+        defer_omissions(db, plan.get('defer', ()))
         return check(db)
 
 

@@ -4,7 +4,7 @@ from datetime import datetime,timezone,timedelta
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from .core import ROOT
-from .production_schedule import PLAN
+from .production_schedule import PLAN, plan_on
 TEMP={'TEMPORARY_SOURCE_INCOMPLETE','TEMPORARY_SOURCE_UNAVAILABLE'}
 CLASSES=TEMP|{'UNSUPPORTED_OR_UNKNOWN_COMPETITION','ROSTER_IDENTITY_CONFLICT','PARSER_OR_SCHEMA_REGRESSION','DATA_INTEGRITY_FAILURE'}
 DEFAULT={'initial_hours':24,'alternative_after_hours':72,'escalate_after_hours':168,'max_recent_days':7}
@@ -67,7 +67,11 @@ def key(c):
 def next_slot(at,p):
  local=at.astimezone(ZoneInfo(p['timezone']));slot=local.replace(hour=p['daily_hour'],minute=p['daily_minute'],second=0,microsecond=0)
  if slot<=local:slot+=timedelta(days=1)
- return iso(slot)
+ for _ in range(7):
+  if slot.isoweekday() in plan_on(slot.date()).get('iso_weekdays',range(1,8)):
+   return iso(slot)
+  slot+=timedelta(days=1)
+ raise ValueError('no_scheduled_retry_day')
 def classify(result,candidate,at=None):
  at=at or clock();p=policy();error=result.get('error') or '';context=result.get('source_context') or {};status=result['status'];recent=False
  try:recent=0<=(at.date()-datetime.fromisoformat(candidate['date']).date()).days<=p['max_recent_days']

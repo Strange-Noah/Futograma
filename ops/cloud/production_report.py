@@ -1,10 +1,10 @@
 """Durable production receipts on a report-only Git branch; never advance the DB authority."""
 import argparse,base64,hashlib,json,os,re,sqlite3,subprocess
 from pathlib import Path
-from datetime import datetime,timezone
+from datetime import datetime,timezone,timedelta
 from squad_pipeline.core import ROOT,BASE
 from squad_pipeline.registered_sides import snapshot_audit
-from squad_pipeline.production_schedule import cron, ZONE
+from squad_pipeline.production_schedule import cron, slots_on, ZONE
 from squad_pipeline.cloud.hosted_guard import require_hosted
 from squad_pipeline.cloud.github_store import GitHubStore
 REPORT_REF='production-reports'
@@ -50,8 +50,9 @@ def schedule_check(run, rows):
     if days<=0:
         return dict(state='AMBIGUOUS_SLOT',prior=prior['id'])
 
-    return dict(state='SLOT_GAP' if days>1 else 'OBSERVED',prior=prior['id'],
-                missing_visible_slots=max(0,days-1),prior_conclusion=prior['conclusion'])
+    missing = sum(bool(slots_on(day(previous)+timedelta(days=i))) for i in range(1,days))
+    return dict(state='SLOT_GAP' if missing else 'OBSERVED',prior=prior['id'],
+                missing_visible_slots=missing,prior_conclusion=prior['conclusion'])
 
 
 def enrich_timing(s,record):

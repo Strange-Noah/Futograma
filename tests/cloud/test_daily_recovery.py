@@ -12,7 +12,7 @@ from squad_pipeline.live_sources import Client
 
 class DailyRecovery(unittest.TestCase):
     def setUp(self):
-        self.end=datetime.now(timezone.utc)
+        self.end=datetime(2027,1,7,1,0,tzinfo=timezone.utc)
         self.start=self.end-timedelta(days=3)
         self.client=Client('test',budget=160)
         self.client.blocked.add('www.uefa.com')
@@ -99,7 +99,7 @@ class FailureIsolation(unittest.TestCase):
         self.db.row_factory=sqlite3.Row
         pending_matches.migrate(self.db)
         self.db.executescript('CREATE TABLE facts(n INTEGER); INSERT INTO facts VALUES(7);')
-        self.at=datetime.now(timezone.utc)
+        self.at=datetime(2027,1,4,1,0,tzinfo=timezone.utc)
         self.tag='daily-evidence-123'
         self.task=dict(club_id=1,provider='FotMob',provider_match_id='44',url='https://www.fotmob.com/match',
                        archive_tag=self.tag,archive_digest=hashlib.sha256(b'evidence').hexdigest(),
@@ -134,7 +134,9 @@ class FailureIsolation(unittest.TestCase):
         self.assertIn('503',row['last_error'])
         self.assertEqual(json.loads(row['candidate_json'])['archive_digest'],self.task['archive_digest'])
         self.assertEqual(self.retry.due_candidates(self.db,self.at),[])
-        self.assertEqual(len(self.retry.due_candidates(self.db,self.at+timedelta(days=1))),1)
+        thursday=datetime(2027,1,7,0,17,tzinfo=timezone.utc)
+        self.assertFalse(self.retry.due_candidates(self.db,thursday-timedelta(seconds=1)))
+        self.assertEqual(len(self.retry.due_candidates(self.db,thursday)),1)
         self.assertEqual((result['budget'],result['requests'],result['state']),(10,0,'OPEN'))
 
     def test_changed_archive_cannot_reach_apply(self):

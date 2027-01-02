@@ -6,9 +6,11 @@ FILES=("index.html","app.js","style.css")
 
 
 def target(manifest,front,web):
+    def read(name):
+        return web[name] if isinstance(web,dict) else (web/name).read_bytes()
     return dict(frontend=front,manifest=hashlib.sha256(manifest).hexdigest(),
                 browser=json.loads(manifest)["browser_sha256"],
-                static={name:hashlib.sha256((web/name).read_bytes()).hexdigest() for name in FILES})
+                static={name:hashlib.sha256(read(name)).hexdigest() for name in FILES})
 
 
 def unchanged(expected,fetch):
@@ -38,8 +40,10 @@ def main():
     front=os.environ["APPROVED_PAGES_SHA"]
     def fetch(path):
         with urllib.request.urlopen("https://strange-noah.github.io/Futograma/"+path,timeout=15) as r:
-            return r.read(2000000)
-    same=unchanged(target(raw,front,root/"web"),fetch)
+            return r.read(32 * 1024 * 1024)
+    from .club_pages import render
+    assets=render(root/"private-pointer/database",pointer)
+    same=unchanged(target(raw,front,assets),fetch)
     with open(os.environ["GITHUB_OUTPUT"],"a") as f:
         print("same="+str(same).lower(),file=f)
         print("data_commit="+rev,file=f)

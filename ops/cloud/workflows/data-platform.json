@@ -3,13 +3,7 @@
   "on": {
     "schedule": [
       {
-        "cron": "17 0 * 1-11 *"
-      },
-      {
-        "cron": "17 0 1-30 12 *"
-      },
-      {
-        "cron": "17 0 31 12 *"
+        "cron": "17 0 * * 1,4"
       }
     ]
   },
@@ -24,7 +18,7 @@
   },
   "jobs": {
     "operate": {
-      "if": "${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && (github.event.schedule == '17 0 * 1-11 *' || github.event.schedule == '17 0 1-30 12 *' || (github.event.schedule == '17 0 31 12 *' && fromJSON(github.run_number) > 324)) && github.repository == 'Strange-Noah/Futograma-data' && vars.FUTBOL_CLOUD_ENABLED == 'true' && vars.FUTBOL_AUTHORITY_HANDOVER == 'CONFIRMED' }}",
+      "if": "${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.event.schedule == '17 0 * * 1,4' && github.repository == 'Strange-Noah/Futograma-data' && vars.FUTBOL_CLOUD_ENABLED == 'true' && vars.FUTBOL_AUTHORITY_HANDOVER == 'CONFIRMED' }}",
       "runs-on": "ubuntu-latest",
       "timeout-minutes": 90,
       "env": {
@@ -100,7 +94,7 @@
       ]
     },
     "production_receipt": {
-      "if": "${{ always() && needs.operate.result != 'skipped' && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && (github.event.schedule == '17 0 * 1-11 *' || github.event.schedule == '17 0 1-30 12 *' || (github.event.schedule == '17 0 31 12 *' && fromJSON(github.run_number) > 324)) && github.repository == 'Strange-Noah/Futograma-data' && vars.FUTBOL_CLOUD_ENABLED == 'true' && vars.FUTBOL_AUTHORITY_HANDOVER == 'CONFIRMED' }}",
+      "if": "${{ always() && needs.operate.result != 'skipped' && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && github.event.schedule == '17 0 * * 1,4' && github.repository == 'Strange-Noah/Futograma-data' && vars.FUTBOL_CLOUD_ENABLED == 'true' && vars.FUTBOL_AUTHORITY_HANDOVER == 'CONFIRMED' }}",
       "needs": "operate",
       "runs-on": "ubuntu-latest",
       "timeout-minutes": 10,
@@ -144,7 +138,7 @@
     "EXPECTED_CODE_SHA": "__APPROVED_SHA__",
     "REPORTING_CODE_SHA": "__APPROVED_SHA__",
     "REVIEWED_SOFTWARE": "__SOFTWARE_RECEIPT__",
-    "FUTOGRAMA_SCHEDULE": "17 0 * * *",
+    "FUTOGRAMA_SCHEDULE": "17 0 * * 1,4",
     "FUTOGRAMA_TRIGGER_CRON": "${{ github.event.schedule }}",
     "FUTOGRAMA_CLOUD_FROM": "2027-01-01T00:00:00Z"
   }
