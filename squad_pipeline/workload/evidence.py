@@ -17,12 +17,36 @@ from ..live_sources import Client, HOSTS as PUBLIC_HOSTS, access_challenge
 from ..source_redirects import fetch_fixture_discovery
 from ..international_discovery import payload
 from .discovery import directories, players, team
-from .gaps import claim_due, attempted, scan
+from .gaps import claim_due, attempted, scan, national_fixture
 from .membership import priority, roster
 from . import one, dump, key, instant, MADRID
 
 
-HOSTS=PUBLIC_HOSTS | {"datencenter.dfb.de","www.uefa.com"}
+HOSTS=PUBLIC_HOSTS | {"datencenter.dfb.de","www.uefa.com","www.realmadrid.com","www.atleticodemadrid.com"}
+
+
+def national_order(db, urls):
+    """Rotate unverified and oldest calendars before fetching individual matches."""
+    seen = dict(db.execute("""SELECT subject,max(stamp) FROM (
+        SELECT subject,stamp FROM wl_scan WHERE kind='national'
+        UNION ALL
+        SELECT substr(id,10),stamp FROM wl_progress WHERE id LIKE 'national:%'
+    ) GROUP BY subject"""))
+    return sorted(urls, key=lambda u: (seen.get(u.split('/')[-2], ""), u))
+
+
+def detail_due(db, scope, queue, mid, url, day, since, due):
+    """Respect per-path retries even if another path for the match is due."""
+    if day >= since or mid is None or url in queue:
+        return True
+    if str(mid) not in due:
+        return False
+    for retry, in db.execute("""SELECT p.retry FROM wl_path_retry p JOIN wl_gap g
+            ON g.id=p.id AND g.dependency=p.dependency
+            WHERE p.url=? AND g.state='OPEN'""", (url,)):
+        if instant(retry) > scope.until:
+            return False
+    return True
 
 
 def download(store, tag, name, work, checksum=None):
@@ -107,6 +131,18 @@ def retained(db):
                 or access_challenge(raw)):
             continue
         yield dict(record,url=url,sha256=digest,asset="cloud_evidence_blobs"),raw
+
+
+def profile_limit(budget, teams):
+    """Allow one canonical redirect per known team without starving profiles."""
+    return max(int(budget * .65), min(int(budget * .84), int(budget * .90) - 2 * teams))
+
+
+def detail_limit(budget, teams):
+    """Trim older alternative routes first, preserving the ordinary profile share."""
+    share = int(budget*.84) - int(budget*.65)
+    # Round up to a whole number of two-hop requests.
+    return max(budget//2, min(int(budget*.65), profile_limit(budget,teams) - share - share%2))
 
 
 def profile_order(candidates):
@@ -284,7 +320,8 @@ class Evidence:
                     for m in selected:
                         native=m.get("native") or (m["url"].split("/")[-1] if provider=="Sky" else m["url"])
                         mid=one(db,"SELECT match_id FROM canonical_fixture_sources WHERE domain='CLUB' AND provider=? AND provider_match_id=?",(provider,str(native)))
-                        if mid is not None and str(mid) in due:
+                        if mid is not None and str(mid) in due and detail_due(
+                                db,scope,queue,mid,m["url"],m["date"],since,due):
                             detail[m["url"]]=0
                         elif mid is None and m["date"]>=start or m["date"]>=since:
                             detail.setdefault(m["url"],1)
@@ -312,8 +349,11 @@ class Evidence:
             take-=1
             if pair:
                 yield pair
+        known = one(db,"SELECT count(DISTINCT team) FROM wl_national WHERE stop>?",(scope.start,))
+        cap = (detail_limit(self.client.budget,known) if scope.mode=='daily'
+               else int(self.client.budget*.65))
         for link in sorted(detail,key=detail.get):
-            if self.client.calls>=int(self.client.budget*0.65):
+            if self.client.calls>=cap:
                 break
             if link not in self.done and link not in self.seen:
                 pair=self.route(link,"match_detail")
@@ -346,8 +386,10 @@ class Evidence:
         for native in sorted(squad_ids):
             candidates.setdefault("https://www.fotmob.com/players/"+native,("",0,0,None))
         team_urls={"https://www.fotmob.com/teams/"+str(t)+"/fixtures" for t, in db.execute("SELECT DISTINCT team FROM wl_national WHERE stop>?",(scope.start,))}
+        cap = (profile_limit(self.client.budget, known) if scope.mode == 'daily'
+               else self.client.budget * .84)
         for url in profile_order(candidates):
-            if self.client.calls>=self.client.budget*0.84:break
+            if self.client.calls >= cap:break
             pid=candidates[url][-1]
             if scope.mode=="backfill" and url in self.done:
                 self.health["profiles_reused"]+=1
@@ -366,13 +408,22 @@ class Evidence:
                 db.execute("INSERT OR REPLACE INTO wl_progress VALUES(?,?,?)",("profile:"+str(pid if pid is not None else url),scope.stamp,pair[0]["sha256"]))
             except (ValueError,KeyError,TypeError,AttributeError):
                 self.health["profile_incomplete"]+=1
-        for url in sorted(team_urls):
-            if self.client.calls>=self.client.budget*0.9:break
+        matches = {}
+        reserve = min(20, self.client.budget // 10) if getattr(self,'omissions',None) else 0
+        # Leave detail capacity, but accommodate teams learned in this batch.
+        stop = min(self.client.budget - reserve, int(self.client.budget*.90) +
+                   (2*max(0,len(team_urls)-known) if scope.mode=='daily' else 0))
+        for url in national_order(db, team_urls):
+            if self.client.calls>=stop:break
+            calls = self.client.calls
             pair=self.route(url,"national_calendar")
+            native=url.split("/")[-2]
+            if self.client.calls > calls:
+                db.execute("INSERT OR REPLACE INTO wl_progress VALUES(?,?,?)",
+                           ("national:"+native,scope.stamp,dump(bool(pair))))
             if pair:
                 yield pair
                 try:
-                    native=url.split("/")[-2]
                     errors=sum(self.health.values())
                     hints=[m for m in directories(pair[1].decode(),"FotMob",native,scope.end,self.health)
                            if scope.start<=m["date"]<=scope.end]
@@ -382,10 +433,16 @@ class Evidence:
                     self.national[native]=len(hints)
                     for m in hints:
                         href=m["url"]
-                        mid=one(db,"SELECT match_id FROM international_match_provider_ids WHERE provider='FotMob' AND provider_match_id=?",(m["native"],))
-                        if mid is None or str(mid) in due or m["date"]>=since:
-                            match=self.route(href,"national_match")
-                            if match:
-                                yield match
+                        mid=national_fixture(db,m["native"])
+                        if detail_due(db,scope,queue,mid,href,m["date"],since,due):
+                            matches[href] = min(matches.get(href, 2),
+                                                0 if m["date"] >= since else 1 if mid is None else 2)
                 except (ValueError,KeyError,TypeError,AttributeError):
                     self.health["national_unverified"]+=1
+        for href in sorted(matches, key=matches.get):
+            if self.client.calls >= self.client.budget - reserve:
+                break
+            if href not in self.seen:
+                match = self.route(href, "national_match")
+                if match:
+                    yield match

@@ -12,6 +12,9 @@ from . import gaps
 
 # Approved catalogue roots, never article or fixture locators.
 ROOTS={
+    'realmadrid':('www.realmadrid.com',('/en-US/news/football/first-team','/es-ES/noticias/futbol/primer-equipo')),
+    'atleticomadrid':('www.atleticodemadrid.com',('/noticias-primer-equipo/',)),
+    'liverpool':('www.liverpoolfc.com',('/news','/sitemap-news.xml')),
     'arsenal':('www.premierleague.com',('/sitemap_index.xml','/en/players')),
     'inter':('www.inter.it',('/sitemap.xml','/it/squadra/under-23','/en/news','/en/news/category/team')),
     'bayern':('www.bundesliga.com',tuple('/sitemaps/en/sitemap-'+s+'.xml' for s in ('matches','news','player'))),
@@ -67,12 +70,21 @@ def plan(needs,offers):
     return sorted(jobs.items(),key=lambda t:(t[1]['rank'],-t[1]['impact'],t[1]['age'],t[0]))
 
 
+def article_url(url):
+    # The club lists /content/ articles with a trailing slash but serves the
+    # slash-free canonical path. Never follow a redirect to another resource.
+    if (re.fullmatch(r'https://www\.psg\.fr/(?:[a-z]{2}/)?content/(?:[\w.-]+/)+', url)
+            and safe(url, 'www.psg.fr')):
+        return url[:-1]
+    return url
+
+
 def links(url,body):
     host=urlsplit(url).netloc
     for v in re.findall(r'<loc>\s*([^<]+?)\s*</loc>|href="([^"]+)"',body):
         u=urljoin(url,v[0] or v[1])
         if safe(u,host):
-            yield u
+            yield article_url(u)
 
 
 class Feedback:

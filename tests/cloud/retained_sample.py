@@ -32,7 +32,7 @@ participation_status,reported_minutes,derived_minutes,method,evidence_json,revis
 CREATE TABLE international_matches(match_id,madrid_date,home_team_key,away_team_key);
 CREATE TABLE international_appearances(match_id,player_id,represented_team_key,participation_status,minutes);
 CREATE TABLE international_match_provider_ids(match_id,provider,provider_match_id);
-CREATE TABLE football_team_provider_ids(team_key,provider,provider_team_id);
+CREATE TABLE football_team_provider_ids(team_key,provider,provider_team_id,valid_from,end_exclusive);
 CREATE TABLE match_retry_queue(state,canonical_match_id,url);
 CREATE TABLE international_acquisition_queue(state,match_id,url);
 """
