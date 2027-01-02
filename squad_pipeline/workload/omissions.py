@@ -5,11 +5,12 @@ import re
 import unicodedata
 from urllib.parse import urlsplit
 
+from .calendar_articles import review_text
 from .calendar_status import OUT
 from .documents import publication
 from .field_review import availability
 from .offers import ROOTS, safe
-from .sources import article, norm
+from .sources import norm
 from .visibility import visible
 
 DEVELOPMENT = re.compile(r'\b(?:u-?(?:18|19|21|23)|youth league|eds|espoirs|juvenil|primavera)\b', re.I)
@@ -106,7 +107,8 @@ def review_leads(flow):
             hosts.add('www.premierleague.com')
         for host in hosts:
             by_day[host, row['match_day']].append(row)
-    found = []
+    found, documents = [], []
+    nearby, readable = set(), set()
     for url, (rec, body) in sorted(flow.bodies.items()):
         host = urlsplit(url).netloc
         if (not safe(url,host) or url in flow.live.routes.held or url in flow.live.routes.wrong
@@ -122,13 +124,24 @@ def review_leads(flow):
             continue
         if not stamp or stamp > min(flow.scope.end, rec['acquired_at'][:10]):
             continue
-        text = article(body)
-        youth = DEVELOPMENT.search(text)
+        windows = {}
         for delta in (0, 1, -1):
             day = (date.fromisoformat(stamp)+timedelta(days=delta)).isoformat()
-            targets = by_day.get((host,day))
-            if not targets:
-                continue
+            if (host, day) in by_day:
+                windows[delta] = by_day[host, day]
+        if not windows:
+            continue
+        keys = {(r['club_id'], r['match_id'], r['player_key'])
+                for rows in windows.values() for r in rows}
+        nearby.update(keys)
+        text, route = review_text(url, body)
+        documents.append(dict(url=url, published=stamp, digest=rec['sha256'],
+                              extraction=route, chars=len(text), nearby=len(keys)))
+        if not text:
+            continue
+        readable.update(keys)
+        youth = DEVELOPMENT.search(text)
+        for delta, targets in windows.items():
             grouped = {r['player_key']:span for r,span in grouped_mentions(text, targets)}
             for row, mention, short in mentions(text, targets):
                 offset = mention.span()
@@ -161,7 +174,10 @@ def review_leads(flow):
                 found.append(dict(**{k:row[k] for k in FIXTURE},player_key=row['player_key'],
                                   name=name,kind=kind,published=stamp,url=url,digest=rec['sha256'],
                                   offset=list(offset)))
-    return dict(tasks=len(tasks), fixtures=len({k[:2] for k in tasks}), leads=found)
+    # A host/date window is an upper bound, not proof of a fixture or a name.
+    window = dict(nearby=len(nearby), with_text=len(readable), documents=documents)
+    return dict(tasks=len(tasks), fixtures=len({k[:2] for k in tasks}), leads=found,
+                window=window)
 
 
 def expand(tasks, reports):

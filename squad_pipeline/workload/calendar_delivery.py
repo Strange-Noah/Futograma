@@ -209,7 +209,7 @@ def parent_calendar(store, head, before, as_of):
 
 
 def intake(store, head, before, as_of):
-    from .calendar_review import queue
+    from .calendar_review import first_team_targets, queue
     _, raw, meta = parent_calendar(store, head, before, as_of)
     if digest(gzip.decompress(raw)) != meta["sqlite_sha256"]:
         raise ValueError("calendar_intake_digest")
@@ -217,7 +217,7 @@ def intake(store, head, before, as_of):
         if tuple(db.execute("SELECT version,current_sha256,generation FROM inputs").fetchone()) != (
                 meta["version"], meta["source_sha256"], str(meta["generation"])):
             raise ValueError("calendar_intake_version")
-        return queue(db)
+        return first_team_targets(queue(db))
 
 
 def stage(store, head, path, before, pointer, as_of):

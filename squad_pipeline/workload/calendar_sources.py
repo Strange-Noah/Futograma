@@ -26,10 +26,14 @@ def locations(text, targets):
         unique = len(owners[last.casefold()]) == 1
         if last == name and not unique:
             continue
-        full = r'\s+'.join(map(re.escape, name.split()))
+        # Some publishers render a hyphenated name with a space. Preserve
+        # offsets and surface both spellings for manual identity review.
+        def spelling(part):
+            return r'(?:-|\s+)'.join(map(re.escape, part.split('-')))
+        full = r'\s+'.join(map(spelling, name.split()))
         forms = [f'(?P<full>{full})']
         if last != name and unique and len(last) >= 3:
-            forms.append(r'(?<!-)' + re.escape(last) + r'(?!-\w)')
+            forms.append(r'(?<!-)' + spelling(last) + r'(?!-\w)')
         pattern = r'(?<!\w)(?:' + '|'.join(forms) + r')(?!\w)'
         for hit in re.finditer(pattern, text, re.I):
             yield dict(player_key=row['player_key'], span=list(hit.span()),

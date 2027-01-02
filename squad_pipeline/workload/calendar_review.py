@@ -24,6 +24,15 @@ def queue(db):
     return result
 
 
+def first_team_targets(tasks):
+    """Prioritize by the management record on match day, never by player alone.
+
+    Keep the complete delivery queue for reconciliation. A reviewed player may
+    have both development and senior management intervals in the same season.
+    """
+    return {k: r for k, r in tasks.items() if r['management_code'] == 'FIRST_TEAM'}
+
+
 def development_queue(db):
     """Additional unresolved managed players eligible for a parallel team sheet.
 

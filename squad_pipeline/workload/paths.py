@@ -9,6 +9,7 @@ from . import instant, key, dump
 from .offers import VERSION, ROOTS, plan, safe, profile_id, article_url
 from .fixture_links import address_terms, article_tasks, city_offers, fixture_terms
 from .routing import Routes
+from .calendar_articles import league_news
 from .sources import norm
 
 SECONDARY = {
@@ -104,7 +105,9 @@ def calendar_order(jobs, needs):
     def turn(job):
         host = urlsplit(job[0]).netloc
         counts[host] += 1
-        return counts[host],relevance(job)
+        # Static league news frequently exposes only a masthead. Keep a fallback
+        # but spend scarce review slots on body-capable sources first.
+        return league_news(job[0]), counts[host], relevance(job)
     return sorted(sorted(jobs,key=relevance),key=turn)
 
 
